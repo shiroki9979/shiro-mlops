@@ -8,7 +8,9 @@ union, handed to callers as it is, never as flags. ``_classify`` decides what an
 that escapes the runner means. ``predict_task`` raises the runner's refusal, so a
 refused prediction passes through it; ``check_task_ready`` returns its own refusal as
 ``InputsUnavailable``, so from readiness ``_classify`` sees only persistence and
-unexpected errors. Readiness returns the verdict as a state; prediction raises it as
+unexpected errors. Unreachable persistence is reported as the fixed
+``PERSISTENCE_UNAVAILABLE_REASON``; the database error itself reaches only a warning in the
+log. Readiness returns the verdict as a state; prediction raises it as
 ``ServingUnavailableError`` (also raised without a model) or ``ServingFailedError``.
 """
 
@@ -38,6 +40,7 @@ from shiro_mlops.tasks.runner import (
 from shiro_mlops.tasks.types.base import TaskModel
 
 MODEL_NOT_LOADED_REASON = "Model is not loaded or trained yet."
+PERSISTENCE_UNAVAILABLE_REASON = "Persistence unavailable"
 logger = logging.getLogger(__name__)
 
 
@@ -172,14 +175,24 @@ def _classify(error: Exception, *, activity: str, task_id: str) -> InputsUnavail
     """What an error that escaped the runner means.
 
     A runner refusal or unreachable persistence leaves the inputs unavailable; anything
-    else failed, and only then is the traceback logged. Only ``predict_task`` lets a
-    refusal escape: ``check_task_ready`` returns its own as ``InputsUnavailable``.
+    else failed, and only then is the traceback logged. Unreachable persistence reads as
+    the fixed ``PERSISTENCE_UNAVAILABLE_REASON``, since the database error names hosts and
+    SQL; its type and text go to a one-line warning, without a traceback. Only
+    ``predict_task`` lets a refusal escape: ``check_task_ready`` returns its own as
+    ``InputsUnavailable``.
     """
     match error:
         case TaskUnavailableError():
             return InputsUnavailable(str(error))
         case SQLAlchemyError():
-            return InputsUnavailable(f"Persistence unavailable: {error}")
+            logger.warning(
+                "%s for task %s: persistence unavailable: %s: %s",
+                activity,
+                task_id,
+                type(error).__name__,
+                " ".join(str(error).split()),
+            )
+            return InputsUnavailable(PERSISTENCE_UNAVAILABLE_REASON)
         case _:
             logger.error("%s failed for task %s", activity, task_id, exc_info=error)
             return Failed(str(error))

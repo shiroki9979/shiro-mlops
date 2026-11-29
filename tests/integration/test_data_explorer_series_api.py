@@ -62,16 +62,26 @@ def test_empty_window_returns_empty_series(series_client_for) -> None:
     assert response.json()["series"] == []
 
 
-def test_series_returns_503_when_database_unavailable(series_client_for) -> None:
-    """資料庫無法連線時 series 回 503。"""
+def test_series_returns_503_when_database_unavailable(
+    series_client_for, caplog: pytest.LogCaptureFixture
+) -> None:
+    """資料庫無法連線時 series 回 503 與固定訊息；錯誤原文只記入 warning，不帶 traceback。"""
     client, repo = series_client_for
 
     class BrokenEngine:
         def connect(self):
-            raise SQLAlchemyError("connection refused")
+            raise SQLAlchemyError("connection refused\n[SQL: SELECT 1]")
 
     repo.engine = BrokenEngine()
-    assert client.get(LOAD_SERIES_PATH).status_code == 503
+    with caplog.at_level("DEBUG"):
+        response = client.get(LOAD_SERIES_PATH)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Persistence unavailable"
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        "Data Explorer persistence unavailable: SQLAlchemyError: connection refused [SQL: SELECT 1]"
+    ]
+    assert not [record for record in caplog.records if record.exc_info]
 
 
 def test_undeclared_parameters_are_rejected(series_client_for) -> None:

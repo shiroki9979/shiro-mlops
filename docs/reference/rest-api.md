@@ -1,7 +1,7 @@
 # API 介面規格 (REST Interface)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-11-29
 
 ---
 
@@ -56,12 +56,12 @@
   | :--- | :--- | :--- | :--- | :--- | :--- |
   | 未訓練 | 503 | `not_ready` | `null` | `false` | `Model is not loaded or trained yet.` |
   | 載入失敗 | 503 | `not_ready` | `null` | `false` | `Model failed to load: <例外類型>: <訊息>` |
-  | 輸入不可用 | 503 | `not_ready` | `null` | `true` | runner 拒絕的訊息（`TaskUnavailableError`，例如負載起點過舊）；持久層不可用（SQLAlchemy 錯誤）時為 `Persistence unavailable: <訊息>` |
+  | 輸入不可用 | 503 | `not_ready` | `null` | `true` | runner 拒絕的訊息（`TaskUnavailableError`，例如負載起點過舊）；持久層不可用（SQLAlchemy 錯誤）時固定為 `Persistence unavailable` |
   | 檢查失敗 | 503 | `not_ready` | `null` | `true` | 非預期錯誤的訊息 |
   | 就緒（正常） | 200 | `ready` | `normal` | `true` | `null` |
   | 就緒（降級） | 200 | `ready` | `degraded` | `true` | `null` |
 
-- **例外分類**：就緒檢查與預測（[§4](#4-通用任務推論) 的錯誤對應）共用同一條規則。runner 的拒絕與持久層不可用歸為輸入不可用，不記 traceback；持久層不可用時 `reason` 與該任務 `/predict` 的 `detail` 同為 `Persistence unavailable: <訊息>`。其他非預期錯誤記下 traceback 後歸為失敗。兩者只差在 HTTP 對映：就緒檢查的失敗回傳 HTTP 503 `not_ready`（traceback 寫入日誌），不回 500；預測的失敗回傳 HTTP 500。
+- **例外分類**：就緒檢查與預測（[§4](#4-通用任務推論) 的錯誤對應）共用同一條規則。runner 的拒絕與持久層不可用歸為輸入不可用，不記 traceback；持久層不可用時 `reason` 與該任務 `/predict` 的 `detail` 同為固定字串 `Persistence unavailable`，不帶資料庫錯誤原文（可能含主機、連接埠、SQL 與參數），原文以一行 warning 日誌記錄例外類型與訊息（訊息內的換行與連續空白壓成單一空白），不帶 traceback。其他非預期錯誤記下 traceback 後歸為失敗。兩者只差在 HTTP 對映：就緒檢查的失敗回傳 HTTP 503 `not_ready`（traceback 寫入日誌），不回 500；預測的失敗回傳 HTTP 500。
 - **語意**：模型已載入、負載起點未過舊，且預報天氣任務的正常或降級氣象來源可涵蓋完整 168 小時時回傳 HTTP 200；body 必須揭露 `mode: normal` 或 `mode: degraded`。模型或必要資料不足、或負載起點過舊時回傳 HTTP 503，並列出未就緒原因。
 - **觀測天氣任務**（任務類型 `requirements().weather` 為 `OBSERVED`，例如 `load_pattern_anomaly`）：不讀預報、不降級；模型已載入、負載起點未過舊，且錨點結束小時有完整的負載與測站觀測評分窗時回傳 HTTP 200 與 `mode: normal`，否則回傳 HTTP 503。
 - **負載起點過舊**：最新推算列（`source = 'regional_snapshot_sum'`）的 `raw_taipower_load.time` 早於請求時間超過任務設定 `[policies].stale_anchor_max_lag_hours`（預設 `3`）小時；此狀態不降級，`/ready` 與 `/predict` 皆回傳 HTTP 503。
@@ -275,7 +275,7 @@ Data Explorer 圖表使用的有界序列查詢。與 list endpoints 相同，�
 | `auto` 也找不到符合上限的粒度 | 422 | 同上，`suggested_bucket` 為 `null` |
 | 窗口超過 92 天、`start` 晚於 `end`、時間格式錯誤或超出 1970–2199 年、參數值含控制字元、未宣告的參數 | 422 | 字串訊息 |
 | 欄位不在白名單、`bucket` 或 `agg` 不在列舉內（含 `agg=sum`） | 422 | FastAPI 驗證錯誤陣列 |
-| TimescaleDB 無法連線 | 503 | `"Persistence unavailable"` |
+| TimescaleDB 無法連線 | 503 | `"Persistence unavailable"`；資料庫錯誤原文不進回應，以一行 warning 日誌記錄例外類型與訊息，不帶 traceback，與 [§2](#2-就緒狀態檢查) 相同 |
 
 點數以窗口內預期的 bucket 數計算：`raw` 依資料集節奏（逐時負載 1 小時、10 分鐘快照 10 分鐘），`1h` 與 `1d` 依整點與台北日界，含只涵蓋到部分的邊界 bucket；邊界 bucket 在窗口內沒有任何應到的時段時不計入，也不補 `null` 點。
 

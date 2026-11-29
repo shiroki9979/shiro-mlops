@@ -226,17 +226,29 @@ def _broken_runtime(error: Exception) -> TaskRuntime:
     )
 
 
-def test_unreachable_persistence_makes_the_task_unavailable(fitted_task_model: TaskModel) -> None:
+def test_unreachable_persistence_makes_the_task_unavailable_and_logs_the_cause(
+    fitted_task_model: TaskModel, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The fixed reason keeps database hosts and SQL out of responses; only the log names them."""
     error = OperationalError("SELECT 1", {}, Exception("connection refused"))
     served = _serving(fitted_task_model, _broken_runtime(error))
 
-    readiness = served.readiness(DYNAMIC_HORIZON_FORECAST)
-    with pytest.raises(
-        ServingUnavailableError, match="^Persistence unavailable: .*connection refused"
-    ) as refused:
-        served.predict(DYNAMIC_HORIZON_FORECAST, horizon_hours=3)
+    with caplog.at_level("DEBUG", logger="shiro_mlops.service.served_tasks"):
+        readiness = served.readiness(DYNAMIC_HORIZON_FORECAST)
+        with pytest.raises(ServingUnavailableError) as refused:
+            served.predict(DYNAMIC_HORIZON_FORECAST, horizon_hours=3)
 
-    assert readiness == InputsUnavailable(str(refused.value))
+    assert readiness == InputsUnavailable("Persistence unavailable")
+    assert str(refused.value) == "Persistence unavailable"
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert [record.getMessage() for record in warnings] == [
+        f"{activity} for task {DYNAMIC_HORIZON_FORECAST}: persistence unavailable: "
+        f"OperationalError: {' '.join(str(error).split())}"
+        for activity in ("Readiness check", "Prediction")
+    ]
+    assert all("connection refused" in record.getMessage() for record in warnings)
+    assert all("\n" not in record.getMessage() for record in warnings)
+    assert not [record for record in caplog.records if record.exc_info]
 
 
 def test_unexpected_errors_fail_with_their_traceback_logged(
