@@ -466,14 +466,27 @@ def test_default_window_cursor_stays_valid_after_clock_advances(
     assert second.json()["items"][0]["datetime"] == rfc3339(latest - timedelta(hours=1))
 
 
-def test_status_returns_503_when_database_unavailable(explorer_client) -> None:
-    """TimescaleDB 無法連線時必須回傳 HTTP 503。"""
+def test_status_returns_503_when_database_unavailable(
+    explorer_client, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TimescaleDB 無法連線時回 HTTP 503 與固定訊息；錯誤原文只記入 warning，不帶 traceback。"""
     client, repo = explorer_client
 
     repo.engine = _UnreachableEngine()
-    assert client.get("/data/status").status_code == 503
-    assert client.get("/data/power/load").status_code == 503
-    assert client.get("/data/weather/forecasts").status_code == 503
+    with caplog.at_level("DEBUG"):
+        responses = [
+            client.get(path)
+            for path in ("/data/status", "/data/power/load", "/data/weather/forecasts")
+        ]
+
+    assert [response.status_code for response in responses] == [503, 503, 503]
+    assert all(response.json()["detail"] == "Persistence unavailable" for response in responses)
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert (
+        warnings
+        == ["Data Explorer persistence unavailable: SQLAlchemyError: connection refused"] * 3
+    )
+    assert not [record for record in caplog.records if record.exc_info]
 
 
 def test_national_supply_demand_uses_mw_and_preserves_nullable_fields(explorer_client) -> None:

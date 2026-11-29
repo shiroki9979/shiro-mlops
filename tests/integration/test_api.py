@@ -388,10 +388,11 @@ def test_unexpected_task_errors_answer_not_ready_and_500() -> None:
     assert predict.json()["detail"] == "Prediction error: feature column mismatch"
 
 
-def test_unreachable_persistence_gives_ready_and_predict_one_reason_and_no_traceback(
+def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An outage is an expected unavailability: both endpoints say the same, with nothing to debug."""
+    """An outage is an expected unavailability: both endpoints say the same fixed text, and
+    the database error, which names hosts and SQL, reaches only a warning in the log."""
     runtime = _fake_runtime()
     runtime.hourly_actual_load.latest_observation.side_effect = OperationalError(
         "SELECT 1", {}, Exception("connection refused")
@@ -404,9 +405,11 @@ def test_unreachable_persistence_gives_ready_and_predict_one_reason_and_no_trace
 
     assert ready.status_code == predict.status_code == 503
     assert ready.json()["status"] == "not_ready"
-    assert ready.json()["reason"].startswith("Persistence unavailable: ")
-    assert "connection refused" in ready.json()["reason"]
-    assert ready.json()["reason"] == predict.json()["detail"]
+    assert ready.json()["reason"] == predict.json()["detail"] == "Persistence unavailable"
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert all("OperationalError: " in warning for warning in warnings)
+    assert all("connection refused" in warning for warning in warnings)
     assert not [record for record in caplog.records if record.exc_info]
 
 
@@ -758,7 +761,7 @@ def test_anomaly_task_reports_a_database_outage_instead_of_missing_weather(
     )
 
     assert response.status_code == 503
-    assert "Persistence unavailable" in response.json()["detail"]
+    assert response.json()["detail"] == "Persistence unavailable"
 
 
 def test_anomaly_task_answers_503_on_a_stale_load_anchor(serve_anomaly_task) -> None:

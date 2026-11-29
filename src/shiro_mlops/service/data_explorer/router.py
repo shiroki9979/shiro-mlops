@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
@@ -46,6 +47,7 @@ from shiro_mlops.service.data_explorer.schemas import (
 from shiro_mlops.service.data_explorer.series import Agg, Bucket, TooManyPointsError
 
 router = APIRouter(prefix="/data", tags=["data-explorer"])
+logger = logging.getLogger(__name__)
 
 
 def _empty_reads_as(default: object) -> BeforeValidator:
@@ -98,7 +100,16 @@ def _explorer_errors() -> Iterator[None]:
     except ExplorerQueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (DatabaseUnavailableError, SQLAlchemyError) as exc:
+        _log_persistence_unavailable(exc)
         raise HTTPException(status_code=503, detail="Persistence unavailable") from exc
+
+
+def _log_persistence_unavailable(exc: Exception) -> None:
+    """The response stays fixed because the database error names hosts and SQL; the log
+    keeps its type and text, without a traceback. ``DatabaseUnavailableError`` only wraps
+    the ``SQLAlchemyError`` it was raised from, so that is the one named."""
+    cause = exc.__cause__ if isinstance(exc, DatabaseUnavailableError) and exc.__cause__ else exc
+    logger.warning("Data Explorer persistence unavailable: %s: %s", type(cause).__name__, cause)
 
 
 def _run_list(request: Request, dataset: Dataset) -> ListEnvelope:
