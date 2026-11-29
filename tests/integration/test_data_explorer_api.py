@@ -69,7 +69,7 @@ class _UnreachableEngine:
     """An engine whose every connection fails, as when TimescaleDB is down."""
 
     def connect(self):
-        raise SQLAlchemyError("connection refused")
+        raise SQLAlchemyError("connection refused\n[SQL: SELECT 1]")
 
 
 def test_data_explorer_is_unavailable_when_disabled(
@@ -482,10 +482,10 @@ def test_status_returns_503_when_database_unavailable(
     assert [response.status_code for response in responses] == [503, 503, 503]
     assert all(response.json()["detail"] == "Persistence unavailable" for response in responses)
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
-    assert (
-        warnings
-        == ["Data Explorer persistence unavailable: SQLAlchemyError: connection refused"] * 3
+    logged = (
+        "Data Explorer persistence unavailable: SQLAlchemyError: connection refused [SQL: SELECT 1]"
     )
+    assert warnings == [logged] * 3
     assert not [record for record in caplog.records if record.exc_info]
 
 

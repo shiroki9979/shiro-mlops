@@ -243,10 +243,11 @@ def test_unreachable_persistence_makes_the_task_unavailable_and_logs_the_cause(
     warnings = [record for record in caplog.records if record.levelname == "WARNING"]
     assert [record.getMessage() for record in warnings] == [
         f"{activity} for task {DYNAMIC_HORIZON_FORECAST}: persistence unavailable: "
-        f"OperationalError: {error}"
+        f"OperationalError: {' '.join(str(error).split())}"
         for activity in ("Readiness check", "Prediction")
     ]
     assert all("connection refused" in record.getMessage() for record in warnings)
+    assert all("\n" not in record.getMessage() for record in warnings)
     assert not [record for record in caplog.records if record.exc_info]
 
 

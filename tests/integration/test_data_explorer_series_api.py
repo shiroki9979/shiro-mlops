@@ -70,7 +70,7 @@ def test_series_returns_503_when_database_unavailable(
 
     class BrokenEngine:
         def connect(self):
-            raise SQLAlchemyError("connection refused")
+            raise SQLAlchemyError("connection refused\n[SQL: SELECT 1]")
 
     repo.engine = BrokenEngine()
     with caplog.at_level("DEBUG"):
@@ -79,7 +79,7 @@ def test_series_returns_503_when_database_unavailable(
     assert response.status_code == 503
     assert response.json()["detail"] == "Persistence unavailable"
     assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
-        "Data Explorer persistence unavailable: SQLAlchemyError: connection refused"
+        "Data Explorer persistence unavailable: SQLAlchemyError: connection refused [SQL: SELECT 1]"
     ]
     assert not [record for record in caplog.records if record.exc_info]
 

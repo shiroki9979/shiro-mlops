@@ -106,10 +106,14 @@ def _explorer_errors() -> Iterator[None]:
 
 def _log_persistence_unavailable(exc: Exception) -> None:
     """The response stays fixed because the database error names hosts and SQL; the log
-    keeps its type and text, without a traceback. ``DatabaseUnavailableError`` only wraps
-    the ``SQLAlchemyError`` it was raised from, so that is the one named."""
+    keeps its type and text on one line, without a traceback. ``DatabaseUnavailableError``
+    only wraps the ``SQLAlchemyError`` it was raised from, so that is the one named."""
     cause = exc.__cause__ if isinstance(exc, DatabaseUnavailableError) and exc.__cause__ else exc
-    logger.warning("Data Explorer persistence unavailable: %s: %s", type(cause).__name__, cause)
+    logger.warning(
+        "Data Explorer persistence unavailable: %s: %s",
+        type(cause).__name__,
+        " ".join(str(cause).split()),
+    )
 
 
 def _run_list(request: Request, dataset: Dataset) -> ListEnvelope:

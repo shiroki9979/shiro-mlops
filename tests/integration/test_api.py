@@ -409,7 +409,8 @@ def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
     assert len(warnings) == 2
     assert all("OperationalError: " in warning for warning in warnings)
-    assert all("connection refused" in warning for warning in warnings)
+    assert all("connection refused [SQL: SELECT 1]" in warning for warning in warnings)
+    assert all("\n" not in warning for warning in warnings)
     assert not [record for record in caplog.records if record.exc_info]
 
 
