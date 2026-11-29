@@ -197,6 +197,17 @@ def _seeded_forecasts(
             _forecast(south, 16, 30.0),
         ),
     }
+    with _seeded_releases(repo, dataset_id, releases) as client:
+        yield client, dataset_id, geocodes
+
+
+@contextmanager
+def _seeded_releases(
+    repo: TimeSeriesRepository,
+    dataset_id: str,
+    releases: dict[tuple[datetime, datetime], tuple[CWATownshipForecast, ...]],
+) -> Iterator[TestClient]:
+    """Seed releases keyed by (issued_at, source_updated_at) and remove the dataset afterwards."""
     for (issued_at, source_updated_at), forecasts in releases.items():
         repo.cwa_weather_store.upsert_cwa_forecast_releases(
             [
@@ -213,7 +224,7 @@ def _seeded_forecasts(
         )
     try:
         with series_client(repo) as client:
-            yield client, dataset_id, geocodes
+            yield client
     finally:
         with repo.engine.begin() as connection:
             for table in ("raw_cwa_township_forecast", "raw_cwa_forecast_release"):
@@ -347,42 +358,20 @@ def assert_forecast_vintages_omit_an_issue_whose_newest_correction_is_outside_th
         (EARLY_ISSUE, EARLY_ISSUE + timedelta(hours=1)): (_forecast(geocode, 21, 19.0),),
         (LATE_ISSUE, LATE_ISSUE): (_forecast(geocode, 16, 26.0),),
     }
-    for (issued_at, source_updated_at), forecasts in releases.items():
-        repo.cwa_weather_store.upsert_cwa_forecast_releases(
-            [
-                CWAForecastRelease(
-                    dataset_id=dataset_id,
-                    issued_at=pd.Timestamp(issued_at),
-                    source_updated_at=pd.Timestamp(source_updated_at),
-                    fetched_at=source_updated_at,
-                    missing_geocodes=(),
-                    raw_payload={},
-                    forecasts=forecasts,
-                )
-            ]
-        )
     scoped = {**FORECAST_WINDOW, "dataset_id": dataset_id}
-    try:
-        with series_client(repo) as client:
-            responses = {
-                "all_vintages": client.get(
-                    FORECAST_SERIES_PATH, params={**scoped, "all_vintages": "true"}
-                ),
-                "all_vintages_geocode": client.get(
-                    FORECAST_SERIES_PATH,
-                    params={**scoped, "all_vintages": "true", "geocode": geocode},
-                ),
-                "issued_at": client.get(
-                    FORECAST_SERIES_PATH, params={**scoped, "issued_at": rfc3339(EARLY_ISSUE)}
-                ),
-            }
-    finally:
-        with repo.engine.begin() as connection:
-            for table in ("raw_cwa_township_forecast", "raw_cwa_forecast_release"):
-                connection.execute(
-                    text(f"DELETE FROM {table} WHERE dataset_id = :dataset_id"),
-                    {"dataset_id": dataset_id},
-                )
+    with _seeded_releases(repo, dataset_id, releases) as client:
+        responses = {
+            "all_vintages": client.get(
+                FORECAST_SERIES_PATH, params={**scoped, "all_vintages": "true"}
+            ),
+            "all_vintages_geocode": client.get(
+                FORECAST_SERIES_PATH,
+                params={**scoped, "all_vintages": "true", "geocode": geocode},
+            ),
+            "issued_at": client.get(
+                FORECAST_SERIES_PATH, params={**scoped, "issued_at": rfc3339(EARLY_ISSUE)}
+            ),
+        }
 
     assert {name: response.status_code for name, response in responses.items()} == {
         name: 200 for name in responses

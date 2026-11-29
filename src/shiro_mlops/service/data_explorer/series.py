@@ -82,9 +82,9 @@ class SeriesOptions:
     `filters` replaces the dataset's own filter clauses only where a request plan needs a
     different reading (the forecast version); it is given the request window so a subquery
     can be bounded by it too. The time window, bucketing, limits and gap-fill come from
-    this module. `slot_lag` is how long after its timestamp a slot is
-    expected to exist (an hourly load row labels the hour it summarises, so it is due only
-    once that hour has ended); the dataset's `ingestion_grace` is added on top.
+    this module. `slot_lag` is how long after its timestamp a slot is expected to exist
+    (an hourly load row labels the hour it summarises, so it is due only once that hour
+    has ended); the dataset's `ingestion_grace` is added on top.
 
     `count_rows` makes each value the number of rows in the bucket instead of a time
     aggregate of a field: `fields` and `agg` are then not request parameters, the response
