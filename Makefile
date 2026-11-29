@@ -69,7 +69,8 @@ format:
 	uv run ruff check --fix .
 
 # API 與前端映像內含原始碼；不帶 --build 時 Compose 沿用既有映像，已合併的修正不會生效。
-# 先以主機使用者建立 bind mount 的來源 data/published；不存在時 Docker 會在主機上以 root 建立。
+# 先以主機使用者建立 docker/docker-compose.yml 的 bind mount 來源 data/ 與 data/published/；
+# 來源不存在時，Docker 會在主機上以 root 建立。
 compose-up:
 	mkdir -p data/published
 	docker compose --env-file .env -f docker/docker-compose.yml up -d --build
