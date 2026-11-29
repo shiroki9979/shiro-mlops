@@ -28,6 +28,7 @@ from shiro_mlops.service.data_explorer.datasets.definition import (
     each,
 )
 from shiro_mlops.service.data_explorer.db import ExplorerDb
+from shiro_mlops.service.data_explorer.query import TimeWindow
 from shiro_mlops.service.data_explorer.series import SeriesField, SeriesOptions
 from shiro_mlops.service.data_explorer.timefmt import format_taiwan_time
 from shiro_mlops.service.data_explorer.values import (
@@ -242,7 +243,7 @@ class LatestForecastVersion:
         )
         if latest is not None:
             pinned.update(_version_filters(latest))
-        return replace(options, filters=CWA_FORECASTS.series_clauses), pinned
+        return replace(options, filters=_pinned_forecast_series_filters), pinned
 
 
 class ForecastSeriesField(StrEnum):
@@ -272,13 +273,30 @@ NEWEST_CORRECTION_SQL = """
     (dataset_id, issued_at, geocode, source_updated_at) IN (
         SELECT dataset_id, issued_at, geocode, MAX(source_updated_at)
         FROM {relation}
-        {where}
+        WHERE {where}
         GROUP BY dataset_id, issued_at, geocode
     )
 """
+ISSUES_IN_WINDOW_SQL = """
+    (dataset_id, issued_at, geocode) IN (
+        SELECT dataset_id, issued_at, geocode
+        FROM {relation}
+        WHERE {where}
+    )
+    AND issued_at >= (SELECT MIN(issued_at) FROM {relation} WHERE {where})
+    AND issued_at <= (SELECT MAX(issued_at) FROM {relation} WHERE {where})
+"""
+"""The issues with a row in the window, which `where` bounds by `valid_from`.
+
+The `issued_at` range is implied by the membership test, so it changes no result. Chunks
+are partitioned by `valid_from`, so none can be skipped here, but the range lets each
+chunk's primary key index (`dataset_id`, `issued_at`, ...) be probed rather than scanned.
+"""
 
 
-def _unplanned_forecast_filters(db: ExplorerDb, filters: Mapping[str, Any]) -> Clauses:
+def _unplanned_forecast_filters(
+    db: ExplorerDb, filters: Mapping[str, Any], window: TimeWindow
+) -> Clauses:
     raise RuntimeError("forecast series filters are bound by LatestForecastVersion.plan_series")
 
 
@@ -360,11 +378,32 @@ CWA_FORECASTS = Dataset(
 )
 
 
-def _forecast_vintage_series_filters(db: ExplorerDb, filters: Mapping[str, Any]) -> Clauses:
-    """Keep each issue's newest correction; the inner query repeats the outer filters."""
+def _pinned_forecast_series_filters(
+    db: ExplorerDb, filters: Mapping[str, Any], window: TimeWindow
+) -> Clauses:
+    """The pinned version is named in `filters`, so the window needs no subquery."""
+    return CWA_FORECASTS.series_clauses(db, filters)
+
+
+def _forecast_vintage_series_filters(
+    db: ExplorerDb, filters: Mapping[str, Any], window: TimeWindow
+) -> Clauses:
+    """Keep each issue's newest correction; the inner queries repeat the outer filters.
+
+    The newest correction is taken over all of an issue's rows, inside the window or not,
+    so an issue whose newest correction has no row in the window draws no line rather than
+    an older, superseded correction. Only the issues with a row in the window are looked
+    up, so the lookup groups their rows instead of the whole history.
+    """
     clauses, params = CWA_FORECASTS.series_clauses(db, filters)
     if filters.get("source_updated_at"):
         return clauses, params
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    newest_correction = NEWEST_CORRECTION_SQL.format(relation=CWA_FORECASTS.relation, where=where)
-    return [*clauses, newest_correction], params
+    window_clauses, window_params = db.time_window(CWA_FORECASTS.time_column, window)
+    relation = CWA_FORECASTS.relation
+    in_window = ISSUES_IN_WINDOW_SQL.format(
+        relation=relation, where=" AND ".join([*window_clauses, *clauses])
+    )
+    newest_correction = NEWEST_CORRECTION_SQL.format(
+        relation=relation, where=" AND ".join([*clauses, in_window])
+    )
+    return [*clauses, newest_correction], {**params, **window_params}

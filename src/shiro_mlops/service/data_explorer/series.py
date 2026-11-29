@@ -62,7 +62,9 @@ COMMON_SERIES_PARAMS = WINDOW_PARAMS | {"fields", "bucket", "agg"}
 COUNT_SERIES_PARAMS = COMMON_SERIES_PARAMS - {"fields", "agg"}
 GROUP_BY_PARAM = "group_by"
 
-SeriesFilters = Callable[[ExplorerDb, Mapping[str, str]], tuple[list[str], dict[str, Any]]]
+SeriesFilters = Callable[
+    [ExplorerDb, Mapping[str, str], TimeWindow], tuple[list[str], dict[str, Any]]
+]
 
 
 @dataclass(frozen=True)
@@ -78,8 +80,9 @@ class SeriesOptions:
     """How a dataset's rows become chart series; the rest comes from its `Dataset`.
 
     `filters` replaces the dataset's own filter clauses only where a request plan needs a
-    different reading (the forecast version). The time window, bucketing, limits and
-    gap-fill come from this module. `slot_lag` is how long after its timestamp a slot is
+    different reading (the forecast version); it is given the request window so a subquery
+    can be bounded by it too. The time window, bucketing, limits and gap-fill come from
+    this module. `slot_lag` is how long after its timestamp a slot is
     expected to exist (an hourly load row labels the hour it summarises, so it is due only
     once that hour has ended); the dataset's `ingestion_grace` is added on top.
 
@@ -235,13 +238,13 @@ class SeriesReader:
 
     def _where(self, request: SeriesRequest) -> tuple[str, dict[str, Any]]:
         clauses, params = self.db.time_window(self.dataset.time_column, request.window)
-        extra_clauses, extra_params = self._filter_clauses(request.filters)
+        extra_clauses, extra_params = self._filter_clauses(request)
         return " AND ".join([*clauses, *extra_clauses]), {**params, **extra_params}
 
-    def _filter_clauses(self, filters: Mapping[str, str]) -> tuple[list[str], dict[str, Any]]:
+    def _filter_clauses(self, request: SeriesRequest) -> tuple[list[str], dict[str, Any]]:
         if self.options.filters is not None:
-            return self.options.filters(self.db, filters)
-        return self.dataset.series_clauses(self.db, filters)
+            return self.options.filters(self.db, request.filters, request.window)
+        return self.dataset.series_clauses(self.db, request.filters)
 
     def _series_keys(
         self, groups: tuple[str, ...], where: str, params: dict[str, Any]
