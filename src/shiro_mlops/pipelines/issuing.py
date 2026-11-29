@@ -1,7 +1,8 @@
 """Issue one forecast at a resolved issue time and name how the issue ended (ADR-0013).
 
-The issue time arrives already resolved: which runs carry one is decided in
-src/shiro_mlops/pipelines/execution_origin.py, before anything here runs. From
+The issue time arrives already resolved: which runs carry one, and whether a run
+started soon enough after its tick to use it, is decided in
+src/shiro_mlops/pipelines/execution_origin.py before anything here runs. From
 that issue time an issue ends in exactly one ``IssuingOutcome``. An issue time
 already on record is never forecast again or overwritten, whether the record is
 found before forecasting or only when writing.
