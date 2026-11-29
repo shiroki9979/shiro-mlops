@@ -12,12 +12,17 @@ UI's tick preview carries the schedule name and the tick but no run key, so it h
 no tick either.
 Any other run has no tick, and each asset with an as_of declares what it does
 then (``WithoutTick``): refuse, or fall back to now. Now is the run's creation
-time, so every retry inside one run gets the same as_of. Flooring the as_of to
-a ten-minute slot or an hour stays with each asset's domain functions.
+time, so every retry inside one run gets the same as_of. An asset may also
+declare how long after its tick a run may start and still take the tick
+(``max_start_delay``): a run that started later, after downtime or in a queue,
+or that has no recorded start time, is refused rather than read data stored
+after the tick as of it. Both times come from the run record, never the clock.
+Flooring the as_of to a ten-minute slot or an hour stays with each asset's
+domain functions.
 """
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
 from zoneinfo import ZoneInfo
 
@@ -66,16 +71,60 @@ _REFUSAL_REASONS = {
 }
 
 
+class LateStartError(Exception):
+    """The run cannot show it started within the asset's limit after its tick."""
+
+    def __init__(
+        self, tick: datetime, started_at: datetime | None, max_start_delay: timedelta
+    ) -> None:
+        self.tick = tick
+        limit = f"{max_start_delay.total_seconds() / 60:g} minutes"
+        if started_at is None:
+            reason = (
+                f"This run has no recorded start time, so it cannot show it started within "
+                f"{limit} of its scheduled tick {tick.isoformat()}."
+            )
+        else:
+            reason = (
+                f"This run started at {started_at.isoformat(timespec='seconds')}, more than "
+                f"{limit} after its scheduled tick {tick.isoformat()}: data stored since the "
+                "tick would be read as of it."
+            )
+        super().__init__(
+            f"{reason} Only a run started within {limit} of its tick may use the tick as its as_of."
+        )
+
+
 def resolve_as_of(
-    tags: Mapping[str, str], created_at: datetime, *, without_tick: WithoutTick
+    tags: Mapping[str, str],
+    created_at: datetime,
+    *,
+    without_tick: WithoutTick,
+    started_at: datetime | None = None,
+    max_start_delay: timedelta | None = None,
 ) -> datetime:
-    """The run's as_of in naive Taiwan-local time, not yet floored to any slot."""
+    """The run's as_of in naive Taiwan-local time, not yet floored to any slot.
+
+    With ``max_start_delay``, the tick counts only if ``started_at`` shows the run
+    started no later than that after it; otherwise ``LateStartError``.
+    """
     origin = execution_origin(tags)
     if origin is ExecutionOrigin.SCHEDULED_TICK:
-        return _to_taiwan_local(datetime.fromisoformat(tags[SCHEDULED_TICK_TAG]))
+        tick = _to_taiwan_local(datetime.fromisoformat(tags[SCHEDULED_TICK_TAG]))
+        if max_start_delay is not None:
+            _require_start_within(tick, started_at, max_start_delay)
+        return tick
     if without_tick is WithoutTick.REFUSE:
         raise NoScheduledTickError(origin)
     return _to_taiwan_local(created_at)
+
+
+def _require_start_within(
+    tick: datetime, started_at: datetime | None, max_start_delay: timedelta
+) -> None:
+    started = None if started_at is None else _to_taiwan_local(started_at)
+    if started is None or started - tick > max_start_delay:
+        raise LateStartError(tick, started, max_start_delay)
 
 
 def execution_origin(tags: Mapping[str, str]) -> ExecutionOrigin:
@@ -96,14 +145,30 @@ def _daemon_launched_this_tick(tags: Mapping[str, str]) -> bool:
     return bool(tick) and tags.get(RUN_KEY_TAG) == tick
 
 
-def run_as_of(context: AssetExecutionContext, *, without_tick: WithoutTick) -> datetime:
-    """The as_of of the run this asset executes in: its tags and creation time, never the clock.
+def run_as_of(
+    context: AssetExecutionContext,
+    *,
+    without_tick: WithoutTick,
+    max_start_delay: timedelta | None = None,
+) -> datetime:
+    """The as_of of the run this asset executes in: its tags and run record, never the clock.
 
-    A refusal fails the run with a ``Failure`` that says why the run has no tick.
+    A refusal fails the run with a ``Failure`` that says why the run has no tick. A run
+    started too late after its tick raises ``LateStartError`` instead, carrying the tick,
+    so the asset can fail naming the tick as it names its other outcomes.
     """
-    created_at = context.instance.get_run_record_by_id(context.run_id).create_timestamp
+    record = context.instance.get_run_record_by_id(context.run_id)
+    started_at = (
+        None if record.start_time is None else datetime.fromtimestamp(record.start_time, UTC)
+    )
     try:
-        return resolve_as_of(context.run.tags, created_at, without_tick=without_tick)
+        return resolve_as_of(
+            context.run.tags,
+            record.create_timestamp,
+            without_tick=without_tick,
+            started_at=started_at,
+            max_start_delay=max_start_delay,
+        )
     except NoScheduledTickError as refusal:
         raise Failure(description=str(refusal)) from refusal
 

@@ -1,21 +1,22 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-11-29
 
 ---
 
 ## 執行來源與 as_of
 
-帶 as_of 的排程資產由 `src/shiro_mlops/pipelines/execution_origin.py` 把一次 run 解析成執行來源與 as_of，各資產只宣告沒有 tick 時怎麼做。目前採用的資產：`{task_id}__features` 與 `{task_id}__monitoring`（第 1 項，皆退回現在）、三個台電即時快照資產（第 2 項，退回現在）、`raw_taipower_load`（第 5 項，退回現在）、`issued_forecast`（第 6 項，拒絕）、`forecast_track_record`（第 7 項，退回現在）、`forecast_view_export`（第 8 項，退回現在；匯出排程不帶 tick，as_of 一律是 run 建立時刻）；其餘各項的 tick 來源見各項說明。
+帶 as_of 的排程資產由 `src/shiro_mlops/pipelines/execution_origin.py` 把一次 run 解析成執行來源與 as_of，各資產只宣告沒有 tick 時怎麼做，必要時另宣告啟動延遲上限。目前採用的資產：`{task_id}__features` 與 `{task_id}__monitoring`（第 1 項，皆退回現在）、三個台電即時快照資產（第 2 項，退回現在）、`raw_taipower_load`（第 5 項，退回現在）、`issued_forecast`（第 6 項，拒絕，並宣告啟動延遲上限）、`forecast_track_record`（第 7 項，退回現在）、`forecast_view_export`（第 8 項，退回現在；匯出排程不帶 tick，as_of 一律是 run 建立時刻）；其餘各項的 tick 來源見各項說明。
 
 - **三種來源**：排程 tick 發起的 run、手動執行（含在 launchpad 手動啟動）、重新執行（Dagster UI 的 re-execute 等，以原 run 為 parent 建立的新 run）。`RetryPolicy` 的重試在同一 run 內進行、不產生新 run，沿用該 run 的來源與 as_of。
 - **tick 標籤**：排程以 `tick_run_request` 產生 `RunRequest`：有 tick 時，`run_key` 與 run 標籤 `shiro_mlops/scheduled_tick` 皆為 tick 的台灣本地時間 ISO 字串（例如 `2026-11-20T10:25:00`）；以 `build_schedule_context()` 不帶時間評估時兩者都不帶，不拋錯。一個 run 只有一個 tick，job 內所有資產共用；資產不以設定欄位接收 tick。只用公開的 `RunRequest(tags=...)`，不讀 Dagster scheduler 的隱藏標籤 `.dagster/scheduled_execution_time`。
 - **真偽判定**：tick 只在排程 daemon 為該 tick 發起的那個 run 才算數：run 必須同時帶 tick 標籤、`dagster/schedule_name`（Dagster 對排程評估產生的每個 run request 加上）與值等於 tick 標籤的 `dagster/run_key`（只有排程 daemon 發起 run 時才由 `run_key` 加上），且不帶重新執行標籤 `dagster/parent_run_id`、`dagster/root_run_id`。手動執行、在 launchpad 自填 tick 標籤（不帶 `dagster/schedule_name`）、重新執行（沿用原 run 的標籤，tick 標籤與排程名稱也一併沿用）一律視為沒有 tick。在 Dagster UI 的排程 tick 預覽（Preview tick result）按 Launch 發起的 run 也視為沒有 tick：預覽可選過去與未來各十個 tick，按下後只把排程評估產生的標籤（tick 標籤與排程名稱）複製到手動 run 上、不帶 `dagster/run_key`；若把它當成排程 run，會補發過去的預報、預先發布未來的預報，或把當下的台電即時值寫進過去的觀測 slot。
 - **拒絕或退回現在**：資產宣告沒有 tick 時是「拒絕」或「退回現在」。拒絕時 run 以 `Failure` 結束，description 區分「沒有排程 tick」與「重新執行」。
 - **「現在」**：run 的建立時刻（Dagster run 紀錄的建立時間），轉為台灣本地時間；不是每次嘗試的當下，因此同一 run 內的重試得到同一 as_of。
+- **啟動延遲上限**：資產可另宣告 `max_start_delay`，此時 tick 只在 run 準時啟動時才作為 as_of：run 紀錄的實際啟動時間（Dagster run 紀錄的 `start_time`，不是建立時間，因此在 queue 裡排隊的時間也算在內）晚於 tick 不超過上限。晚於上限，或 run 紀錄沒有啟動時間、無法證明準時，`run_as_of` 拋出 `LateStartError`、不回傳 as_of，它帶著 tick，讓資產轉成附上自己 metadata 的 `Failure`；description 寫出 tick、啟動時間與上限，沒有啟動時間時說明無法證明準時。比較只用 run 紀錄的兩個時間，不讀時鐘。上限只約束 tick：沒有 tick 的 run 照「拒絕或退回現在」處理；沒有宣告上限的資產不論 run 多晚啟動都以 tick 為 as_of。目前只有 `issued_forecast` 宣告（第 6 項）。
 - **對齊**：module 只交出未取整的 as_of；十分鐘 slot 與整點的取整由各領域函式負責。
-- **新增帶 as_of 的排程資產**：排程回傳 `tick_run_request(context)`（需要略過時另回傳 `SkipReason`）；資產以 `run_as_of(context, without_tick=...)` 取得 as_of，宣告 `WithoutTick.REFUSE` 或 `WithoutTick.FALL_BACK_TO_NOW`。不新增 tick 設定欄位，也不在資產或排程內自取現在時刻、自讀 tick 或 Dagster 的排程名稱與重新執行標籤。
+- **新增帶 as_of 的排程資產**：排程回傳 `tick_run_request(context)`（需要略過時另回傳 `SkipReason`）；資產以 `run_as_of(context, without_tick=...)` 取得 as_of，宣告 `WithoutTick.REFUSE` 或 `WithoutTick.FALL_BACK_TO_NOW`；結果必須是 tick 當下的 point-in-time、不得讀到 tick 之後才入庫的資料時（如第 6 項的發布；第 7 項的彙整不受此限），另以 `max_start_delay=` 宣告啟動延遲上限。不新增 tick 設定欄位，也不在資產或排程內自取現在時刻、自讀 tick 或 Dagster 的排程名稱與重新執行標籤。
 - **邊界測試**：`tests/unit/test_pipelines_as_of_boundary.py` 掃描 `src/shiro_mlops/pipelines/`，在 `execution_origin.py` 以外抓到直接取現在時刻（`taiwan_now()`、`datetime.now()` 等）、讀取排程 tick（`scheduled_execution_time`）或讀取 tick、排程名稱、重新執行標籤時失敗。唯一例外是 `smoke_check.py`：它是操作人員在容器內執行的 CLI，不在 Dagster run 裡，以現在時刻當作 tick 評估各排程。
 
 ## 資產、job 與排程
@@ -93,14 +94,14 @@
    - **發布時刻**：發布時刻即排程 tick 時刻，也是預報的 `as_of`，不取整點（決策見 [#136](https://github.com/shiroki9979/shiro-mlops/issues/136)）。
    - **管線鏈路**：經 runner `predict_task`（[ML 任務設定 §3](ml-tasks.md#3-runnertasksrunnerpy)）以 H = 168 預報，降級與負載起點過舊規則照舊；以 `load_model_with_sha256` 在同一把鎖下取得載入的模型與其雜湊，經 `time_series_repo` resource 交出的已發布預報 store（`issued_forecast_store`）寫入 [資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables) 的 `issued_forecast` 與 `issued_forecast_step`。不讀模型健康檢查：`{task_id}__monitoring` 為 `WARNING` 時照常發布。已安裝的模型以不同於任務設定的輸入配方訓練時（`ModelRecipeMismatchError`，[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)），以 `Failure` 結束、不寫入，訊息列出不同的項目；排程照常觸發，直到重新訓練。
    - **資產依賴（`deps`）**：只依賴 `raw_taipower_load`、`raw_cwa_station_observation` 與 `raw_cwa_township_forecast`，但不執行它們；不依賴 `{task_id}__model`，因此任務 job 不會帶出發布（見第 1 項邊界）。`issued_forecast_job` 不選取任何擷取資產。
-   - **只有定時發布才算**：資產宣告沒有 tick 時拒絕（[執行來源與 as_of](#執行來源與-as_of)），退回現在等於在 tick 以外的時刻補發。只有排程 tick 發起的 run 以該 tick 發布；手動 materialize、在 launchpad 自填 tick 標籤的 run、從排程 tick 預覽發起的 run，以及重新執行的 run 皆以 `Failure` 結束、不寫入，因此不補發。無 tick 的手動排程評估以 `SkipReason` 略過、不產生 run。隨需 `/predict` 不寫入。
+   - **只有定時發布才算**：資產宣告沒有 tick 時拒絕（[執行來源與 as_of](#執行來源與-as_of)），退回現在等於在 tick 以外的時刻補發。只有排程 tick 發起的 run 以該 tick 發布；手動 materialize、在 launchpad 自填 tick 標籤的 run、從排程 tick 預覽發起的 run，以及重新執行的 run 皆以 `Failure` 結束、不寫入，因此不補發。排程 tick 發起的 run 也必須準時啟動：資產宣告啟動延遲上限 `MAX_ISSUE_START_DELAY`（30 分鐘，[執行來源與 as_of](#執行來源與-as_of)），run 紀錄的實際啟動時間晚於 tick 超過 30 分鐘（停機後 daemon 補跑錯過的 tick、run 在 queue 裡排隊），或 run 紀錄沒有啟動時間時，以 `Failure` 結束、不寫入，description 說明 run 啟動時間晚於 tick 超過上限並列出 tick、啟動時間與上限（沒有啟動時間時說明無法證明準時），並附 `issued_at` metadata（即 tick）。理由與不設重試政策相同：負載起點以 `time <= as_of` 讀出、不看入庫時間，晚啟動的 run 會讀到 tick 之後才入庫的列，例如 10:15 的 tick 在 11:05 之後才啟動，就會錨定在 11:05 才寫入的 10:00 推算列上。tick 之後最早補進時間戳不晚於 tick 的資料，是下一小時 :05 的逐時負載推算（距 tick 50 分鐘），其次是 :10 擷取的測站觀測（距 tick 55 分鐘）；30 分鐘留有餘裕，正常啟動只比 tick 晚幾秒。無 tick 的手動排程評估以 `SkipReason` 略過、不產生 run。隨需 `/predict` 不寫入。
    - **無法產出**：排程與資產都以第 1 項的 `read_model_presence` 判斷有沒有模型可發布，只看模型目錄、不查最低累積。模型目錄沒有由模型存放安裝的模型時，排程以 `SkipReason` 略過：兩邊都沒有模型時為尚無 `dynamic_horizon_forecast__model` materialization 的原因，只有訓練紀錄時為「紀錄與目錄不一致」的原因。只有模型目錄時（例如刪除 `dagster_home` volume 但保留 `data/models/`）照常發布，MLflow 附註（`mlflow_model_version`）依 [資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables) 的雜湊比對規則留空。模型目錄在 tick 之後、run 載入之前消失時，資產以 `Failure` 結束、description 與上述排程的略過原因相同（說明沒有模型，或紀錄與目錄不一致）並附 `issued_at` metadata，不寫入。負載起點過舊、天氣不可用、歷史不足（`TaskUnavailableError`）時，資產以 `Failure` 結束、description 為 runner 的原因並附 `issued_at` metadata，不寫入。
-   - **不設重試政策**：`issued_forecast` 資產與 `issued_forecast_job` 皆無重試政策；重新執行的 run 不寫入（見上）。理由見 [ADR-0013 §2.1](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#21-已發布預報) 的不補發與 [#136](https://github.com/shiroki9979/shiro-mlops/issues/136)。
+   - **不設重試政策**：`issued_forecast` 資產與 `issued_forecast_job` 皆無重試政策；重新執行的 run 與延遲啟動的 run 不寫入（見上）。理由見 [ADR-0013 §2.1](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#21-已發布預報) 的不補發與 [#136](https://github.com/shiroki9979/shiro-mlops/issues/136)。
    - **冪等性**：同一發布時刻已有紀錄（例如 commit 後崩潰被重跑）時不預報、不寫入、不覆寫，資產成功並以 metadata `already_issued = true` 標示；預報完成後寫入時才發現已有紀錄者，同樣不覆寫並以 `already_issued = true` 標示。新寫入時 metadata 另記 `load_anchor`、`status`、`model_sha256` 與步數。
 7. **`forecast_track_record`（預報實績，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）**：
    - **定義**：固定資產 `forecast_track_record`，位於 `pipelines/forecast_track_record.py`，不進任務資產工廠。資產依賴（`deps`）`issued_forecast` 與 `raw_taipower_load`，但不執行它們；任務的兩個 job 與 `issued_forecast_job` 皆不選取它。
    - **排程**：job `forecast_track_record_job` 與排程 `forecast_track_record_schedule` 同位於 `pipelines/forecast_track_record.py`。排程為 `25 * * * *`（`Asia/Taipei`），排在發布（:15）之後；以 `tick_run_request` 把 tick 同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），資產沒有設定欄位。無 tick 的手動排程評估兩者都不帶，run 以建立時刻為準。job 只選取 `forecast_track_record`，不選取任何擷取資產，也不選取 `issued_forecast`，因此發布失敗或略過時照常彙整。排程預設停用，冷啟動時與擷取排程一起開啟，不需等待首次訓練。
-   - **重試政策**：`forecast_track_record_job` 失敗時在同一 run 內最多重試兩次，每次間隔六十秒，用盡後仍遠早於下一個 tick。彙整只讀資料庫、從頭重算且不保存歷次結果，可吸收短暫的資料庫中斷。重試在同一 run 內、沿用同一 as_of，排程觸發與手動執行的 run 都得到同一統計窗。`issued_forecast` 刻意不重試（第 6 項），是因為重試會沿用原 tick 為預報的 `as_of` 卻讀到其後入庫的負載；彙整的統計截至時刻只界定統計窗，讀到其後入庫的資料不違反 point-in-time，不受此限。
+   - **重試政策**：`forecast_track_record_job` 失敗時在同一 run 內最多重試兩次，每次間隔六十秒，用盡後仍遠早於下一個 tick。彙整只讀資料庫、從頭重算且不保存歷次結果，可吸收短暫的資料庫中斷。重試在同一 run 內、沿用同一 as_of，排程觸發與手動執行的 run 都得到同一統計窗。`issued_forecast` 刻意不重試、也拒絕延遲啟動的 run（第 6 項），是因為重試或晚啟動都會沿用原 tick 為預報的 `as_of` 卻讀到其後入庫的負載；彙整的統計截至時刻只界定統計窗，讀到其後入庫的資料不違反 point-in-time，不受此限。
    - **統計截至時刻 E**：run 的 as_of 取整點。資產宣告沒有 tick 時退回現在（[執行來源與 as_of](#執行來源與-as_of)）：排程 tick 發起的 run 為該 tick，手動執行與重新執行的 run 為 run 建立時刻。重新執行排程 run 時不沿用原 tick，否則會以較早的截至時刻覆蓋最新一次 materialization，讓下一次預報檢視匯出退回舊的統計截至時刻。
    - **統計窗**：目標小時 ∈ [E − 720h, E)，以目標小時判斷，與發布時刻無關；窗開始前發布、目標小時落在窗內的步數也計入。
    - **配對與計入**：提前時數 = ⌈(目標小時 − 發布時刻) / 1h⌉，不大於 0 的步數不計入，例如 10:15 發布時 10:00 不計入、11:00 為提前 1、隔天 10:00 為提前 24。只配對有有效逐時觀測的目標小時，即 `raw_taipower_load` 中 `subject = 'nationwide'`、`source = 'regional_snapshot_sum'` 的列。降級預報照常計入。

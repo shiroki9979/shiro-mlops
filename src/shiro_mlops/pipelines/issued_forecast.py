@@ -5,7 +5,10 @@ The issue time is the schedule tick in Taiwan-local time and is the forecast's
 timestamp rather than by when it was stored, so an issue time earlier than the
 data actually landed would break point-in-time. Only the run a tick launched
 issues; the asset refuses any run without a scheduled tick, so a manual run or a
-re-execution fails and writes nothing.
+re-execution fails and writes nothing. For the same reason a scheduled run issues
+only if its run record shows it started within ``MAX_ISSUE_START_DELAY`` of the
+tick: a tick caught up after downtime, a run left queued, or a run with no
+recorded start time fails naming the tick and writes nothing.
 
 This asset sits outside the task factory and depends only on the ingested
 inputs, never on ``{task}__model``: otherwise the tickless 00:00 training job
@@ -16,7 +19,7 @@ src/shiro_mlops/pipelines/issuing.py; the asset only turns that outcome into a
 materialization or a ``Failure``.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import assert_never
 
 from dagster import (
@@ -37,6 +40,7 @@ from dagster import (
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.pipelines.execution_origin import (
+    LateStartError,
     WithoutTick,
     run_as_of,
     scheduled_tick,
@@ -63,6 +67,15 @@ ISSUED_FORECAST_ASSET = "issued_forecast"
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job 名稱與 cron
 # 由 smoke_check.ISSUED_FORECAST_SCHEDULES 重述為部署契約（文件第 6 項）
 ISSUED_FORECAST_JOB = "issued_forecast_job"
+MAX_ISSUE_START_DELAY = timedelta(minutes=30)
+"""How long after its tick an issuing run may start and still issue at that tick.
+
+Load is read by its hourly timestamp, not by when it was stored, so a run started late
+would read rows stored after the tick as of it. The earliest such rows come 50 minutes
+after the :15 tick, from the next hour's derived load at :05, then 55 minutes after it
+from the station observations fetched at :10. Thirty minutes stays well clear of both,
+while a run the daemon launches normally starts seconds after its tick.
+"""
 
 
 @asset(
@@ -82,7 +95,7 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
     An issue time already on record succeeds without writing, so a run retried
     after its commit never overwrites what was issued.
     """
-    issued_at = run_as_of(context, without_tick=WithoutTick.REFUSE)
+    issued_at = _issue_time(context)
     repository = getattr(context.resources, TIME_SERIES_REPO)
     outcome = issue_forecast(
         issued_at,
@@ -114,6 +127,16 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
             raise Failure(description=reason, metadata=_issued_at_metadata(issued_at))
         case _:
             assert_never(outcome)
+
+
+def _issue_time(context: AssetExecutionContext) -> datetime:
+    """The tick, only in a run that started on time after it; a late run fails naming the tick."""
+    try:
+        return run_as_of(
+            context, without_tick=WithoutTick.REFUSE, max_start_delay=MAX_ISSUE_START_DELAY
+        )
+    except LateStartError as late:
+        raise Failure(description=str(late), metadata=_issued_at_metadata(late.tick)) from late
 
 
 def _issued_at_metadata(issued_at: datetime) -> dict[str, MetadataValue]:

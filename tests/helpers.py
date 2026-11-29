@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import numpy as np
 import pandas as pd
+import pytest
 from dagster import (
     AssetsDefinition,
     Definitions,
@@ -446,6 +447,22 @@ def run_creation_time(instance, run_id: str) -> datetime:
     """The naive Taiwan-local time at which Dagster created the run; callers floor it themselves."""
     created = instance.get_run_record_by_id(run_id).create_timestamp
     return created.astimezone(TAIWAN).replace(tzinfo=None)
+
+
+def runs_start_at(monkeypatch: pytest.MonkeyPatch, instance, started_at: datetime | None) -> None:
+    """Make every run record ``instance`` returns say the run started at ``started_at``.
+
+    An in-process run starts at the wall clock, long after a test's fixed tick; this sets
+    the start a test means instead, or none at all for a record without a start time.
+    """
+    read = instance.get_run_record_by_id
+    timestamp = None if started_at is None else started_at.timestamp()
+
+    def recorded_as_started(run_id: str):
+        record = read(run_id)
+        return None if record is None else record._replace(start_time=timestamp)
+
+    monkeypatch.setattr(instance, "get_run_record_by_id", recorded_as_started)
 
 
 def task_jobs() -> list:

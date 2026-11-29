@@ -18,6 +18,7 @@ from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.issued_forecast import (
     ISSUED_FORECAST_ASSET,
     ISSUED_FORECAST_JOB,
+    MAX_ISSUE_START_DELAY,
     issued_forecast,
     issued_forecast_job,
     issued_forecast_schedule,
@@ -32,6 +33,7 @@ from shiro_mlops.tasks.model_store import SavedModel, model_directory
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
+    runs_start_at,
     scheduler_launch_tags,
     tick_preview_launch_tags,
     train_and_install_forecast_model,
@@ -47,6 +49,8 @@ ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 STALE_TICK = datetime(2026, 11, 20, 12, 15, tzinfo=TAIPEI)
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
 MLFLOW_VERSION = "7"
+# 排程 daemon 正常啟動 run 只比 tick 晚幾秒。
+ON_TIME = timedelta(seconds=4)
 
 
 @pytest.fixture
@@ -96,19 +100,29 @@ def _job(repo: TimeSeriesRepository):
 
 
 def _issue(
-    repo: TimeSeriesRepository, instance, tick: datetime = TICK, extra_tags: dict | None = None
+    repo: TimeSeriesRepository,
+    instance,
+    tick: datetime = TICK,
+    extra_tags: dict | None = None,
+    *,
+    started_after: timedelta | None = ON_TIME,
 ):
-    """Evaluate the schedule at ``tick`` and run the job exactly as the daemon would."""
+    """Evaluate the schedule at ``tick`` and run the job exactly as the daemon would.
+
+    The run records it started ``started_after`` the tick, or has no start time with None.
+    """
     execution = issued_forecast_schedule.evaluate_tick(
         build_schedule_context(instance=instance, scheduled_execution_time=tick)
     )
     [request] = execution.run_requests
-    return _job(repo).execute_in_process(
-        run_config=request.run_config,
-        instance=instance,
-        tags={**scheduler_launch_tags(request), **(extra_tags or {})},
-        raise_on_error=False,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        runs_start_at(patch, instance, None if started_after is None else tick + started_after)
+        return _job(repo).execute_in_process(
+            run_config=request.run_config,
+            instance=instance,
+            tags={**scheduler_launch_tags(request), **(extra_tags or {})},
+            raise_on_error=False,
+        )
 
 
 def _materialization_metadata(result) -> dict:
@@ -168,6 +182,47 @@ def test_issuing_the_same_tick_again_keeps_the_first_record(
         "already_issued": True,
     }
     assert repo.issued_forecast_store.fetch(ISSUED_AT) == first
+
+
+def test_run_started_exactly_at_the_limit_after_its_tick_still_issues(
+    repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
+) -> None:
+    result = _issue(repo, dagster_instance, started_after=MAX_ISSUE_START_DELAY)
+
+    assert result.success
+    assert repo.issued_forecast_store.fetch(ISSUED_AT) is not None
+
+
+def test_run_started_later_than_the_limit_after_its_tick_fails_and_issues_nothing(
+    repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
+) -> None:
+    """A tick caught up after downtime, or a run left queued, would anchor on load stored later."""
+    result = _issue(
+        repo, dagster_instance, started_after=MAX_ISSUE_START_DELAY + timedelta(seconds=1)
+    )
+
+    assert not result.success
+    failure = _failure(result)
+    assert failure.description.startswith(
+        "This run started at 2026-11-20T10:45:01, more than 30 minutes after its scheduled "
+        "tick 2026-11-20T10:15:00"
+    )
+    assert failure.metadata["issued_at"] == MetadataValue.text(ISSUED_AT.isoformat())
+    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+
+
+def test_run_without_a_recorded_start_time_fails_and_issues_nothing(
+    repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
+) -> None:
+    """Nothing shows such a run started on time, so it is not allowed to issue at the tick."""
+    result = _issue(repo, dagster_instance, started_after=None)
+
+    assert not result.success
+    failure = _failure(result)
+    assert failure.description.startswith("This run has no recorded start time")
+    assert "2026-11-20T10:15:00" in failure.description
+    assert failure.metadata["issued_at"] == MetadataValue.text(ISSUED_AT.isoformat())
+    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
 
 
 def test_forecast_the_runner_cannot_produce_fails_the_run_naming_the_issue_time(
@@ -257,13 +312,17 @@ def test_run_launched_from_the_schedule_tick_preview_issues_nothing(
 
 
 def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
-    repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
+    repo: TimeSeriesRepository,
+    dagster_instance,
+    trained: SavedModel,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     execution = issued_forecast_schedule.evaluate_tick(
         build_schedule_context(instance=dagster_instance, scheduled_execution_time=TICK)
     )
     [request] = execution.run_requests
     shutil.rmtree(model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST))
+    runs_start_at(monkeypatch, dagster_instance, TICK + ON_TIME)
 
     result = _job(repo).execute_in_process(
         run_config=request.run_config,
