@@ -197,6 +197,17 @@ def _seeded_forecasts(
             _forecast(south, 16, 30.0),
         ),
     }
+    with _seeded_releases(repo, dataset_id, releases) as client:
+        yield client, dataset_id, geocodes
+
+
+@contextmanager
+def _seeded_releases(
+    repo: TimeSeriesRepository,
+    dataset_id: str,
+    releases: dict[tuple[datetime, datetime], tuple[CWATownshipForecast, ...]],
+) -> Iterator[TestClient]:
+    """Seed releases keyed by (issued_at, source_updated_at) and remove the dataset afterwards."""
     for (issued_at, source_updated_at), forecasts in releases.items():
         repo.cwa_weather_store.upsert_cwa_forecast_releases(
             [
@@ -213,7 +224,7 @@ def _seeded_forecasts(
         )
     try:
         with series_client(repo) as client:
-            yield client, dataset_id, geocodes
+            yield client
     finally:
         with repo.engine.begin() as connection:
             for table in ("raw_cwa_township_forecast", "raw_cwa_forecast_release"):
@@ -289,6 +300,96 @@ def assert_forecast_all_vintages_draws_one_series_per_issued_at(
     }
 
 
+def assert_forecast_all_vintages_without_geocode_draws_each_geocode_and_issue(
+    repo: TimeSeriesRepository,
+) -> None:
+    """all_vintages 不給 geocode 時，每個 geocode 與 issued_at 各一條，仍取各版本的最新更正版。"""
+    with _seeded_forecasts(repo) as (client, dataset_id, geocodes):
+        response = client.get(
+            FORECAST_SERIES_PATH,
+            params={**FORECAST_WINDOW, "dataset_id": dataset_id, "all_vintages": "true"},
+        )
+
+    assert response.status_code == 200
+    alias_of = {value: alias for alias, value in geocodes.items()}
+    vintages = {
+        (alias_of[series["group"]["geocode"]], series["group"]["issued_at"]): [
+            point["v"] for point in series["points"]
+        ]
+        for series in response.json()["series"]
+    }
+    assert vintages == {
+        ("north", "2026-08-05T09:00:00+08:00"): [19.5, 20.5, 21.5],
+        ("north", "2026-08-05T15:00:00+08:00"): [26.0, 27.0, 25.0],
+        ("south", "2026-08-05T15:00:00+08:00"): [30.0],
+    }
+
+
+def assert_forecast_issue_filter_draws_its_newest_correction(
+    repo: TimeSeriesRepository,
+) -> None:
+    """只指定 issued_at、不給 source_updated_at 時，畫該發布時間的最新更正版。"""
+    with _seeded_forecasts(repo) as (client, dataset_id, geocodes):
+        response = client.get(
+            FORECAST_SERIES_PATH,
+            params={
+                **FORECAST_WINDOW,
+                "dataset_id": dataset_id,
+                "geocode": geocodes["north"],
+                "issued_at": rfc3339(EARLY_ISSUE),
+            },
+        )
+
+    assert response.status_code == 200
+    assert [
+        (series["group"]["issued_at"], [point["v"] for point in series["points"]])
+        for series in response.json()["series"]
+    ] == [("2026-08-05T09:00:00+08:00", [19.5, 20.5, 21.5])]
+
+
+def assert_forecast_vintages_omit_an_issue_whose_newest_correction_is_outside_the_window(
+    repo: TimeSeriesRepository,
+) -> None:
+    """最新更正版在窗內沒有列、較舊更正版有時，該發布版本不畫線，不回頭畫已被取代的資料。"""
+    dataset_id = f"T-{uuid4().hex[:8]}"
+    geocode = f"g{uuid4().hex[:8]}"
+    releases = {
+        (EARLY_ISSUE, EARLY_ISSUE): (_forecast(geocode, 16, 20.0), _forecast(geocode, 17, 21.0)),
+        (EARLY_ISSUE, EARLY_ISSUE + timedelta(hours=1)): (_forecast(geocode, 21, 19.0),),
+        (LATE_ISSUE, LATE_ISSUE): (_forecast(geocode, 16, 26.0),),
+    }
+    scoped = {**FORECAST_WINDOW, "dataset_id": dataset_id}
+    with _seeded_releases(repo, dataset_id, releases) as client:
+        responses = {
+            "all_vintages": client.get(
+                FORECAST_SERIES_PATH, params={**scoped, "all_vintages": "true"}
+            ),
+            "all_vintages_geocode": client.get(
+                FORECAST_SERIES_PATH,
+                params={**scoped, "all_vintages": "true", "geocode": geocode},
+            ),
+            "issued_at": client.get(
+                FORECAST_SERIES_PATH, params={**scoped, "issued_at": rfc3339(EARLY_ISSUE)}
+            ),
+        }
+
+    assert {name: response.status_code for name, response in responses.items()} == {
+        name: 200 for name in responses
+    }
+    drawn = {
+        name: [
+            (series["group"]["issued_at"], [point["v"] for point in series["points"]])
+            for series in response.json()["series"]
+        ]
+        for name, response in responses.items()
+    }
+    assert drawn == {
+        "all_vintages": [("2026-08-05T15:00:00+08:00", [26.0])],
+        "all_vintages_geocode": [("2026-08-05T15:00:00+08:00", [26.0])],
+        "issued_at": [],
+    }
+
+
 def _shared_issue_release(
     dataset_id: str, issued_at: datetime, source_updated_at: datetime, geocode: str, value: float
 ) -> CWAForecastRelease:
@@ -353,5 +454,8 @@ WEATHER_SERIES_SCENARIOS = (
     assert_observation_series_rejects_any_group_by,
     assert_forecast_series_draws_latest_version_per_geocode_without_null_points,
     assert_forecast_all_vintages_draws_one_series_per_issued_at,
+    assert_forecast_all_vintages_without_geocode_draws_each_geocode_and_issue,
+    assert_forecast_issue_filter_draws_its_newest_correction,
+    assert_forecast_vintages_omit_an_issue_whose_newest_correction_is_outside_the_window,
     assert_forecast_series_prefers_three_day_dataset_on_shared_issue,
 )
