@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-11-30
 
 ---
 
@@ -104,8 +104,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 本節是 M11 的目標契約，依 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)、[ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。現行行為仍以 §1–§5 與 [ML 任務 reference](ml-tasks.md) 為準。
 
-- **名稱是草案**：函式、檔名、資料表、欄位與規則代碼的名稱可以在實作票調整，ADR 的決策與 [ADR-0020 §5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#5-notes) 的英文命名結論不變。
-- **標「提議」的項目**尚未經設計討論定案，由對應的實作票確認；其餘內容都出自 ADR。
+- **名稱與數值是草案**：標「提議」的指令、檔名、鍵名、資料表、欄位、規則代碼與大小上限可以在實作票調整。其餘內容是已定案的契約；ADR 的決策與 [ADR-0020 §5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#5-notes) 的英文命名結論不變。
 - **落地**：每張實作票在同一個 PR 把它實作的部分搬到 §6.11 所列的 reference，並從本節刪除；本節清空時 M11 的契約即全部落地。
 
 ### 6.1 凍結資料與知悉時間
@@ -146,7 +145,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 7. 出處 | `provenance.origin`：出處種類，`platform` 或 `handoff` | 見下 |
 
 - **研究出處**（`origin = "handoff"`）：凍結資料的 SHA-256 與凍結時刻、`source_revision`（commit SHA）、研究主題目錄 `lab/<YYYY-MM-DD>-<topic>/`。訓練截止不得晚於凍結時刻。
-- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。提議：commit 取自最新一筆工作樹更新紀錄（§6.8），因為程式改由工作樹執行，映像不再代表程式版本。
+- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。commit 取自最新一筆工作樹更新紀錄（§6.8），因為程式改由工作樹執行，映像不再代表程式版本。
 - **不宣告的項目**：lookback 與 `history_coverage` 由任務類型從配方推出。高負載門檻的定義屬於輸出契約，宣告不能改。
 - **寫入函式**：格式的寫入與讀取都在 `src/`。工作樹有未提交的變更時，寫入函式拒絕寫出 `handoff` 出處的成品。只能靠釘選上線的任務類型，訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式。
 - **三份清單**：特徵詞彙、輸入目錄、輸出契約各是 `src/` 的具名清單，內容與「只增不改」的規則見[三層形狀契約說明](../explanation/three-layer-handoff-shape-contract.md)。
@@ -204,7 +203,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 - **判定值**：`passed`、`failed`、`inconclusive`。`inconclusive` 由每日排程重評，第一次有足夠資料的評估即為終局；`failed` 是終局。
 - **鍵**：判定以候選成品的 SHA-256 為鍵，相同位元組重新交付時沿用既有判定。`passed` 只在判定時的對手仍是目前要取代的對象時有效。
 - **平台訓練**：驗證窗固定 14 天，取代 `policies.validation_fraction`。可服務檢查未通過算 run 失敗；`failed` 與 `inconclusive` 不算 run 失敗，`{task_id}__model` 的 metadata 與 MLflow 記下判定、雙方分數與評估窗。
-- **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。提議：對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `handoff status` 查出，不複製、也不讓 `lab/` 讀資料庫。
+- **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `handoff status` 查出，不複製、也不讓 `lab/` 讀資料庫。
 
 ### 6.6 交付、存放與保留
 
@@ -223,7 +222,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 交付包 | `DATA_DIR/handoffs/<task_id>/<sha256>/` | 曾經生效過的永久保留，連同它引用的凍結資料；待定的保留；其餘只能以 `delete` 刪除 |
 | 平台模型 | `DATA_DIR/models/<task_id>/<sha256>/` | 目前的平台模型與被釘選的那一份不刪；曾經是現役模型的，不再服務滿 30 天後自動清理；從未服務過的，被取代時立即刪除 |
 
-提議（由實作票確認）：
+存放的細節：
 
 - **凍結資料不搬運**：凍結檔留在主機的 `DATA_DIR/lab/freezes/`。`submit` 確認被引用的凍結檔在那裡而且 SHA-256 相符，否則拒絕。前提是凍結 CLI 一律寫進主機的 `DATA_DIR`，而不是連結工作樹自己的 `data/`；連結工作樹在 PR 合併後會被移除。
 - **凍結資料的刪除**：提供明確的刪除指令，被任何保留中的交付包引用的凍結檔拒絕刪除。
@@ -247,7 +246,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | `[gate]` | `tolerance`：平台訓練結果的相對容忍幅度，預設 `0.05` |
 | `[training]`（選填） | `task_type`、訓練排程、`policies`、`params`、`weather`；只用於平台訓練。沒有這張表的 ML 任務只能靠釘選上線 |
 
-提議：`stale_anchor_max_lag_hours` 留在頂層，不隨其他 `policies` 移進 `[training]`。它是 serving 的規則，只能靠釘選上線的 ML 任務也需要。
+`stale_anchor_max_lag_hours` 留在頂層，不隨其他 `policies` 移進 `[training]`。它是 serving 的規則，只能靠釘選上線的 ML 任務也需要。
 
 `serving/<task_id>.toml`（熱生效）：
 
@@ -310,16 +309,11 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 
 ### 6.10 監控
 
-已定案：
-
 - 釘選期間 `{task_id}__monitoring` 照常評估平台模型，報告標明評估對象。
 - 平台模型已贏過釘選的交付包時，報告明白顯示。
 - 平台訓練連續 3 天沒有勝出判 `WARNING`；期望未生效判 `WARNING`，附 reconciler 的拒絕理由。
 - 釘選的是平台出處時，報告標明這一點、訓練截止距今多久，以及待命的平台模型是否已換了一份。
 - 健康判定規則由輸出契約定義（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)），取代任務類型的 `assess_health`。
-
-提議（由實作票確認）：
-
 - **現役模型本身的健康**：監控以輸出契約的評分器，在最近的評估窗上重播現役模型（與閘門相同的 `known_by` 規則），套用 `[health]` 判定。動態視界預報另以預報實績（已發布預報帶 `model_sha256`）計算現役模型的核心指標。
 - **新舊**：報告一律列出現役模型的訓練截止距今多久，不分出處種類。
 - **釘選本身不判 `WARNING`**：釘選是經過審查的決定，也不會到期；`WARNING` 只來自健康判定、連續未勝出與期望未生效。
