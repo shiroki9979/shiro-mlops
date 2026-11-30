@@ -113,7 +113,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 - **清單**：凍結時刻、git revision、schema 遷移版本、各表列數、檔案 SHA-256、被排除的表與欄位。
 - **範圍**：見 [ADR-0018 §2.2](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)；擴充範圍以修改清單的 PR 進行。
 - **讀取**：`open_freeze(path) -> TaskRuntime`，以唯讀模式開啟並依清單驗證 SHA-256。`lab/` 不得以其他方式建構 repository 或讀取資料庫連線設定。
-- **知悉時間**：`fetch_latest_load`、`fetch_load_range`、`fetch_cwa_forecast_rows`、`fetch_cwa_station_observations` 加上必填的 `known_by`，篩選 `created_at <= known_by`。`check_task_ready`、`predict_task`、`resolve_weather` 傳 `known_by=as_of`；`load_training_data` 不篩。
+- **知悉時間**：`fetch_latest_load`、`fetch_load_range`、`fetch_cwa_forecast_rows`、`fetch_cwa_station_observations` 加上必填的 `known_by`，篩選 `created_at <= known_by`。`check_task_ready`、`predict_task`、`resolve_weather` 傳 `known_by=as_of`；`load_training_data` 不篩。覆寫既有的列時 `created_at` 不變，由測試強制。
 - **取代 §1**：`write_snapshot`、`read_snapshot`、`snapshot_path`、`variant` 與 `lab.snapshot` CLI 移除；代表點與權重改為讀取時的研究變數，§1.1 的權重計算改讀凍結資料。
 
 ### 6.2 標準回測
@@ -200,8 +200,11 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 - **評估窗**：起點晚於雙方訓練截止中較晚者、目標小時已有實際值，只取最近 14 天；每個提前時數至少要有 7 天的配對，不足判 `inconclusive`。輸入以 `known_by=T` 照標準模式取用。
 - **共同起點與可用率**：核心指標只在雙方都通過預測輸入關卡的起點上計算；候選模型通過關卡的起點比例低於對手即落敗。雙方被拒的起點都列在報告裡。
 - **勝出**：平台訓練的結果在相對容忍幅度內即勝出（任務設定 `[gate]`，預設 5%），打平選較新的；交付包必須嚴格優於對手。
-- **判定值**：`passed`、`failed`、`inconclusive`。`inconclusive` 由每日排程重評，第一次有足夠資料的評估即為終局；`failed` 是終局。
-- **鍵**：判定以候選成品的 SHA-256 為鍵，相同位元組重新交付時沿用既有判定。`passed` 只在判定時的對手仍是目前要取代的對象時有效。
+- **判定值**：`passed`、`failed`、`inconclusive`。`inconclusive` 由每日排程重評，對手是重評當下要取代的對象，第一次有足夠資料的評估即為終局；`failed` 是終局。核心指標在評估窗內無法計算時（例如沒有任何高負載的小時）判 `inconclusive`，不判 `failed`。
+- **鍵與對手**：每筆判定記下候選與對手的 SHA-256，以及評分器的版本。
+  - `failed` 以候選為準，不論對手是誰都是終局；相同位元組重新交付時沿用既有判定。
+  - `passed` 只對判定當時的對手與評分器版本有效。釘選要生效時對手或版本已經不同的，對目前的現役模型重評一次；仍須嚴格優於，落敗即終局。
+  - 平台訓練結果的 `passed` 在對手已不是目前的平台模型時無效，隔天的訓練再和正確的對手比。
 - **平台訓練**：驗證窗固定 14 天，取代 `policies.validation_fraction`。可服務檢查未通過算 run 失敗；`failed` 與 `inconclusive` 不算 run 失敗，`{task_id}__model` 的 metadata 與 MLflow 記下判定、雙方分數與評估窗。
 - **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `handoff status` 查出，不複製、也不讓 `lab/` 讀資料庫。
 
@@ -212,10 +215,10 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 子命令 | 行為 |
 | :--- | :--- |
 | `submit <dir>` | fetch 後檢查宣告的 `source_revision` 是 `origin/dev` 的祖先；把成品複製進存放區並重新雜湊；寫一筆交付紀錄，記下祖先檢查的結果。可服務檢查與閘門不在這個指令裡執行 |
-| `status <sha>` | 印出人看的報告並輸出 JSON：可服務檢查的違規、閘門判定、雙方核心指標、評估窗、naive 基準、雙方被拒的起點、是否曾經生效。研究者把報告貼進釘選的 PR |
+| `status <sha>` | 印出人看的報告並輸出 JSON：可服務檢查的違規、閘門判定、雙方核心指標、評估窗、naive 基準、雙方被拒的起點、已待定的天數、是否曾經生效，以及這個 ML 任務目前可以退回的 SHA。研究者把報告貼進釘選的 PR |
 | `delete <sha>` | 只刪除從未生效、而且不是待定的交付包；其餘情況拒絕 |
 
-評估由 Dagster sensor 撿起尚未評估的交付，在它啟動的 run 裡先做可服務檢查、再跑閘門；API 不解析沒有生效紀錄的成品。run 的逾時靠 run monitoring（[GitHub #426](https://github.com/shiroki9979/shiro-mlops/issues/426)）。
+評估由 Dagster sensor 撿起尚未評估的交付，在它啟動的 run 裡先做可服務檢查、再跑閘門；期望狀態指到、但 `passed` 判定已過時的交付包，也由它重評；API 不解析沒有生效紀錄的成品。run 的逾時靠 run monitoring（[GitHub #426](https://github.com/shiroki9979/shiro-mlops/issues/426)）。
 
 | 成品 | 位置 | 保留 |
 | :--- | :--- | :--- |
@@ -265,15 +268,16 @@ API 與 Dagster 啟動時，以工作樹重算 `uv export --frozen --no-dev --no
 
 ### 6.8 平台紀錄
 
-五張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入。表名與欄位為提議。
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入。表名與欄位為提議。
 
 | 資料表 | 一列代表 | 主要欄位 |
 | :--- | :--- | :--- |
 | `model_handoff`（交付紀錄） | 一次 `submit` | `task_id`、`model_sha256`、`source_revision`、祖先檢查的結果、交付時間 |
 | `servability_report` | 一次可服務檢查 | `task_id`、`model_sha256`、出處種類、是否通過、違規清單（JSON）、平台 commit、檢查時間 |
-| `gate_verdict` | 一次閘門評估 | `task_id`、候選 SHA、對手 SHA（比 naive 基準時為空）、判定值、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點、容忍幅度、評估時間 |
+| `gate_verdict` | 一次閘門評估 | `task_id`、候選 SHA、對手 SHA（比 naive 基準時為空）、判定值、評分器版本、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點、容忍幅度、評估時間 |
 | `activation`（生效紀錄） | 現役模型的一次更替 | `task_id`、`model_sha256`、出處種類、依據、依據所引用的紀錄、平台 commit、生效時間 |
 | `worktree_update`（工作樹更新紀錄） | 主機更新指令的一次執行 | 更新前後的 commit、做法（只改期望狀態／完整更新）、結果、時間 |
+| `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
 
 - **依據**有三個值：`gate`（引用一筆 `passed` 的判定）、`rollback`（引用該 SHA 先前的生效紀錄）、`grandfathered`（既有模型接軌，沒有判定）。解除釘選時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
 - **平台模型是哪一份**：取下列三種事件中最近的一筆：平台訓練結果的 `passed` 判定（對手仍是當時的平台模型）、出處種類為 `platform` 的 `rollback` 生效、`grandfathered`。
@@ -285,7 +289,7 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 
 | 期望 | 生效條件 |
 | :--- | :--- |
-| `pinned_model` 是交付包，沒有生效過 | 成品在存放區且雜湊相符；有 `passed` 的判定且判定時的對手仍是現役模型；可服務檢查通過 |
+| `pinned_model` 是交付包，沒有生效過 | 成品在存放區且雜湊相符；有對目前的現役模型仍然有效的 `passed` 判定，過時的先重評（§6.5）；可服務檢查通過 |
 | `pinned_model` 在同一個 `task_id` 下生效過（退回） | 成品在存放區且雜湊相符；重新做可服務檢查並通過。不看判定，也不分出處種類 |
 | 沒有 `pinned_model` | 平台模型；它成為平台模型時已通過閘門，不再過閘門 |
 
@@ -297,12 +301,12 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 | `reconcile-sha256-mismatch` | 重新雜湊的結果與目錄名不符 |
 | `reconcile-not-servable` | 可服務檢查未通過 |
 | `reconcile-no-passing-verdict` | 沒有生效過，也沒有 `passed` 的判定（尚未評估、`failed` 或 `inconclusive`） |
-| `reconcile-stale-verdict` | `passed` 的判定當時的對手已不是現役模型 |
+| `reconcile-stale-verdict` | `passed` 的判定已過時（對手或評分器版本不同），等待重評；重評通過後生效 |
 | `reconcile-pin-required` | 只能靠釘選上線的 ML 任務沒有 `pinned_model` |
 
 對外介面：
 
-- API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。
+- API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
 - `issued_forecast` 讀同一筆 `activation`，不再直接讀模型目錄。
 - `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。
 - `make smoke-check` 在期望未生效時判 FAIL，並加上主機端檢查：主要 checkout 在 `main`、沒有未提交的變更、HEAD 等於最新一筆 `worktree_update` 的 commit。
@@ -312,11 +316,12 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 - 釘選期間 `{task_id}__monitoring` 照常評估平台模型，報告標明評估對象。
 - 平台模型已贏過釘選的交付包時，報告明白顯示。
 - 平台訓練連續 3 天沒有勝出判 `WARNING`；期望未生效判 `WARNING`，附 reconciler 的拒絕理由。
+- 有 `activation` 而 API 逾時沒有成功載入（依 `model_load`）判 `WARNING`。
 - 釘選的是平台出處時，報告標明這一點、訓練截止距今多久，以及待命的平台模型是否已換了一份。
 - 健康判定規則由輸出契約定義（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)），取代任務類型的 `assess_health`。
 - **現役模型本身的健康**：監控以輸出契約的評分器，在最近的評估窗上重播現役模型（與閘門相同的 `known_by` 規則），套用 `[health]` 判定。動態視界預報另以預報實績（已發布預報帶 `model_sha256`）計算現役模型的核心指標。
 - **新舊**：報告一律列出現役模型的訓練截止距今多久，不分出處種類。
-- **釘選本身不判 `WARNING`**：釘選是經過審查的決定，也不會到期；`WARNING` 只來自健康判定、連續未勝出與期望未生效。
+- **釘選本身不判 `WARNING`**：釘選是經過審查的決定，也不會到期；`WARNING` 只來自健康判定、連續未勝出、期望未生效與 API 未載入。
 
 ### 6.11 落地位置
 

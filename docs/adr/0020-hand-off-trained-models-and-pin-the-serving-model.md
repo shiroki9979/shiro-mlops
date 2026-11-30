@@ -1,11 +1,12 @@
 # ADR-0020：研究者交出訓練好的模型，平台檢查並比較後，由人以 PR 指定哪一份上線
 
 > - Created: 2026-11-28
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-11-30
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0009](0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)、[ADR-0013](0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md)、[ADR-0016](0016-make-repository-public.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0018](0018-access-research-data-through-data-freezes-and-knowledge-time.md)、[ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md)、[研究空間契約](../reference/lab.md)、[GLOSSARY.md](../../GLOSSARY.md)
 > - Supersedes: [ADR-0010](0010-persist-models-in-native-non-executable-formats.md)
+> - Revisions: [Notes](#5-notes)
 
 ---
 
@@ -196,3 +197,8 @@ M11 要讓**研究者**交出**模型交付包**，由平台把關後上線（�
 - 決策經 2026-11-24 至 2026-11-28 的設計討論定案（地圖 [GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)，子票 [#274](https://github.com/shiroki9979/shiro-mlops/issues/274)、[#376](https://github.com/shiroki9979/shiro-mlops/issues/376)、[#377](https://github.com/shiroki9979/shiro-mlops/issues/377)、[#411](https://github.com/shiroki9979/shiro-mlops/issues/411)、[#451](https://github.com/shiroki9979/shiro-mlops/issues/451)、[#452](https://github.com/shiroki9979/shiro-mlops/issues/452)、[#453](https://github.com/shiroki9979/shiro-mlops/issues/453)），業界做法的對照見 [#272](https://github.com/shiroki9979/shiro-mlops/issues/272) 與[業界用語調查](../research/2026-11-27-ml-governance-terminology.md)。子票之間互相修訂之處，以較晚的決議為準，本 ADR 已合併為單一說法。
 - 英文命名依業界用語調查的結論：可服務檢查的規則代碼前綴為 `servability-`；待定的判定值為 `inconclusive`；生效紀錄用 activation；既有模型接軌用 `grandfathered`；期望狀態沒有生效時稱「期望未生效」，不稱漂移。
 - 實作追蹤：[ROADMAP M11](../ROADMAP.md)、[GitHub #456](https://github.com/shiroki9979/shiro-mlops/issues/456)。
+- 2026-11-30：§2.3 的「判定以成品的 SHA-256 為鍵」與「過時的通過判定不算數」修訂。落敗仍是終局，以候選成品的 SHA-256 為準，不論對手是誰。通過的判定記下當時的對手；釘選要生效時對手已經更換的，平台對目前的現役模型重評一次，仍須嚴格優於，落敗即終局。待定的判定重評時，對手是重評當下的現役模型。原因：沒有釘選時，交付包的對手是幾乎每天更替的平台模型，通過的判定隔天就過時，而相同位元組又不能重跑，交付包只能在判定當天釘選。正文不動。
+- 2026-11-30：§2.3 補充：核心指標在評估窗內無法計算時（例如高負載預警的評估窗內沒有任何高負載的小時）判待定，不判落敗。不為長期待定開人工出口。§3 因此增加一項代價：正例稀少的期間，這類 ML 任務可能持續待定而換不了交付包；交付的報告顯示已待定的天數。正文不動。
+- 2026-11-30：§2.3 補充：每筆判定記下所用評分器的版本；評分器的定義修改後，先前的通過判定視同過時。標籤定義的修改仍是破壞性變更（[ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) §2.4）。正文不動。
+- 2026-11-30：§2.4 補充：API 每次嘗試載入生效紀錄指到的模型，不論成功或失敗，都留下一筆 append-only 的載入紀錄；有生效紀錄而 API 逾時沒有載入時，監控判 `WARNING`。退回的資格仍看生效紀錄，Dagster 的發布也不等 API 確認：已發布預報是對外的產品，不依賴只在地端的 API 是否健康。正文不動。
+- 2026-11-30：§2.6 平台模型的保留補上漏寫的例外：目前的平台模型與目前被釘選的那一份不清理，不論多久沒有服務。正文不動。
