@@ -53,7 +53,7 @@ def test_observation_batch_is_read_back_as_reference_point_weather(
     store: CWAWeatherStore, cwa_obs_df: pd.DataFrame, cwa_observation_batch
 ):
     """Verify canonical observations are exposed through the training weather query."""
-    affected = store.upsert_cwa_observation_batch(cwa_observation_batch)
+    affected = store.upsert_cwa_observation_batch(cwa_observation_batch).rows
     assert affected == len(cwa_obs_df)
 
     fetched_df = store.fetch_weather_range(reference_point=TAIPEI)

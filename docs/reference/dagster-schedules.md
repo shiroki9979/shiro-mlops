@@ -1,7 +1,7 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-29
+> - Last Updated: 2026-12-01
 
 ---
 
@@ -78,9 +78,11 @@
    - **排程**：`10 * * * *`（`Asia/Taipei`）；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避（Dagster 依序等待 30／90／210 秒，約 5.5 分鐘內結束）；重試用盡時 run 必須失敗且不得改動既有資料。
    - **故障邊界**：使用獨立 job 與 schedule，不與台電即時快照、任務訓練或監控工作共用成敗狀態。
    - **來源 port**：觀測與預報資產皆由 `cwa_source` resource 注入來源；正式環境綁定 `CWAClient`（API key 取自 settings），其回傳已 parse 的 typed batch／release。
+   - **覆寫計數**：`raw_cwa_station_observation` 每次 materialization 的 metadata 記下 `row_count`（這一批的測站觀測列數）、`overwritten_null_filled_rows` 與 `overwritten_value_changed_rows`：鍵 `(observed_at, station_id)` 已存在，而且預測輸入讀取的氣溫或相對濕度由空值變成有值、或由有值變成不同的值的列數。計數以寫入前已存的列為準，與寫入在同一個交易內；兩欄變化不同的列兩項都計。空值不覆寫已存的值（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以不計。覆寫時 `created_at` 不變，這兩項計數就是知悉時間近似的誤差來源（[ADR-0018 §5](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#5-notes) 2026-11-30 註記）。只記數量，不保存被覆寫的舊值；缺站而失敗的 run 不產生 materialization，計數只留在 run log。
 4. **CWA 鄉鎮預報版本擷取工作**：
    - **排程**：`40 * * * *`（`Asia/Taipei`）；每小時檢查 `F-D0047-089` 與 `F-D0047-091`，以 `(dataset_id, IssueTime, Update)` 去重；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避；重試用盡時 run 必須失敗且不得改動既有預報版本。
    - **故障邊界**：使用獨立 job 與 schedule，不因觀測擷取或其他管線失敗而跳過當次預報版本。
+   - **覆寫計數**：`raw_cwa_township_forecast` 每次 materialization 的 metadata 記下 `row_count`（兩個產品合計的預報列數）與 `overwritten_rows`：同一個預報版本 `(dataset_id, issued_at, source_updated_at)` 中，同一個有效時間與鄉鎮的列已存在，而且氣溫或相對濕度有變（含有值變成空值）的列數。計數方式、`created_at` 與失敗 run 的處理同測站觀測。
 5. **`hourly_actual_load_job`**：
    - **排程**：`5 * * * *`（`Asia/Taipei`）；以 `tick_run_request` 把 tick 同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），資產沒有設定欄位。無 tick 的手動排程評估兩者都不帶，run 以建立時刻為準。
    - **管線鏈路**：讀取 `raw_taipower_regional_supply_demand_snapshot`，依 [資料契約 §1](data-contracts.md#1-台電用電負載實體-taipower-load-schema) 推算已結束小時，以 `(time, subject)` upsert 至 `raw_taipower_load`，`subject` 為 `nationwide`；不呼叫任何台電外部 API。

@@ -18,11 +18,16 @@ from dagster import (
     load_assets_from_modules,
     materialize,
 )
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
-from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
+from shiro_mlops.data.cwa_weather_store import (
+    CWAWeatherStore,
+    ForecastReleaseWrite,
+    ObservationBatchWrite,
+)
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines.assets import (
@@ -57,6 +62,7 @@ from tests.helpers import (
     unfetched_source_resources,
     write_derived_load,
 )
+from tests.scenarios.cwa_overwrite_counts import OVERWRITE_SCENARIOS
 
 LAST_LOAD_HOUR = datetime(2026, 9, 26, 13, 0)
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -76,6 +82,7 @@ def test_canonical_cwa_observation_asset_persists_batch_and_returns_complete():
         fetched_at=LAST_LOAD_HOUR, missing_station_ids=(), raw_payload={}, observations=()
     )
     store = MagicMock(spec=CWAWeatherStore)
+    store.upsert_cwa_observation_batch.return_value = ObservationBatchWrite(0, 0, 0)
     resources = {
         "time_series_repo": SimpleNamespace(cwa_weather_store=store),
         CWA_SOURCE: FixtureCWASource(batch),
@@ -96,12 +103,25 @@ def test_canonical_cwa_forecast_asset_persists_both_products():
         forecast_releases={"F-D0047-089": releases[0], "F-D0047-091": releases[1]}
     )
     store = MagicMock(spec=CWAWeatherStore)
+    store.upsert_cwa_forecast_releases.return_value = ForecastReleaseWrite(0, 0)
     resources = {"time_series_repo": SimpleNamespace(cwa_weather_store=store), CWA_SOURCE: source}
     with build_asset_context(resources=resources) as context:
         result = raw_cwa_township_forecast(context)
 
     assert result == releases
     store.upsert_cwa_forecast_releases.assert_called_once_with(releases)
+
+
+@pytest.mark.parametrize("scenario", OVERWRITE_SCENARIOS)
+def test_cwa_ingestion_records_overwritten_prediction_inputs_on_sqlite(
+    scenario: str, sqlite_engine: Engine
+) -> None:
+    """ADR-0018 §5 2026-11-30：擷取的 metadata 記下這一批覆寫了幾列預測輸入。"""
+    run, expected = OVERWRITE_SCENARIOS[scenario]
+
+    metadata = run(sqlite_engine)
+
+    assert {key: metadata[key] for key in expected} == expected
 
 
 def test_incomplete_cwa_observation_batch_is_persisted_before_the_run_fails(
