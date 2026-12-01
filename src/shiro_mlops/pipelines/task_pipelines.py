@@ -1,8 +1,9 @@
 """Asset factory: Dagster assets, jobs, and schedules generated per ML task (ADR-0009).
 
-Each task definition yields ``{task_id}__features`` -> ``{task_id}__model`` ->
-``{task_id}__monitoring``, a training job and a monitoring job, and their
-schedules in Asia/Taipei time. Ingestion assets stay source-centric and shared,
+Each task definition with a ``[training]`` table yields ``{task_id}__features`` ->
+``{task_id}__model`` -> ``{task_id}__monitoring``, a training job and a monitoring
+job, and their schedules in Asia/Taipei time. A task without ``[training]`` yields
+none of them: monitoring reads the metrics the model asset recorded. Ingestion assets stay source-centric and shared,
 so no task ever triggers an external API or reads snapshot tables. Assets only
 talk to the runner; task types never see Dagster
 (tests/unit/test_task_type_import_boundary.py).
@@ -84,6 +85,8 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
     """Generate one task's assets, jobs, and schedules from its validated definition."""
     names = TaskPipelineNames(task_id)
     task = tasks[task_id]
+    if task.training is None:
+        return TaskPipeline(names=names, assets=(), jobs=(), schedules=())
 
     # downstream() 讓只掛在特定任務的資產（如 Feast 匯出）隨該任務訓練，不需另列。
     training_job = define_asset_job(
@@ -105,7 +108,7 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
         ),
         jobs=(training_job, monitoring_job),
         schedules=(
-            _training_schedule(names, training_job, task),
+            _training_schedule(names, training_job, task.training.schedule, task),
             _monitoring_schedule(names, monitoring_job, task),
         ),
     )
@@ -286,12 +289,12 @@ def _track(
 
 
 def _training_schedule(
-    names: TaskPipelineNames, job: Any, task: TaskDefinition
+    names: TaskPipelineNames, job: Any, cron: str, task: TaskDefinition
 ) -> ScheduleDefinition:
     @schedule(
         name=names.training_schedule,
         job=job,
-        cron_schedule=task.schedule.training,
+        cron_schedule=cron,
         execution_timezone=TAIWAN_TZ,
         description=f"Retrain {names.task_id} once its minimum accumulation is met",
         required_resource_keys={TIME_SERIES_REPO},

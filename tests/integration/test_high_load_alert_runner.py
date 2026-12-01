@@ -1,13 +1,12 @@
 """High-load alert through the runner: shared components apply to it like any other task."""
 
-from dataclasses import replace
 from datetime import datetime
 
 import pandas as pd
 import pytest
 
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import deployed_task
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
@@ -45,14 +44,16 @@ def shipped() -> TaskDefinition:
 @pytest.fixture
 def task(shipped: TaskDefinition) -> TaskDefinition:
     """The shipped task with a 7-day threshold window so 21 days of load can train it."""
-    params = shipped.params.model_copy(
+    params = require_training(shipped).params.model_copy(
         update={
-            "threshold": shipped.params.threshold.model_copy(update={"window_days": 7}),
-            "model": shipped.params.model.model_copy(update={"n_estimators": 20}),
+            "threshold": require_training(shipped).params.threshold.model_copy(
+                update={"window_days": 7}
+            ),
+            "model": require_training(shipped).params.model.model_copy(update={"n_estimators": 20}),
         }
     )
-    policies = shipped.policies.model_copy(update={"min_training_hours": HOURS})
-    return replace(shipped, params=params, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": HOURS})
+    return replace_training(shipped, params=params, policies=policies)
 
 
 @pytest.fixture

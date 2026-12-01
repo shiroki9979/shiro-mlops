@@ -25,6 +25,7 @@ from shiro_mlops.service.served_tasks import (
     ServingUnavailableError,
     Untrained,
 )
+from shiro_mlops.tasks.definition import replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskError, deployed_task
 from shiro_mlops.tasks.model_store import model_directory, save_model
 from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
@@ -98,7 +99,9 @@ def test_an_untrained_task_is_not_ready_and_refuses_to_predict(
 
     assert readiness == Untrained()
     model = served.served_models()[DYNAMIC_HORIZON_FORECAST]
-    assert model == ServedModel(deployed_task(DYNAMIC_HORIZON_FORECAST).task_type, Untrained())
+    assert model == ServedModel(
+        require_training(deployed_task(DYNAMIC_HORIZON_FORECAST)).task_type, Untrained()
+    )
     assert model.state.reason == UNTRAINED_REASON
 
 
@@ -139,7 +142,9 @@ def test_a_model_trained_with_another_feature_recipe_is_not_served(
     """Editing the lags in the task definition must not serve the old model with new inputs."""
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
     save_model(tmp_path, shipped.task_id, fitted_task_model)
-    edited = replace(shipped, params=shipped.params.model_copy(update={"lags": [1]}))
+    edited = replace_training(
+        shipped, params=require_training(shipped).params.model_copy(update={"lags": [1]})
+    )
 
     served = ServedTasks.load(
         {edited.task_id: edited},

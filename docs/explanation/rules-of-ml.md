@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-12-01
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -163,7 +163,7 @@
 原文：*Give feature columns owners and documentation.*
 
 - **要點**：系統大、特徵欄多時，要知道誰建立或維護每個特徵欄；除了描述性的名稱，還要寫下特徵是什麼、從哪裡來、預期怎麼幫助模型。
-- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的 `metadata.json` 記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
+- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[training.params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的 `metadata.json` 記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
 
 ### 4.4 Phase I：第一個目標（Rule 12–15）
 

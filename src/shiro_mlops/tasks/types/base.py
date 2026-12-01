@@ -104,7 +104,7 @@ class WeatherEchoingItem(BaseModel):
     """Marks a prediction item that repeats the weather behind each predicted hour.
 
     The task type declares only its own fields; the serving layer adds the task's
-    ``weather.fields`` and their ``weather_sources``, so items follow the task
+    ``training.weather.fields`` and their ``weather_sources``, so items follow the task
     definition instead of a fixed weather list.
     """
 

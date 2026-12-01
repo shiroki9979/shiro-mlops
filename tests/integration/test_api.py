@@ -19,7 +19,7 @@ from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, Hou
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import app, create_app
 from shiro_mlops.service.served_tasks import MODEL_NOT_LOADED_REASON, Loaded, ServedTasks
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, save_model
 from shiro_mlops.tasks.runner import (
@@ -591,13 +591,14 @@ def _fitted_high_load_alert(
 ) -> tuple[TaskModel, pd.DataFrame]:
     """Train a high-load alert on 35 days, leaving 7 days of full threshold windows."""
     task = task or deployed_tasks()[HIGH_LOAD_ALERT]
+    training = require_training(task)
     load, weather = hourly_load_with_weather(24 * 35, last_hour.to_pydatetime())
     data = TrainingData(
         load=load,
-        weather=weather[["datetime", *task.weather.fields]],
+        weather=weather[["datetime", *training.weather.fields]],
         validation_start=last_hour + pd.Timedelta(hours=1),
     )
-    return get_task_type(task.task_type).train(task.params, data).model, load
+    return get_task_type(training.task_type).train(training.params, data).model, load
 
 
 def test_high_load_alert_predicts_each_hour_with_verdict_probability_and_threshold(
@@ -635,9 +636,10 @@ def test_prediction_items_repeat_only_the_weather_fields_the_task_declares(
     tasks = deployed_tasks()
     shipped = tasks[HIGH_LOAD_ALERT]
     temperature_only = replace(
-        shipped,
+        replace_training(
+            shipped, weather=replace(require_training(shipped).weather, fields=("temperature",))
+        ),
         task_id="temperature_only_alert",
-        weather=replace(shipped.weather, fields=("temperature",)),
     )
     monkeypatch.setitem(tasks, temperature_only.task_id, temperature_only)
     model, load = _fitted_high_load_alert(pd.Timestamp("2026-08-21 23:00"), temperature_only)

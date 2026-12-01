@@ -11,8 +11,7 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c /uv /bin/uv
 
 # 只依 uv.lock 的鎖定版本與 hash 安裝正式相依：不含 dev extras 與 lab workspace 成員，
-# 讓映像與本機 uv sync、CI 及 lab 研究使用同一組套件版本。先裝相依再複製 src/，
-# 原始碼變動時不必重建相依層。
+# 讓映像與本機 uv sync、CI 及 lab 研究使用同一組套件版本。
 # --compile-bytecode：compose 設 PYTHONDONTWRITEBYTECODE，執行時不再寫 .pyc；相依未預先編譯時，
 # 每個 run 與 step 的子程序都要重新編譯整個 site-packages，匯入時間約多 5 秒（#466）。
 COPY pyproject.toml uv.lock README.md ./
@@ -20,8 +19,13 @@ RUN uv export --frozen --no-dev --no-emit-workspace --package shiro-mlops -o /tm
     && uv pip install --system --no-cache --compile-bytecode -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
-COPY src/ ./src/
-RUN uv pip install --system --no-cache --no-deps -e .
+# 映像只提供相依；程式是 docker/docker-compose.yml 掛到 /workspace 的工作樹，新增任務設定不必重建。
+# 記下裝了哪一組正式相依：載入 code location 時以工作樹重算，不一致就失敗，提示重建映像。
+COPY src/shiro_mlops/core/image_dependencies.py /tmp/image_dependencies.py
+RUN python /tmp/image_dependencies.py record /opt/shiro-mlops/dependencies.sha256 \
+    && rm /tmp/image_dependencies.py
+ENV IMAGE_DEPENDENCIES_SHA256_FILE=/opt/shiro-mlops/dependencies.sha256 \
+    PYTHONPATH=/workspace/src
 
 ENV DAGSTER_HOME=/dagster_home
 RUN mkdir -p /dagster_home

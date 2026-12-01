@@ -21,7 +21,7 @@ help:
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
 	@echo "  make compose-down  Stop full local stack"
-	@echo "  make smoke-check   Verify schedules, per-task readiness and forecast issuing in the Dagster container"
+	@echo "  make smoke-check   Verify image dependencies, schedules, per-task readiness and forecast issuing in the Dagster container"
 	@echo "  make frontend-smoke Verify both built apps (/, /history, /console/) and same-origin API routing through Nginx"
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
@@ -68,7 +68,8 @@ format:
 	uv run ruff format .
 	uv run ruff check --fix .
 
-# API 與前端映像內含原始碼；不帶 --build 時 Compose 沿用既有映像，已合併的修正不會生效。
+# 前端映像內含原始碼；API 與 Dagster 映像只含正式相依，執行掛載的工作樹。不帶 --build 時 Compose
+# 沿用既有映像：前端的修正不會生效，相依變動後 API 與 Dagster 也會因相依不一致而拒絕啟動。
 # 先以主機使用者建立 docker/docker-compose.yml 的 bind mount 來源 data/ 與 data/published/；
 # 來源不存在時，Docker 會在主機上以 root 建立。
 compose-up:

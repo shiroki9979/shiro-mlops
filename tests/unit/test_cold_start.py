@@ -9,6 +9,7 @@ from dagster import AssetMaterialization
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.cold_start import ColdStartStage, read_cold_start, read_model_presence
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
+from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.types import get_task_type
 from tests.helpers import (
@@ -165,7 +166,7 @@ def test_stage_is_read_without_loading_the_model(
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
     install_model_double(models_root)
     _record(dagster_instance)
-    task_type = get_task_type(deployed_task(DYNAMIC_HORIZON_FORECAST).task_type)
+    task_type = get_task_type(require_training(deployed_task(DYNAMIC_HORIZON_FORECAST)).task_type)
 
     def refuse_to_load(directory: Path):
         raise AssertionError(f"loaded {directory}")

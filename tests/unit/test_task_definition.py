@@ -4,45 +4,48 @@ from pathlib import Path
 
 import pytest
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.tasks.definition import (
     TaskDefinitionError,
     build_weather_spec,
     load_task_definition,
     load_task_definitions,
+    require_training,
 )
-from shiro_mlops.tasks.deployed import TASK_DEFINITIONS_DIR
 
 VALID_DEFINITION = """
 task_id = "{task_id}"
-task_type = "recursive_regression"
 subject = "nationwide"
 target = "hourly_actual_load"
-
-[weather]
-reference_points = {reference_points}
-fields = ["temperature", "relative_humidity"]
-
-[policies]
-min_training_hours = 672
 stale_anchor_max_lag_hours = {stale_lag}
-validation_fraction = 0.2
-
-[params]
-lags = [1, 2, 24]
-rolling_windows = [6]
-
-[params.model]
-n_estimators = 100
-learning_rate = 0.05
-num_leaves = 31
 
 [schedule]
-training = "{training_cron}"
 monitoring = "0 * * * *"
 
 [health]
 max_mape = 10.0
+
+[training]
+task_type = "recursive_regression"
+schedule = "{training_cron}"
+
+[training.weather]
+reference_points = {reference_points}
+fields = ["temperature", "relative_humidity"]
+
+[training.policies]
+min_training_hours = 672
+validation_fraction = 0.2
+
+[training.params]
+lags = [1, 2, 24]
+rolling_windows = [6]
+
+[training.params.model]
+n_estimators = 100
+learning_rate = 0.05
+num_leaves = 31
 """
 
 
@@ -62,43 +65,55 @@ def _definition(**overrides: str) -> str:
     return VALID_DEFINITION.format(**(values | overrides))
 
 
-def test_shipped_definition_describes_the_dynamic_horizon_forecast() -> None:
-    tasks = load_task_definitions(TASK_DEFINITIONS_DIR, DEFAULT_CWA_LOCATIONS)
-    task = tasks["dynamic_horizon_forecast"]
+def test_every_task_config_at_the_repo_root_is_valid_and_named_after_its_task() -> None:
+    """Task configs live outside src/, so adding one needs no platform change or image rebuild."""
+    paths = sorted(settings.tasks_dir.glob("*.toml"))
 
-    assert task.task_type == "recursive_regression"
+    loaded = {path.stem: load_task_definition(path, DEFAULT_CWA_LOCATIONS) for path in paths}
+
+    assert {"dynamic_horizon_forecast", "high_load_alert", "load_pattern_anomaly"} <= set(loaded)
+    assert all(task.task_id == stem for stem, task in loaded.items())
+
+
+def test_shipped_definition_describes_the_dynamic_horizon_forecast() -> None:
+    tasks = load_task_definitions(settings.tasks_dir, DEFAULT_CWA_LOCATIONS)
+    task = tasks["dynamic_horizon_forecast"]
+    training = require_training(task)
+
+    assert training.task_type == "recursive_regression"
     assert task.subject == "nationwide"
     assert task.target == "hourly_actual_load"
-    assert [point.location for point in task.weather.reference_points] == [
+    assert [point.location for point in training.weather.reference_points] == [
         DEFAULT_CWA_LOCATIONS["Taipei"]
     ]
-    assert task.weather.fields == ("temperature", "relative_humidity")
-    assert task.policies.min_training_hours == 672
-    assert task.policies.stale_anchor_max_lag_hours == 3
-    assert task.params.lags == [1, 2, 24, 48, 168]
-    assert task.params.rolling_windows == [6, 24]
-    assert task.schedule.training == "0 0 * * *"
+    assert training.weather.fields == ("temperature", "relative_humidity")
+    assert training.policies.min_training_hours == 672
+    assert task.stale_anchor_max_lag_hours == 3
+    assert training.params.lags == [1, 2, 24, 48, 168]
+    assert training.params.rolling_windows == [6, 24]
+    assert training.schedule == "0 0 * * *"
     assert task.schedule.monitoring == "0 * * * *"
     assert task.health.max_mape == 10.0
 
 
 def test_shipped_definition_describes_the_high_load_alert() -> None:
     """The P90 threshold needs a complete prior 28-day window for each label, so training needs twice that span."""
-    task = load_task_definitions(TASK_DEFINITIONS_DIR, DEFAULT_CWA_LOCATIONS)["high_load_alert"]
+    task = load_task_definitions(settings.tasks_dir, DEFAULT_CWA_LOCATIONS)["high_load_alert"]
+    training = require_training(task)
 
-    assert task.task_type == "direct_classification"
+    assert training.task_type == "direct_classification"
     assert task.subject == "nationwide"
-    assert [point.location for point in task.weather.reference_points] == [
+    assert [point.location for point in training.weather.reference_points] == [
         DEFAULT_CWA_LOCATIONS["Taipei"]
     ]
-    assert task.weather.fields == ("temperature", "relative_humidity")
-    assert task.params.threshold.window_days == 28
-    assert task.params.threshold.quantile == 0.9
-    assert task.policies.min_training_hours == 1344
+    assert training.weather.fields == ("temperature", "relative_humidity")
+    assert training.params.threshold.window_days == 28
+    assert training.params.threshold.quantile == 0.9
+    assert training.policies.min_training_hours == 1344
     # 365 日的標籤，加上第一個標籤之前的 28 日門檻窗。
-    assert task.policies.max_training_hours == (365 + 28) * 24
-    assert task.policies.stale_anchor_max_lag_hours == 3
-    assert task.params.lookback_hours >= 672 + max(task.params.lags)
+    assert training.policies.max_training_hours == (365 + 28) * 24
+    assert task.stale_anchor_max_lag_hours == 3
+    assert training.params.lookback_hours >= 672 + max(training.params.lags)
     assert task.health.min_precision > 0.0
     assert task.health.min_recall > 0.0
     assert task.health.min_f1 > 0.0
@@ -106,12 +121,32 @@ def test_shipped_definition_describes_the_high_load_alert() -> None:
 
 def test_shipped_tasks_train_at_distinct_times() -> None:
     """Stagger task training because each run reads full history and competes for database and CPU capacity."""
-    tasks = load_task_definitions(TASK_DEFINITIONS_DIR, DEFAULT_CWA_LOCATIONS)
+    tasks = load_task_definitions(settings.tasks_dir, DEFAULT_CWA_LOCATIONS)
 
-    crons = {task_id: task.schedule.training for task_id, task in tasks.items()}
+    crons = {task_id: require_training(task).schedule for task_id, task in tasks.items()}
 
     assert len(set(crons.values())) == len(crons), crons
     assert crons["load_pattern_anomaly"] == "0 1 * * *"
+
+
+def test_stale_anchor_lag_is_a_serving_rule_outside_training(tmp_path: Path) -> None:
+    """Pinned-only tasks need it too, so it cannot move into [training] with the other policies."""
+    text = _definition().replace(
+        "validation_fraction = 0.2\n", "validation_fraction = 0.2\nstale_anchor_max_lag_hours = 3\n"
+    )
+    path = _write(tmp_path, text)
+
+    with pytest.raises(
+        TaskDefinitionError, match=r"training\.policies\.stale_anchor_max_lag_hours"
+    ):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_platform_training_fields_outside_training_are_rejected(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'task_type = "recursive_regression"\n' + _definition())
+
+    with pytest.raises(TaskDefinitionError, match="task_type"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
 def test_missing_required_field_names_file_and_field(tmp_path: Path) -> None:
@@ -126,7 +161,7 @@ def test_missing_required_field_names_file_and_field(tmp_path: Path) -> None:
 def test_missing_task_type_param_names_the_params_field(tmp_path: Path) -> None:
     path = _write(tmp_path, _definition().replace("rolling_windows = [6]\n", ""))
 
-    with pytest.raises(TaskDefinitionError, match=r"params\.rolling_windows"):
+    with pytest.raises(TaskDefinitionError, match=r"training\.params\.rolling_windows"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
@@ -139,7 +174,7 @@ def test_a_task_may_declare_a_subset_of_the_weather_fields(tmp_path: Path) -> No
 
     task = load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
-    assert task.weather.fields == ("temperature",)
+    assert require_training(task).weather.fields == ("temperature",)
 
 
 def test_a_weather_field_listed_twice_is_rejected_at_load(tmp_path: Path) -> None:
@@ -149,21 +184,21 @@ def test_a_weather_field_listed_twice_is_rejected_at_load(tmp_path: Path) -> Non
     )
     path = _write(tmp_path, repeated)
 
-    with pytest.raises(TaskDefinitionError, match="weather.*field.*more than once"):
+    with pytest.raises(TaskDefinitionError, match=r"training\.weather.*field.*more than once"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
 def test_unknown_task_type_is_rejected(tmp_path: Path) -> None:
     path = _write(tmp_path, _definition().replace("recursive_regression", "time_travel"))
 
-    with pytest.raises(TaskDefinitionError, match="task_type.*time_travel"):
+    with pytest.raises(TaskDefinitionError, match=r"training\.task_type.*time_travel"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
 def test_unknown_weather_reference_point_is_rejected(tmp_path: Path) -> None:
     path = _write(tmp_path, _definition(reference_points='["Atlantis"]'))
 
-    with pytest.raises(TaskDefinitionError, match="weather.reference_points.*Atlantis"):
+    with pytest.raises(TaskDefinitionError, match=r"training\.weather\.reference_points.*Atlantis"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
@@ -177,7 +212,10 @@ def test_weighted_reference_points_resolve_with_their_weights(tmp_path: Path) ->
 
     task = load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
-    assert [(point.location.alias, point.weight) for point in task.weather.reference_points] == [
+    assert [
+        (point.location.alias, point.weight)
+        for point in require_training(task).weather.reference_points
+    ] == [
         ("Taipei", 0.5),
         ("Taichung", 0.3),
         ("Kaohsiung", 0.2),
@@ -190,9 +228,9 @@ def test_single_reference_point_has_weight_one(tmp_path: Path, weather: str) -> 
 
     task = load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
-    assert [(point.location, point.weight) for point in task.weather.reference_points] == [
-        (DEFAULT_CWA_LOCATIONS["Taipei"], 1.0)
-    ]
+    assert [
+        (point.location, point.weight) for point in require_training(task).weather.reference_points
+    ] == [(DEFAULT_CWA_LOCATIONS["Taipei"], 1.0)]
 
 
 @pytest.mark.parametrize(
@@ -211,7 +249,7 @@ def test_invalid_reference_point_weights_fail_at_load(
 ) -> None:
     path = _write(tmp_path, _definition(reference_points=weather))
 
-    with pytest.raises(TaskDefinitionError, match=f"weather.*{message}"):
+    with pytest.raises(TaskDefinitionError, match=f"training\\.weather.*{message}"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
@@ -257,7 +295,7 @@ def test_non_positive_stale_anchor_lag_is_rejected(tmp_path: Path) -> None:
     """A nonpositive stale-anchor lag would silently reject every forecast."""
     path = _write(tmp_path, _definition(stale_lag="0"))
 
-    with pytest.raises(TaskDefinitionError, match="policies.stale_anchor_max_lag_hours"):
+    with pytest.raises(TaskDefinitionError, match="^Invalid .*: stale_anchor_max_lag_hours"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
@@ -270,14 +308,16 @@ def test_training_window_shorter_than_the_minimum_accumulation_is_rejected(
     )
     path = _write(tmp_path, text)
 
-    with pytest.raises(TaskDefinitionError, match="max_training_hours.*min_training_hours"):
+    with pytest.raises(
+        TaskDefinitionError, match=r"training\.policies.*max_training_hours.*min_training_hours"
+    ):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
 def test_training_window_is_unbounded_unless_declared(tmp_path: Path) -> None:
     task = load_task_definition(_write(tmp_path, _definition()), DEFAULT_CWA_LOCATIONS)
 
-    assert task.policies.max_training_hours is None
+    assert require_training(task).policies.max_training_hours is None
 
 
 def test_malformed_toml_names_the_file(tmp_path: Path) -> None:
@@ -289,10 +329,8 @@ def test_malformed_toml_names_the_file(tmp_path: Path) -> None:
     assert error.value.path == path
 
 
-def test_missing_schedule_section_is_rejected(tmp_path: Path) -> None:
-    text = _definition().replace(
-        '[schedule]\ntraining = "0 0 * * *"\nmonitoring = "0 * * * *"\n', ""
-    )
+def test_missing_monitoring_schedule_is_rejected(tmp_path: Path) -> None:
+    text = _definition().replace('[schedule]\nmonitoring = "0 * * * *"\n', "")
     path = _write(tmp_path, text)
 
     with pytest.raises(TaskDefinitionError, match="schedule"):
@@ -303,7 +341,7 @@ def test_missing_schedule_section_is_rejected(tmp_path: Path) -> None:
 def test_invalid_training_cron_names_the_schedule_field(tmp_path: Path, cron: str) -> None:
     path = _write(tmp_path, _definition(training_cron=cron))
 
-    with pytest.raises(TaskDefinitionError, match=r"schedule\.training"):
+    with pytest.raises(TaskDefinitionError, match=r"training\.schedule"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
@@ -313,11 +351,22 @@ def test_cron_lists_ranges_and_steps_are_accepted(tmp_path: Path, cron: str) -> 
         _write(tmp_path, _definition(training_cron=cron)), DEFAULT_CWA_LOCATIONS
     )
 
-    assert task.schedule.training == cron
+    assert require_training(task).schedule == cron
 
 
 def test_missing_health_threshold_names_the_health_field(tmp_path: Path) -> None:
     path = _write(tmp_path, _definition().replace("max_mape = 10.0\n", ""))
 
     with pytest.raises(TaskDefinitionError, match=r"health\.max_mape"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_a_task_without_training_fails_while_its_task_type_validates_health(
+    tmp_path: Path,
+) -> None:
+    """Without [training] nothing names the rules [health] is checked against, so loading stops."""
+    text = _definition()
+    path = _write(tmp_path, text[: text.index("[training]")])
+
+    with pytest.raises(TaskDefinitionError, match=r"health: .*\[training\]"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)

@@ -1,6 +1,5 @@
 """Offline unit tests for lab.backtest (public seam: rolling_origin_backtest, BacktestReport)."""
 
-from dataclasses import replace
 from datetime import datetime
 
 import pandas as pd
@@ -18,7 +17,7 @@ from lab.backtest import (
 )
 from pydantic import BaseModel
 from shiro_mlops.features.transformers import merge_weather_features
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
@@ -42,8 +41,8 @@ def fast_task() -> TaskDefinition:
     params = shipped_params.model_copy(
         update={"model": shipped_params.model.model_copy(update={"n_estimators": 15})}
     )
-    policies = shipped.policies.model_copy(update={"min_training_hours": 24 * 9})
-    return replace(shipped, params=params, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": 24 * 9})
+    return replace_training(shipped, params=params, policies=policies)
 
 
 def _training_data(load: pd.DataFrame, weather: pd.DataFrame) -> TrainingData:
@@ -72,9 +71,9 @@ def test_rolling_origin_backtest_populates_all_horizon_buckets_and_zero_mape_on_
     assert isinstance(report, BacktestReport)
     assert report.origins == (ORIGIN_1, ORIGIN_2)
     assert report.horizon_hours == HORIZON_HOURS
-    assert report.min_history_hours == fast_task.policies.min_training_hours
+    assert report.min_history_hours == require_training(fast_task).policies.min_training_hours
     assert report.min_history_overridden is False
-    assert report.params == fast_task.params
+    assert report.params == require_training(fast_task).params
     assert list(report.mape_by_horizon.keys()) == list(range(1, HORIZON_HOURS + 1))
     assert report.overall_mape == pytest.approx(0.0, abs=1e-6)
     for step in range(1, HORIZON_HOURS + 1):
@@ -299,8 +298,8 @@ def test_backtest_report_lower_overall_mape_beats_baseline(
     fast_task: TaskDefinition,
 ) -> None:
     """Seam: on the same origins and horizon, strictly lower overall MAPE wins."""
-    better = _report(1.85, (ORIGIN_1, ORIGIN_2), fast_task.params)
-    worse = _report(2.40, (ORIGIN_1, ORIGIN_2), fast_task.params)
+    better = _report(1.85, (ORIGIN_1, ORIGIN_2), require_training(fast_task).params)
+    worse = _report(2.40, (ORIGIN_1, ORIGIN_2), require_training(fast_task).params)
 
     assert better.beats(worse) is True
     assert worse.beats(better) is False
@@ -311,8 +310,8 @@ def test_backtest_report_refuses_comparison_across_different_origins(
     fast_task: TaskDefinition,
 ) -> None:
     """Seam: reports built on different origin sets are not comparable."""
-    candidate = _report(1.85, (ORIGIN_1, ORIGIN_2), fast_task.params)
-    baseline = _report(2.40, (ORIGIN_1,), fast_task.params)
+    candidate = _report(1.85, (ORIGIN_1, ORIGIN_2), require_training(fast_task).params)
+    baseline = _report(2.40, (ORIGIN_1,), require_training(fast_task).params)
 
     with pytest.raises(ValueError, match="origins"):
         candidate.beats(baseline)
@@ -608,7 +607,7 @@ def test_recursive_regression_params_rejects_params_of_another_task_type() -> No
     class OtherParams(BaseModel):
         horizon: int = 1
 
-    task = replace(deployed_task(DYNAMIC_HORIZON_FORECAST), params=OtherParams())
+    task = replace_training(deployed_task(DYNAMIC_HORIZON_FORECAST), params=OtherParams())
 
     with pytest.raises(ValueError, match="recursive_regression"):
         recursive_regression_params(task)

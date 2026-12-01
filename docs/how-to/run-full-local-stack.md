@@ -1,7 +1,7 @@
 # 如何在全地端運行完整 MLOps 容器化環境
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-11-29
+> - Last Updated: 2026-12-01
 
 具備 Docker 與 MLOps 基本概念的工程師可依本指南，在全地端執行拓撲中透過 Docker Compose 一鍵啟動並驗證完整的 MLOps Stack：Nginx 前端預覽、FastAPI、TimescaleDB、Redis (Feast Online Store)、MLflow Tracking Server 與 Dagster。首次擷取仍需連線至台電與 CWA 外部資料來源。Nginx 提供 Docker 建置後的靜態前端，不提供熱重載；雲端前端部署不在此流程內。本指南不從零教 Python，也不推導時序演算法的數學細節。
 
@@ -79,7 +79,7 @@ make backend-smoke-ci
 
 ## 4. 準備資料並訓練模型
 
-`dynamic_horizon_forecast__training_job` 需要 TimescaleDB 中已有至少任務設定 `src/shiro_mlops/tasks/dynamic_horizon_forecast.toml` 的 `[policies].min_training_hours`（預設 `672`，約 28 日）個有效的全台逐時實際負載，以及時間重疊的 canonical CWA 測站觀測歷史。逐時負載只能由區域快照往後累積，無法回補；累積期間任務的訓練與監控排程會略過並揭露原因，`/ready` 應維持 HTTP 503，不應以測試 fixture 建立正式模型。開啟排程、追蹤累積進度與預期失敗邊界見 [如何在逐時負載冷啟動後恢復訓練與監控排程](recover-training-after-load-cold-start.md)。預報實績排程 `forecast_track_record_schedule` 與匯出排程 `forecast_view_export_schedule` 與擷取排程一起開啟；首次發布前每次彙整的累積天數皆為 0，匯出的最新已發布預報為空狀態，屬預期結果。匯出結果寫在 `data/published/`，由 Nginx 以 `http://127.0.0.1:8080/published/` 提供；要同時上傳到 S3，於 `.env` 設定 [預報檢視託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限) 的上傳設定，再以 `docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate dagster-webserver` 重建容器（`restart` 不會重新讀取 `.env`）。發布排程 `issued_forecast_schedule` 則待首次訓練成功後才開啟。
+`dynamic_horizon_forecast__training_job` 需要 TimescaleDB 中已有至少任務設定 `tasks/dynamic_horizon_forecast.toml` 的 `training.policies.min_training_hours`（預設 `672`，約 28 日）個有效的全台逐時實際負載，以及時間重疊的 canonical CWA 測站觀測歷史。逐時負載只能由區域快照往後累積，無法回補；累積期間任務的訓練與監控排程會略過並揭露原因，`/ready` 應維持 HTTP 503，不應以測試 fixture 建立正式模型。開啟排程、追蹤累積進度與預期失敗邊界見 [如何在逐時負載冷啟動後恢復訓練與監控排程](recover-training-after-load-cold-start.md)。預報實績排程 `forecast_track_record_schedule` 與匯出排程 `forecast_view_export_schedule` 與擷取排程一起開啟；首次發布前每次彙整的累積天數皆為 0，匯出的最新已發布預報為空狀態，屬預期結果。匯出結果寫在 `data/published/`，由 Nginx 以 `http://127.0.0.1:8080/published/` 提供；要同時上傳到 S3，於 `.env` 設定 [預報檢視託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限) 的上傳設定，再以 `docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate dagster-webserver` 重建容器（`restart` 不會重新讀取 `.env`）。發布排程 `issued_forecast_schedule` 則待首次訓練成功後才開啟。
 
 1. 開啟瀏覽器進入 `http://localhost:3000`。
 2. 先 materialize `raw_cwa_station_observation`，確認三個預設測站觀測已寫入 TimescaleDB。

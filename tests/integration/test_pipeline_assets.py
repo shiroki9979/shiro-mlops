@@ -38,11 +38,7 @@ from shiro_mlops.pipelines.task_pipelines import (
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.definition import load_task_definitions
-from shiro_mlops.tasks.deployed import (
-    DYNAMIC_HORIZON_FORECAST,
-    TASK_DEFINITIONS_DIR,
-    deployed_tasks,
-)
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory_sha256
 from tests.helpers import (
     REEXECUTION,
@@ -161,7 +157,7 @@ def test_task_features_read_weather_from_configured_reference_station(
         "CWA_LOCATION_ALLOWLIST",
         '{"Taipei": {"station_id": "999999", "geocode": "99999999"}}',
     )
-    configured = load_task_definitions(TASK_DEFINITIONS_DIR, settings.cwa_locations)
+    configured = load_task_definitions(settings.tasks_dir, settings.cwa_locations)
     monkeypatch.setitem(
         deployed_tasks(), DYNAMIC_HORIZON_FORECAST, configured[DYNAMIC_HORIZON_FORECAST]
     )

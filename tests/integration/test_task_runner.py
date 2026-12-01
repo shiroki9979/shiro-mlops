@@ -11,7 +11,12 @@ from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.tasks import runner
-from shiro_mlops.tasks.definition import TaskDefinition, WeightedReferencePoint
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    WeightedReferencePoint,
+    replace_training,
+    require_training,
+)
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
@@ -52,11 +57,13 @@ STALE_AS_OF = ANCHOR + pd.Timedelta(hours=3, minutes=1)
 def task() -> TaskDefinition:
     """The shipped task with a threshold the 21-day fixture meets and a faster model."""
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    params = shipped.params.model_copy(
-        update={"model": shipped.params.model.model_copy(update={"n_estimators": 20})}
+    params = require_training(shipped).params.model_copy(
+        update={
+            "model": require_training(shipped).params.model.model_copy(update={"n_estimators": 20})
+        }
     )
-    policies = shipped.policies.model_copy(update={"min_training_hours": HOURS})
-    return replace(shipped, params=params, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": HOURS})
+    return replace_training(shipped, params=params, policies=policies)
 
 
 @pytest.fixture
@@ -117,8 +124,11 @@ def _fresh_forecast_release() -> CWAForecastRelease:
 def test_training_below_minimum_accumulation_raises_task_not_ready(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
-    short_of_threshold = replace(
-        task, policies=task.policies.model_copy(update={"min_training_hours": HOURS + 1})
+    short_of_threshold = replace_training(
+        task,
+        policies=require_training(task).policies.model_copy(
+            update={"min_training_hours": HOURS + 1}
+        ),
     )
 
     with pytest.raises(TaskNotReady, match=f"{HOURS} valid hourly observations") as error:
@@ -143,8 +153,11 @@ def test_training_reads_no_target_hour_starting_after_as_of(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
     as_of = LAST_HOUR - pd.Timedelta(minutes=30)
-    known = replace(
-        task, policies=task.policies.model_copy(update={"min_training_hours": HOURS - 1})
+    known = replace_training(
+        task,
+        policies=require_training(task).policies.model_copy(
+            update={"min_training_hours": HOURS - 1}
+        ),
     )
 
     data = load_training_data(known, runtime, as_of=as_of)
@@ -156,9 +169,9 @@ def test_training_reads_only_the_training_window_ending_at_as_of(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
     """A 400-hour window over 504 stored hours keeps the latest 400 and splits within them."""
-    windowed = replace(
+    windowed = replace_training(
         task,
-        policies=task.policies.model_copy(
+        policies=require_training(task).policies.model_copy(
             update={"min_training_hours": 300, "max_training_hours": 400}
         ),
     )
@@ -286,8 +299,11 @@ def test_monitoring_warns_when_metrics_breach_the_configured_threshold(
 def test_monitoring_below_minimum_accumulation_raises_task_not_ready(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
-    short_of_threshold = replace(
-        task, policies=task.policies.model_copy(update={"min_training_hours": HOURS + 1})
+    short_of_threshold = replace_training(
+        task,
+        policies=require_training(task).policies.model_copy(
+            update={"min_training_hours": HOURS + 1}
+        ),
     )
 
     with pytest.raises(TaskNotReady):
@@ -308,8 +324,11 @@ def test_monitoring_gate_counts_only_load_known_by_as_of(
 def test_monitoring_report_counts_only_load_known_by_as_of(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
-    threshold = replace(
-        task, policies=task.policies.model_copy(update={"min_training_hours": HOURS - 1})
+    threshold = replace_training(
+        task,
+        policies=require_training(task).policies.model_copy(
+            update={"min_training_hours": HOURS - 1}
+        ),
     )
     as_of = LAST_HOUR - pd.Timedelta(hours=1)
 
@@ -413,8 +432,8 @@ def test_forecast_task_readiness_resolves_weather_for_the_full_horizon(
 @pytest.fixture
 def task_trainable_with_one_gap(task: TaskDefinition) -> TaskDefinition:
     """The runner task with a threshold the fixture still meets once one load hour is missing."""
-    policies = task.policies.model_copy(update={"min_training_hours": HOURS - 1})
-    return replace(task, policies=policies)
+    policies = require_training(task).policies.model_copy(update={"min_training_hours": HOURS - 1})
+    return replace_training(task, policies=policies)
 
 
 def _runtime_missing_load_hour(
@@ -526,8 +545,8 @@ ANOMALY_TASK = "load_pattern_anomaly"
 def anomaly_task() -> TaskDefinition:
     """The shipped anomaly task with a threshold the 21-day fixture meets."""
     shipped = deployed_task(ANOMALY_TASK)
-    policies = shipped.policies.model_copy(update={"min_training_hours": HOURS})
-    return replace(shipped, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": HOURS})
+    return replace_training(shipped, policies=policies)
 
 
 @pytest.fixture
@@ -598,10 +617,10 @@ def test_observed_prediction_still_refuses_a_stale_load_anchor(
 def test_observed_prediction_without_observations_is_unavailable(
     anomaly_task: TaskDefinition, runtime: TaskRuntime, anomaly_model: TaskModel
 ) -> None:
-    elsewhere = replace(
+    elsewhere = replace_training(
         anomaly_task,
         weather=replace(
-            anomaly_task.weather,
+            require_training(anomaly_task).weather,
             reference_points=(WeightedReferencePoint(settings.cwa_locations["Kaohsiung"], 1.0),),
         ),
     )
@@ -656,7 +675,9 @@ def _weighted(task: TaskDefinition) -> TaskDefinition:
         WeightedReferencePoint(settings.cwa_locations[name], weight)
         for name, weight in WEIGHTS.items()
     )
-    return replace(task, weather=replace(task.weather, reference_points=points))
+    return replace_training(
+        task, weather=replace(require_training(task).weather, reference_points=points)
+    )
 
 
 def _observe(runtime: TaskRuntime, name: str, *, skip: pd.Timestamp | None = None) -> None:

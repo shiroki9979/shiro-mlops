@@ -25,7 +25,7 @@ from typing import ClassVar, Self, assert_never
 import pandas as pd
 from sqlalchemy.exc import SQLAlchemyError
 
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.deployed import UnknownTaskError
 from shiro_mlops.tasks.model_store import load_model_with_sha256
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
@@ -131,7 +131,7 @@ class ServedTasks:
 
     def served_models(self) -> dict[str, ServedModel]:
         return {
-            task_id: ServedModel(task.task_type, self._state(task_id))
+            task_id: ServedModel(require_training(task).task_type, self._state(task_id))
             for task_id, task in self._tasks.items()
         }
 

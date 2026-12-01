@@ -26,6 +26,19 @@ class Settings(BaseSettings):
     # Environment
     ENVIRONMENT: Literal["local", "test"] = "local"
 
+    # Repo root (the worktree): task configs live in its tasks/. The relative default works from
+    # the repo root; containers mount the worktree and set it to /workspace.
+    REPO_ROOT: Path = Path(".")
+
+    @property
+    def tasks_dir(self) -> Path:
+        """Directory of the ML task configs, ``tasks/<task_id>.toml`` (ADR-0019)."""
+        return self.REPO_ROOT / "tasks"
+
+    # The hash of the production dependencies the image installed; the API and Dagster images set
+    # it (docker/Dockerfile.api, docker/Dockerfile.dagster). Unset outside an image.
+    IMAGE_DEPENDENCIES_SHA256_FILE: Path | None = None
+
     # Storage paths
     DATA_DIR: Path = Path("data")
 

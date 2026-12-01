@@ -12,7 +12,6 @@ import argparse
 import os
 import re
 import uuid
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -21,7 +20,13 @@ import pandas as pd
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition, WeatherSpec, build_weather_spec
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    WeatherSpec,
+    build_weather_spec,
+    replace_training,
+    require_training,
+)
 from shiro_mlops.tasks.deployed import deployed_task
 from shiro_mlops.tasks.runner import (
     TaskRuntime,
@@ -71,7 +76,7 @@ def write_snapshot(
         raise FileExistsError(already_exists)
     data = load_training_data(task, runtime, as_of=normalized_as_of.to_pydatetime())
     table = training_table(data)
-    table.attrs = {_WEATHER_ATTR: _weather_record(task.weather)}
+    table.attrs = {_WEATHER_ATTR: _weather_record(require_training(task).weather)}
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         _write_once(table, path)
@@ -105,12 +110,12 @@ def read_snapshot(
     """Restore ``TrainingData`` from a frozen parquet snapshot.
 
     Raises ``SnapshotWeatherMismatchError`` when the snapshot recorded other weather than
-    ``task.weather``. Snapshots frozen before weather was recorded are not checked.
+    the task's ``[training]`` weather. Snapshots frozen before weather was recorded are not checked.
     """
     path = snapshot_path(task, as_of, variant=variant, snapshots_dir=snapshots_dir)
     table = pd.read_parquet(path)
     frozen = table.attrs.get(_WEATHER_ATTR)
-    expected = _weather_record(task.weather)
+    expected = _weather_record(require_training(task).weather)
     if frozen is not None and frozen != expected:
         raise SnapshotWeatherMismatchError(
             f"Snapshot {path} froze weather {frozen}, but task {task.task_id!r} uses {expected}"
@@ -214,9 +219,12 @@ def task_for_selection(task: TaskDefinition, args: argparse.Namespace) -> TaskDe
     if args.reference_points is None:
         return task
     weather = build_weather_spec(
-        args.reference_points, args.weights, task.weather.fields, settings.cwa_locations
+        args.reference_points,
+        args.weights,
+        require_training(task).weather.fields,
+        settings.cwa_locations,
     )
-    return replace(task, weather=weather)
+    return replace_training(task, weather=weather)
 
 
 def main(argv: list[str] | None = None) -> int:

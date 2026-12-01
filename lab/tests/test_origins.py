@@ -1,6 +1,5 @@
 """Offline unit tests for lab.origins (public seam: main CLI)."""
 
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -10,7 +9,7 @@ from lab.origins import main as origins_main
 from lab.snapshot import write_snapshot
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from sqlalchemy import create_engine
 from tests.helpers import (
@@ -28,8 +27,8 @@ AS_OF = "2026-09-20T23:30:00"
 @pytest.fixture
 def task() -> TaskDefinition:
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    policies = shipped.policies.model_copy(update={"min_training_hours": 24 * 9})
-    return replace(shipped, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": 24 * 9})
+    return replace_training(shipped, policies=policies)
 
 
 @pytest.fixture

@@ -1,21 +1,23 @@
 """Asset factory: every task definition yields its own assets, jobs, and schedules (ADR-0009)."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from dagster import AssetKey, Definitions, load_assets_from_modules
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
-from shiro_mlops.tasks.definition import TaskDefinition, load_task_definitions
-from shiro_mlops.tasks.deployed import (
-    DYNAMIC_HORIZON_FORECAST,
-    TASK_DEFINITIONS_DIR,
-    deployed_tasks,
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    load_task_definitions,
+    require_training,
 )
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 
 FEAST_ASSETS = {"taipower_features", "weather_features"}
 EXTRA_TASK = "evening_peak_forecast"
@@ -24,11 +26,11 @@ EXTRA_TASK = "evening_peak_forecast"
 @pytest.fixture
 def tasks_with_extra(tmp_path: Path) -> dict[str, TaskDefinition]:
     """The shipped definitions plus one more, differing only in id and schedule."""
-    shipped = (TASK_DEFINITIONS_DIR / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text("utf-8")
+    shipped = (settings.tasks_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text("utf-8")
     (tmp_path / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(shipped, encoding="utf-8")
     extra = shipped.replace(
         f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{EXTRA_TASK}"'
-    ).replace('training = "0 0 * * *"', 'training = "30 18 * * *"')
+    ).replace('schedule = "0 0 * * *"', 'schedule = "30 18 * * *"')
     (tmp_path / f"{EXTRA_TASK}.toml").write_text(extra, encoding="utf-8")
     return load_task_definitions(tmp_path, DEFAULT_CWA_LOCATIONS)
 
@@ -81,7 +83,7 @@ def test_every_deployed_task_schedules_follow_its_definition(task_id: str) -> No
 
     assert (training.job_name, training.cron_schedule, training.execution_timezone) == (
         names.training_job,
-        task.schedule.training,
+        require_training(task).schedule,
         TAIWAN_TZ,
     )
     assert (monitoring.job_name, monitoring.cron_schedule, monitoring.execution_timezone) == (
@@ -112,6 +114,18 @@ def test_adding_a_task_definition_generates_its_assets_and_schedules(
         "evening_peak_forecast__training_job",
         "evening_peak_forecast__monitoring_job",
     }
+
+
+def test_a_task_without_training_gets_no_features_model_or_training_schedule() -> None:
+    """Only the platform trains from [training]; without it there is nothing to read or fit."""
+    untrained = replace(deployed_tasks()[DYNAMIC_HORIZON_FORECAST], training=None)
+
+    (pipeline,) = build_task_pipelines({DYNAMIC_HORIZON_FORECAST: untrained})
+
+    names = pipeline.names
+    assert {names.features, names.model}.isdisjoint(_asset_names(pipeline.assets))
+    assert names.training_schedule not in {schedule.name for schedule in pipeline.schedules}
+    assert names.training_job not in {job.name for job in pipeline.jobs}
 
 
 def test_ingestion_assets_are_shared_not_generated_per_task(
