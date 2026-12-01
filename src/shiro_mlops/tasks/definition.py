@@ -155,7 +155,6 @@ class _TrainingSection(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     task_type: str
-    # Asia/Taipei 時間的訓練排程。
     schedule: CronExpression
     weather: _WeatherSection
     policies: TrainingPolicies
@@ -168,7 +167,7 @@ class _TaskFile(BaseModel):
     task_id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     subject: str = Field(min_length=1)
     target: Literal["hourly_actual_load"]
-    # serving 的規則，只能靠釘選上線的任務也需要，所以不在 [training] 裡。
+    # WHY-NOT(stale_anchor_max_lag_hours): serving 的規則，只能靠釘選上線的任務也需要，不移進 [training]。
     stale_anchor_max_lag_hours: PositiveInt
     schedule: TaskSchedule
     health: dict[str, Any]
@@ -201,7 +200,6 @@ class TrainingSpec:
     """The ``[training]`` table: how the platform trains the task; its task type decides how."""
 
     task_type: str
-    # Asia/Taipei 時間的 cron。
     schedule: str
     weather: WeatherSpec
     policies: TrainingPolicies

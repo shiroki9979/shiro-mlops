@@ -288,7 +288,7 @@ def check_image_dependencies() -> CheckResult:
 def main(argv: list[str] | None = None) -> int:
     image = check_image_dependencies()
     if image.status is CheckStatus.FAIL:
-        # Dagster 載入 code location 時同一項檢查會拋例外；先回報，不載入。
+        # WHY-NOT(format_report): 載入 definitions 時同一項檢查會拋例外，所以在載入前回報並結束。
         print(format_report([image]))
         return 1
     parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)

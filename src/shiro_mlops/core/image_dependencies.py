@@ -17,7 +17,8 @@ import hashlib
 import subprocess
 from pathlib import Path
 
-# --no-cache：容器內的工作樹唯讀，uv 不必也不該建立快取；--no-header 讓雜湊只取決於相依本身。
+# WHY-NOT(EXPORT_COMMAND): --no-cache because uv has no cache to write in a container; --no-header
+# because the header echoes the command line, so the build's -o path would change the hash.
 EXPORT_COMMAND = (
     "uv",
     "--no-cache",

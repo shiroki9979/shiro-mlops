@@ -41,7 +41,8 @@ from shiro_mlops.pipelines.schedules import (
 from shiro_mlops.pipelines.task_pipelines import build_task_pipelines
 from shiro_mlops.tasks.deployed import deployed_tasks
 
-# 映像的相依與工作樹不一致、或任務設定錯誤，都須在 code location 載入時失敗，而非等到第一次 run。
+# WHY-NOT(verify_image_dependencies): 映像的相依與工作樹不一致、或任務設定錯誤，都須在 code location
+# 載入時失敗，而非等到第一次 run。
 verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
 task_pipelines = build_task_pipelines(deployed_tasks())
 

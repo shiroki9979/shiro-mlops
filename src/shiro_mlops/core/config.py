@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     # Environment
     ENVIRONMENT: Literal["local", "test"] = "local"
 
-    # Repo root (the worktree): task configs live in its tasks/. The relative default works from
-    # the repo root; containers mount the worktree and set it to /workspace.
+    # WHY-NOT(REPO_ROOT): relative, it resolves against the working directory, which is the repo
+    # root for local runs and tests; containers start elsewhere (Dagster in /dagster_home), so
+    # docker/docker-compose.yml sets the mounted worktree, /workspace.
     REPO_ROOT: Path = Path(".")
 
     @property
@@ -35,8 +36,9 @@ class Settings(BaseSettings):
         """Directory of the ML task configs, ``tasks/<task_id>.toml`` (ADR-0019)."""
         return self.REPO_ROOT / "tasks"
 
-    # The hash of the production dependencies the image installed; the API and Dagster images set
-    # it (docker/Dockerfile.api, docker/Dockerfile.dagster). Unset outside an image.
+    # WHY-NOT(IMAGE_DEPENDENCIES_SHA256_FILE): None skips the startup dependency check. Only the
+    # API and Dagster images (docker/Dockerfile.api, docker/Dockerfile.dagster) set it; elsewhere
+    # the worktree's own uv sync installed the packages, so there is nothing to compare.
     IMAGE_DEPENDENCIES_SHA256_FILE: Path | None = None
 
     # Storage paths
