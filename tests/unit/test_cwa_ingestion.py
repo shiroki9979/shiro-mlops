@@ -539,7 +539,7 @@ def test_forecast_parser_treats_hyphen_as_missing_numeric_and_text() -> None:
 def test_repository_persists_canonical_observation_batch(test_repo: TimeSeriesRepository) -> None:
     batch = parse_observation_batch(_observation_payload(), fetched_at=datetime(2026, 8, 20, 14, 5))
 
-    assert test_repo.cwa_weather_store.upsert_cwa_observation_batch(batch) == 1
+    assert test_repo.cwa_weather_store.upsert_cwa_observation_batch(batch).rows == 1
 
     observations = test_repo.cwa_weather_store.fetch_cwa_station_observations(station_id="466920")
 
@@ -810,8 +810,8 @@ def test_repository_persists_forecast_vintages_without_overwriting(
         dataset_id="F-D0047-089",
     )
 
-    assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([first]) == 1
-    assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([corrected]) == 1
+    assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([first]).rows == 1
+    assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([corrected]).rows == 1
     rows = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode="63000000")
 
     assert len(rows) == 2
@@ -858,7 +858,7 @@ def test_repository_json_encodes_xml_forecast_raw_payload(
         raw_payload=source_xml,
     )
 
-    assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([release]) == 0
+    assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([release]).rows == 0
     stored = pd.read_sql_query("SELECT raw_payload FROM raw_cwa_forecast_release", test_repo.engine)
 
     assert json.loads(stored.iloc[0]["raw_payload"]) == source_xml
