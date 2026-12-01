@@ -1,8 +1,9 @@
 """Task definitions: ``tasks/<task_id>.toml`` read with tomllib and validated in two stages.
 
 Stage one validates the fields every task shares and the optional ``[training]``
-table; stage two validates ``[training.params]`` and ``[health]`` against the
-models of the task type ``[training]`` names. Every failure raises
+table; stage two validates ``[health]`` against the named output contract and
+``[training.params]`` against the task type ``[training]`` names, which must be able
+to produce that contract. Every failure raises
 ``TaskDefinitionError`` naming the file and the offending field, so a bad
 definition stops the process at startup (ADR-0009).
 """
@@ -28,8 +29,8 @@ from pydantic import (
 )
 
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
+from shiro_mlops.tasks.output_contracts import UnknownOutputContractError, get_output_contract
 from shiro_mlops.tasks.types import UnknownTaskTypeError, get_task_type
-from shiro_mlops.tasks.types.base import TaskType
 
 HOURLY_ACTUAL_LOAD_TARGET = "hourly_actual_load"
 # 訓練讀測站觀測、預報讀鄉鎮預報；兩者同時提供的欄位才可作為任務的氣象欄位。
@@ -167,6 +168,7 @@ class _TaskFile(BaseModel):
     task_id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     subject: str = Field(min_length=1)
     target: Literal["hourly_actual_load"]
+    output_contract: str
     # WHY-NOT(stale_anchor_max_lag_hours): serving 的規則，只能靠釘選上線的任務也需要，不移進 [training]。
     stale_anchor_max_lag_hours: PositiveInt
     schedule: TaskSchedule
@@ -213,10 +215,11 @@ class TaskDefinition:
     task_id: str
     subject: str
     target: str
+    output_contract: str
     stale_anchor_max_lag_hours: int
     schedule: TaskSchedule
-    # 依任務類型的 health_model 驗證；判定規則見 TaskType.assess_health。
     health: BaseModel
+    """Thresholds of the output contract's ``health_model``; the contract owns the rule."""
     training: TrainingSpec | None
 
 
@@ -254,35 +257,45 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         raise TaskDefinitionError(
             path, f"task_id: {spec.task_id!r} must match the file name {path.stem!r}"
         )
+    try:
+        contract = get_output_contract(spec.output_contract)
+    except UnknownOutputContractError as error:
+        raise TaskDefinitionError(path, f"output_contract: {error}") from error
     if spec.training is None:
         raise TaskDefinitionError(
-            path, "health: no task type to validate [health] against; add a [training] table"
+            path,
+            "training: required while a task can serve only a model the platform trained; "
+            "a task without [training] needs a pinned model, which cannot be declared yet",
         )
-    task_type = _task_type(path, spec.training.task_type)
+    training = _training_spec(path, spec.training, contract.name, catalog)
     return TaskDefinition(
         task_id=spec.task_id,
         subject=spec.subject,
         target=spec.target,
+        output_contract=contract.name,
         stale_anchor_max_lag_hours=spec.stale_anchor_max_lag_hours,
         schedule=spec.schedule,
-        health=_validate(path, task_type.health_model, spec.health, location="health"),
-        training=_training_spec(path, spec.training, task_type, catalog),
+        health=_validate(path, contract.health_model, spec.health, location="health"),
+        training=training,
     )
-
-
-def _task_type(path: Path, name: str) -> TaskType[Any, Any]:
-    try:
-        return get_task_type(name)
-    except UnknownTaskTypeError as error:
-        raise TaskDefinitionError(path, f"training.task_type: {error}") from error
 
 
 def _training_spec(
     path: Path,
     training: _TrainingSection,
-    task_type: TaskType[Any, Any],
+    output_contract: str,
     catalog: Mapping[str, CWALocation],
 ) -> TrainingSpec:
+    try:
+        task_type = get_task_type(training.task_type)
+    except UnknownTaskTypeError as error:
+        raise TaskDefinitionError(path, f"training.task_type: {error}") from error
+    if output_contract not in task_type.output_contracts:
+        raise TaskDefinitionError(
+            path,
+            f"training.task_type: task type {task_type.name} cannot produce output contract "
+            f"{output_contract!r}; it produces {sorted(task_type.output_contracts)}",
+        )
     return TrainingSpec(
         task_type=training.task_type,
         schedule=training.schedule,

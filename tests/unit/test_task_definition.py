@@ -18,6 +18,7 @@ VALID_DEFINITION = """
 task_id = "{task_id}"
 subject = "nationwide"
 target = "hourly_actual_load"
+output_contract = "{output_contract}"
 stale_anchor_max_lag_hours = {stale_lag}
 
 [schedule]
@@ -61,6 +62,7 @@ def _definition(**overrides: str) -> str:
         "reference_points": '["Taipei"]',
         "stale_lag": "3",
         "training_cron": "0 0 * * *",
+        "output_contract": "load_curve",
     }
     return VALID_DEFINITION.format(**(values | overrides))
 
@@ -81,6 +83,7 @@ def test_shipped_definition_describes_the_dynamic_horizon_forecast() -> None:
     training = require_training(task)
 
     assert training.task_type == "recursive_regression"
+    assert task.output_contract == "load_curve"
     assert task.subject == "nationwide"
     assert task.target == "hourly_actual_load"
     assert [point.location for point in training.weather.reference_points] == [
@@ -102,13 +105,12 @@ def test_shipped_definition_describes_the_high_load_alert() -> None:
     training = require_training(task)
 
     assert training.task_type == "direct_classification"
+    assert task.output_contract == "high_load_alert"
     assert task.subject == "nationwide"
     assert [point.location for point in training.weather.reference_points] == [
         DEFAULT_CWA_LOCATIONS["Taipei"]
     ]
     assert training.weather.fields == ("temperature", "relative_humidity")
-    assert training.params.threshold.window_days == 28
-    assert training.params.threshold.quantile == 0.9
     assert training.policies.min_training_hours == 1344
     # 365 日的標籤，加上第一個標籤之前的 28 日門檻窗。
     assert training.policies.max_training_hours == (365 + 28) * 24
@@ -117,6 +119,36 @@ def test_shipped_definition_describes_the_high_load_alert() -> None:
     assert task.health.min_precision > 0.0
     assert task.health.min_recall > 0.0
     assert task.health.min_f1 > 0.0
+
+
+def test_shipped_anomaly_detection_flags_anomalies() -> None:
+    task = load_task_definitions(settings.tasks_dir, DEFAULT_CWA_LOCATIONS)["load_pattern_anomaly"]
+
+    assert require_training(task).task_type == "unsupervised_reconstruction"
+    assert task.output_contract == "anomaly_flag"
+
+
+def test_unknown_output_contract_is_rejected_with_the_defined_names(tmp_path: Path) -> None:
+    path = _write(tmp_path, _definition(output_contract="load_shape"))
+
+    with pytest.raises(TaskDefinitionError, match=r"output_contract: .*'load_curve'"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_output_contract_the_task_type_cannot_produce_is_rejected(tmp_path: Path) -> None:
+    path = _write(tmp_path, _definition(output_contract="anomaly_flag"))
+
+    with pytest.raises(
+        TaskDefinitionError, match="recursive_regression cannot produce output contract"
+    ):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_missing_output_contract_is_rejected(tmp_path: Path) -> None:
+    path = _write(tmp_path, _definition().replace('output_contract = "load_curve"\n', ""))
+
+    with pytest.raises(TaskDefinitionError, match="output_contract"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
 def test_shipped_tasks_train_at_distinct_times() -> None:
@@ -361,12 +393,12 @@ def test_missing_health_threshold_names_the_health_field(tmp_path: Path) -> None
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
-def test_a_task_without_training_fails_while_its_task_type_validates_health(
+def test_a_task_without_training_is_rejected_until_it_can_serve_a_pinned_model(
     tmp_path: Path,
 ) -> None:
-    """Without [training] nothing names the rules [health] is checked against, so loading stops."""
+    """Its output contract validates [health], but nothing could ever serve it yet."""
     text = _definition()
     path = _write(tmp_path, text[: text.index("[training]")])
 
-    with pytest.raises(TaskDefinitionError, match=r"health: .*\[training\]"):
+    with pytest.raises(TaskDefinitionError, match=r"training: .*pinned model"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)

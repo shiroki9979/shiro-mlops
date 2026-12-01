@@ -1,7 +1,7 @@
 # 快速上手：本地隨需用電負載預測
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-01
 
 剛接觸專案的開發者可以跟著本教學完成本地環境配置、資料入庫與模型訓練，取得第一次隨需負載預測結果。本教學不深入底層架構理論，也不說明雲端 Terraform 部署參數或 API 的完整欄位。
 
@@ -89,7 +89,7 @@ curl -X POST http://localhost:8000/predict \
   -d '{"horizon_hours": 24}'
 ```
 
-您將收到包含未來 24 個小時預測用電負載（$MW$）與氣象預報數值的 JSON 回應；`subject` 為預測對象，全台負載固定為 `nationwide`：
+您將收到包含未來 24 個小時預測用電負載（$MW$）與氣象預報數值（`inputs`，各氣象代表點的值與來源）的 JSON 回應；`subject` 為預測對象，全台負載固定為 `nationwide`：
 
 ```json
 {
@@ -101,21 +101,25 @@ curl -X POST http://localhost:8000/predict \
     {
       "datetime": "2026-08-22 00:00:00",
       "predicted_load_mw": 26850.4,
-      "temperature": 28.5,
-      "relative_humidity": 82.0,
-      "weather_sources": {
+      "inputs": {
         "temperature": {
           "Taipei": {
+            "value": 28.5,
             "source": "three_day",
-            "issued_at": "2026-08-21T23:00:00+08:00",
-            "source_updated_at": "2026-08-21T23:20:00+08:00"
+            "dataset_id": "F-D0047-089",
+            "issued_at": "2026-08-21T23:00:00",
+            "source_updated_at": "2026-08-21T23:20:00",
+            "observed_at": null
           }
         },
         "relative_humidity": {
           "Taipei": {
+            "value": 82.0,
             "source": "weekly",
-            "issued_at": "2026-08-21T23:00:00+08:00",
-            "source_updated_at": "2026-08-21T23:25:00+08:00"
+            "dataset_id": "F-D0047-091",
+            "issued_at": "2026-08-21T23:00:00",
+            "source_updated_at": "2026-08-21T23:25:00",
+            "observed_at": null
           }
         }
       }

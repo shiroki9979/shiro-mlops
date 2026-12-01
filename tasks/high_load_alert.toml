@@ -2,6 +2,8 @@
 task_id = "high_load_alert"
 subject = "nationwide"
 target = "hourly_actual_load"
+# 標籤（高負載門檻：錨點前 28 日全台逐時實際負載的 P90）由輸出契約定義，不在本檔設定。
+output_contract = "high_load_alert"
 # 預警以最新實際負載為錨點，無替代起點；落後請求時間超過此時數即拒絕而非降級。
 stale_anchor_max_lag_hours = 3
 
@@ -35,11 +37,6 @@ validation_fraction = 0.2
 [training.params]
 lags = [1, 2, 24, 168]       # 錨點前 k 小時的實際負載；錨點當下負載恆為特徵
 rolling_windows = [6, 24]
-
-[training.params.threshold]
-# 高負載門檻：錨點前 28 日（不含錨點後）全台逐時實際負載的 P90。
-window_days = 28
-quantile = 0.9
 
 [training.params.model]
 n_estimators = 200

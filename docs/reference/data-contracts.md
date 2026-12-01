@@ -196,7 +196,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - `applied_at` (TIMESTAMPTZ, NOT NULL DEFAULT NOW())：套用時刻。
   - **Constraint**: `PRIMARY KEY (id)`。
 - **查詢**：`SELECT * FROM schema_migration ORDER BY id` 即資料庫已套用的遷移。程式不提供讀取函式。
-- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
+- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
 - **套用**：`ensure_timescale_hypertables` 是唯一入口，由 API 啟動與每個建立 repository 的 Dagster run 執行。它先執行基線，再依序套用紀錄表裡沒有的遷移；全新與既有資料庫走同一條路。全部已記錄時，遷移只做一次查詢；基線不取任何表的鎖，不必等正在讀取的交易。
 - **已發布的遷移**：
 
@@ -208,11 +208,38 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0004_drop_cwa_header_status_columns` | 移除 `raw_cwa_observation_batch` 與 `raw_cwa_forecast_release` 的 `status` |
 | `0005_add_cwa_township_forecast_location_name` | `raw_cwa_township_forecast` 補上 `location_name`（原為基線裡的 `ADD COLUMN IF NOT EXISTS`）；SQLite 不執行 |
 | `0006_move_unit_generation_payload_to_batch` | 機組快照的完整回應移入 `raw_taipower_unit_generation_batch`，每個 `observed_at` 一筆，再移除 `raw_taipower_unit_generation_snapshot.raw_payload`（§3 第 8 項） |
+| `0007_create_worktree_update` | 建立 append-only 的 `worktree_update` 與拒絕修改、刪除的 trigger（§3.5） |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
 - **同時執行**：TimescaleDB 上，基線與每筆遷移共用同一把 advisory lock（`pg_advisory_xact_lock`）。基線在單一交易內先取鎖再執行，同時啟動的 process 因此不會同時建立基線新增的表。有未記錄的遷移時，該遷移的交易先取鎖，取得後重查紀錄表再決定是否執行，同一筆遷移只執行一次。SQLite 不加鎖。
 - **不支援降版**：紀錄表出現程式不認得的 `id` 時，`ensure_timescale_hypertables` 拋出 `UnknownSchemaMigrationError`，不執行任何遷移；API 啟動失敗，Dagster run 失敗。
+
+### 3.5 工作樹更新紀錄 `worktree_update`
+
+主機更新指令（`make host-update`，`shiro_mlops.deployment.host_update`）每次在主要 checkout 執行都寫一列；最新一列的 `to_commit` 是「主機目前在哪個 commit」的權威來源（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。在連結工作樹執行時指令拒絕執行，不寫任何列。操作步驟見 [如何更新地端主機的部署](../how-to/update-host-deployment.md)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0007_create_worktree_update` 建立（§3.4）。
+  - `id`（TimescaleDB 為 `BIGINT GENERATED ALWAYS AS IDENTITY`，SQLite 為 `INTEGER`，NOT NULL）：寫入順序。
+  - `updated_at` (TIMESTAMPTZ, NOT NULL)：指令結束的時刻，經 `to_storage_time` 寫入。
+  - `from_commit` (VARCHAR(64), NOT NULL)：執行前的 HEAD。
+  - `to_commit` (VARCHAR(64), NOT NULL)：執行結束時的 HEAD，不論結果；中止時等於 `from_commit`。
+  - `target_commit` (VARCHAR(64))：這次要移到的 commit，預設為 `origin/main` 的最新 commit，`--to` 指定時為該 commit；還沒解析出目標就中止時為 `NULL`。
+  - `method` (VARCHAR(16))：`serving_only`（變更全部在 `serving/` 底下，不停服務）或 `full`（停 API 與 Dagster、移動、重建並啟動、smoke check）；還沒選定做法就結束時為 `NULL`。
+  - `outcome` (VARCHAR(32), NOT NULL)：`succeeded`、`up_to_date`（已在目標，什麼都沒動）、`aborted`（工作樹沒有移動，原因在 `detail`）、`failed`（工作樹已移動，但重建、啟動或 smoke check 失敗；不自動退回）。資料庫不設 CHECK 約束，讀回時以 `UpdateOutcome` 驗證。
+  - `forced` (BOOLEAN, NOT NULL)：是否以 `--force` 略過等待 run 與避開快照擷取。
+  - `detail` (TEXT, NOT NULL)：中止或失敗的原因；`failed` 附上退回用的 `--to <from_commit>`。成功時為空字串。
+  - **Constraint**: `PRIMARY KEY (id)`。
+- **只能新增**：TimescaleDB 以 statement 層級的 trigger 拒絕 `UPDATE`、`DELETE` 與 `TRUNCATE`（函式 `reject_append_only_change`），SQLite 以 trigger 拒絕 `UPDATE` 與 `DELETE`，錯誤訊息為 `worktree_update is append-only`。永久保留。
+- **讀取**：`shiro_mlops.data.worktree_update_store.WorktreeUpdateStore`。`append` 寫一列；`latest()` 回傳 `id` 最大的一列，沒有任何列時為 `None`；`latest_commit()` 回傳該列的 `to_commit`。平台出處的 commit 取自 `latest_commit()`，不取映像建置時注入的 revision。
+- **smoke check 的主機端檢查**：`make smoke-check` 先在主機上執行 `shiro_mlops.deployment.host_check`，再在 Dagster 容器內執行既有的 smoke check，任一邊有 `FAIL` 即回傳非零。主機端檢查一律看 repo 的主要 checkout，只回報、不修正：
+
+| 檢查 | `FAIL` | `WARNING` |
+| :--- | :--- | :--- |
+| `host release branch` | 不在 `main` | — |
+| `host uncommitted changes` | `git status --porcelain` 非空（含未追蹤的檔案） | — |
+| `host recorded commit` | HEAD 不等於 `latest_commit()`，或還沒有任何紀錄 | — |
+| `host behind release` | — | HEAD 落後最近一次 fetch 的 `origin/main`，或沒有 `origin/main` |
 
 ## 4. Feast 特徵庫視圖 (Feature View Schema)
 

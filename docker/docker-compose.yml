@@ -122,6 +122,7 @@ services:
     working_dir: /dagster_home
     command: dagster dev -h 0.0.0.0 -p 3000 -f /workspace/src/shiro_mlops/pipelines/definitions.py
     ports:
+      # SYNC(src/shiro_mlops/deployment/host_update.py): 主機更新指令經這個埠查詢執行中的 run
       - "127.0.0.1:3000:3000"
     environment:
       DAGSTER_HOME: /dagster_home

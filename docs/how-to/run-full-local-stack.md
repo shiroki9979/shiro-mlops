@@ -30,7 +30,7 @@ cp .env.example .env
 make compose-up
 ```
 
-拉取新程式碼後，重新執行同一指令即可重建映像並套用。
+`make compose-up` 與 `make compose-down` 只在主要 checkout（`data/` 所在處）執行，在 git worktree 的連結工作樹裡拒絕執行。主機轉為部署專用之後，程式的更新改以 `make host-update` 進行，步驟見 [如何更新地端主機的部署](update-host-deployment.md)；轉換之前，拉取新程式碼後重新執行 `make compose-up` 即可重建映像並套用。
 
 API 與 Dagster 容器都以唯讀方式掛載整個 repo，Dagster 只能寫入另外掛載的 `data/`（容器內的 `DATA_DIR`，即 `/workspace/data`）：模型、Parquet 與預報檢視匯出都寫在這裡。容器內的程式因此改不到主機的原始碼、`.git/hooks` 或 `.env`。`make compose-up` 會先以目前的主機使用者建立 `data/published/`；不經 `make`、直接執行 `docker compose ... up` 時，請先執行 `mkdir -p data/published`，否則 Docker 會在主機上以 root 建立這個目錄。
 

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-12-01
 
 Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform for dynamic horizon power load forecasting.
 
@@ -31,6 +31,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - Full Local Stack: [docs/how-to/run-full-local-stack.md](docs/how-to/run-full-local-stack.md)
   - Lab Research Study: [docs/how-to/run-lab-study.md](docs/how-to/run-lab-study.md)
   - AWS Deployment: [docs/how-to/deploy-aws-infrastructure.md](docs/how-to/deploy-aws-infrastructure.md)
+  - Host Update: [docs/how-to/update-host-deployment.md](docs/how-to/update-host-deployment.md)
 
 ## Development Loop & Commands
 
@@ -73,6 +74,7 @@ uv run uvicorn shiro_mlops.service.api:app --host 0.0.0.0 --port 8000
 2. **Offline Unit/Integration Tests**: Tests in `tests/` must NOT depend on external live APIs; use fixtures in `tests/fixtures/`.
 3. **No Implementation Details in GLOSSARY.md**: `GLOSSARY.md` is strictly reserved for business domain terms. Technical details belong in `docs/reference/` or `docs/adr/`.
 4. **Diátaxis Discipline**: When adding docs, adhere strictly to the 4 quadrants (Tutorial, How-To, Reference, Explanation).
+5. **Never Develop in the Main Checkout**: The main checkout holds the host's `data/` and stays on `main`, moved only by `make host-update` (ADR-0020 §2.8). Work in a linked worktree (`git worktree add`), where `make compose-up`, `make compose-down` and `make host-update` refuse to run.
 
 ## Agent skills
 

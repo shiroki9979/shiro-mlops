@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum, StrEnum
+from enum import Enum
 from pathlib import Path
 from typing import ClassVar, Protocol, TypeVar
 
@@ -22,7 +22,6 @@ from pydantic import BaseModel
 from shiro_mlops.core.constants import DATETIME_COL
 
 P = TypeVar("P", bound=BaseModel)
-H = TypeVar("H", bound=BaseModel)
 
 
 class WeatherInput(Enum):
@@ -91,22 +90,13 @@ def split_at_validation(
     """Rows to fit and rows to validate, by target ``datetime``; no rows to fit is refused.
 
     Validation may be empty: task types then report no metrics rather than
-    placeholders, so ``assess_health`` warns about the unvalidated model.
+    placeholders, so the output contract's health rule warns about the unvalidated model.
     """
     is_validation = rows[DATETIME_COL] >= validation_start
     fitting, validation = rows.loc[~is_validation], rows.loc[is_validation]
     if fitting.empty:
         raise ValueError(f"No training rows before validation start {validation_start.isoformat()}")
     return fitting, validation
-
-
-class WeatherEchoingItem(BaseModel):
-    """Marks a prediction item that repeats the weather behind each predicted hour.
-
-    The task type declares only its own fields; the serving layer adds the task's
-    ``training.weather.fields`` and their ``weather_sources``, so items follow the task
-    definition instead of a fixed weather list.
-    """
 
 
 class TaskModel(Protocol):
@@ -125,21 +115,6 @@ class Trained:
 
     model: TaskModel
     metrics: Mapping[str, float]
-
-
-class HealthStatus(StrEnum):
-    """Monitoring verdict on a trained model."""
-
-    HEALTHY = "HEALTHY"
-    WARNING = "WARNING"
-
-
-@dataclass(frozen=True)
-class HealthAssessment:
-    """A monitoring verdict with the metric and threshold that decided it."""
-
-    status: HealthStatus
-    reason: str
 
 
 class ModelRecipeMismatchError(ValueError):
@@ -166,16 +141,18 @@ def require_trained_recipe(
         )
 
 
-class TaskType(Protocol[P, H]):
-    """How one family of tasks builds labels, trains, evaluates, predicts, and persists."""
+class TaskType(Protocol[P]):
+    """How one family of tasks builds features, trains, predicts, and persists.
+
+    ``output_contracts`` names the output contracts (``tasks/output_contracts.py``)
+    whose fields its predictions carry; the contract, not the task type, scores
+    them and judges health, so the metrics ``train`` reports are diagnostics the
+    contract's health rule reads by name.
+    """
 
     name: ClassVar[str]
     params_model: ClassVar[type[P]]
-    # 回應 schema 依任務類型與任務設定的天氣欄位而定（ADR-0009）：服務層以此組成
-    # /tasks/{task_id}/predict 的回應與 OpenAPI；繼承 WeatherEchoingItem 者另補上天氣欄位與來源。
-    prediction_item: ClassVar[type[BaseModel]]
-    # 健康判定門檻的 schema；門檻值來自任務設定 [health]，判定規則屬於任務類型。
-    health_model: ClassVar[type[H]]
+    output_contracts: ClassVar[frozenset[str]]
 
     def requirements(self, params: P) -> InputRequirements: ...
 
@@ -185,5 +162,3 @@ class TaskType(Protocol[P, H]):
         """Read the saved model, refusing it when ``params`` and ``weather_fields`` declare
         other inputs than it was trained with (``ModelRecipeMismatchError``)."""
         ...
-
-    def assess_health(self, thresholds: H, metrics: Mapping[str, float]) -> HealthAssessment: ...

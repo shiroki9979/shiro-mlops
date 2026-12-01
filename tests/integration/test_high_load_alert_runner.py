@@ -8,6 +8,7 @@ import pytest
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import deployed_task
+from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
     InsufficientLoadHistoryError,
@@ -19,7 +20,7 @@ from shiro_mlops.tasks.runner import (
     predict_task,
     train_task,
 )
-from shiro_mlops.tasks.types.base import HealthStatus, TaskModel
+from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
@@ -30,7 +31,8 @@ from tests.helpers import (
 HIGH_LOAD_ALERT = "high_load_alert"
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 ANCHOR = pd.Timestamp(LAST_HOUR)
-HOURS = 24 * 21
+# 輸出契約的 28 日門檻窗之後，再留兩週有完整門檻窗的錨點可訓練與驗證。
+HOURS = 24 * 42
 HORIZON_HOURS = 6
 FRESH_AS_OF = ANCHOR + pd.Timedelta(minutes=30)
 STALE_AS_OF = ANCHOR + pd.Timedelta(hours=3, minutes=1)
@@ -43,13 +45,10 @@ def shipped() -> TaskDefinition:
 
 @pytest.fixture
 def task(shipped: TaskDefinition) -> TaskDefinition:
-    """The shipped task with a 7-day threshold window so 21 days of load can train it."""
+    """The shipped task with a lower minimum accumulation so 42 days of load can train it."""
     params = require_training(shipped).params.model_copy(
         update={
-            "threshold": require_training(shipped).params.threshold.model_copy(
-                update={"window_days": 7}
-            ),
-            "model": require_training(shipped).params.model.model_copy(update={"n_estimators": 20}),
+            "model": require_training(shipped).params.model.model_copy(update={"n_estimators": 20})
         }
     )
     policies = require_training(shipped).policies.model_copy(update={"min_training_hours": HOURS})
@@ -93,7 +92,7 @@ def test_missing_forecast_degrades_and_keeps_one_prediction_per_weather_hour(
 
     assert outcome.mode == "degraded"
     assert outcome.predictions["datetime"].tolist() == outcome.weather["datetime"].tolist()
-    assert len(outcome.weather_sources) == HORIZON_HOURS
+    assert len(outcome.inputs) == HORIZON_HOURS
 
 
 def test_stale_load_anchor_refuses_the_alert(
@@ -123,7 +122,7 @@ def _drop_load_hours(
     [
         # A single missing hour leaves the threshold window incomplete.
         (ANCHOR - pd.Timedelta(hours=72), 1),
-        # 只剩錨點前 101 小時：歷史未涵蓋門檻窗。
+        # 門檻窗內缺了 380 小時。
         (ANCHOR - pd.Timedelta(days=20), 24 * 20 - 100),
     ],
 )
@@ -137,12 +136,12 @@ def test_threshold_window_without_enough_load_history_is_unavailable(
 ) -> None:
     _drop_load_hours(runtime, monkeypatch, gap_start, gap_hours)
 
-    with pytest.raises(InsufficientLoadHistoryError, match="168-hour window"):
+    with pytest.raises(InsufficientLoadHistoryError, match="672-hour window"):
         predict_task(task, model, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS)
 
     readiness = check_task_ready(task, model, runtime, as_of=FRESH_AS_OF)
     assert isinstance(readiness, InputsUnavailable)
-    assert "168-hour window" in readiness.reason
+    assert "672-hour window" in readiness.reason
 
 
 def test_monitoring_judges_metrics_with_the_configured_floors(

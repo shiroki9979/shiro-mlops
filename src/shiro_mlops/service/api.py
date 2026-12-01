@@ -4,9 +4,8 @@ import logging
 import operator
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from functools import cache, reduce
-from typing import Annotated, Any, Literal, Self, assert_never
+from typing import Annotated, Any, Literal, assert_never
 
 import pandas as pd
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -20,7 +19,7 @@ from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
 from shiro_mlops.service.served_tasks import (
@@ -40,12 +39,12 @@ from shiro_mlops.tasks.deployed import (
     deployed_task,
     deployed_tasks,
 )
+from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import WeatherEchoingItem
+from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 
 logger = logging.getLogger(__name__)
-WEATHER_SOURCES_FIELD = "weather_sources"
+INPUTS_FIELD = "inputs"
 FORECAST_MODE_DESCRIPTION = (
     "Forecast operating mode: normal, or degraded when any weather value was filled "
     "by an observation substitute"
@@ -128,38 +127,52 @@ class PredictionRequest(BaseModel):
     )
 
 
-@dataclass(frozen=True)
-class _ItemSchema:
-    """What shapes one task's prediction item; hashable, so each schema is built once."""
+class InputValue(BaseModel):
+    """One weather reference point's value of one field, and where that value came from.
 
-    task_type: str
-    weather_fields: tuple[str, ...]
+    Every key is always present. The source kind decides which provenance keys hold
+    a value: forecasts (three_day, weekly) carry dataset_id, issued_at and
+    source_updated_at; station observations carry observed_at; substitutes
+    (previous_day_observation, climatology) carry none. Times are Taiwan local time
+    in ISO 8601 without an offset.
+    """
 
-    @classmethod
-    def of(cls, task: TaskDefinition) -> Self:
-        training = require_training(task)
-        return cls(training.task_type, training.weather.fields)
+    value: float | None = Field(
+        description="The reference point's own value of the field; null when it has none"
+    )
+    source: WeatherSourceKind
+    dataset_id: str | None
+    issued_at: str | None
+    source_updated_at: str | None
+    observed_at: str | None
+
+
+Inputs = dict[str, dict[str, InputValue]]
+INPUTS_DESCRIPTION = (
+    "Weather behind this prediction: weather field → weather reference point alias → "
+    "value and source (ADR-0012). The shape stays the same whatever the inputs are."
+)
 
 
 @cache
-def _prediction_item(schema: _ItemSchema, name: str) -> type[BaseModel]:
-    """The task type's item, plus the task's own weather fields when the item echoes weather."""
-    item = get_task_type(schema.task_type).prediction_item
-    if not issubclass(item, WeatherEchoingItem):
-        return item
-    weather_fields: dict[str, Any] = {field: (float, ...) for field in schema.weather_fields}
+def _prediction_item(contract_name: str, name: str) -> type[BaseModel]:
+    """The output contract's item plus the fixed-shape ``inputs`` object."""
+    item = get_output_contract(contract_name).item
     return create_model(
         name,
         __base__=item,
         __doc__=item.__doc__,
-        **weather_fields,
-        # 天氣欄位 → 氣象代表點別名 → 來源（ADR-0012）。
-        weather_sources=(dict[str, dict[str, dict[str, str]]], ...),
+        inputs=(Inputs, Field(description=INPUTS_DESCRIPTION)),
     )
 
 
-# /predict 的 item 即動態視界預報任務的 item，名稱沿用既有 OpenAPI 契約。
-PredictionItem = _prediction_item(_ItemSchema.of(_served_task()), "PredictionItem")
+def _pascal(snake: str) -> str:
+    return "".join(part.title() for part in snake.split("_"))
+
+
+# WHY-NOT(PredictionItem): /predict 的 item 與動態視界預報任務輸出契約的 item 同形，但名稱沿用既有
+# OpenAPI 契約，不改叫 LoadCurvePredictionItem，以免依 schema 名稱產生的用戶端失效。
+PredictionItem = _prediction_item(_served_task().output_contract, "PredictionItem")
 
 
 class PredictionResponse(BaseModel):
@@ -171,7 +184,7 @@ class PredictionResponse(BaseModel):
 
 
 class TaskPredictionEnvelope(BaseModel):
-    """Fields every task prediction shares; ``predictions`` follows the task type."""
+    """Fields every task prediction shares; ``predictions`` follows the output contract."""
 
     status: str = "success"
     task_id: str
@@ -180,22 +193,26 @@ class TaskPredictionEnvelope(BaseModel):
 
 
 @cache
-def _task_prediction_response(task_id: str, schema: _ItemSchema) -> type[TaskPredictionEnvelope]:
+def _task_prediction_response(
+    task_id: str, task_type: str, output_contract: str
+) -> type[TaskPredictionEnvelope]:
     """Response model of one task, told apart from the others by its ``task_id`` constant."""
-    name = "".join(part.title() for part in task_id.split("_"))
-    item = _prediction_item(schema, f"{name}PredictionItem")
+    item = _prediction_item(output_contract, f"{_pascal(output_contract)}PredictionItem")
     return create_model(
-        f"{name}TaskPredictionResponse",
+        f"{_pascal(task_id)}TaskPredictionResponse",
         __base__=TaskPredictionEnvelope,
-        __doc__=f"Prediction of task {task_id}; items follow its task type and weather fields.",
+        __doc__=f"Prediction of task {task_id}; items follow its output contract {output_contract}.",
         task_id=(Literal[task_id], ...),
-        task_type=(Literal[schema.task_type], ...),
-        predictions=(list[item], ...),  # type: ignore[valid-type]  # 執行期才由任務設定建出的 model
+        task_type=(Literal[task_type], ...),
+        output_contract=(Literal[output_contract], ...),
+        predictions=(list[item], ...),  # type: ignore[valid-type]  # 執行期才由輸出契約建出的 model
     )
 
 
 def _response_model(task: TaskDefinition) -> type[TaskPredictionEnvelope]:
-    return _task_prediction_response(task.task_id, _ItemSchema.of(task))
+    return _task_prediction_response(
+        task.task_id, require_training(task).task_type, task.output_contract
+    )
 
 
 # 僅供 OpenAPI 描述；各任務的回應模型建構時即已驗證，端點不再以聯集重驗。
@@ -252,13 +269,14 @@ def predict_dynamic_horizon(request: PredictionRequest, served: Served) -> Predi
 def predict_for_task(
     task_id: str, request: TaskPredictionRequest, served: Served
 ) -> TaskPredictionEnvelope:
-    """Predict with one task; the prediction item schema depends on the task."""
+    """Predict with one task; the prediction item schema follows its output contract."""
     task = _task_or_404(served, task_id)
     outcome = _predict(served, task.task_id, horizon_hours=request.horizon_hours)
     return _response_model(task)(
         status="success",
         task_id=task.task_id,
         task_type=require_training(task).task_type,
+        output_contract=task.output_contract,
         subject=outcome.subject,
         mode=outcome.mode,
         predictions=_prediction_rows(outcome),
@@ -325,25 +343,30 @@ def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
 
 
 def _prediction_rows(outcome: PredictionOutcome) -> list[dict[str, object]]:
-    """Merge each prediction row with the weather row and sources at the same position.
-
-    The response model validates the rows against the task's item; fields it lacks are ignored.
-    """
-    rows = zip(
-        _records(outcome.predictions),
-        _records(outcome.weather),
-        outcome.weather_sources,
-        strict=True,
-    )
+    """Each prediction row with the inputs at the same position, as the contract's item expects."""
+    rows = zip(_records(outcome.predictions), outcome.inputs, strict=True)
     return [
         {
-            **weather,
             **prediction,
             DATETIME_COL: str(prediction[DATETIME_COL]),
-            WEATHER_SOURCES_FIELD: sources,
+            INPUTS_FIELD: _inputs(hour),
         }
-        for prediction, weather, sources in rows
+        for prediction, hour in rows
     ]
+
+
+def _inputs(hour: HourInputs) -> Inputs:
+    return {
+        field: {alias: _input_value(point) for alias, point in by_alias.items()}
+        for field, by_alias in hour.items()
+    }
+
+
+def _input_value(point: PointInput) -> InputValue:
+    provenance: dict[str, Any] = dict.fromkeys(
+        ("dataset_id", "issued_at", "source_updated_at", "observed_at")
+    )
+    return InputValue(value=point.value, **(provenance | point.source.as_dict()))
 
 
 def create_app(

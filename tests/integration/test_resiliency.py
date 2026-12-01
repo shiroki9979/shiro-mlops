@@ -266,12 +266,19 @@ def test_stale_forecast_degrades_predict_with_per_field_fallback_sources(
     body = response.json()
     assert body["status"] == "success"
     assert body["mode"] == "degraded"
-    assert [item["temperature"] for item in body["predictions"]] == list(PREVIOUS_DAY_TEMPERATURES)
+    temperatures = [item["inputs"]["temperature"]["Taipei"] for item in body["predictions"]]
+    assert [taipei["value"] for taipei in temperatures] == list(PREVIOUS_DAY_TEMPERATURES)
+    assert {taipei["source"] for taipei in temperatures} == {"previous_day_observation"}
     for item in body["predictions"]:
-        assert item["relative_humidity"] == pytest.approx(EXPECTED_CLIMATOLOGY_HUMIDITY)
-        assert item["weather_sources"] == {
-            "temperature": {"Taipei": {"source": "previous_day_observation"}},
-            "relative_humidity": {"Taipei": {"source": "climatology"}},
+        humidity = item["inputs"]["relative_humidity"]["Taipei"]
+        assert humidity["value"] == pytest.approx(EXPECTED_CLIMATOLOGY_HUMIDITY)
+        assert humidity == {
+            "value": humidity["value"],
+            "source": "climatology",
+            "dataset_id": None,
+            "issued_at": None,
+            "source_updated_at": None,
+            "observed_at": None,
         }
 
 
