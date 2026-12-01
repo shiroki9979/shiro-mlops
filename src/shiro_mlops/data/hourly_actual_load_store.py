@@ -9,7 +9,8 @@ Every row this store writes carries the derived source, and every derived hour i
 selects only that source, so d015046-era rows (NULL source) and other sources never
 mix into the derived series. Two reads look past the source: the accumulation counts
 legacy rows only to report them, and rederivation's check for occupied hours sees rows
-of any source so that it never overwrites one.
+of any source so that it never overwrites one. ``source_allows_null`` reads the column
+definition, not rows, so the smoke check can tell an upgrade missing ``NOT NULL``.
 Callers pass and receive Taiwan-local hours in a ``datetime`` column;
 the stored column name ``time`` stays inside this module.
 """
@@ -21,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, NATIONWIDE_SUBJECT
@@ -47,6 +48,9 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
 )
 
 REGIONAL_SNAPSHOT_SUM_SOURCE = "regional_snapshot_sum"
+# SYNC(docs/how-to/remove-legacy-d015046-load-rows.md): 與指南第 5 節的 ALTER TABLE 一起修改；約束要等
+# 操作員先清除舊列才能補上，所以不是 schema 遷移（ADR-0017）。
+ADD_SOURCE_NOT_NULL = "ALTER TABLE raw_taipower_load ALTER COLUMN source SET NOT NULL"
 
 _INSERT_DERIVED_HOURS = """
     INSERT INTO raw_taipower_load (time, subject, load_mw, source)
@@ -283,6 +287,19 @@ class HourlyActualLoadStore:
             legacy_rows=int(row.legacy_rows),
             latest_hour=from_storage_time_or_none(row.latest_time),
         )
+
+    def source_allows_null(self) -> bool:
+        """Whether ``source`` still accepts NULL, as on a database upgraded from before ADR-0008.
+
+        A fresh database creates the column ``NOT NULL``; an upgraded one keeps it
+        nullable until an operator removes the legacy rows and adds the constraint
+        (docs/how-to/remove-legacy-d015046-load-rows.md).
+        """
+        columns = inspect(self._engine).get_columns("raw_taipower_load")
+        for column in columns:
+            if column["name"] == "source":
+                return bool(column["nullable"])
+        raise LookupError("raw_taipower_load has no source column")
 
 
 def _derived_load_records(hourly_load: pd.DataFrame, subject: str) -> list[dict[str, object]]:

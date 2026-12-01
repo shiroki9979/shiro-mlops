@@ -1,4 +1,4 @@
-"""Container smoke check: schedule configuration, per-task readiness, and forecast issuing.
+"""Container smoke check: schedules, per-task readiness, forecast issuing, load source constraint.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -8,8 +8,8 @@ TimescaleDB connection are the deployed ones::
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
 ``issued_forecast_schedule`` stays off until the first successful training run).
-``--task`` keeps the shared ingestion, issuing, track record and export checks and
-limits task checks to one task, so a task whose threshold is met can be accepted
+``--task`` keeps the shared ingestion, issuing, track record, export and load source
+constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
 The check only evaluates schedule functions; it never launches a run.
 """
@@ -32,6 +32,7 @@ from dagster._core.scheduler.instigation import InstigatorType
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
+from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
 from shiro_mlops.pipelines.schedules import (
@@ -46,13 +47,18 @@ from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
-    "Container smoke check: schedule configuration, per-task readiness, and forecast issuing."
+    "Container smoke check: schedule configuration, per-task readiness, forecast issuing, "
+    "and the load source constraint."
 )
 
 # 任務的訓練與監控只能讀 raw_taipower_load 資料表；執行下列資產即代表會讀快照表或呼叫外部 API。
 FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
     (*TAIPOWER_REALTIME_SNAPSHOT_ASSETS, *CWA_INGESTION_ASSETS, HOURLY_ACTUAL_LOAD_ASSET)
 )
+
+
+LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
+REMOVE_LEGACY_ROWS_GUIDE = "docs/how-to/remove-legacy-d015046-load-rows.md"
 
 
 class CheckStatus(StrEnum):
@@ -174,6 +180,7 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
         *check_load_consumer_boundaries(deployment.defs, tasks),
         *check_downstream_readiness(deployment, tasks),
         *check_issued_forecast_ticks(deployment),
+        check_load_source_constraint(deployment),
     ]
 
 
@@ -237,6 +244,37 @@ def check_issued_forecast_ticks(deployment: Deployment) -> list[CheckResult]:
     return [_check_tick(deployment, name) for name in ISSUED_FORECAST_SCHEDULES]
 
 
+def check_load_source_constraint(deployment: Deployment) -> CheckResult:
+    """An upgraded database matches the fresh schema once ``source`` is ``NOT NULL``."""
+    store = deployment.repository.hourly_actual_load_store
+    try:
+        allows_null = store.source_allows_null()
+        legacy_rows = store.accumulation().legacy_rows if allows_null else 0
+    except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+        return CheckResult(
+            LOAD_SOURCE_CHECK,
+            CheckStatus.FAIL,
+            f"Cannot read raw_taipower_load: {_summarize(error)}",
+        )
+    if not allows_null:
+        return CheckResult(
+            LOAD_SOURCE_CHECK, CheckStatus.PASS, "source is NOT NULL, as the data contract requires"
+        )
+    if legacy_rows == 0:
+        return CheckResult(
+            LOAD_SOURCE_CHECK,
+            CheckStatus.FAIL,
+            "legacy rows are gone but source still allows NULL; run "
+            f"'{ADD_SOURCE_NOT_NULL};' ({REMOVE_LEGACY_ROWS_GUIDE} section 5)",
+        )
+    return CheckResult(
+        LOAD_SOURCE_CHECK,
+        CheckStatus.WAIT,
+        f"source still allows NULL with {legacy_rows} legacy row(s); inventory, back up and "
+        f"remove them, then add NOT NULL ({REMOVE_LEGACY_ROWS_GUIDE} from section 3)",
+    )
+
+
 def running_schedule_names(instance: DagsterInstance) -> frozenset[str]:
     """Names of schedules the instance's daemon will tick."""
     states = instance.all_instigator_state(instigator_type=InstigatorType.SCHEDULE)
@@ -275,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(deployed_tasks()),
         help=(
             "Check only this task, plus the shared ingestion, issuing, track record "
-            "and export schedules."
+            "and export schedules and the load source constraint."
         ),
     )
     args = parser.parse_args(argv)
