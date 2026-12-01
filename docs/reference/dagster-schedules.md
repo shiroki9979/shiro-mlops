@@ -1,7 +1,7 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-29
+> - Last Updated: 2026-12-01
 
 ---
 
@@ -28,7 +28,7 @@
      | :--- | :--- | :--- |
      | 資產 | `{task_id}__features` | 經 runner `load_training_data` 讀取並套用最低累積，輸出 `training_table`（以目標序列與觀測天氣的時間軸聯集為主鍵序列化：`datetime`、`subject`、`load_mw` 與 `weather.fields`，保留負載缺漏小時的觀測天氣；`rows` metadata 為訓練表總列數）；資產依賴（`deps`）`raw_taipower_load` 與 `raw_cwa_station_observation`，但不執行它們 |
      | 資產 | `{task_id}__model` | 以 `training_data_from_table` 還原上游訓練表後經 `fit_task` 訓練，不再重讀資料庫；模型存入 `DATA_DIR/models/{task_id}/`，並寫入 MLflow（見下）。輸出 `task_id`、`metrics`、`run_id`、`model_version`、`model_path`、`training_rows`；materialization metadata 除各 metric 外，另記 `model_sha256`（剛保存的模型目錄雜湊，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）與 `mlflow_model_version`（MLflow model version；MLflow 不可用、`run_id` 為 `local_run` 時為空值，`model_sha256` 照常記錄） |
-     | 資產 | `{task_id}__monitoring` | 經 runner `monitor_task` 以有界查詢讀取有效逐時觀測數與 `as_of` 以前最新一列（僅 `source = 'regional_snapshot_sum'`），再由任務類型 `assess_health` 以任務設定 `[health]` 門檻判定；輸出 `task_id`、`status`（`HEALTHY`／`WARNING`）、`health_reason`、`metrics`、`training_rows`、`target_hours`（有效逐時目標觀測數）、`latest_target_time`、`latest_target_value`（目前任務的目標皆為逐時實際負載，單位 MW） |
+     | 資產 | `{task_id}__monitoring` | 經 runner `monitor_task` 以有界查詢讀取有效逐時觀測數與 `as_of` 以前最新一列（僅 `source = 'regional_snapshot_sum'`），再由任務設定指名的輸出契約的 `assess_health` 以任務設定 `[health]` 門檻判定（[ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)）；輸出 `task_id`、`status`（`HEALTHY`／`WARNING`）、`health_reason`、`metrics`、`training_rows`、`target_hours`（有效逐時目標觀測數）、`latest_target_time`、`latest_target_value`（目前任務的目標皆為逐時實際負載，單位 MW） |
      | job | `{task_id}__training_job` | selection 為 `{task_id}__features` 及其所有下游（model、monitoring，以及只掛在該任務的資產，例如 Feast 匯出） |
      | job | `{task_id}__monitoring_job` | selection 僅含 `{task_id}__monitoring`；model 輸出取自最近一次訓練的 I/O Manager 產物，不重跑讀取訓練歷史的 features |
      | 排程 | `{task_id}__training_schedule` | cron 取自 `[schedule].training`，時區 `Asia/Taipei`；只看最低累積，未達時以 `SkipReason` 揭露差距，不受模型狀態影響（見下方冷啟動階段） |
@@ -78,9 +78,11 @@
    - **排程**：`10 * * * *`（`Asia/Taipei`）；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避（Dagster 依序等待 30／90／210 秒，約 5.5 分鐘內結束）；重試用盡時 run 必須失敗且不得改動既有資料。
    - **故障邊界**：使用獨立 job 與 schedule，不與台電即時快照、任務訓練或監控工作共用成敗狀態。
    - **來源 port**：觀測與預報資產皆由 `cwa_source` resource 注入來源；正式環境綁定 `CWAClient`（API key 取自 settings），其回傳已 parse 的 typed batch／release。
+   - **覆寫計數**：`raw_cwa_station_observation` 每次 materialization 的 metadata 記下 `row_count`（這一批的測站觀測列數）、`overwritten_null_filled_rows` 與 `overwritten_value_changed_rows`：鍵 `(observed_at, station_id)` 已存在，而且預測輸入讀取的氣溫或相對濕度由空值變成有值、或由有值變成不同的值的列數。計數以寫入前已存的列為準，與寫入在同一個交易內；兩欄變化不同的列兩項都計。空值不覆寫已存的值（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以不計。覆寫時 `created_at` 不變，這兩項計數就是知悉時間近似的誤差來源（[ADR-0018 §5](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#5-notes) 2026-11-30 註記）。只記數量，不保存被覆寫的舊值；缺站而失敗的 run 不產生 materialization，計數只留在 run log。
 4. **CWA 鄉鎮預報版本擷取工作**：
    - **排程**：`40 * * * *`（`Asia/Taipei`）；每小時檢查 `F-D0047-089` 與 `F-D0047-091`，以 `(dataset_id, IssueTime, Update)` 去重；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避；重試用盡時 run 必須失敗且不得改動既有預報版本。
    - **故障邊界**：使用獨立 job 與 schedule，不因觀測擷取或其他管線失敗而跳過當次預報版本。
+   - **覆寫計數**：`raw_cwa_township_forecast` 每次 materialization 的 metadata 記下 `row_count`（兩個產品合計的預報列數）與 `overwritten_rows`：同一個預報版本 `(dataset_id, issued_at, source_updated_at)` 中，同一個有效時間與鄉鎮的列已存在，而且氣溫或相對濕度有變（含有值變成空值）的列數。計數方式、`created_at` 與失敗 run 的處理同測站觀測。
 5. **`hourly_actual_load_job`**：
    - **排程**：`5 * * * *`（`Asia/Taipei`）；以 `tick_run_request` 把 tick 同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），資產沒有設定欄位。無 tick 的手動排程評估兩者都不帶，run 以建立時刻為準。
    - **管線鏈路**：讀取 `raw_taipower_regional_supply_demand_snapshot`，依 [資料契約 §1](data-contracts.md#1-台電用電負載實體-taipower-load-schema) 推算已結束小時，以 `(time, subject)` upsert 至 `raw_taipower_load`，`subject` 為 `nationwide`；不呼叫任何台電外部 API。
@@ -122,4 +124,4 @@
 10. **本機冷啟動**：
     - 空資料庫啟動後，台電即時快照排程須先累積區域快照，且 `hourly_actual_load_job` 產出的有效逐時觀測達訓練最低累積；之後由操作人員依序 materialize CWA 觀測資產、CWA 預報資產與訓練工作；完成前 `/ready` 回傳 HTTP 503。
     - 不新增一次性 bootstrap sensor，也不等待每日訓練排程自然觸發。
-    - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查排程註冊與啟用狀態（任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果，並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間首次訓練成功後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 讀第 1 項的冷啟動階段，與排程讀的是同一個判定，訊息為階段名稱加上階段原因：兩邊都沒有模型的三個階段為 `WAIT`，「已訓練」為 `PASS`，「紀錄與目錄不一致」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`），原因點名缺少的一邊與處理方式。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與兩個 tick 皆為 `FAIL`；只讀不到訓練紀錄或模型目錄時只有冷啟動階段那一行為 `FAIL`；兩者都不中斷其餘檢查。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取、發布、預報實績與匯出排程檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。
+    - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查排程註冊與啟用狀態（任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果，並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間首次訓練成功後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 讀第 1 項的冷啟動階段，與排程讀的是同一個判定，訊息為階段名稱加上階段原因：兩邊都沒有模型的三個階段為 `WAIT`，「已訓練」為 `PASS`，「紀錄與目錄不一致」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`），原因點名缺少的一邊與處理方式。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與兩個 tick 皆為 `FAIL`；只讀不到訓練紀錄或模型目錄時只有冷啟動階段那一行為 `FAIL`；兩者都不中斷其餘檢查。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取、發布、預報實績與匯出排程檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。`make smoke-check` 在容器內的檢查之前，先在主機上執行主要 checkout 的主機端檢查（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），任一邊有 `FAIL` 即回傳非零。

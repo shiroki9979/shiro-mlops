@@ -35,9 +35,12 @@ from shiro_mlops.core.constants import (
     MAX_HORIZON_HOURS,
     SATURDAY,
 )
+from shiro_mlops.tasks.output_contracts import (
+    ANOMALY_FLAG,
+    FALSE_POSITIVE_RATE_METRIC,
+    RECALL_METRIC,
+)
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
-    HealthStatus,
     InputRequirements,
     PredictionData,
     Trained,
@@ -64,8 +67,6 @@ SCORE_COL = "anomaly_score"
 IS_ANOMALY_COL = "is_anomaly"
 THRESHOLD_COL = "threshold"
 THRESHOLD_METRIC = "threshold"
-RECALL_METRIC = "recall"
-FALSE_POSITIVE_RATE_METRIC = "false_positive_rate"
 # 合成異常強度以常態負載的比例表示；對應颱風停班停課、大規模停電等用電型態異常的量級。
 SUDDEN_DROP_HOURS = 6
 SUDDEN_DROP_FRACTION = 0.2
@@ -99,24 +100,6 @@ class UnsupervisedReconstructionParams(BaseModel):
         return self.window_hours + MAX_HORIZON_HOURS
 
 
-class UnsupervisedReconstructionPrediction(BaseModel):
-    """One scored window, reported at its end hour."""
-
-    datetime: str
-    anomaly_score: float
-    is_anomaly: bool
-    threshold: float
-
-
-class UnsupervisedReconstructionHealth(BaseModel):
-    """Monitoring thresholds read from the task definition's ``[health]`` table."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    min_recall: float = Field(gt=0.0, le=1.0)
-    max_false_positive_rate: float = Field(ge=0.0, lt=1.0)
-
-
 class UnsupervisedReconstruction:
     """Task type adapter for window reconstruction anomaly detection."""
 
@@ -124,10 +107,7 @@ class UnsupervisedReconstruction:
     params_model: ClassVar[type[UnsupervisedReconstructionParams]] = (
         UnsupervisedReconstructionParams
     )
-    prediction_item: ClassVar[type[BaseModel]] = UnsupervisedReconstructionPrediction
-    health_model: ClassVar[type[UnsupervisedReconstructionHealth]] = (
-        UnsupervisedReconstructionHealth
-    )
+    output_contracts: ClassVar[frozenset[str]] = frozenset({ANOMALY_FLAG.name})
 
     def requirements(self, params: UnsupervisedReconstructionParams) -> InputRequirements:
         return InputRequirements(
@@ -181,29 +161,6 @@ class UnsupervisedReconstruction:
             },
         )
         return model
-
-    def assess_health(
-        self, thresholds: UnsupervisedReconstructionHealth, metrics: Mapping[str, float]
-    ) -> HealthAssessment:
-        """Healthy while recall reaches ``min_recall`` and false positives stay within bounds."""
-        limits = (
-            f"min_recall={thresholds.min_recall}, "
-            f"max_false_positive_rate={thresholds.max_false_positive_rate}"
-        )
-        missing = [m for m in (RECALL_METRIC, FALSE_POSITIVE_RATE_METRIC) if m not in metrics]
-        if missing:
-            return HealthAssessment(
-                HealthStatus.WARNING, f"No {', '.join(missing)} metric to compare with {limits}"
-            )
-        recall = float(metrics[RECALL_METRIC])
-        false_positive_rate = float(metrics[FALSE_POSITIVE_RATE_METRIC])
-        observed = f"recall={recall:.4g}, false_positive_rate={false_positive_rate:.4g}"
-        healthy = (
-            recall >= thresholds.min_recall
-            and false_positive_rate <= thresholds.max_false_positive_rate
-        )
-        status = HealthStatus.HEALTHY if healthy else HealthStatus.WARNING
-        return HealthAssessment(status, f"{observed} against {limits}")
 
 
 # --- numpy forward pass --------------------------------------------------------------------

@@ -80,7 +80,9 @@ def test_repository_preserves_taiwan_instant_across_timescaledb_storage_and_quer
     try:
         assert load_store.write(load_df, subject=subject) == 1
         assert load_store.write(revised_load_df, subject=subject) == 1
-        assert repository.cwa_weather_store.upsert_cwa_observation_batch(observation_batch) == 1
+        assert (
+            repository.cwa_weather_store.upsert_cwa_observation_batch(observation_batch).rows == 1
+        )
 
         with timescaledb_engine.connect() as connection:
             stored_load_time = connection.execute(

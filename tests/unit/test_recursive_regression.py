@@ -13,9 +13,9 @@ from shiro_mlops.features.transformers import (
     create_lag_features,
     create_rolling_features,
 )
+from shiro_mlops.tasks.output_contracts import LOAD_CURVE, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    HealthStatus,
     ModelRecipeMismatchError,
     PredictionData,
     TrainingData,
@@ -159,12 +159,12 @@ def test_saved_model_reloads_with_identical_predictions(trained, tmp_path: Path)
 def test_validation_split_after_all_rows_reports_no_metrics_so_health_warns() -> None:
     """Without validation rows, reporting zero MAPE would make an unmeasured model appear healthy."""
     after_last_row = pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
+    thresholds = LOAD_CURVE.health_model.model_validate({"max_mape": 10.0})
 
     result = task_type.train(PARAMS, _training_data(validation_start=after_last_row))
 
     assert result.metrics == {}
-    assert task_type.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
+    assert LOAD_CURVE.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
 
 
 def test_validation_split_before_all_rows_refuses_to_train() -> None:
@@ -187,30 +187,6 @@ def test_rows_beyond_a_two_hour_weather_gap_are_dropped_not_synthesized() -> Non
     result = task_type.train(PARAMS, gapped)
 
     assert result.metrics == {}
-
-
-@pytest.mark.parametrize(
-    ("mape", "expected"),
-    [(9.99, HealthStatus.HEALTHY), (10.0, HealthStatus.WARNING), (25.0, HealthStatus.WARNING)],
-)
-def test_health_compares_validation_mape_with_the_configured_ceiling(
-    mape: float, expected: HealthStatus
-) -> None:
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
-
-    assessment = task_type.assess_health(thresholds, {"mape": mape, "rmse": 1.0, "mae": 1.0})
-
-    assert assessment.status is expected
-    assert "max_mape" in assessment.reason
-
-
-def test_health_without_a_mape_metric_warns_instead_of_passing() -> None:
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
-
-    assessment = task_type.assess_health(thresholds, {"rmse": 1.0})
-
-    assert assessment.status is HealthStatus.WARNING
-    assert "mape" in assessment.reason
 
 
 DAY_OFF_DROP_MW = 4000.0

@@ -1,6 +1,7 @@
 """Direct classification task type: one LightGBM classifier answers every lead hour at once.
 
-Used by the high-load alert: each row pairs what is known at an
+Produces the high-load alert output contract, whose label definition (the
+high-load threshold) it trains on: each row pairs what is known at an
 anchor hour (its load, load lags and rolling statistics, and the high-load
 threshold) with one target hour's calendar, weather and lead time. Unlike the
 recursive strategy, no forecast output is fed back in. Models are persisted as
@@ -9,8 +10,8 @@ LightGBM's native text format plus JSON metadata (ADR-0010).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -19,22 +20,15 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sklearn.metrics import f1_score, precision_score, recall_score
 
-from shiro_mlops.core.constants import (
-    DATETIME_COL,
-    HOURS_PER_DAY,
-    LOAD_MW_COL,
-    MAX_HORIZON_HOURS,
-)
+from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, MAX_HORIZON_HOURS
 from shiro_mlops.features.transformers import create_calendar_features
+from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT, HighLoadThreshold
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
-    HealthStatus,
     HistoryCoverage,
     InputRequirements,
     PredictionData,
     Trained,
     TrainingData,
-    WeatherEchoingItem,
     WeatherInput,
     require_trained_recipe,
     split_at_validation,
@@ -61,7 +55,6 @@ PROBABILITY_COL = "probability"
 MAX_LEAD_HOURS = MAX_HORIZON_HOURS
 # 以機率 0.5 判定是否預警，與 LightGBM 二元分類的預設決策界線一致。
 ALERT_PROBABILITY = 0.5
-METRIC_NAMES = ("precision", "recall", "f1")
 NON_FEATURE_COLUMNS = frozenset({ANCHOR_COL, DATETIME_COL, LOAD_MW_COL, LABEL_COL})
 FIXED_LIGHTGBM_PARAMS: dict[str, Any] = {**LIGHTGBM_BASE_PARAMS, "objective": "binary"}
 # WHY-NOT(FEATURE_DTYPE): 不沿用 float64：每個錨點展開 168 列，一年逐時負載即超過百萬列，
@@ -69,25 +62,14 @@ FIXED_LIGHTGBM_PARAMS: dict[str, Any] = {**LIGHTGBM_BASE_PARAMS, "objective": "b
 FEATURE_DTYPE = np.float32
 
 
-class HighLoadThresholdParams(BaseModel):
-    """How the high-load threshold is derived from load known at the anchor."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    window_days: PositiveInt
-    quantile: float = Field(gt=0.0, lt=1.0)
-
-    @property
-    def window_hours(self) -> int:
-        return self.window_days * HOURS_PER_DAY
-
-
 class DirectClassificationParams(BaseModel):
-    """Threshold rule, anchor feature recipe and model hyperparameters from the task definition."""
+    """Anchor feature recipe and model hyperparameters from the task definition.
+
+    The high-load threshold is the output contract's label, not a parameter.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    threshold: HighLoadThresholdParams
     lags: list[PositiveInt] = Field(min_length=1)
     rolling_windows: list[PositiveInt] = Field(min_length=1)
     # 放假日特徵（GLOSSARY）：依目標小時的日期判定，預設關閉以維持既有特徵集。
@@ -97,26 +79,7 @@ class DirectClassificationParams(BaseModel):
     @property
     def lookback_hours(self) -> int:
         """History that covers the threshold window plus the longest lag or rolling window."""
-        return self.threshold.window_hours + max(*self.lags, *self.rolling_windows)
-
-
-class DirectClassificationPrediction(WeatherEchoingItem):
-    """One served alert hour: the verdict, its probability and threshold, served with the weather."""
-
-    datetime: str
-    is_high_load: bool
-    probability: float
-    threshold_mw: float
-
-
-class DirectClassificationHealth(BaseModel):
-    """Monitoring floors read from the task definition's ``[health]`` table."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    min_precision: float = Field(ge=0.0, le=1.0)
-    min_recall: float = Field(ge=0.0, le=1.0)
-    min_f1: float = Field(ge=0.0, le=1.0)
+        return HIGH_LOAD_ALERT.label.window_hours + max(*self.lags, *self.rolling_windows)
 
 
 class DirectClassification:
@@ -124,14 +87,13 @@ class DirectClassification:
 
     name: ClassVar[str] = TASK_TYPE_NAME
     params_model: ClassVar[type[DirectClassificationParams]] = DirectClassificationParams
-    prediction_item: ClassVar[type[BaseModel]] = DirectClassificationPrediction
-    health_model: ClassVar[type[DirectClassificationHealth]] = DirectClassificationHealth
+    output_contracts: ClassVar[frozenset[str]] = frozenset({HIGH_LOAD_ALERT.name})
 
     def requirements(self, params: DirectClassificationParams) -> InputRequirements:
         return InputRequirements(
             weather=WeatherInput.FORECAST,
             lookback_hours=params.lookback_hours,
-            history_coverage=HistoryCoverage.complete(params.threshold.window_hours),
+            history_coverage=HistoryCoverage.complete(HIGH_LOAD_ALERT.label.window_hours),
         )
 
     def train(self, params: DirectClassificationParams, data: TrainingData) -> Trained:
@@ -148,29 +110,10 @@ class DirectClassification:
         model = DirectClassificationModel.load(directory)
         require_trained_recipe(
             directory,
-            trained=_recipe(model.params, model.weather_columns),
-            declared=_recipe(params, weather_fields),
+            trained=_recipe(model.params, model.label, model.weather_columns),
+            declared=_recipe(params, HIGH_LOAD_ALERT.label, weather_fields),
         )
         return model
-
-    def assess_health(
-        self, thresholds: DirectClassificationHealth, metrics: Mapping[str, float]
-    ) -> HealthAssessment:
-        """Healthy only while every metric reaches its floor; a missing metric warns."""
-        verdicts = []
-        for metric in METRIC_NAMES:
-            floor = getattr(thresholds, f"min_{metric}")
-            if metric not in metrics:
-                return HealthAssessment(
-                    HealthStatus.WARNING, f"No {metric} metric to compare with min_{metric}={floor}"
-                )
-            value = float(metrics[metric])
-            if value < floor:
-                return HealthAssessment(
-                    HealthStatus.WARNING, f"{metric}={value:.4g} < min_{metric}={floor}"
-                )
-            verdicts.append(f"{metric}={value:.4g} >= min_{metric}={floor}")
-        return HealthAssessment(HealthStatus.HEALTHY, "; ".join(verdicts))
 
 
 class DirectClassificationModel:
@@ -181,11 +124,13 @@ class DirectClassificationModel:
         booster: lgb.Booster,
         *,
         params: DirectClassificationParams,
+        label: HighLoadThreshold,
         feature_names: list[str],
         weather_columns: list[str],
     ):
         self.booster = booster
         self.params = params
+        self.label = label
         self.feature_names = feature_names
         self.weather_columns = weather_columns
 
@@ -211,6 +156,7 @@ class DirectClassificationModel:
         return cls(
             classifier.booster_,
             params=params,
+            label=HIGH_LOAD_ALERT.label,
             feature_names=feature_names,
             weather_columns=weather_columns,
         )
@@ -230,11 +176,12 @@ class DirectClassificationModel:
     def predict(self, data: PredictionData) -> pd.DataFrame:
         """One row per weather hour, in the weather's order, as the generic endpoint requires."""
         anchor = pd.Timestamp(data.anchor)
-        known = _anchor_features(self.params, _load_series(data.load_history)).loc[[anchor]]
+        load = _load_series(data.load_history)
+        known = _anchor_features(self.params, self.label, load).loc[[anchor]]
         if known[THRESHOLD_COL].isna().any():
             raise ValueError(
-                f"Load history has fewer than {self.params.threshold.window_hours} hours in "
-                f"the {self.params.threshold.window_days}-day high-load threshold window "
+                f"Load history has fewer than {self.label.window_hours} hours in "
+                f"the {self.label.window_days}-day high-load threshold window "
                 f"ending at anchor {anchor.isoformat()}"
             )
         targets = pd.DatetimeIndex(pd.to_datetime(data.weather[DATETIME_COL]))
@@ -264,6 +211,7 @@ class DirectClassificationModel:
     def save(self, directory: Path) -> None:
         metadata = {
             "params": self.params.model_dump(),
+            "threshold": asdict(self.label),
             "max_lead_hours": MAX_LEAD_HOURS,
             "feature_names": self.feature_names,
             "weather_columns": self.weather_columns,
@@ -273,18 +221,25 @@ class DirectClassificationModel:
     @classmethod
     def load(cls, directory: Path) -> DirectClassificationModel:
         booster, metadata = MODEL_FILES.load(directory)
+        params = dict(metadata["params"])
+        # WHY-NOT(threshold): 高負載門檻移入輸出契約前保存的模型，門檻定義記在 params 裡；
+        # 取出後照樣與契約比對，定義相同的舊模型不必重訓即可服務。
+        threshold = metadata.get("threshold") or params.pop("threshold")
         return cls(
             booster,
-            params=DirectClassificationParams.model_validate(metadata["params"]),
+            params=DirectClassificationParams.model_validate(params),
+            label=HighLoadThreshold(**threshold),
             feature_names=metadata["feature_names"],
             weather_columns=metadata["weather_columns"],
         )
 
 
-def _recipe(params: DirectClassificationParams, weather: Sequence[str]) -> dict[str, object]:
+def _recipe(
+    params: DirectClassificationParams, label: HighLoadThreshold, weather: Sequence[str]
+) -> dict[str, object]:
     """What decides a model's inputs and labels; list order and hyperparameters decide nothing."""
     return {
-        "threshold": params.threshold.model_dump(),
+        "threshold": asdict(label),
         "lags": sorted(params.lags),
         "rolling_windows": sorted(params.rolling_windows),
         "day_off": params.day_off,
@@ -305,7 +260,7 @@ def training_rows(params: DirectClassificationParams, data: TrainingData) -> pd.
     compares it with the float64 threshold, so rounding the features never flips a label.
     """
     load = _load_series(data.load)
-    known = _anchor_features(params, load).dropna(subset=[THRESHOLD_COL])
+    known = _anchor_features(params, HIGH_LOAD_ALERT.label, load).dropna(subset=[THRESHOLD_COL])
     anchor_position = np.repeat(np.arange(len(known)), MAX_LEAD_HOURS)
     leads = np.tile(np.arange(1, MAX_LEAD_HOURS + 1), len(known))
     targets = pd.DatetimeIndex(known.index)[anchor_position] + pd.to_timedelta(leads, unit="h")
@@ -336,11 +291,13 @@ def _load_series(load: pd.DataFrame) -> pd.Series:
     return _by_hour(load)[LOAD_MW_COL].astype(float).sort_index()
 
 
-def _anchor_features(params: DirectClassificationParams, load: pd.Series) -> pd.DataFrame:
+def _anchor_features(
+    params: DirectClassificationParams, label: HighLoadThreshold, load: pd.Series
+) -> pd.DataFrame:
     """Everything known at each anchor hour; time-based windows never look past the anchor.
 
-    The threshold covers the window (anchor - window_days, anchor]; anchors with
-    fewer than ``window_hours`` load hours in that window get no threshold.
+    The threshold is the contract's label at the anchor (``HighLoadThreshold.thresholds``);
+    anchors without a complete threshold window get none.
     """
     features = pd.DataFrame({ANCHOR_LOAD_COL: load}, index=load.index)
     for lag in params.lags:
@@ -350,9 +307,7 @@ def _anchor_features(params: DirectClassificationParams, load: pd.Series) -> pd.
         rolling = load.rolling(f"{window}h")
         features[f"{LOAD_MW_COL}_rolling_mean_{window}"] = rolling.mean()
         features[f"{LOAD_MW_COL}_rolling_std_{window}"] = rolling.std().fillna(0.0)
-    threshold_window = load.rolling(f"{params.threshold.window_hours}h")
-    covered = threshold_window.count() >= params.threshold.window_hours
-    features[THRESHOLD_COL] = threshold_window.quantile(params.threshold.quantile).where(covered)
+    features[THRESHOLD_COL] = label.thresholds(load)
     features.index.name = ANCHOR_COL
     return features
 

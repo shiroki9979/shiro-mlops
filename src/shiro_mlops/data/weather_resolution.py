@@ -141,7 +141,7 @@ class WeatherValueSource:
         return cls(WeatherSourceKind.STATION_OBSERVATION, observed_at=observed_at)
 
     def as_dict(self) -> dict[str, str]:
-        """The ``weather_sources`` JSON of this value: ``source`` plus the kind's own fields."""
+        """This value's provenance as JSON: ``source`` plus the kind's own fields."""
         result = {"source": self.kind.value}
         for name in _OPTIONAL_FIELDS:
             value = getattr(self, name)

@@ -11,10 +11,11 @@ from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind, WeatherValueSource
 from shiro_mlops.tasks import runner
 from shiro_mlops.tasks.definition import TaskDefinition, WeightedReferencePoint
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
     InsufficientLoadHistoryError,
@@ -34,7 +35,7 @@ from shiro_mlops.tasks.runner import (
     training_data_from_table,
     training_table,
 )
-from shiro_mlops.tasks.types.base import HealthStatus, TaskModel
+from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
@@ -343,8 +344,8 @@ def test_missing_forecast_degrades_to_previous_day_observations(
     assert outcome.mode == "degraded"
     assert outcome.subject == "nationwide"
     assert len(outcome.predictions) == HORIZON_HOURS
-    assert {source["temperature"]["Taipei"]["source"] for source in outcome.weather_sources} == {
-        "previous_day_observation"
+    assert {hour["temperature"]["Taipei"].source.kind for hour in outcome.inputs} == {
+        WeatherSourceKind.PREVIOUS_DAY_OBSERVATION
     }
     assert check_task_ready(task, model, runtime, as_of=FRESH_AS_OF) == Ready(ForecastMode.DEGRADED)
 
@@ -579,10 +580,11 @@ def test_observed_prediction_scores_window_end_hours_up_to_the_anchor(
     assert outcome.predictions["datetime"].tolist() == expected_hours
     assert outcome.weather["datetime"].tolist() == expected_hours
     assert list(outcome.weather.columns) == ["datetime", "temperature", "relative_humidity"]
-    assert len(outcome.weather_sources) == HORIZON_HOURS
-    assert outcome.weather_sources[-1]["temperature"] == {
-        "Taipei": {"source": "station_observation", "observed_at": ANCHOR.isoformat()}
-    }
+    assert len(outcome.inputs) == HORIZON_HOURS
+    at_anchor = outcome.inputs[-1]["temperature"]
+    assert set(at_anchor) == {"Taipei"}
+    assert at_anchor["Taipei"].source == WeatherValueSource.observed(ANCHOR)
+    assert at_anchor["Taipei"].value == pytest.approx(outcome.weather["temperature"].iloc[-1])
     assert check_task_ready(anomaly_task, anomaly_model, runtime, as_of=FRESH_AS_OF) == Ready(
         ForecastMode.NORMAL
     )
@@ -783,9 +785,11 @@ def test_weighted_forecast_combines_every_point_and_reports_each_source(
     assert outcome.mode == "normal"
     assert outcome.weather["temperature"].tolist() == pytest.approx([30.0 + WEIGHTED_OFFSET] * 6)
     assert outcome.weather["relative_humidity"].tolist() == pytest.approx([69.8] * 6)
-    first = outcome.weather_sources[0]
-    assert set(first["temperature"]) == set(GEOCODES)
-    assert {source["source"] for source in first["temperature"].values()} == {"three_day"}
+    first = outcome.inputs[0]["temperature"]
+    assert {alias: point.value for alias, point in first.items()} == pytest.approx(
+        {"Taipei": 30.0, "Taichung": 28.0, "Kaohsiung": 32.0}
+    )
+    assert {point.source.kind for point in first.values()} == {WeatherSourceKind.THREE_DAY}
 
 
 def test_one_stale_reference_point_degrades_the_whole_forecast(
@@ -800,9 +804,9 @@ def test_one_stale_reference_point_degrades_the_whole_forecast(
     )
 
     assert outcome.mode == "degraded"
-    sources = outcome.weather_sources[0]["temperature"]
-    assert sources["Taipei"]["source"] == "three_day"
-    assert sources["Kaohsiung"]["source"] == "previous_day_observation"
+    points = outcome.inputs[0]["temperature"]
+    assert points["Taipei"].source.kind is WeatherSourceKind.THREE_DAY
+    assert points["Kaohsiung"].source.kind is WeatherSourceKind.PREVIOUS_DAY_OBSERVATION
     assert check_task_ready(_weighted(task), model, runtime, as_of=FRESH_AS_OF) == Ready(
         ForecastMode.DEGRADED
     )
@@ -855,8 +859,13 @@ def test_observed_prediction_weights_every_point_and_reports_each_observation(
     _, taipei = hourly_load_with_weather(HOURS, LAST_HOUR)
     at_anchor = taipei.set_index("datetime").loc[ANCHOR, "temperature"]
     assert outcome.weather["temperature"].iloc[-1] == pytest.approx(at_anchor + WEIGHTED_OFFSET)
-    observation = {"source": "station_observation", "observed_at": ANCHOR.isoformat()}
-    assert outcome.weather_sources[-1]["temperature"] == dict.fromkeys(GEOCODES, observation)
+    points = outcome.inputs[-1]["temperature"]
+    assert {alias: point.source for alias, point in points.items()} == dict.fromkeys(
+        GEOCODES, WeatherValueSource.observed(ANCHOR)
+    )
+    assert {alias: point.value for alias, point in points.items()} == pytest.approx(
+        {"Taipei": at_anchor, "Taichung": at_anchor - 2.0, "Kaohsiung": at_anchor + 2.0}
+    )
 
 
 def _record_load_reads(

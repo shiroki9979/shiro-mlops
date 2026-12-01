@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-12-01
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -307,7 +307,7 @@
 原文：*The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time.*
 
 - **要點**：即使無法對每個樣本都這樣做，也至少對一小部分做，才能驗證訓練與 serving 一致。原文提到改為在 serving 時記錄特徵的團隊，品質明顯改善，程式也變簡單。
-- **對照（缺口）**：已發布預報只保存每步的 `predicted_load_mw`，不保存天氣值與天氣來源（[資料契約 §3](../reference/data-contracts.md)）；隨需 `/predict` 的回應帶有 `weather_sources`，但不保存。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 把「已發布預報保存當時的輸入」與「研究者是否以預報天氣訓練」都列為延後。ADR-0018 的知悉時間是另一條路：以 `created_at <= T` 篩選，重建 T 時點已知的輸入，再以 serving 的解析規則推論。重建能否等於 serving 實際用到的值，取決於解析程式之後沒有改變、資料沒有被覆寫；保存 serving 時的值才能直接驗證。
+- **對照（缺口）**：已發布預報只保存每步的 `predicted_load_mw`，不保存天氣值與天氣來源（[資料契約 §3](../reference/data-contracts.md)）；隨需 `/predict` 的回應以 `inputs` 帶有天氣值與來源，但不保存。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 把「已發布預報保存當時的輸入」與「研究者是否以預報天氣訓練」都列為延後。ADR-0018 的知悉時間是另一條路：以 `created_at <= T` 篩選，重建 T 時點已知的輸入，再以 serving 的解析規則推論。重建能否等於 serving 實際用到的值，取決於解析程式之後沒有改變、資料沒有被覆寫；保存 serving 時的值才能直接驗證。
 
 #### Rule 30：抽樣的資料要做重要性加權，不要任意丟棄
 

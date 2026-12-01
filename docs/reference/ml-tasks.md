@@ -9,7 +9,7 @@
 
 ## 1. 任務設定 Schema（`tasks/<task_id>.toml`）
 
-以標準函式庫 `tomllib` 讀取，兩階段 Pydantic 驗證：先驗證共通欄位，再以任務類型的 `params_model` 驗證 `[params]`、`health_model` 驗證 `[health]`。Dagster code location 載入與 API 啟動時即載入全部任務設定；任何錯誤皆拋出 `TaskDefinitionError(path, detail)`，`detail` 指出欄位路徑（如 `policies.stale_anchor_max_lag_hours`、`params.rolling_windows`）。未知欄位一律拒絕。
+以標準函式庫 `tomllib` 讀取，兩階段 Pydantic 驗證：先驗證共通欄位，再以任務類型的 `params_model` 驗證 `[params]`、輸出契約（§5）的 `health_model` 驗證 `[health]`；任務類型不能產出任務設定指名的輸出契約時拒絕。Dagster code location 載入與 API 啟動時即載入全部任務設定；任何錯誤皆拋出 `TaskDefinitionError(path, detail)`，`detail` 指出欄位路徑（如 `policies.stale_anchor_max_lag_hours`、`params.rolling_windows`）。未知欄位一律拒絕。
 
 | 欄位 | 型別 | 規則 |
 | :--- | :--- | :--- |
@@ -17,6 +17,7 @@
 | `task_type` | string | 必須為已註冊的任務類型（§2） |
 | `subject` | string | 預測對象識別碼，例如 `nationwide` |
 | `target` | `"hourly_actual_load"` | 目標序列來源；目前只有全台逐時實際負載（`raw_taipower_load`，`source = 'regional_snapshot_sum'`） |
+| `output_contract` | string | 必須為已定義的輸出契約（§5），且 `task_type` 的 `output_contracts` 包含它；ML 任務的身分，不隨模型更換 |
 | `weather.reference_points` | list[string] | 必須引用 CWA 擷取目錄中的 alias，不得重複 |
 | `weather.weights` | list[float] | 與 `reference_points` 一一對應的權重，每個大於 0、總和為 1（容許 `1e-6` 浮點誤差）；只有一個代表點時可省略（權重為 1），多個代表點時必填 |
 | `weather.fields` | list[`temperature` \| `relative_humidity`] | 訓練觀測與預報皆提供的氣象欄位，不得重複；可只列其中一個 |
@@ -27,19 +28,19 @@
 | `params` | table | 依任務類型驗證；為特徵配方與模型超參數的唯一來源 |
 | `schedule.training` | cron string | 訓練排程（`Asia/Taipei`，[Dagster 排程](dagster-schedules.md)）；五個欄位，只接受數字、`*`、範圍、步進與逗號清單，超出欄位範圍即拒絕 |
 | `schedule.monitoring` | cron string | 監控排程（`Asia/Taipei`，[Dagster 排程](dagster-schedules.md)）；規則同上 |
-| `health` | table | 依任務類型的 `health_model` 驗證；健康判定門檻的唯一來源 |
+| `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
 
-`recursive_regression` 的 `[params]`：`lags`（正整數 list，至少一個）、`rolling_windows`（正整數 list，至少一個）、`day_off`（布林，預設 `false`；開啟時加入以各小時日期判定的 `is_day_off`）、`[params.model]` 的 `n_estimators`（正整數）、`learning_rate`（正數）、`num_leaves`（≥ 2）；objective、metric 與 random seed 由任務類型固定。`[health]`：`max_mape`（正數，單位 %）。
+`recursive_regression` 的 `[params]`：`lags`（正整數 list，至少一個）、`rolling_windows`（正整數 list，至少一個）、`day_off`（布林，預設 `false`；開啟時加入以各小時日期判定的 `is_day_off`）、`[params.model]` 的 `n_estimators`（正整數）、`learning_rate`（正數）、`num_leaves`（≥ 2）；objective、metric 與 random seed 由任務類型固定。
 
-`direct_classification` 的 `[params]`：`lags`、`rolling_windows`（規則同上，但皆相對於錨點）、`day_off`（布林，預設 `false`；開啟時加入以目標小時日期判定的 `is_day_off`）、`[params.threshold]` 的 `window_days`（正整數）與 `quantile`（0 < x < 1）、`[params.model]`（同上）；objective（`binary`）與 random seed 由任務類型固定。`[health]`：`min_precision`、`min_recall`、`min_f1`（皆為 0–1）。
+`direct_classification` 的 `[params]`：`lags`、`rolling_windows`（規則同上，但皆相對於錨點）、`day_off`（布林，預設 `false`；開啟時加入以目標小時日期判定的 `is_day_off`）、`[params.model]`（同上）；objective（`binary`）與 random seed 由任務類型固定。高負載門檻是輸出契約的標籤定義（§5），不是 `[params]`。
 
-`unsupervised_reconstruction` 的 `[params]`：`window_hours`（整數 ≥ 6，時間窗長度）、`threshold_quantile`（0 < x < 1，判定門檻取驗證期校準日重建誤差的分位數）、`[params.model]` 的 `hidden_layer_sizes`（一至三個正整數，淺層）、`alpha`（≥ 0）、`learning_rate_init`（正數）、`max_iter`（正整數）；激活函數（隱藏層 `relu`、輸出層 `identity`）、solver `adam` 與 random seed 由任務類型固定。`[health]`：`min_recall`（0 < x ≤ 1）、`max_false_positive_rate`（0 ≤ x < 1）。
+`unsupervised_reconstruction` 的 `[params]`：`window_hours`（整數 ≥ 6，時間窗長度）、`threshold_quantile`（0 < x < 1，判定門檻取驗證期校準日重建誤差的分位數）、`[params.model]` 的 `hidden_layer_sizes`（一至三個正整數，淺層）、`alpha`（≥ 0）、`learning_rate_init`（正數）、`max_iter`（正整數）；激活函數（隱藏層 `relu`、輸出層 `identity`）、solver `adam` 與 random seed 由任務類型固定。
 
-動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`subject = "nationwide"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`stale_anchor_max_lag_hours = 3`、`validation_fraction = 0.2`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`、`[schedule]` `training = "0 0 * * *"`／`monitoring = "0 * * * *"`、`[health]` `max_mape = 10.0`。
+動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`stale_anchor_max_lag_hours = 3`、`validation_fraction = 0.2`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`、`[schedule]` `training = "0 0 * * *"`／`monitoring = "0 * * * *"`、`[health]` `max_mape = 10.0`。
 
-高負載預警任務設定 `tasks/high_load_alert.toml`：`task_type = "direct_classification"`、`subject = "nationwide"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`stale_anchor_max_lag_hours = 3`、`validation_fraction = 0.2`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`threshold.window_days = 28`、`threshold.quantile = 0.9`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`、`[schedule]` `training = "30 0 * * *"`／`monitoring = "5 * * * *"`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`。每一筆訓練標籤之前都需要完整的 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
+高負載預警任務設定 `tasks/high_load_alert.toml`：`task_type = "direct_classification"`、`output_contract = "high_load_alert"`、`subject = "nationwide"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`stale_anchor_max_lag_hours = 3`、`validation_fraction = 0.2`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`、`[schedule]` `training = "30 0 * * *"`／`monitoring = "5 * * * *"`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
 
-用電型態異常偵測任務設定 `tasks/load_pattern_anomaly.toml`：`task_type = "unsupervised_reconstruction"`、`subject = "nationwide"`、氣象代表點 `Taipei`（`temperature`、`relative_humidity`）、`min_training_hours = 672`、`stale_anchor_max_lag_hours = 3`、`validation_fraction = 0.2`、`window_hours = 24`、`threshold_quantile = 0.99`、`hidden_layer_sizes = [32, 8, 32]`、`alpha = 0.0001`、`learning_rate_init = 0.001`、`max_iter = 500`、`[schedule]` `training = "0 1 * * *"`／`monitoring = "0 * * * *"`、`[health]` `min_recall = 0.8`、`max_false_positive_rate = 0.05`。
+用電型態異常偵測任務設定 `tasks/load_pattern_anomaly.toml`：`task_type = "unsupervised_reconstruction"`、`output_contract = "anomaly_flag"`、`subject = "nationwide"`、氣象代表點 `Taipei`（`temperature`、`relative_humidity`）、`min_training_hours = 672`、`stale_anchor_max_lag_hours = 3`、`validation_fraction = 0.2`、`window_hours = 24`、`threshold_quantile = 0.99`、`hidden_layer_sizes = [32, 8, 32]`、`alpha = 0.0001`、`learning_rate_init = 0.001`、`max_iter = 500`、`[schedule]` `training = "0 1 * * *"`／`monitoring = "0 * * * *"`、`[health]` `min_recall = 0.8`、`max_false_positive_rate = 0.05`。
 
 ## 2. 任務類型介面（`tasks/types/`）
 
@@ -48,22 +49,20 @@
 任務類型與 MLflow 的 flavor 只部分對應：flavor 只規定模型的保存與載入慣例，任務類型另承載特徵與標籤建構、估計器、訓練、評估指標、推論與輸出（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。
 
 - `name`、`params_model`：registry 名稱與 `[params]` 的 Pydantic model。
-- `prediction_item`：`POST /tasks/{task_id}/predict` 單一預測 item 中任務類型自身欄位的 Pydantic model（[REST API §4](rest-api.md#4-通用任務推論)），欄位取自 `TaskModel.predict` 輸出，其餘欄位忽略。繼承 `WeatherEchoingItem` 者，服務層另補上任務設定 `weather.fields` 的每個天氣欄位（`float`）與 `weather_sources`，因此 item 的天氣欄位跟隨任務設定，任務類型不寫死天氣欄位。
+- `output_contracts`：任務類型能產出的輸出契約名稱（§5）；`TaskModel.predict` 的輸出欄位即契約 item 的欄位。回應的 item 型別由輸出契約建立，不由任務類型提供（[REST API §4](rest-api.md#4-通用任務推論)）。
 - `requirements(params) -> InputRequirements(weather, lookback_hours, history_coverage)`：預測時使用預報（`FORECAST`）或觀測（`OBSERVED`）天氣，以及 runner 有界讀取歷史所需的小時數。`history_coverage`（必填、無預設值，型別為 `HistoryCoverage(window_hours, min_valid_hours) | None`；漏寫時建構 `InputRequirements` 即拋出 `TypeError`，不會靜默跳過檢查）要求錨點往前 `window_hours`（`(anchor - window_hours, anchor]`）內至少 `min_valid_hours` 個有實際負載的小時（`HistoryCoverage.complete(window_hours)` 表示每小時都要有）；不足時預測輸入關卡拋出 `InsufficientLoadHistoryError`，`/tasks/{task_id}/ready` 與 predict 皆回 503，任務類型不會收到歷史不足的 `PredictionData`（見下方預測輸入關卡）。明寫 `history_coverage=None` 表示刻意不檢查負載 lookback 完整性，任務類型須在旁以註解說明原因（例如容許缺口、自行跳過受影響的時間窗）。
-- `train(params, TrainingData) -> Trained(model, metrics)`：負責特徵、標籤、fit 與評估。`TrainingData` 含 `load`（`datetime`、`subject`、`load_mw`）、`weather`（`datetime` 與 `weather.fields`，一律為觀測天氣）與 `validation_start`；target 時間 `>= validation_start` 者為驗證列，任務類型不得自行切分。
-- `health_model`、`assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：健康判定規則屬於任務類型，門檻來自任務設定 `[health]`；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時必須回報 `WARNING`，不得視為健康。
-- `load(directory, params, weather_fields) -> TaskModel`：讀取模型，並比對模型訓練時的輸入配方與任務設定目前宣告的 `[params]`、`weather.fields`；不一致即拋 `ModelRecipeMismatchError`（`ValueError` 的子類別），訊息逐一列出不同的項目並要求重新訓練。比對的項目只限決定輸入的部分：`recursive_regression` 為 `lags`、`rolling_windows`、`day_off`；`direct_classification` 為 `threshold`、`lags`、`rolling_windows`、`day_off`；`unsupervised_reconstruction` 為 `window_hours`；三者都比對氣象欄位。清單順序與模型超參數（`[params.model]`）不比對；`unsupervised_reconstruction` 的 `threshold_quantile` 也不比對，其門檻已在訓練時固定，新的分位數在下一次訓練生效。runner 依任務設定讀取歷史與天氣、模型卻用自己的配方建特徵，兩者不一致時不會有錯誤而是預測失真（例如任務設定拿掉 lag 168 後只讀 48 小時歷史，模型的 `lag_168` 全為缺值），因此改由載入時拒絕。`TaskModel.predict(PredictionData) -> DataFrame`、`TaskModel.save(directory)`。`PredictionData` 含 `anchor`、`load_history`、`weather`、`horizon_hours`，一律經預測輸入關卡交付：負載 lookback 完整性（依 `history_coverage`）與 `FORECAST` 任務目標時段的天氣欄位完整由關卡保證；負載起點新鮮則是 serving 的 runner 依請求時刻挑選起點時的規則，不在關卡內（滾動起點回測的起點由研究指定）。任務類型不得以常數補值；`load_history` 只含 `(anchor - lookback_hours, anchor]` 的列。`FORECAST` 任務的 `weather` 為錨點之後的預報（或降級來源）；`OBSERVED` 任務的 `weather` 為 `[anchor - lookback_hours, anchor]` 內的測站觀測，`horizon_hours` 表示評分最近幾個結束小時（[REST API §4](rest-api.md#4-通用任務推論)），`None` 表示評分 `load_history` 內所有完整時間窗。
+- `train(params, TrainingData) -> Trained(model, metrics)`：負責特徵、標籤、fit 與評估；`metrics` 是診斷，輸出契約的健康判定依名稱讀取（§5）。`TrainingData` 含 `load`（`datetime`、`subject`、`load_mw`）、`weather`（`datetime` 與 `weather.fields`，一律為觀測天氣）與 `validation_start`；target 時間 `>= validation_start` 者為驗證列，任務類型不得自行切分。
+- `load(directory, params, weather_fields) -> TaskModel`：讀取模型，並比對模型訓練時的輸入配方與任務設定目前宣告的 `[params]`、`weather.fields`；不一致即拋 `ModelRecipeMismatchError`（`ValueError` 的子類別），訊息逐一列出不同的項目並要求重新訓練。比對的項目只限決定輸入的部分：`recursive_regression` 為 `lags`、`rolling_windows`、`day_off`；`direct_classification` 為 `threshold`（與輸出契約的高負載門檻定義比對）、`lags`、`rolling_windows`、`day_off`；`unsupervised_reconstruction` 為 `window_hours`；三者都比對氣象欄位。清單順序與模型超參數（`[params.model]`）不比對；`unsupervised_reconstruction` 的 `threshold_quantile` 也不比對，其門檻已在訓練時固定，新的分位數在下一次訓練生效。runner 依任務設定讀取歷史與天氣、模型卻用自己的配方建特徵，兩者不一致時不會有錯誤而是預測失真（例如任務設定拿掉 lag 168 後只讀 48 小時歷史，模型的 `lag_168` 全為缺值），因此改由載入時拒絕。`TaskModel.predict(PredictionData) -> DataFrame`、`TaskModel.save(directory)`。`PredictionData` 含 `anchor`、`load_history`、`weather`、`horizon_hours`，一律經預測輸入關卡交付：負載 lookback 完整性（依 `history_coverage`）與 `FORECAST` 任務目標時段的天氣欄位完整由關卡保證；負載起點新鮮則是 serving 的 runner 依請求時刻挑選起點時的規則，不在關卡內（滾動起點回測的起點由研究指定）。任務類型不得以常數補值；`load_history` 只含 `(anchor - lookback_hours, anchor]` 的列。`FORECAST` 任務的 `weather` 為錨點之後的預報（或降級來源）；`OBSERVED` 任務的 `weather` 為 `[anchor - lookback_hours, anchor]` 內的測站觀測，`horizon_hours` 表示評分最近幾個結束小時（[REST API §4](rest-api.md#4-通用任務推論)），`None` 表示評分 `load_history` 內所有完整時間窗。
 
 已註冊任務類型：
 
-- `recursive_regression`：LightGBM 單步模型遞迴展開（ADR-0003 僅適用此類型）；`lookback_hours = max(lags, rolling_windows)`；`requirements()` 宣告 `history_coverage = HistoryCoverage.complete(lookback_hours)`，負載起點往前 lookback 內缺任一小時的實際負載時由預測輸入關卡回報不可用（503），不以缺值推演 lag 或滾動窗，與滾動起點回測的起點有效性第 2 項相同（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）；負載缺口因此同樣使已發布預報在該 tick 留下缺口；預測輸出 `datetime`、`predicted_load_mw`；`prediction_item` 為 `RecursiveRegressionPrediction`（`datetime`、`predicted_load_mw`，附帶天氣）；動態視界預報任務的 item 因任務設定宣告 `temperature` 與 `relative_humidity`，與 `/predict` 的 `PredictionItem` 相同；評估為驗證列上的 one-step-ahead MAPE／RMSE／MAE；驗證列為空時不回報任何指標（不得以 `0.0` 佔位），健康判定因缺少 `mape` 而為 `WARNING`。健康判定：驗證期 `mape < max_mape` 為 `HEALTHY`，否則 `WARNING`。
-- `direct_classification`：直接策略二元分類（高負載預警）。每個錨點（有實際負載的小時）與領先時數 `k = 1..168` 組成一列：特徵為錨點當下已知的 `anchor_load_mw`、`load_mw_lag_{L}`（錨點前 `L` 小時的負載）、`load_mw_rolling_mean_{W}`／`load_mw_rolling_std_{W}`（含錨點的前 `W` 小時）與 `threshold_mw`，目標小時的日曆特徵與天氣，以及 `lead_hours = k`；單一 `LGBMClassifier` 涵蓋整個視界，不串接任何預報輸出。高負載門檻 `threshold_mw` 為區間 `(anchor - window_days, anchor]` 內全台逐時實際負載的 `quantile` 分位數（線性內插），只使用錨點當下已知的資料；門檻窗內缺少任一小時的實際負載（28 日須完整 672 小時）時，該錨點不產生門檻與訓練列。`requirements()` 以同一規則宣告 `history_coverage = HistoryCoverage.complete(window_days × 24)`，預測時歷史不足由預測輸入關卡回報不可用（503）。標籤為目標小時實際負載 `>` 錨點門檻；觀測天氣缺漏的目標小時直接捨棄。特徵欄以 float32 保存（訓練與預測相同），目標負載與標籤比較使用 float64，預測輸出的 `threshold_mw` 亦為 float64 值。訓練標籤只有單一類別時拒絕訓練。`lookback_hours = window_days × 24 + max(lags, rolling_windows)`。預測輸出與天氣列逐列對齊（每個預報小時一列、順序相同）：`datetime`、`is_high_load`（`probability >= 0.5`）、`probability`、`threshold_mw`；目標小時超出領先 1–168 小時時拋出錯誤。`prediction_item` 為 `DirectClassificationPrediction`（`datetime`、`is_high_load`、`probability`、`threshold_mw`，附帶天氣），item 另含任務 `weather.fields` 的天氣欄位與 `weather_sources`。評估為驗證列（目標小時 `>= validation_start`）上以 0.5 為界的 precision／recall／F1；驗證列為空時不回報任何指標，健康判定因缺少指標而為 `WARNING`。健康判定：三項指標皆 `>=` 各自的 `min_*` 為 `HEALTHY`；任一不足或缺少即 `WARNING`。
-- `unsupervised_reconstruction`：淺層 MLP AutoEncoder（sklearn `MLPRegressor`，以輸入重建輸入）對滑動窗評分，偵測用電型態異常；訓練不需標籤。
+- `recursive_regression`：LightGBM 單步模型遞迴展開（ADR-0003 僅適用此類型）；`lookback_hours = max(lags, rolling_windows)`；`requirements()` 宣告 `history_coverage = HistoryCoverage.complete(lookback_hours)`，負載起點往前 lookback 內缺任一小時的實際負載時由預測輸入關卡回報不可用（503），不以缺值推演 lag 或滾動窗，與滾動起點回測的起點有效性第 2 項相同（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）；負載缺口因此同樣使已發布預報在該 tick 留下缺口；產出負載曲線契約，預測輸出 `datetime`、`predicted_load_mw`；評估為驗證列上的 one-step-ahead MAPE／RMSE／MAE；驗證列為空時不回報任何指標（不得以 `0.0` 佔位），負載曲線的健康判定因缺少 `mape` 而為 `WARNING`。
+- `direct_classification`：直接策略二元分類，產出高負載預警契約。每個錨點（有實際負載的小時）與領先時數 `k = 1..168` 組成一列：特徵為錨點當下已知的 `anchor_load_mw`、`load_mw_lag_{L}`（錨點前 `L` 小時的負載）、`load_mw_rolling_mean_{W}`／`load_mw_rolling_std_{W}`（含錨點的前 `W` 小時）與 `threshold_mw`，目標小時的日曆特徵與天氣，以及 `lead_hours = k`；單一 `LGBMClassifier` 涵蓋整個視界，不串接任何預報輸出。高負載門檻 `threshold_mw` 為輸出契約的標籤定義（§5）：區間 `(anchor - 28 日, anchor]` 內全台逐時實際負載的 P90（線性內插），只使用錨點當下已知的資料；門檻窗內缺少任一小時的實際負載（28 日須完整 672 小時）時，該錨點不產生門檻與訓練列。`requirements()` 以同一規則宣告 `history_coverage = HistoryCoverage.complete(672)`，預測時歷史不足由預測輸入關卡回報不可用（503）。標籤為目標小時實際負載 `>` 錨點門檻；觀測天氣缺漏的目標小時直接捨棄。特徵欄以 float32 保存（訓練與預測相同），目標負載與標籤比較使用 float64，預測輸出的 `threshold_mw` 亦為 float64 值。訓練標籤只有單一類別時拒絕訓練。`lookback_hours = 672 + max(lags, rolling_windows)`。預測輸出與天氣列逐列對齊（每個預報小時一列、順序相同）：`datetime`、`is_high_load`（`probability >= 0.5`）、`probability`、`threshold_mw`；目標小時超出領先 1–168 小時時拋出錯誤。評估為驗證列（目標小時 `>= validation_start`）上以 0.5 為界的 precision／recall／F1；驗證列為空時不回報任何指標，高負載預警的健康判定因缺少指標而為 `WARNING`。
+- `unsupervised_reconstruction`：淺層 MLP AutoEncoder（sklearn `MLPRegressor`，以輸入重建輸入）對滑動窗評分，偵測用電型態異常，產出異常旗標契約；訓練不需標籤。
   - **輸入**：`requirements()` 為 `OBSERVED` 天氣，`lookback_hours = window_hours + 168`，足以為最多 168 個結束小時各組一個完整時間窗；明寫 `history_coverage = None`，負載缺小時不使任務不可用，只跳過有缺口的時間窗。每個時間窗為結束小時（含）往前 `window_hours` 個連續小時：逐時全台實際負載、逐時 `weather.fields` 測站觀測、逐時週末旗標，加上結束小時的 hour-of-day 與 day-of-week sin/cos 編碼。觀測天氣最多向前補兩小時；負載缺小時或天氣缺口更長的時間窗不訓練也不評分。各特徵以訓練窗的平均與標準差標準化（訓練窗內為常數的特徵以 1 代替標準差；以最大值等於最小值判定，不以標準差是否為 0 判定，因為重複的浮點數其標準差只是接近 0 的捨入誤差）。
-  - **分數與門檻**：`anomaly_score` 為時間窗負載部分（標準化後）的平均平方重建誤差；天氣與日曆只作為判斷條件，不計入分數。結束小時 `>= validation_start` 的時間窗為驗證窗，其餘為訓練窗。驗證窗依結束小時的日曆日由第一個驗證日起交錯分組：第 1、3、5… 個驗證日為校準日，第 2、4、6… 個為保留日；門檻為校準窗重建誤差的 `threshold_quantile` 分位數，`is_anomaly = anomaly_score > threshold`。以整日交錯而非前後對切，使驗證期短於一週時兩組仍分布於相同的平日與週末。沒有訓練窗或校準窗時無法設定門檻，拒絕訓練（`ValueError`）；驗證窗只落在單一日曆日（保留組為空）時只回報 `threshold` 與窗數，健康判定因缺少 `recall`／`false_positive_rate` 而為 `WARNING`。
+  - **分數與門檻**：`anomaly_score` 為時間窗負載部分（標準化後）的平均平方重建誤差；天氣與日曆只作為判斷條件，不計入分數。結束小時 `>= validation_start` 的時間窗為驗證窗，其餘為訓練窗。驗證窗依結束小時的日曆日由第一個驗證日起交錯分組：第 1、3、5… 個驗證日為校準日，第 2、4、6… 個為保留日；門檻為校準窗重建誤差的 `threshold_quantile` 分位數，`is_anomaly = anomaly_score > threshold`。以整日交錯而非前後對切，使驗證期短於一週時兩組仍分布於相同的平日與週末。沒有訓練窗或校準窗時無法設定門檻，拒絕訓練（`ValueError`）；驗證窗只落在單一日曆日（保留組為空）時只回報 `threshold` 與窗數，異常旗標的健康判定因缺少 `recall`／`false_positive_rate` 而為 `WARNING`。
   - **評估（寫入 MLflow）**：於乾淨保留窗注入三種合成異常並計算門檻下召回率：`recall_sudden_drop`（最後 6 小時負載降 20%）、`recall_pattern_swap`（窗內負載循環位移半個時間窗，24 小時窗即 12 小時）、`recall_level_shift`（整窗負載升 10%），`recall` 為三者平均；`false_positive_rate` 為乾淨保留窗被判為異常的比例；另記 `threshold`、`calibration_windows`（校準窗數）與 `validation_windows`（保留窗數）。門檻與誤報率取自不同日期的時間窗，誤報率不會因設計而固定接近 `1 - threshold_quantile`，保留日的重建誤差偏高時即可使 `max_false_positive_rate` 判定失敗。已知限制：時間窗以結束小時分組，保留日清晨結束的時間窗與前一個校準日深夜結束的時間窗共用最多 23 小時輸入，最早的驗證窗亦與訓練窗共用輸入，兩組並非完全獨立（取捨見 ADR-0009 Notes）。
-  - **預測**：輸出 `datetime`（時間窗結束小時）、`anomaly_score`、`is_anomaly`、`threshold`；`prediction_item` 為 `UnsupervisedReconstructionPrediction`（同名四欄位，不附帶天氣）。
-  - **健康判定**：`recall >= min_recall` 且 `false_positive_rate <= max_false_positive_rate` 為 `HEALTHY`，否則 `WARNING`；缺少任一指標時為 `WARNING`。
+  - **預測**：輸出 `datetime`（時間窗結束小時）、`anomaly_score`、`is_anomaly`、`threshold`。
 
 ### 預測輸入關卡（`tasks/prediction_inputs.py`）
 
@@ -98,7 +97,7 @@ Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件�
 | `train_task(task, runtime, *, as_of) -> Trained` | `load_training_data` 後交由 `fit_task` |
 | `fit_task(task, data) -> Trained` | 以已讀取且通過門檻的 `TrainingData` 交由任務類型訓練 |
 | `training_table(data)`／`training_data_from_table(task, table)` | 以目標序列與觀測天氣的時間軸聯集將 `TrainingData` 攤平序列化以便跨 run 保存（包含無負載但有觀測天氣的小時），並無損還原：`load` 只保留有 `load_mw` 的列、`weather` 只保留有任一氣象欄位值的列（完全沒有觀測天氣的小時仍為缺口而非 NaN 列），`validation_start` 由還原後的目標小時以相同切分規則重算 |
-| `monitor_task(task, runtime, metrics, *, as_of) -> MonitoringReport` | 未達門檻拋 `TaskNotReady`；以有界查詢讀取有效逐時觀測數與 `as_of` 以前最新目標列，交由任務類型 `assess_health` 依 `[health]` 判定；結果含 `health`、`metrics`、`target_hours`、`latest_target_time`、`latest_target_value` |
+| `monitor_task(task, runtime, metrics, *, as_of) -> MonitoringReport` | 未達門檻拋 `TaskNotReady`；以有界查詢讀取有效逐時觀測數與 `as_of` 以前最新目標列，交由輸出契約的 `assess_health` 依 `[health]` 判定（§5）；結果含 `health`、`metrics`、`target_hours`、`latest_target_time`、`latest_target_value` |
 | `check_task_ready(task, model, runtime, *, as_of) -> Ready \| InputsUnavailable` | 呼叫端須提供已載入的模型；只回兩態之一。負載起點、任務類型宣告的 `history_coverage` 與完整 168 小時天氣皆可用時回 `Ready`，帶預報運行狀態 `mode`（`ForecastMode`）；`OBSERVED` 任務只需 lookback 內有測站觀測，`mode` 固定 `normal`。上述任一項不可用（`TaskUnavailableError`）時回 `InputsUnavailable`，帶拒絕訊息 `reason`、不帶 `mode`。資料庫錯誤（`SQLAlchemyError`）與其他例外原樣拋出，由 `ServedTasks` 分類（[REST API §2](rest-api.md#2-就緒狀態檢查)） |
 | `predict_task(task, model, runtime, *, as_of, horizon_hours) -> PredictionOutcome` | 拋出 `MissingLoadHistoryError`、`StaleLoadAnchorError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError`、`ObservedInputsIncompleteError`（皆為 `TaskUnavailableError`，API 對應 HTTP 503）；資料庫錯誤（`SQLAlchemyError`）原樣拋出，不得轉為空資料而偽裝成資料缺口（API 同樣對應 503）；結果含負載起點 `load_anchor`、`mode`、預測、逐時天氣與其來源，後三者逐列對應 |
 
@@ -110,13 +109,13 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 天氣經 `TaskRuntime.cwa_weather` 取得 CWA 天氣 store（`src/shiro_mlops/data/cwa_weather_store.py` 的 `CWAWeatherStore`）：訓練與 `OBSERVED` 任務的觀測天氣由它讀取各代表點的測站觀測，預報天氣的解析則把它交給 `resolve_weather`。兩者都直接收任務設定載入時解析出的氣象代表點（`CWALocation`），測站與預報區皆取自它，觀測結果的 `location` 標其 alias；store 不讀全域 settings 的 CWA 擷取目錄。
 
-`OBSERVED` 任務的 serving 路徑：負載起點過舊檢查照常適用；天氣改讀同一區間 `[anchor - lookback_hours, anchor]` 的測站觀測（加權規則同 `load_training_data`），不讀預報也不降級，`mode` 固定 `normal`。區間內沒有任何觀測時拋 `WeatherUnavailableError`；任務類型未能評分任何請求的結束小時（負載或天氣缺口）時拋 `ObservedInputsIncompleteError`。`PredictionOutcome.weather` 與 `weather_sources` 對齊至每個被評分的結束小時，取該小時以前最新一筆觀測，來源為 `station_observation` 並附 `observed_at`。
+`OBSERVED` 任務的 serving 路徑：負載起點過舊檢查照常適用；天氣改讀同一區間 `[anchor - lookback_hours, anchor]` 的測站觀測（加權規則同 `load_training_data`），不讀預報也不降級，`mode` 固定 `normal`。區間內沒有任何觀測時拋 `WeatherUnavailableError`；任務類型未能評分任何請求的結束小時（負載或天氣缺口）時拋 `ObservedInputsIncompleteError`。`PredictionOutcome.weather` 與 `inputs` 對齊至每個被評分的結束小時，取該小時以前最新一筆觀測，來源為 `station_observation` 並附 `observed_at`；`inputs` 的值為各代表點在該觀測小時自己的觀測值。
 
-天氣數值的來源：預報天氣路徑（`resolve_weather`）、觀測天氣路徑與加權天氣（`tasks/weighted_weather.py`）逐值傳遞 `data/weather_resolution.py` 的 `WeatherValueSource`，不自行組來源字串。來源種類 `WeatherSourceKind` 是封閉集合：`three_day`、`weekly`（預報，帶產生該值的預報版本 `dataset_id`、`issued_at`、`source_updated_at`）、`previous_day_observation`、`climatology`（替代來源，不帶欄位）、`station_observation`（測站觀測，帶 `observed_at`）；只有兩種替代來源的 `is_substitute` 為真。欄位與種類不符的來源在建構時即拋 `ValueError`，`WeatherValueSource.substitute` 也拒絕非替代來源的種類。`predict_task` 把來源以 `as_dict()` 序列化為 `PredictionOutcome.weather_sources`，即 API `weather_sources` 的 JSON 形狀（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
+天氣數值的來源：預報天氣路徑（`resolve_weather`）、觀測天氣路徑與加權天氣（`tasks/weighted_weather.py`）逐值傳遞 `data/weather_resolution.py` 的 `WeatherValueSource`，不自行組來源字串。來源種類 `WeatherSourceKind` 是封閉集合：`three_day`、`weekly`（預報，帶產生該值的預報版本 `dataset_id`、`issued_at`、`source_updated_at`）、`previous_day_observation`、`climatology`（替代來源，不帶欄位）、`station_observation`（測站觀測，帶 `observed_at`）；只有兩種替代來源的 `is_substitute` 為真。欄位與種類不符的來源在建構時即拋 `ValueError`，`WeatherValueSource.substitute` 也拒絕非替代來源的種類。加權天氣逐列保留每個欄位在每個代表點的值與來源（`PointInput(value, source)`；該點該小時沒有值時 `value` 為 `None`），`predict_task` 以 `PredictionOutcome.inputs` 交出，與預測列依位置一一對應；API 再以 `as_dict()` 組成 item 的 `inputs` 物件（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
 
 預報天氣的無覆蓋只以拒絕表達：`resolve_weather` 遇到某代表點某小時的某欄位既沒有七小時內的預報版本、也沒有替代來源時，拋 `WeatherCoverageError`，訊息為 `"{代表點}: No weather coverage for {時刻} {欄位}"`；解析結果 `WeatherResolution` 只在每小時、每欄位皆有值時存在。`horizon_hours < 1` 屬呼叫端違反介面契約，拋一般的 `ValueError`。runner 依任務設定的代表點順序逐點解析，第一個無覆蓋的代表點即中止；`_resolve_future_weather` 是唯一把 `WeatherCoverageError` 轉成 `WeatherUnavailableError`（同一訊息）的地方，`data/` 不依賴 `tasks/`。加權天氣只接收完整的解析結果，不處理無覆蓋。
 
-預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）只有一個出處：`data/weather_resolution.py` 的 `ForecastMode`（StrEnum，`normal`、`degraded` 兩值；無法產出不是運行狀態，只以上述拒絕表達）。`forecast_mode(sources)` 接受以序列或 mapping 巢狀的來源，在任一數值的來源 `is_substitute` 時回傳 `degraded`，否則 `normal`；`WeatherResolution.mode` 與加權天氣 `WeightedWeather.mode` 都是由各自來源推導的 property，不另存欄位或旗標。多代表點時加權天氣保留每個代表點的來源，因此任一點降級即整次降級（ADR-0012）；觀測天氣路徑的來源全為 `station_observation`，不是替代值，所以 `mode` 為 `normal`。`PredictionOutcome.mode` 型別為 `ForecastMode`，在來源序列化為 `weather_sources` 前由加權天氣推導；`Ready.mode` 同為 `ForecastMode`，`InputsUnavailable` 不帶 `mode`。
+預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）只有一個出處：`data/weather_resolution.py` 的 `ForecastMode`（StrEnum，`normal`、`degraded` 兩值；無法產出不是運行狀態，只以上述拒絕表達）。`forecast_mode(sources)` 接受以序列或 mapping 巢狀的來源，在任一數值的來源 `is_substitute` 時回傳 `degraded`，否則 `normal`；`WeatherResolution.mode` 與加權天氣 `WeightedWeather.mode` 都是由各自來源推導的 property，不另存欄位或旗標。多代表點時加權天氣保留每個代表點的來源，因此任一點降級即整次降級（ADR-0012）；觀測天氣路徑的來源全為 `station_observation`，不是替代值，所以 `mode` 為 `normal`。`PredictionOutcome.mode` 型別為 `ForecastMode`，由加權天氣的來源推導；`Ready.mode` 同為 `ForecastMode`，`InputsUnavailable` 不帶 `mode`。
 
 ## 4. 模型存放（`tasks/model_store.py`）
 
@@ -127,5 +126,39 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - `load_model_with_sha256(root, task) -> LoadedModel | None`：在同一把共享鎖下讀取 `root/<task_id>` 並計算該目錄雜湊，回傳 `LoadedModel(model, sha256)`；交換須等鎖釋放，故載入的模型與雜湊必屬同一目錄版本，不會是半新半舊的組合。目錄不存在時回傳 `None`（任務尚未訓練；鎖檔是否存在皆同，舊版讀取端曾為未訓練任務建立鎖檔）；目錄存在而鎖檔不存在時再找一次鎖檔（涵蓋首次訓練恰於此時建立鎖檔並安裝目錄），仍不存在則拋 `MissingModelLockError`（該目錄非由 `save_model` 安裝，例如手動複製，重新訓練即取代）；既有 `model.joblib` 不載入。
 - `load_model(root, task) -> TaskModel | None`：同上，只回傳模型；替換期間只會載入完整的前一版或新模型。
 - `has_installed_model(root, task_id) -> bool`：以與 `load_model_with_sha256` 相同的規則（同一把共享鎖、鎖檔與目錄皆須存在）判斷任務有沒有可載入的模型，但不載入模型、不計算雜湊；非由 `save_model` 安裝的目錄（載入時會拋 `MissingModelLockError`）視為沒有模型。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷模型目錄。
-- 模型檔只使用原生非執行格式：`recursive_regression` 為 `model.txt`（LightGBM Booster 文字格式）與 `metadata.json`（格式版本、任務類型、lag、rolling window、特徵名稱、氣象欄位）；`direct_classification` 同為 `model.txt`（二元分類 Booster 文字格式）與 `metadata.json`（格式版本、任務類型、完整 `[params]`、`max_lead_hours`、特徵名稱、氣象欄位）；`unsupervised_reconstruction` 為 `model.npz`（`coef_{i}`、`intercept_{i}` 各層權重與偏差，`scaler_mean`、`scaler_scale` 標準化參數；以 `allow_pickle=False` 讀取）與 `metadata.json`（格式版本、任務類型、激活函數、層數、`window_hours`、氣象欄位、特徵名稱、`threshold`），推論以 numpy 前向計算，不重建 sklearn 物件。
+- 模型檔只使用原生非執行格式：`recursive_regression` 為 `model.txt`（LightGBM Booster 文字格式）與 `metadata.json`（格式版本、任務類型、lag、rolling window、特徵名稱、氣象欄位）；`direct_classification` 同為 `model.txt`（二元分類 Booster 文字格式）與 `metadata.json`（格式版本、任務類型、完整 `[params]`、訓練所用的高負載門檻定義 `threshold`、`max_lead_hours`、特徵名稱、氣象欄位；門檻移入輸出契約前保存的模型把它記在 `params.threshold`，載入時同樣取出並與契約比對）；`unsupervised_reconstruction` 為 `model.npz`（`coef_{i}`、`intercept_{i}` 各層權重與偏差，`scaler_mean`、`scaler_scale` 標準化參數；以 `allow_pickle=False` 讀取）與 `metadata.json`（格式版本、任務類型、激活函數、層數、`window_hours`、氣象欄位、特徵名稱、`threshold`），推論以 numpy 前向計算，不重建 sklearn 物件。
 - `src/` 不得 import `pickle` 或 `joblib`，由測試強制。
+
+## 5. 輸出契約（`tasks/output_contracts.py`）
+
+輸出契約是 ML 任務對下游承諾的產出，也是 ML 任務的身分（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)）。同一個 ML 任務的每一份模型，不論任務類型，都以同一個契約的規則產出回應、評分與判定健康。registry 為 `OUTPUT_CONTRACTS` 與 `get_output_contract(name)`（未知名稱拋 `UnknownOutputContractError`）；模組與任務類型同受匯入邊界約束，不讀資料層。
+
+每個契約定義：
+
+- `item`：一個預測小時的欄位、單位與語意（Pydantic model，欄位說明即 OpenAPI 的 description）。回應另補上固定形狀的 `inputs` 物件，不屬於契約（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
+- `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
+- `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
+- `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
+- `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
+- `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
+- `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`monitor_task`）目前以訓練時回報的驗證指標套用此規則。
+
+評分器的輸入：負載曲線與高負載預警的 `predictions` 為 `origin`（模擬的發布時刻）、`datetime`（目標小時）與契約欄位；`actual_load` 為 `datetime`、`load_mw`。目標小時沒有實際負載、或提前時數不在 1–168 小時的配對不計分。
+
+| 輸出契約 | 欄位 | 標籤 | 核心指標 | naive 基準 |
+| :--- | :--- | :--- | :--- | :--- |
+| `load_curve`（負載曲線） | `predicted_load_mw`（MW，目標小時的全台逐時實際負載預測） | — | `mape`（%，越低越好）：以每小時一次的模擬發布時刻為起點，提前 1–168 小時各算一個 MAPE，再等權平均；指標另列各提前時數的 `mape_lead_{h}` | 目標小時前 168 小時的實際負載 |
+| `high_load_alert`（高負載預警） | `is_high_load`（判定）、`probability`、`threshold_mw`（MW，錨點的高負載門檻） | 高負載門檻 `HighLoadThreshold(window_days=28, quantile=0.9)`：起點前 28 日 `(origin - 672h, origin]` 全台逐時實際負載的 P90（線性內插），窗內須有 672 小時；目標小時實際負載 `>` 門檻即高負載 | `f1`（越高越好）：判定（不用機率）的 F1；評估窗內沒有任何高負載小時時無法計算 | 一週前同一小時的實際負載是否高於起點的門檻 |
+| `anomaly_flag`（異常旗標） | `anomaly_score`、`is_anomaly`（判定）、`threshold` | — | `recall`（越高越好）：三種合成異常（`sudden_drop`、`pattern_swap`、`level_shift`）的平均召回率；乾淨窗的誤報率不超過 `max_false_positive_rate = 0.05` 為必要條件，超過即 `qualified = False`；`score(clean, injected)` 收乾淨窗與每種注入異常的判定，缺少任一種即拋 `ValueError`，乾淨窗或注入窗為空時無法計算 | 完全不標記（召回率與誤報率皆為 0） |
+
+標籤定義的修改是破壞性變更。`direct_classification` 以高負載預警契約的標籤定義建構訓練列與 `threshold_mw` 特徵，不再由任務設定提供。
+
+健康判定（門檻皆來自 `[health]`）：
+
+| 輸出契約 | `[health]` | 判定 |
+| :--- | :--- | :--- |
+| `load_curve` | `max_mape`（正數，單位 %） | `mape < max_mape` 為 `HEALTHY`，否則或缺少 `mape` 為 `WARNING` |
+| `high_load_alert` | `min_precision`、`min_recall`、`min_f1`（皆為 0–1） | 三項指標皆 `>=` 各自的 `min_*` 為 `HEALTHY`；任一不足或缺少即 `WARNING` |
+| `anomaly_flag` | `min_recall`（0 < x ≤ 1）、`max_false_positive_rate`（0 ≤ x < 1） | `recall >= min_recall` 且 `false_positive_rate <= max_false_positive_rate` 為 `HEALTHY`；否則或缺少任一指標為 `WARNING` |
+
+異常旗標的合成異常目前由 `unsupervised_reconstruction` 在訓練時注入特徵列（§2）；在輸入層注入、讓評估閘門以任何任務類型的模型產出 `score` 所需判定的做法，隨評估閘門定案。

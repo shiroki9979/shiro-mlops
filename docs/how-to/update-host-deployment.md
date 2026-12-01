@@ -1,0 +1,135 @@
+# 如何更新地端主機的部署
+
+> - Created: 2026-12-01
+> - Last Updated: 2026-12-01
+
+平台維護者可依本指南把主機的主要 checkout 轉為部署專用，之後以 `make host-update` 把它移到發布分支 `main` 的最新 commit，或退回較早的發布。決策與理由見 [ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)；每次執行寫入的紀錄見 [資料契約 §3.5](../reference/data-contracts.md#35-工作樹更新紀錄-worktree_update)。啟動整個 Stack 的步驟見 [如何在全地端運行完整 MLOps 容器化環境](run-full-local-stack.md)。
+
+---
+
+## 1. 前置需求
+
+- 主機已依 [完整地端 Stack 指南](run-full-local-stack.md) 啟動過 Stack，TimescaleDB 在 `127.0.0.1:5432` 可連線。
+- 主機上有 `git`、`make`、`uv` 與 Docker Compose；更新指令與 smoke check 的主機端檢查在主機上以 `uv run` 執行，容器內沒有 `git`。
+- `main` 已經有一次 `dev` → `main` 的發布。發布之前 `main` 落後 `dev`，主機改追 `main` 會退回舊程式。
+
+---
+
+## 2. 把主要 checkout 轉為部署專用（一次性）
+
+資料目錄 `data/` 所在的主要 checkout 從此只停在 `main`，只由 `make host-update` 移動。開發改在 git worktree 的連結工作樹進行：`make compose-up`、`make compose-down` 與 `make host-update` 在連結工作樹裡會拒絕執行。
+
+1. 在主要 checkout 確認沒有未提交的變更與要保留的本機分支：
+
+   ```bash
+   git status --short
+   git branch --list
+   ```
+
+   有未提交的變更時，先提交到開發用的分支，或在下一步的連結工作樹裡重做。
+
+2. 為開發建立連結工作樹，例如：
+
+   ```bash
+   git worktree add ../shiro-mlops-dev dev
+   ```
+
+   之後的開發、測試與 lab 研究都在 `../shiro-mlops-dev`（或另外以 `git worktree add` 建立的工作樹）進行。
+
+3. 把主要 checkout 切到 `main`：
+
+   ```bash
+   git fetch origin main
+   git checkout main
+   git merge --ff-only origin/main
+   ```
+
+4. 依程式變更的範圍重建並啟動 Stack，讓 API 與 Dagster 執行 `main` 的程式：
+
+   ```bash
+   make compose-up
+   ```
+
+5. 執行一次更新指令，寫下第一筆工作樹更新紀錄：
+
+   ```bash
+   make host-update
+   ```
+
+   預期輸出第一行為 `up_to_date: <sha> -> <sha> (no move)`。
+
+6. 執行 smoke check，確認主機端的四項檢查：
+
+   ```bash
+   make smoke-check
+   ```
+
+   `host release branch`、`host uncommitted changes`、`host recorded commit` 與 `host behind release` 都應為 `PASS`。
+
+---
+
+## 3. 更新到最新的發布
+
+在主要 checkout 執行：
+
+```bash
+make host-update
+```
+
+指令先 fetch `origin/main`，再比對目前 commit 與 `origin/main` 之間變更的檔案：
+
+- **只改了 `serving/`**：直接 fast-forward，不停任何服務。輸出為 `succeeded: <舊 sha> -> <新 sha> (serving_only)`。
+- **其他變更**：等執行中的 Dagster run 結束，並等到停機不會跨過一次台電快照擷取（每 10 分鐘一次）的時段，再停 API 與 Dagster、fast-forward、以 `docker compose up -d --build` 重建並啟動，最後在 Dagster 容器內執行 smoke check。輸出為 `succeeded: <舊 sha> -> <新 sha> (full)`。
+- **已在最新的發布**：什麼都不動，輸出 `up_to_date`。指令可以重複執行。
+
+等待的上限預設 30 分鐘（`ARGS="--run-wait-timeout <秒>"`），停機的預估預設 5 分鐘（`ARGS="--downtime-budget <秒>"`）。超過上限時指令中止、工作樹不動，輸出 `aborted` 與原因；稍後重新執行即可。停機預估超過兩次擷取的間隔時直接中止。
+
+必須立刻更新時（例如止損），加上強制選項，不等 run 結束也不避開擷取：
+
+```bash
+make host-update ARGS="--force"
+```
+
+強制更新可能中斷執行中的 run，也可能錯過一次快照擷取；錯過的快照永久缺失。
+
+更新後執行 `make smoke-check`，主機端檢查應全部為 `PASS`。
+
+---
+
+## 4. smoke check 失敗時
+
+完整更新後的 smoke check 失敗時，指令輸出 `failed`，工作樹留在新的 commit，不自動退回。輸出的第二行印出更新前的 commit：
+
+```text
+failed: <舊 sha> -> <新 sha> (full)
+smoke check failed; to move back, run the update with --to <舊 sha>
+```
+
+先修正並發布新的 commit，再執行 `make host-update` 往前更新。必須先退回時，見第 5 節。
+
+---
+
+## 5. 退回較早的發布
+
+把工作樹退回 `origin/main` 上較早的 commit：
+
+```bash
+make host-update ARGS="--to <sha>"
+```
+
+- `<sha>` 必須是 `origin/main` 的祖先，否則中止。主要 checkout 上有不在 `origin/main` 的 commit 時，不論有沒有 `--to` 都中止，不丟掉那些 commit。
+- 退回會丟掉 schema 遷移時中止：資料庫已經記下新版的遷移，舊版程式會拒絕啟動（[ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)）。含 schema 遷移的發布只能往前修。
+- 退回同樣依變更的範圍選擇做法：只差在 `serving/` 時不停服務，其他情況走完整更新。
+- 退回後主要 checkout 仍在 `main`，只是落後 `origin/main`；`make smoke-check` 的 `host behind release` 判 `WARNING`，直到下一次往前更新。
+
+---
+
+## 6. 主機端檢查的 FAIL
+
+`make smoke-check` 的主機端檢查只回報，不修正。
+
+| 檢查 | FAIL 的情形 | 處理 |
+| :--- | :--- | :--- |
+| `host release branch` | 主要 checkout 不在 `main` | `git checkout main`，再執行 `make host-update` |
+| `host uncommitted changes` | 主要 checkout 有未提交或未追蹤的檔案 | 把變更移到連結工作樹後還原主要 checkout |
+| `host recorded commit` | HEAD 不是最新一筆更新紀錄的 commit，或還沒有任何紀錄 | 工作樹在更新指令以外被移動過。HEAD 在 `origin/main` 上時執行 `make host-update` 重新記錄；主機上另有 commit 時更新指令會中止，先把那些 commit 移到連結工作樹的分支，再把 `main` 指回 `origin/main` 上的 commit |

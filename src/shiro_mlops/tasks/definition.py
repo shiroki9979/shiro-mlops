@@ -1,7 +1,8 @@
 """Task definitions: ``tasks/<task_id>.toml`` read with tomllib and validated in two stages.
 
 Stage one validates the fields every task shares; stage two validates ``[params]``
-and ``[health]`` against the models of the named task type. Every failure raises
+against the named task type and ``[health]`` against the named output contract,
+which that task type must be able to produce. Every failure raises
 ``TaskDefinitionError`` naming the file and the offending field, so a bad
 definition stops the process at startup (ADR-0009).
 """
@@ -27,6 +28,7 @@ from pydantic import (
 )
 
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
+from shiro_mlops.tasks.output_contracts import UnknownOutputContractError, get_output_contract
 from shiro_mlops.tasks.types import UnknownTaskTypeError, get_task_type
 
 HOURLY_ACTUAL_LOAD_TARGET = "hourly_actual_load"
@@ -158,6 +160,7 @@ class _TaskFile(BaseModel):
     task_type: str
     subject: str = Field(min_length=1)
     target: Literal["hourly_actual_load"]
+    output_contract: str
     weather: _WeatherSection
     policies: TaskPolicies
     params: dict[str, Any]
@@ -194,12 +197,13 @@ class TaskDefinition:
     task_type: str
     subject: str
     target: str
+    output_contract: str
     weather: WeatherSpec
     policies: TaskPolicies
     params: BaseModel
     schedule: TaskSchedule
-    # 依任務類型的 health_model 驗證；判定規則見 TaskType.assess_health。
     health: BaseModel
+    """Thresholds of the output contract's ``health_model``; the contract owns the rule."""
 
 
 def load_task_definitions(
@@ -221,11 +225,22 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         task_type = get_task_type(spec.task_type)
     except UnknownTaskTypeError as error:
         raise TaskDefinitionError(path, f"task_type: {error}") from error
+    try:
+        contract = get_output_contract(spec.output_contract)
+    except UnknownOutputContractError as error:
+        raise TaskDefinitionError(path, f"output_contract: {error}") from error
+    if contract.name not in task_type.output_contracts:
+        raise TaskDefinitionError(
+            path,
+            f"output_contract: task type {task_type.name} cannot produce output contract "
+            f"{contract.name!r}; it produces {sorted(task_type.output_contracts)}",
+        )
     return TaskDefinition(
         task_id=spec.task_id,
         task_type=spec.task_type,
         subject=spec.subject,
         target=spec.target,
+        output_contract=contract.name,
         weather=WeatherSpec(
             reference_points=_resolve_reference_points(path, spec.weather, catalog),
             fields=tuple(spec.weather.fields),
@@ -233,7 +248,7 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         policies=spec.policies,
         params=_validate(path, task_type.params_model, spec.params, location="params"),
         schedule=spec.schedule,
-        health=_validate(path, task_type.health_model, spec.health, location="health"),
+        health=_validate(path, contract.health_model, spec.health, location="health"),
     )
 
 

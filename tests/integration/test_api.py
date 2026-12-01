@@ -209,6 +209,36 @@ def test_api_predict_dynamic_horizon(
     assert "location" not in data
 
 
+def test_each_item_echoes_its_inputs_per_field_and_reference_point_with_value_and_source(
+    fitted_task_model: TaskModel,
+    taipower_raw_df: pd.DataFrame,
+    cwa_obs_df: pd.DataFrame,
+    cwa_forecast_df: pd.DataFrame,
+) -> None:
+    """The weather echo is one fixed-shape object: field → point → value and source."""
+    client, _ = _serve_fitted_forecaster(
+        fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
+    )
+
+    item = client.post("/predict", json={"horizon_hours": 1}).json()["predictions"][0]
+
+    assert set(item) == {"datetime", "predicted_load_mw", "inputs"}
+    assert set(item["inputs"]) == {"temperature", "relative_humidity"}
+    taipei = item["inputs"]["temperature"]["Taipei"]
+    assert set(taipei) == {
+        "value",
+        "source",
+        "dataset_id",
+        "issued_at",
+        "source_updated_at",
+        "observed_at",
+    }
+    assert isinstance(taipei["value"], float)
+    if taipei["source"] in {"three_day", "weekly"}:
+        assert taipei["dataset_id"] is not None
+    assert taipei["observed_at"] is None
+
+
 def test_api_predict_ignores_legacy_location_and_reads_nationwide_subject(
     fitted_task_model: TaskModel,
     taipower_raw_df: pd.DataFrame,
@@ -567,13 +597,7 @@ def test_ready_fails_on_a_readiness_state_it_does_not_project() -> None:
 
 def test_openapi_keeps_the_predict_item_contract_for_the_dynamic_horizon_task() -> None:
     """Issue #68 keeps the /predict item contract aligned with the dynamic-horizon task item."""
-    expected_fields = {
-        "datetime",
-        "predicted_load_mw",
-        "temperature",
-        "relative_humidity",
-        "weather_sources",
-    }
+    expected_fields = {"datetime", "predicted_load_mw", "inputs"}
     schemas = app.openapi()["components"]["schemas"]
 
     task_response = schemas["DynamicHorizonForecastTaskPredictionResponse"]
@@ -622,16 +646,16 @@ def test_high_load_alert_predicts_each_hour_with_verdict_probability_and_thresho
         assert 0.0 <= item["probability"] <= 1.0
         assert item["is_high_load"] == (item["probability"] >= 0.5)
         assert "predicted_load_mw" not in item
-        assert set(item["weather_sources"]) == {"temperature", "relative_humidity"}
+        assert set(item["inputs"]) == {"temperature", "relative_humidity"}
     thresholds = {item["threshold_mw"] for item in predictions}
     assert len(thresholds) == 1
     assert load["load_mw"].min() < thresholds.pop() < load["load_mw"].max()
 
 
-def test_prediction_items_repeat_only_the_weather_fields_the_task_declares(
+def test_inputs_list_only_the_weather_fields_the_task_declares_without_changing_the_item(
     cwa_obs_df: pd.DataFrame, cwa_forecast_df: pd.DataFrame, monkeypatch
 ) -> None:
-    """Prediction items follow task weather.fields instead of fixed task-type fields."""
+    """The item keeps the contract's shape; only the inputs object follows weather.fields."""
     tasks = deployed_tasks()
     shipped = tasks[HIGH_LOAD_ALERT]
     temperature_only = replace(
@@ -649,15 +673,8 @@ def test_prediction_items_repeat_only_the_weather_fields_the_task_declares(
 
     assert response.status_code == 200
     for item in response.json()["predictions"]:
-        assert set(item) == {
-            "datetime",
-            "is_high_load",
-            "probability",
-            "threshold_mw",
-            "temperature",
-            "weather_sources",
-        }
-        assert set(item["weather_sources"]) == {"temperature"}
+        assert set(item) == {"datetime", "is_high_load", "probability", "threshold_mw", "inputs"}
+        assert set(item["inputs"]) == {"temperature"}
 
 
 def test_high_load_alert_refuses_a_stale_load_anchor(
@@ -737,9 +754,14 @@ def test_anomaly_task_scores_the_latest_window_end_hours(serve_anomaly_task) -> 
         "2026-09-20 23:00:00",
     ]
     assert all(
-        set(item) == {"datetime", "anomaly_score", "is_anomaly", "threshold"} for item in items
+        set(item) == {"datetime", "anomaly_score", "is_anomaly", "threshold", "inputs"}
+        for item in items
     )
     assert all(item["is_anomaly"] == (item["anomaly_score"] > item["threshold"]) for item in items)
+    at_anchor = items[-1]["inputs"]["temperature"]["Taipei"]
+    assert at_anchor["source"] == "station_observation"
+    assert at_anchor["observed_at"] == "2026-09-20T23:00:00"
+    assert at_anchor["dataset_id"] is None
 
 
 def test_anomaly_task_ready_reports_normal_mode_without_forecasts(serve_anomaly_task) -> None:
@@ -794,7 +816,13 @@ def test_openapi_describes_anomaly_predictions_and_horizon_semantics() -> None:
     item_ref = response_schema["properties"]["predictions"]["items"]["$ref"]
     item = schemas[item_ref.rsplit("/", 1)[-1]]
 
-    assert set(item["properties"]) == {"datetime", "anomaly_score", "is_anomaly", "threshold"}
+    assert set(item["properties"]) == {
+        "datetime",
+        "anomaly_score",
+        "is_anomaly",
+        "threshold",
+        "inputs",
+    }
     task_horizon = schemas["TaskPredictionRequest"]["properties"]["horizon_hours"]["description"]
     assert "observed-weather tasks" in task_horizon
     assert schemas["PredictionRequest"]["properties"]["horizon_hours"]["description"] == (
@@ -802,13 +830,37 @@ def test_openapi_describes_anomaly_predictions_and_horizon_semantics() -> None:
     )
 
 
-def test_openapi_describes_weather_sources_per_field_and_reference_point() -> None:
-    """ADR-0012: each weather field lists the source behind every weather reference point."""
-    item = app.openapi()["components"]["schemas"]["PredictionItem"]
+def test_openapi_describes_inputs_per_field_and_reference_point() -> None:
+    """ADR-0012: each weather field lists the value and source at every weather reference point."""
+    schemas = app.openapi()["components"]["schemas"]
+    item = schemas["PredictionItem"]
 
-    by_field = item["properties"]["weather_sources"]["additionalProperties"]
+    by_field = item["properties"]["inputs"]["additionalProperties"]
     by_point = by_field["additionalProperties"]
-    assert by_point["additionalProperties"] == {"type": "string"}
+    input_value = schemas[by_point["$ref"].rsplit("/", 1)[-1]]
+    assert set(input_value["required"]) == {
+        "value",
+        "source",
+        "dataset_id",
+        "issued_at",
+        "source_updated_at",
+        "observed_at",
+    }
+
+
+def test_task_responses_name_the_output_contract_their_items_follow() -> None:
+    """Every task's items come from its output contract, so contracts share one item schema."""
+    schemas = app.openapi()["components"]["schemas"]
+    items = {
+        schema["properties"]["output_contract"]["const"]: schema["properties"]["predictions"][
+            "items"
+        ]["$ref"]
+        for name, schema in schemas.items()
+        if name.endswith("TaskPredictionResponse")
+    }
+
+    assert set(items) == {"load_curve", "high_load_alert", "anomaly_flag"}
+    assert items["load_curve"].endswith("/LoadCurvePredictionItem")
 
 
 def test_openapi_describes_mode_as_the_forecast_mode_enum() -> None:

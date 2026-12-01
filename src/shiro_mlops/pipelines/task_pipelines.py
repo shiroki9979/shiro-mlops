@@ -230,7 +230,7 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
     @asset(
         name=names.monitoring,
         group_name=names.task_id,
-        description="Judge the latest model's metrics with the task type's health rule",
+        description="Judge the latest model's metrics with the output contract's health rule",
         required_resource_keys={TIME_SERIES_REPO},
         ins={"model": AssetIn(key=AssetKey(names.model))},
         deps=[AssetKey(TARGET_SOURCE_ASSETS[task.target])],

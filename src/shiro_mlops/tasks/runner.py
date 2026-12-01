@@ -39,6 +39,7 @@ from shiro_mlops.data.weather_resolution import (
 )
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
 from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.output_contracts import HealthAssessment, get_output_contract
 
 # WHY-NOT(InsufficientLoadHistoryError): 看似未用的匯入是重新匯出；例外定義於預測輸入關卡，
 # runner 本身不引用它；只有 runner 的兩支整合測試由此匯入，保留這條既有匯入路徑。
@@ -53,7 +54,6 @@ from shiro_mlops.tasks.prediction_inputs import (
 )
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
     InputRequirements,
     PredictionData,
     TaskModel,
@@ -62,12 +62,12 @@ from shiro_mlops.tasks.types.base import (
     WeatherInput,
 )
 from shiro_mlops.tasks.weighted_weather import (
+    HourInputs,
+    PointInput,
     PointResolution,
-    PointSources,
     PointWeather,
-    SerializedPointSources,
     WeightedWeather,
-    serialize_point_sources,
+    point_values_at,
     weighted_observations,
     weighted_resolution,
 )
@@ -133,19 +133,23 @@ class InputsUnavailable:
 
 @dataclass(frozen=True)
 class PredictionOutcome:
-    """A task prediction with its load anchor, the weather it used and that weather's provenance."""
+    """A task prediction with its load anchor, the weighted weather it used and that weather's inputs.
+
+    ``inputs`` holds, per prediction row, each weather field's value and source at
+    every reference point.
+    """
 
     subject: str
     load_anchor: pd.Timestamp
     mode: ForecastMode
     predictions: pd.DataFrame
     weather: pd.DataFrame
-    weather_sources: tuple[SerializedPointSources, ...]
+    inputs: tuple[HourInputs, ...]
 
 
 @dataclass(frozen=True)
 class MonitoringReport:
-    """The task type's health verdict on training metrics beside the newest persisted target."""
+    """The output contract's health verdict on training metrics beside the newest persisted target."""
 
     task_id: str
     health: HealthAssessment
@@ -254,6 +258,19 @@ def load_observed_weather(
     An hour that any reference point did not observe has no weighted value (ADR-0012).
     Only observations written by ``known_by`` count; ``None`` counts every observation.
     """
+    points = _observed_points(task, runtime, start=start, end=end, known_by=known_by)
+    return weighted_observations(points, task.weather.fields)
+
+
+def _observed_points(
+    task: TaskDefinition,
+    runtime: TaskRuntime,
+    *,
+    start: datetime | None,
+    end: datetime | None,
+    known_by: datetime | None,
+) -> list[PointWeather]:
+    """Each reference point's own observations of the task's weather fields written by ``known_by``."""
     points = []
     for point in task.weather.reference_points:
         observed = runtime.cwa_weather.fetch_weather_range(
@@ -261,7 +278,7 @@ def load_observed_weather(
         )
         observed = with_datetime_column(observed)[[DATETIME_COL, *task.weather.fields]]
         points.append(PointWeather(point.location.alias, point.weight, observed))
-    return weighted_observations(points, task.weather.fields)
+    return points
 
 
 # --- Monitoring ----------------------------------------------------------------------------
@@ -270,7 +287,7 @@ def load_observed_weather(
 def monitor_task(
     task: TaskDefinition, runtime: TaskRuntime, metrics: Mapping[str, float], *, as_of: datetime
 ) -> MonitoringReport:
-    """Judge training metrics with the task type's health rule and the task's thresholds.
+    """Judge training metrics with the output contract's health rule and the task's thresholds.
 
     Reads only the accumulation summary and the newest target row, never the full
     history, because monitoring runs hourly. Raises ``TaskNotReady`` while the
@@ -282,7 +299,7 @@ def monitor_task(
     newest = _latest_target(task, runtime.hourly_actual_load, as_of, known_by=None)
     return MonitoringReport(
         task_id=task.task_id,
-        health=get_task_type(task.task_type).assess_health(task.health, metrics),
+        health=get_output_contract(task.output_contract).assess_health(task.health, metrics),
         metrics=dict(metrics),
         target_hours=readiness.valid_hours,
         latest_target_time=pd.Timestamp(newest.hour),
@@ -334,7 +351,7 @@ def predict_task(
         mode=weather.mode,
         predictions=predictions,
         weather=weather.dataframe[[DATETIME_COL, *task.weather.fields]],
-        weather_sources=tuple(serialize_point_sources(sources) for sources in weather.sources),
+        inputs=weather.inputs,
     )
 
 
@@ -463,9 +480,10 @@ def _observed_weather_until(
     fallback applies; each row's source records when it was observed.
     """
     task = request.task
-    observed = load_observed_weather(
+    points = _observed_points(
         task, request.runtime, start=start, end=anchor, known_by=request.as_of
     )
+    observed = weighted_observations(points, task.weather.fields)
     observed = observed.dropna(subset=list(task.weather.fields), how="all")
     if observed.empty:
         raise WeatherUnavailableError(
@@ -475,10 +493,12 @@ def _observed_weather_until(
     observed = observed.assign(
         **{DATETIME_COL: pd.to_datetime(observed[DATETIME_COL]).astype("datetime64[ns]")}
     ).sort_values(DATETIME_COL, ignore_index=True)
-    sources = tuple(
-        _observation_source(task, observed_at) for observed_at in observed[DATETIME_COL]
+    values = point_values_at(points, task.weather.fields, observed[DATETIME_COL])
+    inputs = tuple(
+        _observation_inputs(hour_values, observed_at)
+        for hour_values, observed_at in zip(values, observed[DATETIME_COL], strict=True)
     )
-    return WeightedWeather(dataframe=observed, sources=sources)
+    return WeightedWeather(dataframe=observed, inputs=inputs)
 
 
 def _observed_weather_at(predictions: pd.DataFrame, observed: WeightedWeather) -> WeightedWeather:
@@ -501,10 +521,7 @@ def _observed_weather_at(predictions: pd.DataFrame, observed: WeightedWeather) -
         raise ObservedInputsIncompleteError("A scored hour precedes every delivered observation.")
     rows = matched["_position"].astype(int).tolist()
     aligned = observed.dataframe.iloc[rows].assign(**{DATETIME_COL: scored[DATETIME_COL].values})
-    return WeightedWeather(
-        dataframe=aligned.reset_index(drop=True),
-        sources=tuple(observed.sources[row] for row in rows),
-    )
+    return WeightedWeather(dataframe=aligned.reset_index(drop=True), inputs=observed.rows(rows))
 
 
 def _forecast_weather_as_delivered(
@@ -544,10 +561,15 @@ _WEATHER_PATHS = {
 }
 
 
-def _observation_source(task: TaskDefinition, observed_at: pd.Timestamp) -> PointSources:
+def _observation_inputs(
+    values: Mapping[str, Mapping[str, float | None]], observed_at: pd.Timestamp
+) -> HourInputs:
     """Weighted observations exist only where every point observed that same hour."""
     source = WeatherValueSource.observed(observed_at)
-    return {field: dict.fromkeys(task.weather.aliases, source) for field in task.weather.fields}
+    return {
+        field: {alias: PointInput(value, source) for alias, value in by_alias.items()}
+        for field, by_alias in values.items()
+    }
 
 
 # --- Shared I/O ----------------------------------------------------------------------------

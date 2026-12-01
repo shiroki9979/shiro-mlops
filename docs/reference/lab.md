@@ -144,7 +144,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 7. 出處 | `provenance.origin`：出處種類，`platform` 或 `handoff` | 見下 |
 
 - **研究出處**（`origin = "handoff"`）：凍結資料的 SHA-256 與凍結時刻、`source_revision`（commit SHA）、研究主題目錄 `lab/<YYYY-MM-DD>-<topic>/`。訓練截止不得晚於凍結時刻。
-- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。commit 取自最新一筆工作樹更新紀錄（§6.8），因為程式改由工作樹執行，映像不再代表程式版本。
+- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。commit 取自最新一筆工作樹更新紀錄（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update) 的 `WorktreeUpdateStore.latest_commit()`），因為程式改由工作樹執行，映像不再代表程式版本。
 - **不宣告的項目**：lookback 與 `history_coverage` 由任務類型從配方推出。高負載門檻的定義屬於輸出契約，宣告不能改。
 - **寫入函式**：格式的寫入與讀取都在 `src/`。工作樹有未提交的變更時，寫入函式拒絕寫出 `handoff` 出處的成品。只能靠釘選上線的任務類型，訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式。
 - **三份清單**：特徵詞彙、輸入目錄、輸出契約各是 `src/` 的具名清單，內容與「只增不改」的規則見[三層形狀契約說明](../explanation/three-layer-handoff-shape-contract.md)。
@@ -187,13 +187,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.5 評估閘門
 
-評分器在 `src/`，每個輸出契約一個；閘門、標準回測（§6.2）與監控共用。
-
-| 輸出契約 | 核心指標 | naive 基準 |
-| :--- | :--- | :--- |
-| 負載曲線 | 以每小時一次的模擬發布時刻為起點，提前 1–168 小時各算一個 MAPE，再等權平均 | 目標小時前 168 小時的實際負載 |
-| 高負載預警 | 判定（不用機率）的 F1；標籤依契約的高負載門檻（錨點前 28 日的 P90）產生 | 一週前同一小時是否高負載 |
-| 異常旗標 | 乾淨窗的誤報率不超過上限為必要條件，符合時比三種合成異常的平均召回率 | 完全不標記 |
+評分器在 `src/`，每個輸出契約一個；閘門、標準回測（§6.2）與監控共用。各契約的核心指標、naive 基準與評分器版本已實作，見 [ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)。
 
 - **對手**：平台訓練的結果比目前的平台模型；交付包比目前的現役模型；沒有對手時比 naive 基準。有對手時 naive 基準的分數仍列在報告裡，不參與判定。
 - **評估窗**：起點晚於雙方訓練截止中較晚者、目標小時已有實際值，只取最近 14 天；每個提前時數至少要有 7 天的配對，不足判 `inconclusive`。輸入以 `known_by=T` 照標準模式取用。
@@ -267,7 +261,7 @@ API 與 Dagster 啟動時，以工作樹重算 `uv export --frozen --no-dev --no
 
 ### 6.8 平台紀錄
 
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入。表名與欄位為提議。
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update` 已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)；下表其餘五張的表名與欄位為提議。
 
 | 資料表 | 一列代表 | 主要欄位 |
 | :--- | :--- | :--- |
@@ -275,12 +269,11 @@ API 與 Dagster 啟動時，以工作樹重算 `uv export --frozen --no-dev --no
 | `servability_report` | 一次可服務檢查 | `task_id`、`model_sha256`、出處種類、是否通過、違規清單（JSON）、平台 commit、檢查時間 |
 | `gate_verdict` | 一次閘門評估 | `task_id`、候選 SHA、對手 SHA（比 naive 基準時為空）、判定值、評分器版本、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點、容忍幅度、評估時間 |
 | `activation`（生效紀錄） | 現役模型的一次更替 | `task_id`、`model_sha256`、出處種類、依據、依據所引用的紀錄、平台 commit、生效時間 |
-| `worktree_update`（工作樹更新紀錄） | 主機更新指令的一次執行 | 更新前後的 commit、做法（只改期望狀態／完整更新）、結果、時間 |
 | `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
 
 - **依據**有三個值：`gate`（引用一筆 `passed` 的判定）、`rollback`（引用該 SHA 先前的生效紀錄）、`grandfathered`（既有模型接軌，沒有判定）。解除釘選時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
 - **平台模型是哪一份**：取下列三種事件中最近的一筆：平台訓練結果的 `passed` 判定（對手仍是當時的平台模型）、出處種類為 `platform` 的 `rollback` 生效、`grandfathered`。
-- **平台 commit** 取自最新一筆 `worktree_update`。已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
+- **平台 commit** 取自 `WorktreeUpdateStore.latest_commit()`。已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
 
 ### 6.9 核對與生效
 
@@ -308,7 +301,7 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 - API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
 - `issued_forecast` 讀同一筆 `activation`，不再直接讀模型目錄。
 - `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。
-- `make smoke-check` 在期望未生效時判 FAIL，並加上主機端檢查：主要 checkout 在 `main`、沒有未提交的變更、HEAD 等於最新一筆 `worktree_update` 的 commit。
+- `make smoke-check` 在期望未生效時判 FAIL。主機端檢查已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)。
 
 ### 6.10 監控
 
@@ -317,7 +310,7 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 - 平台訓練連續 3 天沒有勝出判 `WARNING`；期望未生效判 `WARNING`，附 reconciler 的拒絕理由。
 - 有 `activation` 而 API 逾時沒有成功載入（依 `model_load`）判 `WARNING`。
 - 釘選的是平台出處時，報告標明這一點、訓練截止距今多久，以及待命的平台模型是否已換了一份。
-- 健康判定規則由輸出契約定義（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)），取代任務類型的 `assess_health`。
+- 健康判定規則由輸出契約定義（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)）；已實作，見 [ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)。
 - **現役模型本身的健康**：監控以輸出契約的評分器，在最近的評估窗上重播現役模型（與閘門相同的 `known_by` 規則），套用 `[health]` 判定。動態視界預報另以預報實績（已發布預報帶 `model_sha256`）計算現役模型的核心指標。
 - **新舊**：報告一律列出現役模型的訓練截止距今多久，不分出處種類。
 - **釘選本身不判 `WARNING`**：釘選是經過審查的決定，也不會到期；`WARNING` 只來自健康判定、連續未勝出、期望未生效與 API 未載入。
@@ -331,4 +324,4 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |
 | §6.9 的回應欄位與就緒檢查、回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
-| 主機更新、止損與合回的步驟 | `docs/how-to/` 的部署說明、[github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |
+| 止損與合回的步驟（主機更新已落地於[如何更新地端主機的部署](../how-to/update-host-deployment.md)） | [github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |
