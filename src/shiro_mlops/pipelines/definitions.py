@@ -4,6 +4,7 @@ from dagster import Definitions, InitResourceContext, load_assets_from_modules, 
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
+from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
 from shiro_mlops.data.cwa_client import CWAClient
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -40,7 +41,9 @@ from shiro_mlops.pipelines.schedules import (
 from shiro_mlops.pipelines.task_pipelines import build_task_pipelines
 from shiro_mlops.tasks.deployed import deployed_tasks
 
-# 任務設定錯誤須在 code location 載入時失敗，而非等到第一次訓練 run。
+# WHY-NOT(verify_image_dependencies): 映像的相依與工作樹不一致、或任務設定錯誤，都須在 code location
+# 載入時失敗，而非等到第一次 run。
+verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
 task_pipelines = build_task_pipelines(deployed_tasks())
 
 all_assets = [

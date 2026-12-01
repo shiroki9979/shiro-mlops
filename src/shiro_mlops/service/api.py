@@ -16,6 +16,7 @@ from shiro_mlops import __version__
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import DATETIME_COL, DEFAULT_HORIZON_HOURS, MAX_HORIZON_HOURS
 from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
@@ -31,7 +32,7 @@ from shiro_mlops.service.served_tasks import (
     ServingUnavailableError,
     Untrained,
 )
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.deployed import (
     DYNAMIC_HORIZON_FORECAST,
     UnknownTaskError,
@@ -209,7 +210,9 @@ def _task_prediction_response(
 
 
 def _response_model(task: TaskDefinition) -> type[TaskPredictionEnvelope]:
-    return _task_prediction_response(task.task_id, task.task_type, task.output_contract)
+    return _task_prediction_response(
+        task.task_id, require_training(task).task_type, task.output_contract
+    )
 
 
 # 僅供 OpenAPI 描述；各任務的回應模型建構時即已驗證，端點不再以聯集重驗。
@@ -272,7 +275,7 @@ def predict_for_task(
     return _response_model(task)(
         status="success",
         task_id=task.task_id,
-        task_type=task.task_type,
+        task_type=require_training(task).task_type,
         output_contract=task.output_contract,
         subject=outcome.subject,
         mode=outcome.mode,
@@ -375,11 +378,13 @@ def create_app(
     and served tasks built at startup read its two task stores. Inject it
     together with ``served_tasks``: injected alone, ``served_tasks`` reads
     through its own stores while the Data Explorer gets the root startup
-    builds. Invalid task definitions fail startup.
+    builds. Invalid task definitions fail startup, and so does a worktree whose
+    production dependencies differ from the ones the image installed.
     """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+        verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
         root = repository or _startup_repository()
         app.state.repository = root
         app.state.served_tasks = served_tasks or ServedTasks.load(

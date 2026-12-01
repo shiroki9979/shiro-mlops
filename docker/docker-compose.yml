@@ -79,6 +79,10 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       ENVIRONMENT: local
+      # The API runs the worktree mounted read-only below, not code in its image, so Python must
+      # not try to write __pycache__ beside the modules it imports.
+      REPO_ROOT: /workspace
+      PYTHONDONTWRITEBYTECODE: "1"
       CWA_API_KEY: ${CWA_API_KEY:-}
       CWA_LOCATION_ALLOWLIST: ${CWA_LOCATION_ALLOWLIST:-}
       DATA_DIR: /workspace/data
@@ -123,6 +127,9 @@ services:
     environment:
       DAGSTER_HOME: /dagster_home
       ENVIRONMENT: local
+      # Dagster runs the worktree mounted below from working_dir /dagster_home, so the relative
+      # default would not find tasks/.
+      REPO_ROOT: /workspace
       DATA_DIR: /workspace/data
       # The source is mounted read-only below; without this Python tries, and silently fails,
       # to write __pycache__ next to every module it imports from /workspace/src.

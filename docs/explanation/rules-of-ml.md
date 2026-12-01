@@ -163,7 +163,7 @@
 原文：*Give feature columns owners and documentation.*
 
 - **要點**：系統大、特徵欄多時，要知道誰建立或維護每個特徵欄；除了描述性的名稱，還要寫下特徵是什麼、從哪裡來、預期怎麼幫助模型。
-- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的 `metadata.json` 記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
+- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[training.params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的 `metadata.json` 記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
 
 ### 4.4 Phase I：第一個目標（Rule 12–15）
 

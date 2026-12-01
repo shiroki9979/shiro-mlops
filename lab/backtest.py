@@ -14,7 +14,7 @@ from shiro_mlops.core.constants import DATETIME_COL, HOURS_PER_DAY, LOAD_MW_COL,
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.features.transformers import merge_weather_features
 from shiro_mlops.models.evaluator import evaluate_forecast
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     TaskUnavailableError,
@@ -76,7 +76,9 @@ def rolling_origin_backtest(
     """Evaluate ``task`` with rolling-origin backtesting over ``origins`` and ``horizon_hours``."""
     normalized_origins = _validate_backtest_inputs(origins, horizon_hours)
     effective_min_history = (
-        task.policies.min_training_hours if min_history_hours is None else min_history_hours
+        require_training(task).policies.min_training_hours
+        if min_history_hours is None
+        else min_history_hours
     )
     context = _build_context(task, data, horizon_hours, effective_min_history)
     predictions, y_true_by_step, y_pred_by_step = _collect_origin_forecasts(
@@ -94,7 +96,7 @@ def rolling_origin_backtest(
         horizon_hours=horizon_hours,
         min_history_hours=effective_min_history,
         min_history_overridden=min_history_hours is not None,
-        params=task.params,
+        params=require_training(task).params,
     )
 
 
@@ -162,7 +164,9 @@ def screen_origins(
     if horizon_hours < 1:
         raise ValueError("horizon_hours must be >= 1.")
     effective_min_history = (
-        task.policies.min_training_hours if min_history_hours is None else min_history_hours
+        require_training(task).policies.min_training_hours
+        if min_history_hours is None
+        else min_history_hours
     )
     context = _build_context(task, data, horizon_hours, effective_min_history)
     if context.load.empty:
@@ -236,10 +240,11 @@ def split_search_and_eval_origins(
 
 
 def recursive_regression_params(task: TaskDefinition) -> RecursiveRegressionParams:
-    """``task.params`` typed as recursive-regression params; other task types are rejected."""
-    if not isinstance(task.params, RecursiveRegressionParams):
-        raise ValueError(f"expected a {RECURSIVE_REGRESSION} task, not {task.task_type}")
-    return task.params
+    """The ``[training]`` params typed as recursive-regression params; other task types are rejected."""
+    training = require_training(task)
+    if not isinstance(training.params, RecursiveRegressionParams):
+        raise ValueError(f"expected a {RECURSIVE_REGRESSION} task, not {training.task_type}")
+    return training.params
 
 
 def training_row_count(
@@ -314,7 +319,7 @@ class _BacktestContext:
 
     @property
     def weather_fields(self) -> list[str]:
-        return list(self.task.weather.fields)
+        return list(require_training(self.task).weather.fields)
 
     def aligned_horizon_weather(self, horizon_times: pd.DatetimeIndex) -> pd.DataFrame:
         """Observed weather on the target hours, each matched within two hours backward.
@@ -351,6 +356,7 @@ def _build_context(
     horizon_hours: int,
     min_history_hours: int,
 ) -> _BacktestContext:
+    training = require_training(task)
     load, weather = _prepare_backtest_frames(task, data)
     return _BacktestContext(
         task=task,
@@ -358,7 +364,7 @@ def _build_context(
         weather=weather,
         horizon_hours=horizon_hours,
         min_history_hours=min_history_hours,
-        requirements=get_task_type(task.task_type).requirements(task.params),
+        requirements=get_task_type(training.task_type).requirements(training.params),
     )
 
 
@@ -374,7 +380,7 @@ def _prepare_backtest_frames(
         .sort_values(DATETIME_COL, ignore_index=True)
     )
 
-    weather_fields = list(task.weather.fields)
+    weather_fields = list(require_training(task).weather.fields)
     weather = data.weather[[DATETIME_COL, *weather_fields]].copy()
     weather[DATETIME_COL] = standardize_taiwan_datetime(weather[DATETIME_COL])
     weather = weather.sort_values(DATETIME_COL, ignore_index=True)

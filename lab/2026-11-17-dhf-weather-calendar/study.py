@@ -44,7 +44,7 @@ import json
 import logging
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import mlflow
@@ -52,7 +52,12 @@ import pandas as pd
 from mlflow.exceptions import MlflowException
 from shiro_mlops.core.config import settings
 from shiro_mlops.pipelines.tracking import flatten_params
-from shiro_mlops.tasks.definition import TaskDefinition, build_weather_spec
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    build_weather_spec,
+    replace_training,
+    require_training,
+)
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.types.base import TrainingData
 
@@ -114,7 +119,8 @@ class Candidate:
 
 
 def _with_day_off(task: TaskDefinition) -> TaskDefinition:
-    return replace(task, params=task.params.model_copy(update={"day_off": True}))
+    params = require_training(task).params.model_copy(update={"day_off": True})
+    return replace_training(task, params=params)
 
 
 def _sha256(path: Path) -> str:
@@ -124,10 +130,13 @@ def _sha256(path: Path) -> str:
 def load_candidates(as_of: str, weights: Sequence[float], snapshots_dir: Path) -> list[Candidate]:
     """Build the four candidates; day-off candidates share their weather's snapshot."""
     base_task = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    weighted_task = replace(
+    weighted_task = replace_training(
         base_task,
         weather=build_weather_spec(
-            THREE_POINTS, weights, base_task.weather.fields, settings.cwa_locations
+            THREE_POINTS,
+            weights,
+            require_training(base_task).weather.fields,
+            settings.cwa_locations,
         ),
     )
     candidates = []
@@ -253,7 +262,9 @@ def _round(value: float) -> float:
 def _summarize(result: CandidateResult) -> dict[str, object]:
     task = result.candidate.task
     return {
-        "weather": [[p.location.alias, p.weight] for p in task.weather.reference_points],
+        "weather": [
+            [p.location.alias, p.weight] for p in require_training(task).weather.reference_points
+        ],
         "day_off": recursive_regression_params(task).day_off,
         "snapshot": str(result.candidate.snapshot),
         "snapshot_sha256": result.candidate.snapshot_sha256,

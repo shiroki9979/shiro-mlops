@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -256,7 +256,10 @@ def load_model_with_sha256(root: Path, task: TaskDefinition) -> LoadedModel | No
     with _installed_directory(root, task.task_id) as directory:
         if directory is None:
             return None
-        model = get_task_type(task.task_type).load(directory, task.params, task.weather.fields)
+        training = require_training(task)
+        model = get_task_type(training.task_type).load(
+            directory, training.params, training.weather.fields
+        )
         return LoadedModel(model=model, sha256=model_directory_sha256(directory))
 
 

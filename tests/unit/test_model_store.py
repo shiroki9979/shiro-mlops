@@ -149,13 +149,7 @@ def test_reader_waits_for_model_replacement(root: Path, monkeypatch: pytest.Monk
 
     def read_model() -> _RecordingModel | None:
         reading.set()
-        task = SimpleNamespace(
-            task_id="sample_task",
-            task_type="recording",
-            params=None,
-            weather=SimpleNamespace(fields=()),
-        )
-        return load_model(root, task)
+        return load_model(root, _RECORDING_TASK)
 
     _stub_renameat2(monkeypatch, pause_then_report_unsupported)
     monkeypatch.setattr(
@@ -268,7 +262,10 @@ def _stub_recording_task_type(
 
 
 _RECORDING_TASK = SimpleNamespace(
-    task_id="sample_task", task_type="recording", params=None, weather=SimpleNamespace(fields=())
+    task_id="sample_task",
+    training=SimpleNamespace(
+        task_type="recording", params=None, weather=SimpleNamespace(fields=())
+    ),
 )
 
 

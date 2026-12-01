@@ -1,7 +1,6 @@
 """Offline unit tests for lab.snapshot (public seam: write_snapshot, read_snapshot, main CLI)."""
 
 import ast
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,12 @@ from lab.snapshot import main as snapshot_main
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition, build_weather_spec
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    build_weather_spec,
+    replace_training,
+    require_training,
+)
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.runner import (
     TaskNotReady,
@@ -44,8 +48,8 @@ def task() -> TaskDefinition:
     params = shipped_params.model_copy(
         update={"model": shipped_params.model.model_copy(update={"n_estimators": 20})}
     )
-    policies = shipped.policies.model_copy(update={"min_training_hours": HOURS})
-    return replace(shipped, params=params, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": HOURS})
+    return replace_training(shipped, params=params, policies=policies)
 
 
 @pytest.fixture
@@ -81,7 +85,7 @@ def test_write_and_read_snapshot_round_trip_trains_identical_model(
         "datetime",
         "subject",
         "load_mw",
-        *task.weather.fields,
+        *require_training(task).weather.fields,
     ]
     assert not any(col.startswith(("lag_", "rolling_")) for col in raw_parquet.columns)
 
@@ -170,8 +174,11 @@ def test_write_snapshot_propagates_task_not_ready_when_below_minimum_accumulatio
     task: TaskDefinition, runtime: TaskRuntime, tmp_path: Path
 ) -> None:
     """Seam: write_snapshot propagates TaskNotReady untouched and writes no file."""
-    unready_task = replace(
-        task, policies=task.policies.model_copy(update={"min_training_hours": HOURS + 1})
+    unready_task = replace_training(
+        task,
+        policies=require_training(task).policies.model_copy(
+            update={"min_training_hours": HOURS + 1}
+        ),
     )
     snapshots_dir = tmp_path / "snapshots"
 
@@ -220,9 +227,12 @@ THREE_POINT_WEIGHTS = [0.5, 0.3, 0.2]
 @pytest.fixture
 def weighted_task(task: TaskDefinition) -> TaskDefinition:
     weather = build_weather_spec(
-        THREE_POINTS, THREE_POINT_WEIGHTS, task.weather.fields, DEFAULT_CWA_LOCATIONS
+        THREE_POINTS,
+        THREE_POINT_WEIGHTS,
+        require_training(task).weather.fields,
+        DEFAULT_CWA_LOCATIONS,
     )
-    return replace(task, weather=weather)
+    return replace_training(task, weather=weather)
 
 
 @pytest.fixture

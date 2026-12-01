@@ -65,7 +65,7 @@ class TrainingLoadReadiness:
                 return (
                     "Insufficient hourly actual load for training: "
                     f"{self.valid_hours} valid hourly observations; {self.required_hours} "
-                    f"required (policies.min_training_hours). {_describe_remaining(missing)}"
+                    f"required (training.policies.min_training_hours). {_describe_remaining(missing)}"
                 )
             case AccumulationOutcome.MINIMUM_ACCUMULATION_REACHED:
                 return (

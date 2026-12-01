@@ -17,9 +17,9 @@
 | `read_snapshot(task, as_of, *, variant=None, snapshots_dir) -> TrainingData` | 讀回 parquet 後以 `training_data_from_table` 還原；快照記錄的天氣與 `task.weather` 不同時拋 `SnapshotWeatherMismatchError`；未記錄天氣的舊快照不檢查 |
 | `snapshot_path(task, as_of, *, variant=None, snapshots_dir) -> Path` | 無 `variant` 時回傳 `<snapshots_dir>/<task_id>/<as_of>.parquet`，有 `variant` 時回傳 `<snapshots_dir>/<task_id>/<variant>/<as_of>.parquet`；`variant` 限小寫英數與連字號，否則拋 `ValueError`；`as_of` 一律換算為 Asia/Taipei 無時區時間 |
 
-快照即訓練當下讀取的資料：任務設定 `policies.max_training_hours` 時，快照同樣只含訓練窗內的歷史，CLI 沒有移除上限的選項（凍結更長歷史的步驟見[如何執行一次 lab 研究](../how-to/run-lab-study.md#需要比訓練窗更長的歷史時)）。
+快照即訓練當下讀取的資料：任務設定 `training.policies.max_training_hours` 時，快照同樣只含訓練窗內的歷史，CLI 沒有移除上限的選項（凍結更長歷史的步驟見[如何執行一次 lab 研究](../how-to/run-lab-study.md#需要比訓練窗更長的歷史時)）。
 
-訓練表只保存加權天氣（[ADR-0012](../adr/0012-combine-weather-reference-points-into-weighted-weather.md)），代表點或權重不同的候選須各自凍結快照，以 `variant` 區分；放假日等 `[params]` 差異可共用同一份快照。
+訓練表只保存加權天氣（[ADR-0012](../adr/0012-combine-weather-reference-points-into-weighted-weather.md)），代表點或權重不同的候選須各自凍結快照，以 `variant` 區分；放假日等 `[training.params]` 差異可共用同一份快照。
 
 `snapshots_dir` 預設 `data/lab/snapshots`（不進版控）。CLI：`uv run --package lab python -m lab.snapshot <task_id> --as-of <ISO> [--variant <name> --reference-points <alias>... --weights <w>...]`；`--reference-points` 取代任務設定的代表點並沿用其 `weather.fields`，驗證規則與任務設定相同（`build_weather_spec`），且必須搭配 `--variant`。
 
@@ -41,7 +41,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --start <ISO> --end <
 - **訓練**：負載與氣象皆截斷為 `datetime <= origin`，`validation_start = origin + 1h`（驗證集為空）。
 - **預報**：`PredictionData` 由預測輸入關卡（`admit_prediction_inputs`，[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構，與 serving 相同：`anchor = origin`，`load_history` 只含 `(origin - lookback_hours, origin]` 的負載（含起點當小時）；`weather` 為目標時段的完整逐時軸，由回測以正式的觀測氣象對齊規則（2 小時內向後對齊）填入後交給關卡。
 - **起點有效性**：每個起點須同時滿足下列條件，任一不合格拋 `OriginRejectedError`（`ValueError` 子類別，`check` 屬性為條件名稱：`minimum history`、`lookback load completeness`、`horizon weather completeness`、`horizon load completeness`）並指出起點與條件；關卡的拒絕以 `raise ValueError(...) from error` 包裝，原例外保留於 `__cause__`；訊息含關卡的拒絕訊息，第 2 項另附 lookback 內第一個缺負載的小時（`first missing: ...`），第 3 項的天氣部分由關卡訊息指出第一個缺值的目標小時：
-  1. `datetime <= origin` 的有效負載小時數達 `min_history_hours`（預設取任務設定 `policies.min_training_hours`）。由回測判定。
+  1. `datetime <= origin` 的有效負載小時數達 `min_history_hours`（預設取任務設定 `training.policies.min_training_hours`）。由回測判定。
   2. 任務類型 `history_coverage` 要求的 lookback 負載完整；遞迴回歸即 `(origin - lookback_hours, origin]` 的逐時負載完整（含起點當小時）。由預測輸入關卡判定，回測與 serving 接受的起點一致。
   3. 目標時段的實際負載有值（由回測判定），且對齊後觀測氣象的 `weather.fields` 皆有值（由預測輸入關卡判定）。
 
@@ -90,7 +90,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | :--- | :--- |
 | Git revision | 產生報告數字的 commit SHA |
 | 快照 | `task_id`、`as_of`、code span 路徑、檔案 SHA-256 |
-| 基線參數 | 任務設定 TOML 路徑與完整 `[params]` |
+| 基線參數 | 任務設定 TOML 路徑與完整 `[training.params]` |
 | 候選參數 | 最佳候選完整參數 |
 | 起點 | 搜尋起點與評估起點完整清單 |
 | 視界 | `horizon_hours` |
@@ -198,7 +198,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
   - `failed` 以候選為準，不論對手是誰都是終局；相同位元組重新交付時沿用既有判定。
   - `passed` 只對判定當時的對手與評分器版本有效。釘選要生效時對手或版本已經不同的，對目前的現役模型重評一次；仍須嚴格優於，落敗即終局。
   - 平台訓練結果的 `passed` 在對手已不是目前的平台模型時無效，隔天的訓練再和正確的對手比。
-- **平台訓練**：驗證窗固定 14 天，取代 `policies.validation_fraction`。可服務檢查未通過算 run 失敗；`failed` 與 `inconclusive` 不算 run 失敗，`{task_id}__model` 的 metadata 與 MLflow 記下判定、雙方分數與評估窗。
+- **平台訓練**：驗證窗固定 14 天，取代 `training.policies.validation_fraction`。可服務檢查未通過算 run 失敗；`failed` 與 `inconclusive` 不算 run 失敗，`{task_id}__model` 的 metadata 與 MLflow 記下判定、雙方分數與評估窗。
 - **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `handoff status` 查出，不複製、也不讓 `lab/` 讀資料庫。
 
 ### 6.6 交付、存放與保留
@@ -229,20 +229,9 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.7 任務設定與期望狀態
 
-兩個目錄都在 repo 根目錄，由同一個指向 repo 根目錄的設定項解析（預設為相對路徑，compose 設為 `/workspace`）。
+任務設定 `tasks/<task_id>.toml` 的位置、`output_contract`、`[training]` 與頂層欄位、映像相依的檢查已落地，見 [ML 任務 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)。`serving/` 與 `tasks/` 一樣在 repo 根目錄，由同一個設定項 `REPO_ROOT` 解析。
 
-`tasks/<task_id>.toml`（重啟才生效）：
-
-| 欄位 | 規則 |
-| :--- | :--- |
-| `task_id`、`subject`、`target` | ML 任務的身分；`task_id` 等於檔名，不支援改名 |
-| `output_contract` | `src/` 已定義的輸出契約名稱，含承諾的時程範圍 |
-| `schedule.monitoring` | 監控排程 |
-| `[health]` | 健康判定的門檻；判定規則由輸出契約定義 |
-| `[gate]` | `tolerance`：平台訓練結果的相對容忍幅度，預設 `0.05` |
-| `[training]`（選填） | `task_type`、訓練排程、`policies`、`params`、`weather`；只用於平台訓練。沒有這張表的 ML 任務只能靠釘選上線 |
-
-`stale_anchor_max_lag_hours` 留在頂層，不隨其他 `policies` 移進 `[training]`。它是 serving 的規則，只能靠釘選上線的 ML 任務也需要。
+`tasks/<task_id>.toml` 還要加入 `[gate]`：`tolerance` 是平台訓練結果的相對容忍幅度，預設 `0.05`。目前沒有 `[training]` 的任務設定載入失敗；`serving/` 能宣告 `pinned_model` 之後，這類任務設定才能載入，只能靠釘選上線。
 
 `serving/<task_id>.toml`（熱生效）：
 
@@ -251,13 +240,10 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | `pinned_model` | 選填，64 字元小寫十六進位的 SHA-256；省略表示沒有釘選 |
 | `auto_train` | 必填布林；`false` 時 `{task_id}__training_schedule` 以 `SkipReason` 略過，手動執行 `{task_id}__training_job` 不受影響 |
 
-離線測試（`uv run pytest tests/`）檢查：
+離線測試（`uv run pytest tests/`）另外檢查：
 
-- 每份 `tasks/*.toml` 通過驗證，`task_id` 等於檔名。
 - `tasks/` 與 `serving/` 的 `task_id` 一對一。
 - 沒有 `[training]` 的 ML 任務必須有 `pinned_model`，且不得 `auto_train = true`。
-
-API 與 Dagster 啟動時，以工作樹重算 `uv export --frozen --no-dev --no-emit-workspace --package shiro-mlops` 的雜湊，與映像建置時寫入的值不同就啟動失敗；`make smoke-check` 做同樣的檢查。
 
 ### 6.8 平台紀錄
 

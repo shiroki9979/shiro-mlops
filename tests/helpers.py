@@ -55,7 +55,7 @@ from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import SavedModel, model_directory, save_model
 from shiro_mlops.tasks.runner import TaskRuntime, train_task
@@ -505,7 +505,7 @@ def with_dynamic_horizon_lookback(load: pd.DataFrame) -> pd.DataFrame:
     Earlier hours cycle through the given rows so the sequence still ends on the given last row;
     the given rows keep their values and serving finds every lookback hour present.
     """
-    hours = deployed_tasks()[DYNAMIC_HORIZON_FORECAST].params.lookback_hours
+    hours = require_training(deployed_tasks()[DYNAMIC_HORIZON_FORECAST]).params.lookback_hours
     given = load.sort_values("datetime").reset_index(drop=True)
     times = pd.date_range(end=given["datetime"].max(), periods=max(hours, len(given)), freq="h")
     offsets_from_last_row = np.arange(-len(times), 0)
@@ -516,10 +516,15 @@ def with_dynamic_horizon_lookback(load: pd.DataFrame) -> pd.DataFrame:
 def override_task_policies(
     monkeypatch, task_id: str = DYNAMIC_HORIZON_FORECAST, **updates: object
 ) -> TaskDefinition:
-    """Override deployed task policies with test values and let monkeypatch restore them."""
+    """Override deployed task policies with test values and let monkeypatch restore them.
+
+    ``stale_anchor_max_lag_hours`` is the top-level serving rule; the rest are ``[training]`` policies.
+    """
     tasks = deployed_tasks()
     task = tasks[task_id]
-    updated = replace(task, policies=task.policies.model_copy(update=updates))
+    serving = {key: updates.pop(key) for key in ("stale_anchor_max_lag_hours",) if key in updates}
+    policies = require_training(task).policies.model_copy(update=updates)
+    updated = replace(replace_training(task, policies=policies), **serving)
     monkeypatch.setitem(tasks, task_id, updated)
     return updated
 
@@ -542,12 +547,15 @@ def train_and_install_forecast_model(
     ``n_estimators`` keeps training fast; a different value also yields a different model hash.
     """
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    task = replace(
+    training = require_training(shipped)
+    task = replace_training(
         shipped,
-        params=shipped.params.model_copy(
-            update={"model": shipped.params.model.model_copy(update={"n_estimators": n_estimators})}
+        params=training.params.model_copy(
+            update={
+                "model": training.params.model.model_copy(update={"n_estimators": n_estimators})
+            }
         ),
-        policies=shipped.policies.model_copy(update={"min_training_hours": min_training_hours}),
+        policies=training.policies.model_copy(update={"min_training_hours": min_training_hours}),
     )
     model = train_task(task, task_runtime(repository), as_of=as_of).model
     return save_model(models_root, DYNAMIC_HORIZON_FORECAST, model)

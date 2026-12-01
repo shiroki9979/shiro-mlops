@@ -1,7 +1,7 @@
 # 如何執行一次 lab 研究
 
 > - Created: 2026-11-09
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-01
 
 在 `lab/` 研究工作區探索特徵配方與超參數的工程師與研究者，可依本指南對指定 ML 任務走完從凍結時間點訓練表快照、執行滾動起點回測、比較候選參數，到撰寫符合團隊重現規範的研究報告（`README.md`）並回寫 TOML 的完整流程。同庫單向相依與快照架構的取捨理由見 [ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)，領域名詞定義見 [GLOSSARY.md](../../GLOSSARY.md)，本指南不重複說明。
 
@@ -45,7 +45,7 @@ sha256sum data/lab/snapshots/dynamic_horizon_forecast/2026-11-08T22:00:00.parque
 
 ### 比較不同氣象代表點或權重時
 
-訓練表只保存加權後的天氣，代表點或權重不同的候選須各自凍結一份快照；只改 `[params]`（例如放假日開關）的候選可共用同一份。
+訓練表只保存加權後的天氣，代表點或權重不同的候選須各自凍結一份快照；只改 `[training.params]`（例如放假日開關）的候選可共用同一份。
 
 1. 以區域供需快照推算權重，期間採半開區間 `[start, end)`：
 
@@ -88,7 +88,7 @@ sha256sum data/lab/snapshots/dynamic_horizon_forecast/2026-11-08T22:00:00.parque
 
 ### 需要比訓練窗更長的歷史時
 
-任務設定 `policies.max_training_hours`（例如高負載預警的 393 日）時，CLI 凍結的快照只含訓練窗內的歷史。研究需要更長的歷史時，在研究腳本中移除上限後凍結，並以 `variant` 和正式快照區分：
+任務設定 `training.policies.max_training_hours`（例如高負載預警的 393 日）時，CLI 凍結的快照只含訓練窗內的歷史。研究需要更長的歷史時，在研究腳本中移除上限後凍結，並以 `variant` 和正式快照區分：
 
 ```python
 from dataclasses import replace
@@ -194,4 +194,4 @@ is_adopted = candidate_eval.beats(baseline_eval)
 3. 程式變更全部 commit 後，在該 commit 上執行研究腳本，報告中的數字必須來自這次執行。
 4. 依 [研究空間 §5](../reference/lab.md#5-研究報告labyyyy-mm-dd-topicreadmemd) 的固定段落與重現紀錄欄位撰寫 `README.md`，Git revision 填第 3 步的 commit SHA。
 5. 引用 `data/lab/snapshots/...` 或 `*.ipynb` 等不進版控的路徑時使用 code span，不用 Markdown 連結，否則 CI 死連結檢查會失敗。
-6. 若結論為採用，在同一個 PR 更新任務設定 TOML 的 `[params]`，並在參數旁加註解連回報告。
+6. 若結論為採用，在同一個 PR 更新任務設定 TOML 的 `[training.params]`，並在參數旁加註解連回報告。

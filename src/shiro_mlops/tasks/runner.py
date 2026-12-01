@@ -38,7 +38,7 @@ from shiro_mlops.data.weather_resolution import (
     resolve_weather,
 )
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, WeatherSpec, require_training
 from shiro_mlops.tasks.output_contracts import HealthAssessment, get_output_contract
 
 # WHY-NOT(InsufficientLoadHistoryError): 看似未用的匯入是重新匯出；例外定義於預測輸入關卡，
@@ -168,7 +168,7 @@ def check_training_readiness(
     """Summarize target history through ``as_of`` against the minimum accumulation."""
     return check_training_load_readiness(
         runtime.hourly_actual_load,
-        task.policies.min_training_hours,
+        require_training(task).policies.min_training_hours,
         subject=task.subject,
         as_of=as_of,
     )
@@ -180,17 +180,18 @@ def load_training_data(
     """Gate on accumulation, then read target history and observed weather up to ``as_of``.
 
     The gate counts all accumulated history; the read keeps only the training window
-    (``policies.max_training_hours``) when the task declares one. Observed weather and
+    (``training.policies.max_training_hours``) when the task declares one. Observed weather and
     the validation split follow the target rows that were read. Every row counts, however
     late it was written, so targets take their final values.
     """
+    policies = require_training(task).policies
     readiness = check_training_readiness(task, runtime, as_of=as_of)
     if not readiness.ready:
         raise TaskNotReady(readiness)
     load = _fetch_target(
         task,
         runtime.hourly_actual_load,
-        start=_training_window_start(task.policies.max_training_hours, as_of),
+        start=_training_window_start(policies.max_training_hours, as_of),
         through=as_of,
         known_by=None,
     )
@@ -200,7 +201,7 @@ def load_training_data(
     return TrainingData(
         load=load,
         weather=load_observed_weather(task, runtime, start=first, end=last, known_by=None),
-        validation_start=_validation_start(load[DATETIME_COL], task.policies.validation_fraction),
+        validation_start=_validation_start(load[DATETIME_COL], policies.validation_fraction),
     )
 
 
@@ -211,7 +212,8 @@ def train_task(task: TaskDefinition, runtime: TaskRuntime, *, as_of: datetime) -
 
 def fit_task(task: TaskDefinition, data: TrainingData) -> Trained:
     """Train the task's type on training data that was already read and gated."""
-    return get_task_type(task.task_type).train(task.params, data)
+    training = require_training(task)
+    return get_task_type(training.task_type).train(training.params, data)
 
 
 def training_table(data: TrainingData) -> pd.DataFrame:
@@ -227,7 +229,7 @@ def training_data_from_table(task: TaskDefinition, table: pd.DataFrame) -> Train
     ``validation_start`` is recomputed from the restored target hours with the same
     shared split, matching the value ``load_training_data`` derived.
     """
-    fields = list(task.weather.fields)
+    fields = list(_weather(task).fields)
     load = (
         table[TARGET_COLUMNS]
         .dropna(subset=[LOAD_MW_COL])
@@ -241,7 +243,9 @@ def training_data_from_table(task: TaskDefinition, table: pd.DataFrame) -> Train
     return TrainingData(
         load=load,
         weather=weather,
-        validation_start=_validation_start(load[DATETIME_COL], task.policies.validation_fraction),
+        validation_start=_validation_start(
+            load[DATETIME_COL], require_training(task).policies.validation_fraction
+        ),
     )
 
 
@@ -259,7 +263,7 @@ def load_observed_weather(
     Only observations written by ``known_by`` count; ``None`` counts every observation.
     """
     points = _observed_points(task, runtime, start=start, end=end, known_by=known_by)
-    return weighted_observations(points, task.weather.fields)
+    return weighted_observations(points, _weather(task).fields)
 
 
 def _observed_points(
@@ -271,12 +275,13 @@ def _observed_points(
     known_by: datetime | None,
 ) -> list[PointWeather]:
     """Each reference point's own observations of the task's weather fields written by ``known_by``."""
+    weather = _weather(task)
     points = []
-    for point in task.weather.reference_points:
+    for point in weather.reference_points:
         observed = runtime.cwa_weather.fetch_weather_range(
             reference_point=point.location, start_time=start, end_time=end, known_by=known_by
         )
-        observed = with_datetime_column(observed)[[DATETIME_COL, *task.weather.fields]]
+        observed = with_datetime_column(observed)[[DATETIME_COL, *weather.fields]]
         points.append(PointWeather(point.location.alias, point.weight, observed))
     return points
 
@@ -350,7 +355,7 @@ def predict_task(
         load_anchor=data.anchor,
         mode=weather.mode,
         predictions=predictions,
-        weather=weather.dataframe[[DATETIME_COL, *task.weather.fields]],
+        weather=weather.dataframe[[DATETIME_COL, *_weather(task).fields]],
         inputs=weather.inputs,
     )
 
@@ -388,7 +393,8 @@ class _WeatherPath:
 
 
 def _requirements_of(task: TaskDefinition) -> InputRequirements:
-    return get_task_type(task.task_type).requirements(task.params)
+    training = require_training(task)
+    return get_task_type(training.task_type).requirements(training.params)
 
 
 def _weather_path(requirements: InputRequirements) -> _WeatherPath:
@@ -418,7 +424,7 @@ def _prepare_prediction(request: _ServingRequest) -> tuple[PredictionData, Weigh
         anchor=anchor,
         load=history,
         weather=weather.dataframe,
-        weather_fields=task.weather.fields,
+        weather_fields=_weather(task).fields,
         horizon_hours=request.horizon_hours,
         subject=task.subject,
     )
@@ -430,7 +436,7 @@ def _fresh_load_anchor(
 ) -> pd.Timestamp:
     """Refuse rather than degrade: actual load has no substitute as the recursion origin."""
     anchor = pd.Timestamp(_latest_target(task, hourly_actual_load, as_of, known_by=as_of).hour)
-    max_lag_hours = task.policies.stale_anchor_max_lag_hours
+    max_lag_hours = task.stale_anchor_max_lag_hours
     if is_stale_load_anchor(anchor, pd.Timestamp(as_of), max_lag_hours):
         raise StaleLoadAnchorError(
             f"Stale load anchor: latest actual load at {anchor.isoformat()} lags request time "
@@ -449,7 +455,7 @@ def _resolve_future_weather(
     """
     if request.horizon_hours is None:
         raise ValueError("Forecast-weather prediction needs an explicit horizon_hours")
-    fields = request.task.weather.fields
+    fields = _weather(request.task).fields
     try:
         resolutions = [
             PointResolution(
@@ -464,7 +470,7 @@ def _resolve_future_weather(
                     fields=fields,
                 ),
             )
-            for point in request.task.weather.reference_points
+            for point in _weather(request.task).reference_points
         ]
     except WeatherCoverageError as error:
         raise WeatherUnavailableError(str(error)) from error
@@ -480,20 +486,21 @@ def _observed_weather_until(
     fallback applies; each row's source records when it was observed.
     """
     task = request.task
+    weather = _weather(task)
     points = _observed_points(
         task, request.runtime, start=start, end=anchor, known_by=request.as_of
     )
-    observed = weighted_observations(points, task.weather.fields)
-    observed = observed.dropna(subset=list(task.weather.fields), how="all")
+    observed = weighted_observations(points, weather.fields)
+    observed = observed.dropna(subset=list(weather.fields), how="all")
     if observed.empty:
         raise WeatherUnavailableError(
-            f"No observed weather at {', '.join(task.weather.aliases)} between "
+            f"No observed weather at {', '.join(weather.aliases)} between "
             f"{start.isoformat()} and {anchor.isoformat()}."
         )
     observed = observed.assign(
         **{DATETIME_COL: pd.to_datetime(observed[DATETIME_COL]).astype("datetime64[ns]")}
     ).sort_values(DATETIME_COL, ignore_index=True)
-    values = point_values_at(points, task.weather.fields, observed[DATETIME_COL])
+    values = point_values_at(points, weather.fields, observed[DATETIME_COL])
     inputs = tuple(
         _observation_inputs(hour_values, observed_at)
         for hour_values, observed_at in zip(values, observed[DATETIME_COL], strict=True)
@@ -573,6 +580,11 @@ def _observation_inputs(
 
 
 # --- Shared I/O ----------------------------------------------------------------------------
+
+
+def _weather(task: TaskDefinition) -> WeatherSpec:
+    """Training and serving read the weather ``[training]`` declares."""
+    return require_training(task).weather
 
 
 def _latest_target(

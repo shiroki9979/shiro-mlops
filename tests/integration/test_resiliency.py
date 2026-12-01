@@ -367,7 +367,7 @@ def test_load_anchor_lag_threshold_is_configurable(
 def test_load_anchor_lag_threshold_defaults_to_three_hours() -> None:
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
 
-    assert task.policies.stale_anchor_max_lag_hours == 3
+    assert task.stale_anchor_max_lag_hours == 3
 
 
 # --- Serving never crosses the CWA ingestion boundary ---------------------------------------

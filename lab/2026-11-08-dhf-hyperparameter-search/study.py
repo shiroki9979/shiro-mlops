@@ -20,7 +20,7 @@
 # `data/lab/snapshots/dynamic_horizon_forecast/2026-11-08T22:00:00.parquet` 上：
 #
 # 1. 以 `SEARCH_ORIGINS`（9 個搜尋起點）執行 Optuna 滾動起點回測搜尋；
-# 2. 以 `dataclasses.replace(task, params=...)` 覆寫候選特徵配方（`lags`、`rolling_windows`）與 LightGBM 超參數；
+# 2. 以 `replace_training(task, params=...)` 覆寫候選特徵配方（`lags`、`rolling_windows`）與 LightGBM 超參數；
 # 3. 將回測紀錄寫入 `MLFLOW_EXPERIMENT_NAME` 指定的 MLflow experiment（不建立任何 registered model 或 model version；MLflow 不可用時記錄警告並繼續）；
 # 4. 在預報目標時段與搜尋起點完全不重疊的 `EVAL_ORIGINS`（2 個評估起點）上比較最佳候選與基線，並檢核評估起點數量是否達正式採用門檻。
 
@@ -33,7 +33,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ import pandas as pd
 from mlflow.exceptions import MlflowException
 from shiro_mlops.core.config import settings
 from shiro_mlops.pipelines.tracking import flatten_params
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.types.base import TrainingData
 from shiro_mlops.tasks.types.lightgbm_common import LightGBMParams
@@ -223,7 +223,7 @@ def build_candidate_task(
             num_leaves=candidate.num_leaves,
         ),
     )
-    return replace(base_task, params=candidate_params)
+    return replace_training(base_task, params=candidate_params)
 
 
 def make_objective(
@@ -416,10 +416,10 @@ def _assemble_study_summary(
         "eval_distinct_days": eval_distinct_days,
         "min_eval_distinct_days": MIN_EVAL_DISTINCT_DAYS,
         "eval_sample_sufficient": eval_sample_sufficient,
-        "baseline_params": baseline.task.params.model_dump(),
+        "baseline_params": require_training(baseline.task).params.model_dump(),
         "best_trial_number": best_trial.number,
         "best_trial_params": best_trial.params,
-        "candidate_params": candidate.task.params.model_dump(),
+        "candidate_params": require_training(candidate.task).params.model_dump(),
         "baseline_search_overall_mape": _round_metric(baseline.search.overall_mape),
         "candidate_search_overall_mape": _round_metric(candidate.search.overall_mape),
         "baseline_eval_overall_mape": _round_metric(baseline.eval.overall_mape),

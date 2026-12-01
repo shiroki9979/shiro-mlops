@@ -15,6 +15,7 @@ from dagster import (
 )
 from sqlalchemy import create_engine
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import all_assets, defs
 from shiro_mlops.pipelines.smoke_check import (
@@ -340,6 +341,22 @@ def test_unknown_task_is_a_usage_error_listing_deployed_tasks(
     error = capsys.readouterr().err
     for task_id in deployed_tasks():
         assert task_id in error
+
+
+def test_worktree_locking_other_dependencies_than_the_image_fails_before_other_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same check the API and Dagster run at startup, reported instead of raised."""
+    recorded = tmp_path / "dependencies.sha256"
+    recorded.write_text("0" * 64 + "\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "IMAGE_DEPENDENCIES_SHA256_FILE", recorded)
+
+    assert main([]) == 1
+
+    report = capsys.readouterr().out
+    assert "[FAIL] image dependencies" in report
+    assert "Rebuild the image" in report
+    assert report.splitlines()[-1] == "Summary: 0 pass, 0 wait, 1 fail"
 
 
 def test_stopped_issued_forecast_schedule_waits_until_turned_on_after_first_training() -> None:

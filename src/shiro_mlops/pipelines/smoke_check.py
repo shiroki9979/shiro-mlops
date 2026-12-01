@@ -1,4 +1,4 @@
-"""Container smoke check: schedule configuration, per-task readiness, and forecast issuing.
+"""Container smoke check: image dependencies, schedule configuration, per-task readiness, and forecast issuing.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -11,6 +11,8 @@ check is still waiting (for example during the cold-start accumulation, or while
 ``--task`` keeps the shared ingestion, issuing, track record and export checks and
 limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
+The image dependency check runs first; when the worktree locks other production
+dependencies than the image installed, it is the only check reported.
 The check only evaluates schedule functions; it never launches a run.
 """
 
@@ -31,6 +33,10 @@ from dagster._core.scheduler.instigation import InstigatorType
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
+from shiro_mlops.core.image_dependencies import (
+    ImageDependenciesMismatchError,
+    verify_image_dependencies,
+)
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
@@ -53,6 +59,9 @@ CLI_DESCRIPTION = (
 FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
     (*TAIPOWER_REALTIME_SNAPSHOT_ASSETS, *CWA_INGESTION_ASSETS, HOURLY_ACTUAL_LOAD_ASSET)
 )
+
+
+IMAGE_DEPENDENCIES_CHECK = "image dependencies"
 
 
 class CheckStatus(StrEnum):
@@ -178,7 +187,7 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
 
 
 def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule]:
-    """Ingestion, issuing, track record and export schedules from docs/reference/dagster-schedules.md plus each checked task's two schedules."""
+    """Ingestion, issuing, track record and export schedules from docs/reference/dagster-schedules.md plus the two schedules of each checked task the platform trains."""
     expected = {
         **EXPECTED_SCHEDULES,
         **ISSUED_FORECAST_SCHEDULES,
@@ -186,9 +195,11 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
         **FORECAST_VIEW_EXPORT_SCHEDULES,
     }
     for task in (tasks or deployed_tasks()).values():
+        if task.training is None:
+            continue
         names = TaskPipelineNames(task.task_id)
         expected[names.training_schedule] = ExpectedSchedule(
-            names.training_job, task.schedule.training, TAIWAN_TZ
+            names.training_job, task.training.schedule, TAIWAN_TZ
         )
         expected[names.monitoring_schedule] = ExpectedSchedule(
             names.monitoring_job, task.schedule.monitoring, TAIWAN_TZ
@@ -263,7 +274,23 @@ def format_report(results: Iterable[CheckResult]) -> str:
     return "\n".join(lines)
 
 
+def check_image_dependencies() -> CheckResult:
+    """The worktree locks the production dependencies the image installed, as startup requires."""
+    try:
+        verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
+    except ImageDependenciesMismatchError as error:
+        return CheckResult(IMAGE_DEPENDENCIES_CHECK, CheckStatus.FAIL, str(error))
+    return CheckResult(
+        IMAGE_DEPENDENCIES_CHECK, CheckStatus.PASS, "worktree matches the image's dependencies"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
+    image = check_image_dependencies()
+    if image.status is CheckStatus.FAIL:
+        # WHY-NOT(format_report): 載入 definitions 時同一項檢查會拋例外，所以在載入前回報並結束。
+        print(format_report([image]))
+        return 1
     parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)
     parser.add_argument(
         "--require-ready",
@@ -285,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     now = taiwan_now().to_pydatetime()
     with DagsterInstance.get() as instance:
         deployment = Deployment(defs, TimeSeriesRepository(auto_init=False), instance, now)
-        results = run_smoke_check(deployment, task_id=args.task)
+        results = [image, *run_smoke_check(deployment, task_id=args.task)]
     print(format_report(results))
     return exit_code(results, require_ready=args.require_ready)
 
@@ -406,7 +433,7 @@ def _check_load_freshness(
         return CheckResult(
             check_name, CheckStatus.WAIT, "no derived hourly actual load persisted yet"
         )
-    max_lag_hours = task.policies.stale_anchor_max_lag_hours
+    max_lag_hours = task.stale_anchor_max_lag_hours
     max_lag = timedelta(hours=max_lag_hours)
     lag = now - latest_hour
     detail = f"latest derived hour {latest_hour.isoformat()} lags {now.isoformat()} by {lag}"
