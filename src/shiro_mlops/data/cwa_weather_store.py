@@ -46,7 +46,6 @@ FORECAST_ROW_COLUMNS = [
     "created_at",
 ]
 FORECAST_TIME_COLUMNS = ("issued_at", "source_updated_at", "valid_from", "valid_to")
-# 預測輸入讀取的天氣欄位；擷取端只為這兩欄計算覆寫。
 PREDICTION_INPUT_COLUMNS = ("temperature_c", "relative_humidity_pct")
 
 
@@ -490,7 +489,6 @@ class CWAWeatherStore:
         ]
 
 
-# 一列的預測輸入值，依 PREDICTION_INPUT_COLUMNS 的順序；空值（含 NaN）一律為 None。
 _InputValues = tuple[float | None, ...]
 
 
