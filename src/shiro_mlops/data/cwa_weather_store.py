@@ -5,16 +5,18 @@ so is every product of one forecast ingestion run. Callers pass and receive
 observation, issue and validity instants in Taiwan-local time.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.constants import LOCATION_COL, RELATIVE_HUMIDITY_COL, TEMPERATURE_COL
 from shiro_mlops.core.storage_time import (
+    from_storage_time,
     from_storage_time_series,
     to_storage_time,
     to_storage_time_or_none,
@@ -44,6 +46,35 @@ FORECAST_ROW_COLUMNS = [
     "created_at",
 ]
 FORECAST_TIME_COLUMNS = ("issued_at", "source_updated_at", "valid_from", "valid_to")
+# 預測輸入讀取的天氣欄位；擷取端只為這兩欄計算覆寫。
+PREDICTION_INPUT_COLUMNS = ("temperature_c", "relative_humidity_pct")
+
+
+@dataclass(frozen=True)
+class ObservationBatchWrite:
+    """How one observation batch's station rows met the rows already stored.
+
+    A row counts as overwritten when its key was stored and a prediction input column
+    changes. An empty value never replaces a stored one, so an observation column changes
+    either from empty to a value or from one value to a different one; a row whose two
+    columns change in different ways counts in both.
+    """
+
+    rows: int
+    null_filled_rows: int
+    value_changed_rows: int
+
+
+@dataclass(frozen=True)
+class ForecastReleaseWrite:
+    """How one ingestion run's forecast rows met the rows of the same versions already stored.
+
+    A row counts as overwritten when its version, validity and geocode were stored and a
+    prediction input column now holds a different value, empty included.
+    """
+
+    rows: int
+    overwritten_rows: int
 
 
 @dataclass(frozen=True)
@@ -158,8 +189,12 @@ class CWAWeatherStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def upsert_cwa_observation_batch(self, batch: CWAObservationBatch) -> int:
-        """Persist one canonical CWA observation batch and its typed children atomically."""
+    def upsert_cwa_observation_batch(self, batch: CWAObservationBatch) -> ObservationBatchWrite:
+        """Persist one canonical CWA observation batch and its typed children atomically.
+
+        Overwrites are counted against the rows stored before the batch, in the same
+        transaction; ``created_at`` keeps each row's first write.
+        """
         header = {
             "fetched_at": to_storage_time(batch.fetched_at),
             "missing_station_ids": serialize_raw_payload(list(batch.missing_station_ids)),
@@ -213,10 +248,11 @@ class CWAWeatherStore:
             """
         )
         with self._engine.begin() as conn:
+            stored = _stored_observation_inputs(conn, observation_records)
             conn.execute(header_stmt, header)
             if observation_records:
                 conn.execute(child_stmt, observation_records)
-        return len(observation_records)
+        return _observation_batch_write(observation_records, stored)
 
     def fetch_cwa_station_observations(
         self,
@@ -265,18 +301,27 @@ class CWAWeatherStore:
         frame["observed_at"] = from_storage_time_series(frame["observed_at"])
         return frame
 
-    def upsert_cwa_forecast_releases(self, releases: list[CWAForecastRelease]) -> int:
+    def upsert_cwa_forecast_releases(
+        self, releases: list[CWAForecastRelease]
+    ) -> ForecastReleaseWrite:
         """Persist all products from one forecast ingestion run in one transaction.
 
         The hourly run fetches the current version again until CWA issues the next one.
         A version already stored takes this run's ``fetched_at``, ``missing_geocodes`` and
         ``raw_payload``, so ``fetched_at`` is the latest fetch of the version; ``created_at``
-        keeps its first write.
+        keeps its first write, on the version and on each of its rows. Overwritten rows are
+        counted against the rows stored before this run, in the same transaction.
         """
         with self._engine.begin() as conn:
-            return sum(self._upsert_cwa_forecast_release(conn, release) for release in releases)
+            writes = [self._upsert_cwa_forecast_release(conn, release) for release in releases]
+        return ForecastReleaseWrite(
+            rows=sum(write.rows for write in writes),
+            overwritten_rows=sum(write.overwritten_rows for write in writes),
+        )
 
-    def _upsert_cwa_forecast_release(self, conn: Connection, release: CWAForecastRelease) -> int:
+    def _upsert_cwa_forecast_release(
+        self, conn: Connection, release: CWAForecastRelease
+    ) -> ForecastReleaseWrite:
         header = {
             "dataset_id": release.dataset_id,
             "issued_at": to_storage_time(release.issued_at),
@@ -345,10 +390,16 @@ class CWAWeatherStore:
                 wind_direction = EXCLUDED.wind_direction
             """
         )
+        stored = _stored_forecast_inputs(conn, header)
         conn.execute(header_stmt, header)
         if child_records:
             conn.execute(child_stmt, child_records)
-        return len(child_records)
+        overwritten = sum(
+            _forecast_point_key(record) in stored
+            and stored[_forecast_point_key(record)] != _prediction_inputs(record)
+            for record in child_records
+        )
+        return ForecastReleaseWrite(rows=len(child_records), overwritten_rows=overwritten)
 
     def fetch_cwa_forecast_rows(
         self,
@@ -437,6 +488,90 @@ class CWAWeatherStore:
                 "created_at",
             ]
         ]
+
+
+# 一列的預測輸入值，依 PREDICTION_INPUT_COLUMNS 的順序；空值（含 NaN）一律為 None。
+_InputValues = tuple[float | None, ...]
+
+
+def _stored_observation_inputs(
+    conn: Connection, records: list[dict[str, Any]]
+) -> dict[tuple[datetime, str], _InputValues]:
+    """Prediction input values already stored under the batch's keys, by key."""
+    if not records:
+        return {}
+    query = text(
+        f"""
+        SELECT observed_at, station_id, {", ".join(PREDICTION_INPUT_COLUMNS)}
+        FROM raw_cwa_station_observation
+        WHERE observed_at IN :observed_at AND station_id IN :station_id
+        """
+    ).bindparams(bindparam("observed_at", expanding=True), bindparam("station_id", expanding=True))
+    rows = conn.execute(
+        query,
+        {
+            "observed_at": list({record["observed_at"] for record in records}),
+            "station_id": list({record["station_id"] for record in records}),
+        },
+    ).mappings()
+    return {_observation_key(row): _prediction_inputs(row) for row in rows}
+
+
+def _observation_batch_write(
+    records: list[dict[str, Any]], stored: dict[tuple[datetime, str], _InputValues]
+) -> ObservationBatchWrite:
+    """Count overwrites as the observation upsert applies them: an empty value keeps the stored one."""
+    null_filled = value_changed = 0
+    for record in records:
+        before = stored.get(_observation_key(record))
+        if before is None:
+            continue
+        written = [
+            (old, new) for old, new in zip(before, _prediction_inputs(record)) if new is not None
+        ]
+        null_filled += any(old is None for old, _ in written)
+        value_changed += any(old is not None and old != new for old, new in written)
+    return ObservationBatchWrite(
+        rows=len(records), null_filled_rows=null_filled, value_changed_rows=value_changed
+    )
+
+
+def _stored_forecast_inputs(
+    conn: Connection, version: Mapping[str, Any]
+) -> dict[tuple[datetime, datetime, str], _InputValues]:
+    """Prediction input values already stored for one forecast version, by point key."""
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT valid_from, valid_to, geocode, {", ".join(PREDICTION_INPUT_COLUMNS)}
+            FROM raw_cwa_township_forecast
+            WHERE dataset_id = :dataset_id AND issued_at = :issued_at
+              AND source_updated_at = :source_updated_at
+            """
+        ),
+        {key: version[key] for key in ("dataset_id", "issued_at", "source_updated_at")},
+    ).mappings()
+    return {_forecast_point_key(row): _prediction_inputs(row) for row in rows}
+
+
+def _observation_key(row: Mapping[Any, Any]) -> tuple[datetime, str]:
+    """A station row's key; stored and bound instants compare as the same Taiwan-local time."""
+    return from_storage_time(row["observed_at"], column="observed_at"), row["station_id"]
+
+
+def _forecast_point_key(row: Mapping[Any, Any]) -> tuple[datetime, datetime, str]:
+    """A forecast row's key within its version."""
+    return (
+        from_storage_time(row["valid_from"], column="valid_from"),
+        from_storage_time(row["valid_to"], column="valid_to"),
+        row["geocode"],
+    )
+
+
+def _prediction_inputs(row: Mapping[Any, Any]) -> _InputValues:
+    return tuple(
+        None if pd.isna(row[column]) else row[column] for column in PREDICTION_INPUT_COLUMNS
+    )
 
 
 def _optional_bound(value: datetime | str | None) -> datetime | None:

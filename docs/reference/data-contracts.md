@@ -89,7 +89,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `station_id` (VARCHAR(16), NOT NULL)：來源 `StationId`。
      - `station_name`、`town_code`：顯示名稱與預報行政區映射資訊，不參與觀測身分判定。
      - typed 氣象欄位為 `temperature_c`、`relative_humidity_pct`、`air_pressure_hpa`、`precipitation_mm`、`wind_speed_m_s`、`wind_direction_deg`，可因來源缺值為 `NULL`。
-     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時更新同一筆資料。
+     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時更新同一筆資料，`created_at` 不變；`temperature_c` 與 `relative_humidity_pct` 的空值不覆寫已存的值。
      - **Hypertable**: `create_hypertable('raw_cwa_station_observation', 'observed_at')`。
   4. `raw_cwa_forecast_release`:
      - 每個新 `IssueTime` 保存一筆預報版本 header；完整來源回應僅在此保存一次。
