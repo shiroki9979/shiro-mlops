@@ -48,8 +48,8 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
 )
 
 REGIONAL_SNAPSHOT_SUM_SOURCE = "regional_snapshot_sum"
-# 約束要等操作員先清除舊列才能補上，所以不是 schema 遷移（ADR-0017），而是操作指南第 5 節的手動步驟；
-# 這句 SQL 寫在負載表的擁有者裡（ADR-0008），其他模組要引用時從這裡取。
+# SYNC(docs/how-to/remove-legacy-d015046-load-rows.md): 與指南第 5 節的 ALTER TABLE 一起修改；約束要等
+# 操作員先清除舊列才能補上，所以不是 schema 遷移（ADR-0017）。
 ADD_SOURCE_NOT_NULL = "ALTER TABLE raw_taipower_load ALTER COLUMN source SET NOT NULL"
 
 _INSERT_DERIVED_HOURS = """
