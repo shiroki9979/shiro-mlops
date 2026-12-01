@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-30
+> - Last Updated: 2026-12-01
 
 ---
 
@@ -113,7 +113,6 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 - **清單**：凍結時刻、git revision、schema 遷移版本、各表列數、檔案 SHA-256、被排除的表與欄位。
 - **範圍**：見 [ADR-0018 §2.2](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)；擴充範圍以修改清單的 PR 進行。
 - **讀取**：`open_freeze(path) -> TaskRuntime`，以唯讀模式開啟並依清單驗證 SHA-256。`lab/` 不得以其他方式建構 repository 或讀取資料庫連線設定。
-- **知悉時間**：`fetch_latest_load`、`fetch_load_range`、`fetch_cwa_forecast_rows`、`fetch_cwa_station_observations` 加上必填的 `known_by`，篩選 `created_at <= known_by`。`check_task_ready`、`predict_task`、`resolve_weather` 傳 `known_by=as_of`；`load_training_data` 不篩。覆寫既有的列時 `created_at` 不變，由測試強制。
 - **取代 §1**：`write_snapshot`、`read_snapshot`、`snapshot_path`、`variant` 與 `lab.snapshot` CLI 移除；代表點與權重改為讀取時的研究變數，§1.1 的權重計算改讀凍結資料。
 
 ### 6.2 標準回測

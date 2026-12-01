@@ -36,14 +36,16 @@ def test_observation_batch_write_failure_rolls_back_its_header(
 
     headers = pd.read_sql_query("SELECT * FROM raw_cwa_observation_batch", sqlite_engine)
     assert headers.empty
-    assert store.fetch_cwa_station_observations().empty
+    assert store.fetch_cwa_station_observations(known_by=None).empty
 
 
 def test_point_in_time_forecast_read_without_rows_returns_empty_frame(
     store: CWAWeatherStore,
 ) -> None:
     """A cutoff read before any vintage exists is an empty result, not an error."""
-    rows = store.fetch_cwa_forecast_rows(geocode="63000050", issued_before="2026-08-20 12:00")
+    rows = store.fetch_cwa_forecast_rows(
+        geocode="63000050", issued_before="2026-08-20 12:00", known_by=None
+    )
 
     assert rows.empty
     assert list(rows.columns) == FORECAST_ROW_COLUMNS
@@ -56,7 +58,7 @@ def test_observation_batch_is_read_back_as_reference_point_weather(
     affected = store.upsert_cwa_observation_batch(cwa_observation_batch)
     assert affected == len(cwa_obs_df)
 
-    fetched_df = store.fetch_weather_range(reference_point=TAIPEI)
+    fetched_df = store.fetch_weather_range(reference_point=TAIPEI, known_by=None)
     assert len(fetched_df) == len(cwa_obs_df)
     assert "time" in fetched_df.columns
     assert "location" in fetched_df.columns
@@ -73,7 +75,7 @@ def test_fetch_weather_range_keeps_canonical_station_identity(
     """Training source rows retain StationId so strict gap handling is selected."""
     store.upsert_cwa_observation_batch(cwa_observation_batch)
 
-    weather = store.fetch_weather_range(reference_point=TAIPEI)
+    weather = store.fetch_weather_range(reference_point=TAIPEI, known_by=None)
 
     assert set(weather["station_id"]) == {"466920"}
 
@@ -95,7 +97,7 @@ def test_reference_point_weather_reads_the_given_location_outside_the_ingestion_
         )
     )
 
-    weather = store.fetch_weather_range(reference_point=hualien)
+    weather = store.fetch_weather_range(reference_point=hualien, known_by=None)
 
     assert list(weather["station_id"]) == ["466990"]
     assert list(weather["location"]) == ["Hualien"]
@@ -128,7 +130,7 @@ def test_observation_batch_upsert_updates_an_observed_station_hour(store: CWAWea
     )
     store.upsert_cwa_observation_batch(canonical_observation_batch(updated_df))
 
-    fetched_df = store.fetch_weather_range(reference_point=TAIPEI)
+    fetched_df = store.fetch_weather_range(reference_point=TAIPEI, known_by=None)
     assert len(fetched_df) == 1
     assert fetched_df.iloc[0]["temperature"] == pytest.approx(29.5)
     assert fetched_df.iloc[0]["relative_humidity"] == pytest.approx(75.0)
@@ -162,7 +164,7 @@ def test_observation_batch_upsert_preserves_non_null_fields_on_partial_update(
     )
     store.upsert_cwa_observation_batch(canonical_observation_batch(partial_df))
 
-    fetched_df = store.fetch_weather_range(reference_point=TAIPEI)
+    fetched_df = store.fetch_weather_range(reference_point=TAIPEI, known_by=None)
     assert len(fetched_df) == 1
     assert fetched_df.iloc[0]["temperature"] == pytest.approx(31.0)
     assert fetched_df.iloc[0]["relative_humidity"] == pytest.approx(80.0)
@@ -198,6 +200,7 @@ def test_fetch_weather_range_filters_and_sorting(store: CWAWeatherStore):
         start_time="2026-08-20 01:00:00",
         end_time="2026-08-20 04:00:00",
         reference_point=TAIPEI,
+        known_by=None,
     )
     assert len(filtered_df) == 1
     assert filtered_df.iloc[0]["temperature"] == pytest.approx(26.9)
@@ -214,12 +217,12 @@ def test_fetch_weather_range_propagates_database_errors(
     monkeypatch.setattr(store, "fetch_cwa_station_observations", unavailable)
 
     with pytest.raises(OperationalError):
-        store.fetch_weather_range(reference_point=TAIPEI)
+        store.fetch_weather_range(reference_point=TAIPEI, known_by=None)
 
 
 def test_fetch_empty_results_schema(store: CWAWeatherStore):
     """Verify the weather fetch on empty tables returns an empty DataFrame with typed columns."""
-    weather_df = store.fetch_weather_range(reference_point=TAIPEI)
+    weather_df = store.fetch_weather_range(reference_point=TAIPEI, known_by=None)
     assert weather_df.empty
     assert "time" in weather_df.columns
     assert "location" in weather_df.columns
@@ -269,6 +272,7 @@ def test_a_lower_issue_bound_reads_every_release_it_admits(
         issued_after=CUTOFF - pd.Timedelta(hours=7),
         valid_start=LAST_ISSUE + pd.Timedelta(hours=1),
         valid_end=LAST_ISSUE + pd.Timedelta(hours=3),
+        known_by=None,
     )
 
     window = list(pd.date_range(LAST_ISSUE + pd.Timedelta(hours=1), periods=3, freq="h"))
@@ -286,6 +290,7 @@ def test_a_lower_issue_bound_admits_a_release_issued_exactly_on_it(
         issued_before=cutoff,
         source_updated_before=cutoff,
         issued_after=cutoff - pd.Timedelta(hours=7),
+        known_by=None,
     )
 
     assert set(rows["issued_at"]) == {LAST_ISSUE}
@@ -302,6 +307,7 @@ def test_no_release_inside_the_lower_issue_bound_reads_nothing(
         issued_before=cutoff,
         source_updated_before=cutoff,
         issued_after=cutoff - pd.Timedelta(hours=7),
+        known_by=None,
     )
 
     assert rows.empty
@@ -320,6 +326,7 @@ def test_adjacent_points_come_from_each_release_itself(
         valid_start=LAST_ISSUE - pd.Timedelta(hours=1),
         valid_end=LAST_ISSUE + pd.Timedelta(hours=3),
         include_adjacent_points=True,
+        known_by=None,
     )
 
     hours = rows.groupby("issued_at")["valid_from"].apply(
@@ -350,6 +357,7 @@ def test_a_point_in_time_read_with_a_lower_bound_reads_only_recent_vintages(
             valid_start=LAST_ISSUE + pd.Timedelta(hours=1),
             valid_end=LAST_ISSUE + pd.Timedelta(hours=3),
             include_adjacent_points=True,
+            known_by=None,
         )
     finally:
         event.remove(sqlite_engine, "before_cursor_execute", record)

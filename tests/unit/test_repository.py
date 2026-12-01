@@ -62,7 +62,7 @@ def test_repository_hands_out_a_cwa_weather_store_on_its_engine(
 
     store.upsert_cwa_observation_batch(cwa_observation_batch)
 
-    observations = CWAWeatherStore(sqlite_engine).fetch_cwa_station_observations()
+    observations = CWAWeatherStore(sqlite_engine).fetch_cwa_station_observations(known_by=None)
     assert len(observations) == len(cwa_observation_batch.observations)
 
 
@@ -135,12 +135,13 @@ def test_repository_stores_taiwan_local_timestamps_as_utc_and_reads_them_back_al
     assert pd.Timestamp(stored_weather_time) == expected_utc
 
     persisted_load = repository.hourly_actual_load_store.series(
-        start=datetime(2026, 8, 20, 14, 0), end=datetime(2026, 8, 20, 15, 0)
+        start=datetime(2026, 8, 20, 14, 0), end=datetime(2026, 8, 20, 15, 0), known_by=None
     )
     persisted_weather = repository.cwa_weather_store.fetch_weather_range(
         start_time="2026-08-20T06:00:00Z",
         end_time="2026-08-20T06:00:00Z",
         reference_point=DEFAULT_CWA_LOCATIONS["Taipei"],
+        known_by=None,
     )
 
     assert persisted_load.iloc[0]["datetime"] == pd.Timestamp("2026-08-20 14:00:00")
@@ -290,9 +291,9 @@ def test_load_and_cwa_reads_return_taiwan_local_naive_instants(
 
     store = repository.hourly_actual_load_store
     loads = store.series(
-        start=pd.Timestamp("2026-08-20T06:00:00Z"), end=datetime(2026, 8, 20, 16, 0)
+        start=pd.Timestamp("2026-08-20T06:00:00Z"), end=datetime(2026, 8, 20, 16, 0), known_by=None
     )
-    latest = store.latest_observation(datetime(2026, 8, 20, 15, 30))
+    latest = store.latest_observation(datetime(2026, 8, 20, 15, 30), known_by=None)
     accumulation = store.accumulation(datetime(2026, 8, 20, 15, 0))
     forecasts = repository.cwa_weather_store.fetch_cwa_forecast_rows(
         geocode="63000050",
@@ -300,6 +301,7 @@ def test_load_and_cwa_reads_return_taiwan_local_naive_instants(
         source_updated_before=datetime(2026, 8, 20, 11, 20),
         valid_start=datetime(2026, 8, 20, 15, 0),
         valid_end="2026-08-20 12:00",
+        known_by=None,
     )
 
     assert list(loads["datetime"]) == [

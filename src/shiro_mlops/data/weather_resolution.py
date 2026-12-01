@@ -385,7 +385,9 @@ def resolve_weather(
     that supplies the value. Only observation fills degrade.
 
     This module owns version choice: the store reads every vintage issued within
-    the staleness limit in one bounded query and chooses none.
+    the staleness limit in one bounded query and chooses none. ``as_of`` is also
+    the knowledge time (知悉時間, ADR-0018): forecast rows and observations written
+    after it are unknown, as if the read ran at ``as_of``.
 
     Raises ``WeatherCoverageError`` naming the reference point at the first value
     none of these covers, and ``ValueError`` when ``horizon_hours`` is below one.
@@ -405,6 +407,7 @@ def resolve_weather(
             valid_start=start,
             valid_end=end,
             include_adjacent_points=True,
+            known_by=cutoff,
         ),
         cutoff,
     )
@@ -413,6 +416,7 @@ def resolve_weather(
             start_time=start - timedelta(days=366),
             end_time=cutoff,
             station_id=reference_point.station_id,
+            known_by=cutoff,
         )
     )
     vintages = _vintages_newest_first(forecasts)

@@ -3,8 +3,12 @@
 One observation batch, its header and station rows, is written in one transaction, and
 so is every product of one forecast ingestion run. Callers pass and receive
 observation, issue and validity instants in Taiwan-local time.
+A row's ``created_at`` is the store clock at its first write and is its knowledge time
+(知悉時間, ADR-0018): the prediction input reads take a required ``known_by`` and keep
+only rows written by then, while ``None`` reads every row, as training does.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -14,8 +18,10 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.constants import LOCATION_COL, RELATIVE_HUMIDITY_COL, TEMPERATURE_COL
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import (
     from_storage_time_series,
+    known_by_condition,
     to_storage_time,
     to_storage_time_or_none,
 )
@@ -85,10 +91,12 @@ class _ForecastRowFilter:
     valid_start: datetime | None
     valid_end: datetime | None
     include_adjacent_points: bool
+    known_by: datetime | None
 
     def row_conditions(self) -> tuple[list[str], dict[str, Any]]:
-        clauses = ["1=1"]
-        params: dict[str, Any] = {}
+        known = known_by_condition(self.known_by, column="forecast.created_at")
+        clauses = [known.sql]
+        params: dict[str, Any] = dict(known.params)
         for column, operator, name, value in (
             ("dataset_id", "=", "dataset_id", self.dataset_id),
             ("geocode", "=", "geocode", self.geocode),
@@ -101,16 +109,27 @@ class _ForecastRowFilter:
                 params[name] = value
         for bound, value in ((_VALID_START, self.valid_start), (_VALID_END, self.valid_end)):
             if value is not None:
-                clauses.append(_forecast_window_filter(bound, self.include_adjacent_points))
+                clauses.append(
+                    _forecast_window_filter(
+                        bound, self.include_adjacent_points, self.known_by is not None
+                    )
+                )
                 params[bound.param] = value
         return clauses, params
 
 
-def _forecast_window_filter(bound: _WindowBound, include_adjacent_points: bool) -> str:
-    """Keep interpolation endpoints from the same location and forecast vintage."""
+def _forecast_window_filter(
+    bound: _WindowBound, include_adjacent_points: bool, filters_known_by: bool
+) -> str:
+    """Keep interpolation endpoints from the same location and forecast vintage.
+
+    Under a knowledge time the endpoint is the nearest point known by then, so a point
+    written later never hides an earlier known one.
+    """
     within_window = f"{bound.column} {bound.operator} :{bound.param}"
     if not include_adjacent_points:
         return within_window
+    neighbor_known = " AND neighbor.created_at <= :known_by" if filters_known_by else ""
     return f"""({within_window} OR (
         forecast.valid_from = forecast.valid_to AND forecast.valid_from = (
             SELECT {bound.neighbor_aggregate}(neighbor.valid_from)
@@ -120,7 +139,7 @@ def _forecast_window_filter(bound: _WindowBound, include_adjacent_points: bool) 
               AND neighbor.issued_at = forecast.issued_at
               AND neighbor.source_updated_at = forecast.source_updated_at
               AND neighbor.valid_from = neighbor.valid_to
-              AND neighbor.valid_from {bound.neighbor_operator} :{bound.param}
+              AND neighbor.valid_from {bound.neighbor_operator} :{bound.param}{neighbor_known}
         )
     ))"""
 
@@ -155,15 +174,22 @@ class CWAWeatherStore:
     passed in; the store never consults the global CWA ingestion catalog.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
+        """``clock`` gives the Taiwan-local instant a write stamps on the rows it creates."""
         self._engine = engine
+        self._clock = clock
 
     def upsert_cwa_observation_batch(self, batch: CWAObservationBatch) -> int:
-        """Persist one canonical CWA observation batch and its typed children atomically."""
+        """Persist one canonical CWA observation batch and its typed children atomically.
+
+        A station row already stored takes the batch's values, but keeps its ``created_at``.
+        """
+        created_at = to_storage_time(self._clock())
         header = {
             "fetched_at": to_storage_time(batch.fetched_at),
             "missing_station_ids": serialize_raw_payload(list(batch.missing_station_ids)),
             "raw_payload": serialize_raw_payload(batch.raw_payload),
+            "created_at": created_at,
         }
         observation_records = [
             {
@@ -177,14 +203,15 @@ class CWAWeatherStore:
                 "precipitation_mm": observation.precipitation_mm,
                 "wind_speed_m_s": observation.wind_speed_m_s,
                 "wind_direction_deg": observation.wind_direction_deg,
+                "created_at": created_at,
             }
             for observation in batch.observations
         ]
         header_stmt = text(
             """
             INSERT INTO raw_cwa_observation_batch
-                (fetched_at, missing_station_ids, raw_payload)
-            VALUES (:fetched_at, :missing_station_ids, :raw_payload)
+                (fetched_at, missing_station_ids, raw_payload, created_at)
+            VALUES (:fetched_at, :missing_station_ids, :raw_payload, :created_at)
             ON CONFLICT (fetched_at) DO UPDATE SET
                 missing_station_ids = EXCLUDED.missing_station_ids,
                 raw_payload = EXCLUDED.raw_payload
@@ -195,11 +222,11 @@ class CWAWeatherStore:
             INSERT INTO raw_cwa_station_observation (
                 observed_at, station_id, station_name, town_code,
                 temperature_c, relative_humidity_pct, air_pressure_hpa,
-                precipitation_mm, wind_speed_m_s, wind_direction_deg
+                precipitation_mm, wind_speed_m_s, wind_direction_deg, created_at
             ) VALUES (
                 :observed_at, :station_id, :station_name, :town_code,
                 :temperature_c, :relative_humidity_pct, :air_pressure_hpa,
-                :precipitation_mm, :wind_speed_m_s, :wind_direction_deg
+                :precipitation_mm, :wind_speed_m_s, :wind_direction_deg, :created_at
             )
             ON CONFLICT (observed_at, station_id) DO UPDATE SET
                 station_name = EXCLUDED.station_name,
@@ -223,10 +250,16 @@ class CWAWeatherStore:
         start_time: datetime | str | None = None,
         end_time: datetime | str | None = None,
         station_id: str | None = None,
+        *,
+        known_by: datetime | None,
     ) -> pd.DataFrame:
-        """Fetch canonical CWA station observations in Taiwan local time."""
-        clauses = ["1=1"]
-        params: dict[str, Any] = {}
+        """Fetch canonical CWA station observations in Taiwan local time.
+
+        Only rows written by ``known_by`` are read; ``None`` reads every row.
+        """
+        known = known_by_condition(known_by)
+        clauses = [known.sql]
+        params: dict[str, Any] = dict(known.params)
         if start_time is not None:
             clauses.append("observed_at >= :start_time")
             params["start_time"] = to_storage_time(pd.Timestamp(start_time))
@@ -273,10 +306,15 @@ class CWAWeatherStore:
         ``raw_payload``, so ``fetched_at`` is the latest fetch of the version; ``created_at``
         keeps its first write.
         """
+        created_at = to_storage_time(self._clock())
         with self._engine.begin() as conn:
-            return sum(self._upsert_cwa_forecast_release(conn, release) for release in releases)
+            return sum(
+                self._upsert_cwa_forecast_release(conn, release, created_at) for release in releases
+            )
 
-    def _upsert_cwa_forecast_release(self, conn: Connection, release: CWAForecastRelease) -> int:
+    def _upsert_cwa_forecast_release(
+        self, conn: Connection, release: CWAForecastRelease, created_at: datetime
+    ) -> int:
         header = {
             "dataset_id": release.dataset_id,
             "issued_at": to_storage_time(release.issued_at),
@@ -284,6 +322,7 @@ class CWAWeatherStore:
             "fetched_at": to_storage_time(release.fetched_at),
             "missing_geocodes": serialize_raw_payload(list(release.missing_geocodes)),
             "raw_payload": serialize_raw_payload(release.raw_payload),
+            "created_at": created_at,
         }
         child_records = [
             {
@@ -301,6 +340,7 @@ class CWAWeatherStore:
                 "probability_of_precipitation_pct": point.probability_of_precipitation_pct,
                 "wind_speed_m_s": point.wind_speed_m_s,
                 "wind_direction": point.wind_direction,
+                "created_at": created_at,
             }
             for point in release.forecasts
         ]
@@ -308,10 +348,10 @@ class CWAWeatherStore:
             """
             INSERT INTO raw_cwa_forecast_release (
                 dataset_id, issued_at, source_updated_at, fetched_at,
-                missing_geocodes, raw_payload
+                missing_geocodes, raw_payload, created_at
             ) VALUES (
                 :dataset_id, :issued_at, :source_updated_at, :fetched_at,
-                :missing_geocodes, :raw_payload
+                :missing_geocodes, :raw_payload, :created_at
             )
             ON CONFLICT (dataset_id, issued_at, source_updated_at) DO UPDATE SET
                 fetched_at = EXCLUDED.fetched_at,
@@ -325,12 +365,12 @@ class CWAWeatherStore:
                 dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode,
                 location_name, temperature_c, dew_point_c, apparent_temperature_c,
                 relative_humidity_pct, probability_of_precipitation_pct, wind_speed_m_s,
-                wind_direction
+                wind_direction, created_at
             ) VALUES (
                 :dataset_id, :issued_at, :source_updated_at, :valid_from, :valid_to, :geocode,
                 :location_name, :temperature_c, :dew_point_c, :apparent_temperature_c,
                 :relative_humidity_pct, :probability_of_precipitation_pct, :wind_speed_m_s,
-                :wind_direction
+                :wind_direction, :created_at
             )
             ON CONFLICT (
                 dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode
@@ -361,6 +401,7 @@ class CWAWeatherStore:
         valid_start: datetime | str | None = None,
         valid_end: datetime | str | None = None,
         include_adjacent_points: bool = False,
+        known_by: datetime | None,
     ) -> pd.DataFrame:
         """Fetch canonical forecast rows of every vintage the filters admit.
 
@@ -371,8 +412,9 @@ class CWAWeatherStore:
         ``include_adjacent_points`` adds, per vintage, the nearest point beyond each
         window bound as an interpolation endpoint.
 
-        Cutoffs and window bounds are Taiwan-local instants or their text; an omitted bound
-        binds no condition.
+        Only rows written by ``known_by`` are read, so a version or township row
+        stored later is unknown; ``None`` reads every row. Cutoffs and window bounds
+        are Taiwan-local instants or their text; an omitted bound binds no condition.
         """
         filters = _ForecastRowFilter(
             geocode=geocode,
@@ -383,6 +425,7 @@ class CWAWeatherStore:
             valid_start=_optional_bound(valid_start),
             valid_end=_optional_bound(valid_end),
             include_adjacent_points=include_adjacent_points,
+            known_by=known_by,
         )
         with self._engine.connect() as conn:
             frame = _read_forecast_rows(conn, filters)
@@ -394,6 +437,7 @@ class CWAWeatherStore:
         reference_point: CWALocation,
         start_time: datetime | str | None = None,
         end_time: datetime | str | None = None,
+        known_by: datetime | None,
     ) -> pd.DataFrame:
         """Fetch historical CWA station observations of one weather reference point.
 
@@ -406,6 +450,8 @@ class CWAWeatherStore:
             Start of time filter range (inclusive).
         end_time : datetime | str | None
             End of time filter range (inclusive).
+        known_by : datetime | None
+            Read only observations written by then; ``None`` reads every observation.
 
         Returns
         -------
@@ -416,6 +462,7 @@ class CWAWeatherStore:
             start_time=start_time,
             end_time=end_time,
             station_id=reference_point.station_id,
+            known_by=known_by,
         )
         result = canonical.rename(
             columns={

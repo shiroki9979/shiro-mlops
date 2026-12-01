@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-01
 
 ---
 
@@ -89,6 +89,8 @@
 
 Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件（累積門檻、取資料、負載起點過舊、天氣解析與降級、加權天氣）；所有時間相關判斷皆傳入明確 `as_of`（台灣本地 naive 時間）。
 
+`as_of` 同時是預測輸入的知悉時間（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)）：`check_task_ready` 與 `predict_task` 讀負載起點、負載歷史、觀測天氣時一律傳 `known_by=as_of`，預報天氣經 `resolve_weather(as_of=as_of)` 以同一時刻篩選，所以 `created_at` 晚於 `as_of` 的列在該次預測中不存在；serving 與回測走同一段程式。`load_training_data` 與 `monitor_task` 傳 `known_by=None`，目標與觀測天氣取最終值，晚補的小時也計入。在 `as_of` 當下執行時，所有已寫入的列都已知，行為與不篩相同。
+
 | 函式 | 行為 |
 | :--- | :--- |
 | `check_training_readiness(task, runtime, *, as_of=None)` | 回傳累積摘要，其 `outcome`（`AccumulationOutcome`）為三種結果之一：`BLOCKED_BY_LEGACY_ROWS`（有 `source IS NULL` 的舊列，不論有效逐時觀測是否已達門檻）、`BELOW_MINIMUM_ACCUMULATION`（有效逐時觀測未達最低累積）、`MINIMUM_ACCUMULATION_REACHED`（唯一可訓練的結果）；`ready` 與 `reason` 皆由 `outcome` 導出。傳入 `as_of` 時只計該時間以前的有效逐時負載，全表任何時間的 legacy 列仍阻擋訓練；未傳入時供排程 skip 與 smoke check 檢查目前累積量 |
@@ -104,7 +106,7 @@ Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件�
 
 runner 經 `TaskRuntime.hourly_actual_load` 取得全台逐時實際負載 store（`src/shiro_mlops/data/hourly_actual_load_store.py` 的 `HourlyActualLoadStore`），目標序列、負載起點與累積摘要都只由它讀取，只含推算來源的列。store 的序列只接受台灣本地半開窗 `[start, end)`；訓練序列（至 `as_of`，含）與 serving 歷史（至負載起點，含）都包含終點所在的小時，由 runner 在單一處把終點換成該小時的下一小時。
 
-serving 以 store 的 `latest_observation(as_of)` 取得負載起點並檢查是否過舊，再只讀 `[anchor - lookback_hours, anchor]` 的負載歷史、取得天氣，交由[預測輸入關卡](#預測輸入關卡tasksprediction_inputspy)判定並裁切負載歷史後才交給任務類型。
+serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載起點並檢查是否過舊，再只讀 `[anchor - lookback_hours, anchor]` 的負載歷史、取得天氣，交由[預測輸入關卡](#預測輸入關卡tasksprediction_inputspy)判定並裁切負載歷史後才交給任務類型。
 
 天氣經 `TaskRuntime.cwa_weather` 取得 CWA 天氣 store（`src/shiro_mlops/data/cwa_weather_store.py` 的 `CWAWeatherStore`）：訓練與 `OBSERVED` 任務的觀測天氣由它讀取各代表點的測站觀測，預報天氣的解析則把它交給 `resolve_weather`。兩者都直接收任務設定載入時解析出的氣象代表點（`CWALocation`），測站與預報區皆取自它，觀測結果的 `location` 標其 alias；store 不讀全域 settings 的 CWA 擷取目錄。
 

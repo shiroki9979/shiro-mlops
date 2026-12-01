@@ -7,7 +7,8 @@ derived from the weather sources (``src/shiro_mlops/data/weather_resolution.py``
 The prediction input gate (``src/shiro_mlops/tasks/prediction_inputs.py``) judges
 the frames it reads before any task type sees them; task types only ever receive
 in-memory frames. Every time-dependent decision takes an explicit ``as_of`` in
-Taiwan-local naive time.
+Taiwan-local naive time. Serving reads its prediction inputs as known at ``as_of``
+(``known_by=as_of``, 知悉時間, ADR-0018); training reads final values (``known_by=None``).
 """
 
 from __future__ import annotations
@@ -176,7 +177,8 @@ def load_training_data(
 
     The gate counts all accumulated history; the read keeps only the training window
     (``policies.max_training_hours``) when the task declares one. Observed weather and
-    the validation split follow the target rows that were read.
+    the validation split follow the target rows that were read. Every row counts, however
+    late it was written, so targets take their final values.
     """
     readiness = check_training_readiness(task, runtime, as_of=as_of)
     if not readiness.ready:
@@ -186,13 +188,14 @@ def load_training_data(
         runtime.hourly_actual_load,
         start=_training_window_start(task.policies.max_training_hours, as_of),
         through=as_of,
+        known_by=None,
     )
     if load.empty:
         raise ValueError(f"No {task.subject} target rows at or before {as_of.isoformat()}")
     first, last = load[DATETIME_COL].min(), load[DATETIME_COL].max()
     return TrainingData(
         load=load,
-        weather=load_observed_weather(task, runtime, start=first, end=last),
+        weather=load_observed_weather(task, runtime, start=first, end=last, known_by=None),
         validation_start=_validation_start(load[DATETIME_COL], task.policies.validation_fraction),
     )
 
@@ -244,15 +247,17 @@ def load_observed_weather(
     *,
     start: datetime | None = None,
     end: datetime | None = None,
+    known_by: datetime | None,
 ) -> pd.DataFrame:
     """Observed weighted weather over the task's reference points, limited to its weather fields.
 
     An hour that any reference point did not observe has no weighted value (ADR-0012).
+    Only observations written by ``known_by`` count; ``None`` counts every observation.
     """
     points = []
     for point in task.weather.reference_points:
         observed = runtime.cwa_weather.fetch_weather_range(
-            reference_point=point.location, start_time=start, end_time=end
+            reference_point=point.location, start_time=start, end_time=end, known_by=known_by
         )
         observed = with_datetime_column(observed)[[DATETIME_COL, *task.weather.fields]]
         points.append(PointWeather(point.location.alias, point.weight, observed))
@@ -274,7 +279,7 @@ def monitor_task(
     readiness = check_training_readiness(task, runtime, as_of=as_of)
     if not readiness.ready:
         raise TaskNotReady(readiness)
-    newest = _latest_target(task, runtime.hourly_actual_load, as_of)
+    newest = _latest_target(task, runtime.hourly_actual_load, as_of, known_by=None)
     return MonitoringReport(
         task_id=task.task_id,
         health=get_task_type(task.task_type).assess_health(task.health, metrics),
@@ -386,7 +391,9 @@ def _prepare_prediction(request: _ServingRequest) -> tuple[PredictionData, Weigh
     hourly_actual_load = request.runtime.hourly_actual_load
     anchor = _fresh_load_anchor(task, hourly_actual_load, request.as_of)
     history_start = anchor - timedelta(hours=requirements.lookback_hours)
-    history = _fetch_target(task, hourly_actual_load, start=history_start, through=anchor)
+    history = _fetch_target(
+        task, hourly_actual_load, start=history_start, through=anchor, known_by=request.as_of
+    )
     require_load_coverage(requirements, anchor=anchor, load=history, subject=task.subject)
     weather = request.weather_path.read(request, history_start, anchor)
     data = admit_prediction_inputs(
@@ -405,7 +412,7 @@ def _fresh_load_anchor(
     task: TaskDefinition, hourly_actual_load: HourlyActualLoadStore, as_of: datetime
 ) -> pd.Timestamp:
     """Refuse rather than degrade: actual load has no substitute as the recursion origin."""
-    anchor = pd.Timestamp(_latest_target(task, hourly_actual_load, as_of).hour)
+    anchor = pd.Timestamp(_latest_target(task, hourly_actual_load, as_of, known_by=as_of).hour)
     max_lag_hours = task.policies.stale_anchor_max_lag_hours
     if is_stale_load_anchor(anchor, pd.Timestamp(as_of), max_lag_hours):
         raise StaleLoadAnchorError(
@@ -456,7 +463,9 @@ def _observed_weather_until(
     fallback applies; each row's source records when it was observed.
     """
     task = request.task
-    observed = load_observed_weather(task, request.runtime, start=start, end=anchor)
+    observed = load_observed_weather(
+        task, request.runtime, start=start, end=anchor, known_by=request.as_of
+    )
     observed = observed.dropna(subset=list(task.weather.fields), how="all")
     if observed.empty:
         raise WeatherUnavailableError(
@@ -545,10 +554,17 @@ def _observation_source(task: TaskDefinition, observed_at: pd.Timestamp) -> Poin
 
 
 def _latest_target(
-    task: TaskDefinition, hourly_actual_load: HourlyActualLoadStore, as_of: datetime
+    task: TaskDefinition,
+    hourly_actual_load: HourlyActualLoadStore,
+    as_of: datetime,
+    *,
+    known_by: datetime | None,
 ) -> HourlyLoadObservation:
-    """The newest derived target hour known at ``as_of``; its absence has no substitute."""
-    latest = hourly_actual_load.latest_observation(as_of, subject=task.subject)
+    """The newest derived target hour at or before ``as_of`` and written by ``known_by``.
+
+    Its absence has no substitute.
+    """
+    latest = hourly_actual_load.latest_observation(as_of, known_by=known_by, subject=task.subject)
     if latest is None:
         raise MissingLoadHistoryError(
             f"No persisted {task.subject} load history at or before "
@@ -563,6 +579,7 @@ def _fetch_target(
     *,
     start: datetime | None,
     through: datetime,
+    known_by: datetime | None,
 ) -> pd.DataFrame:
     """Read the task's target series from ``start`` through the hour holding ``through``.
 
@@ -571,7 +588,7 @@ def _fetch_target(
     ending at the next hour. Flooring first keeps out the hour after a mid-hour ``as_of``.
     """
     end = floor_to_hour(through) + ONE_HOUR
-    load = hourly_actual_load.series(start=start, end=end, subject=task.subject)
+    load = hourly_actual_load.series(start=start, end=end, known_by=known_by, subject=task.subject)
     return load.assign(**{SUBJECT_COL: task.subject})[TARGET_COLUMNS]
 
 

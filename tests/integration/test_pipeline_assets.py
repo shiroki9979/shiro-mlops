@@ -122,7 +122,9 @@ def test_incomplete_cwa_observation_batch_is_persisted_before_the_run_fails(
     ):
         raw_cwa_station_observation(context)
 
-    stored = test_repo.cwa_weather_store.fetch_cwa_station_observations(station_id="466920")
+    stored = test_repo.cwa_weather_store.fetch_cwa_station_observations(
+        station_id="466920", known_by=None
+    )
     assert list(stored["temperature_c"]) == [30.0]
 
 
@@ -142,7 +144,7 @@ def test_incomplete_cwa_forecast_release_is_persisted_before_the_run_fails(
     ):
         raw_cwa_township_forecast(context)
 
-    stored = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode="63000050")
+    stored = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode="63000050", known_by=None)
     assert sorted(stored["dataset_id"]) == ["F-D0047-089", "F-D0047-091"]
 
 
@@ -295,7 +297,7 @@ def test_dagster_materialize_ingestion_and_feature_pipeline(
     assert len(persisted_load) == len(taipower_raw_df)
 
     persisted_weather = test_repo.cwa_weather_store.fetch_weather_range(
-        reference_point=settings.cwa_locations["Taipei"]
+        reference_point=settings.cwa_locations["Taipei"], known_by=None
     )
     assert len(persisted_weather) == len(cwa_obs_df)
 
