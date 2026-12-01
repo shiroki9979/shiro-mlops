@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-30
+> - Last Updated: 2026-12-01
 
 ---
 
@@ -145,7 +145,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 7. 出處 | `provenance.origin`：出處種類，`platform` 或 `handoff` | 見下 |
 
 - **研究出處**（`origin = "handoff"`）：凍結資料的 SHA-256 與凍結時刻、`source_revision`（commit SHA）、研究主題目錄 `lab/<YYYY-MM-DD>-<topic>/`。訓練截止不得晚於凍結時刻。
-- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。commit 取自最新一筆工作樹更新紀錄（§6.8），因為程式改由工作樹執行，映像不再代表程式版本。
+- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。commit 取自最新一筆工作樹更新紀錄（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update) 的 `WorktreeUpdateStore.latest_commit()`），因為程式改由工作樹執行，映像不再代表程式版本。
 - **不宣告的項目**：lookback 與 `history_coverage` 由任務類型從配方推出。高負載門檻的定義屬於輸出契約，宣告不能改。
 - **寫入函式**：格式的寫入與讀取都在 `src/`。工作樹有未提交的變更時，寫入函式拒絕寫出 `handoff` 出處的成品。只能靠釘選上線的任務類型，訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式。
 - **三份清單**：特徵詞彙、輸入目錄、輸出契約各是 `src/` 的具名清單，內容與「只增不改」的規則見[三層形狀契約說明](../explanation/three-layer-handoff-shape-contract.md)。
@@ -268,7 +268,7 @@ API 與 Dagster 啟動時，以工作樹重算 `uv export --frozen --no-dev --no
 
 ### 6.8 平台紀錄
 
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入。表名與欄位為提議。
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update` 已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)；下表其餘五張的表名與欄位為提議。
 
 | 資料表 | 一列代表 | 主要欄位 |
 | :--- | :--- | :--- |
@@ -276,12 +276,11 @@ API 與 Dagster 啟動時，以工作樹重算 `uv export --frozen --no-dev --no
 | `servability_report` | 一次可服務檢查 | `task_id`、`model_sha256`、出處種類、是否通過、違規清單（JSON）、平台 commit、檢查時間 |
 | `gate_verdict` | 一次閘門評估 | `task_id`、候選 SHA、對手 SHA（比 naive 基準時為空）、判定值、評分器版本、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點、容忍幅度、評估時間 |
 | `activation`（生效紀錄） | 現役模型的一次更替 | `task_id`、`model_sha256`、出處種類、依據、依據所引用的紀錄、平台 commit、生效時間 |
-| `worktree_update`（工作樹更新紀錄） | 主機更新指令的一次執行 | 更新前後的 commit、做法（只改期望狀態／完整更新）、結果、時間 |
 | `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
 
 - **依據**有三個值：`gate`（引用一筆 `passed` 的判定）、`rollback`（引用該 SHA 先前的生效紀錄）、`grandfathered`（既有模型接軌，沒有判定）。解除釘選時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
 - **平台模型是哪一份**：取下列三種事件中最近的一筆：平台訓練結果的 `passed` 判定（對手仍是當時的平台模型）、出處種類為 `platform` 的 `rollback` 生效、`grandfathered`。
-- **平台 commit** 取自最新一筆 `worktree_update`。已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
+- **平台 commit** 取自 `WorktreeUpdateStore.latest_commit()`。已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
 
 ### 6.9 核對與生效
 
@@ -309,7 +308,7 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 - API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
 - `issued_forecast` 讀同一筆 `activation`，不再直接讀模型目錄。
 - `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。
-- `make smoke-check` 在期望未生效時判 FAIL，並加上主機端檢查：主要 checkout 在 `main`、沒有未提交的變更、HEAD 等於最新一筆 `worktree_update` 的 commit。
+- `make smoke-check` 在期望未生效時判 FAIL。主機端檢查已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)。
 
 ### 6.10 監控
 
@@ -332,4 +331,4 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |
 | §6.9 的回應欄位與就緒檢查、回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
-| 主機更新、止損與合回的步驟 | `docs/how-to/` 的部署說明、[github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |
+| 止損與合回的步驟（主機更新已落地於[如何更新地端主機的部署](../how-to/update-host-deployment.md)） | [github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |

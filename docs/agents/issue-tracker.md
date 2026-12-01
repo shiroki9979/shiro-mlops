@@ -1,7 +1,7 @@
 # Issue tracker: GitHub
 
 > - Created: 2026-08-25
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-01
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
@@ -46,7 +46,7 @@ File issues only into the user's own repo. Never file into `mattpocock/skills` (
 - **PR base**: feature and fix PRs use base `dev`: `gh pr create --base dev`. This repo's flow takes precedence over tooling that names `main` as the PR branch.
 - **Releases**: only `dev` is merged into `main`, through a `dev` → `main` release PR. The `Branch Flow` workflow (`.github/workflows/branch-flow.yml`) fails any PR into `main` whose head is not `dev`.
 - **Closing keywords**: `Closes #n` auto-closes the issue only when the PR merges into `dev`; a PR merged into `main` leaves the issue open and forces a back-merge of `main` into `dev`.
-- **Worktrees**: once the PR is merged, remove its git worktree (`git worktree remove <path>`) and delete the local branch.
+- **Worktrees**: develop in a linked worktree (`git worktree add <path> -b <branch> dev`), never in the main checkout: on the host it is the deployment, kept on `main` and moved only by `make host-update` ([update the host deployment](../how-to/update-host-deployment.md)). Once the PR is merged, remove its git worktree (`git worktree remove <path>`) and delete the local branch.
 
 ## Pull requests as a triage surface
 

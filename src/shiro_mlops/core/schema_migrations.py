@@ -225,6 +225,68 @@ def _move_unit_generation_payload_to_batch(connection: Connection) -> None:
     )
 
 
+def _create_worktree_update(connection: Connection) -> None:
+    """Create the append-only log of host update command runs (ADR-0020 §2.8).
+
+    A migration rather than a baseline table: the append-only triggers differ between
+    TimescaleDB and SQLite, and the baseline reaches SQLite only as its ``CREATE TABLE``
+    statements. Not a hypertable: one row per manual run, read newest first.
+    """
+    if connection.dialect.name == "sqlite":
+        id_column = "id INTEGER NOT NULL PRIMARY KEY"
+        time_type = "TIMESTAMP"
+    else:
+        id_column = "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+        time_type = "TIMESTAMPTZ"
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE worktree_update (
+                {id_column},
+                updated_at {time_type} NOT NULL,
+                from_commit VARCHAR(64) NOT NULL,
+                to_commit VARCHAR(64) NOT NULL,
+                target_commit VARCHAR(64),
+                method VARCHAR(16),
+                outcome VARCHAR(32) NOT NULL,
+                forced BOOLEAN NOT NULL,
+                detail TEXT NOT NULL
+            )
+            """
+        )
+    )
+    _reject_row_changes(connection, "worktree_update")
+
+
+def _reject_row_changes(connection: Connection, table: str) -> None:
+    """Make ``table`` append-only: the database itself rejects UPDATE, DELETE and TRUNCATE."""
+    message = f"{table} is append-only"
+    if connection.dialect.name == "sqlite":
+        for event in ("UPDATE", "DELETE"):
+            connection.execute(
+                text(
+                    f"CREATE TRIGGER {table}_reject_{event.lower()} BEFORE {event} ON {table} "
+                    f"BEGIN SELECT RAISE(ABORT, '{message}'); END"
+                )
+            )
+        return
+    connection.execute(
+        text(
+            "CREATE OR REPLACE FUNCTION reject_append_only_change() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$ BEGIN "
+            "RAISE EXCEPTION '% is append-only', TG_TABLE_NAME; "
+            "END $$"
+        )
+    )
+    connection.execute(
+        text(
+            f"CREATE TRIGGER {table}_append_only "
+            f"BEFORE UPDATE OR DELETE OR TRUNCATE ON {table} "
+            "FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_change()"
+        )
+    )
+
+
 MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0001_isolate_legacy_cwa_weather", _isolate_legacy_cwa_weather),
     SchemaMigration("0002_add_taipower_load_source_column", _add_taipower_load_source_column),
@@ -236,6 +298,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration(
         "0006_move_unit_generation_payload_to_batch", _move_unit_generation_payload_to_batch
     ),
+    SchemaMigration("0007_create_worktree_update", _create_worktree_update),
 )
 
 

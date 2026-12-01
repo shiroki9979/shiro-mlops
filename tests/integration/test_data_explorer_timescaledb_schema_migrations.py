@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DatabaseError
 
 from shiro_mlops.core.database import (
     ensure_timescale_hypertables,
@@ -81,6 +82,25 @@ def test_timescaledb_records_every_shipped_migration_once(migrated_engine: Engin
         )
     assert recorded == [migration.id for migration in MIGRATIONS]
     assert "schema_migration" not in hypertable_names(migrated_engine)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE worktree_update SET detail = ''",
+        "DELETE FROM worktree_update",
+        "TRUNCATE worktree_update",
+    ],
+)
+def test_timescaledb_keeps_the_worktree_update_log_append_only(
+    migrated_engine: Engine, statement: str
+) -> None:
+    """Statement-level triggers reject the change even when no row matches."""
+    ensure_timescale_hypertables(migrated_engine)
+
+    with pytest.raises(DatabaseError, match="worktree_update is append-only"):
+        with migrated_engine.begin() as connection:
+            connection.execute(text(statement))
 
 
 def hypertable_names(engine: Engine) -> set[str]:
