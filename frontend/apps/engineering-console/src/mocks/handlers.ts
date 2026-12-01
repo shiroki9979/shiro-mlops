@@ -1,5 +1,16 @@
 import { http, HttpResponse } from 'msw'
 
+function mockForecastInput(value: number) {
+  return {
+    value,
+    source: 'three_day',
+    dataset_id: 'F-D0047-089',
+    issued_at: '2026-08-21T23:00:00',
+    source_updated_at: '2026-08-21T23:20:00',
+    observed_at: null,
+  }
+}
+
 export function generateMockPredictions(horizon = 24) {
   const baseTime = new Date()
   baseTime.setMinutes(0, 0, 0)
@@ -16,8 +27,10 @@ export function generateMockPredictions(horizon = 24) {
     predictions.push({
       datetime: dt.toISOString(),
       predicted_load_mw: parseFloat(load.toFixed(1)),
-      temperature: parseFloat(temp.toFixed(1)),
-      relative_humidity: parseFloat(humidity.toFixed(1)),
+      inputs: {
+        temperature: { Taipei: mockForecastInput(parseFloat(temp.toFixed(1))) },
+        relative_humidity: { Taipei: mockForecastInput(parseFloat(humidity.toFixed(1))) },
+      },
     })
   }
 

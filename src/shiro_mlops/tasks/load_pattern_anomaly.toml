@@ -3,6 +3,7 @@ task_id = "load_pattern_anomaly"
 task_type = "unsupervised_reconstruction"
 subject = "nationwide"
 target = "hourly_actual_load"
+output_contract = "anomaly_flag"
 
 [weather]
 # 預測時讀測站觀測而非預報，不啟用降級預報。

@@ -1,5 +1,6 @@
 """Public-interface tests for the direct_classification task type (high-load alert)."""
 
+import json
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -8,9 +9,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    HealthStatus,
     HistoryCoverage,
     ModelRecipeMismatchError,
     PredictionData,
@@ -24,14 +25,13 @@ from shiro_mlops.tasks.types.direct_classification import (
 from tests.helpers import hourly_load_with_weather
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
-# 門檻窗縮為 7 日，讓測試以 21 日資料就有足夠的完整門檻窗錨點。
-WINDOW_DAYS = 7
-TRAINING_HOURS = 24 * 21
+# 門檻窗是輸出契約的 28 日；42 日資料在驗證切分點前後都留有完整門檻窗的錨點。
+WINDOW_DAYS = 28
+TRAINING_HOURS = 24 * 42
 HORIZON_HOURS = 6
 MAX_LEAD_HOURS = 168
 PARAMS = DirectClassificationParams.model_validate(
     {
-        "threshold": {"window_days": WINDOW_DAYS, "quantile": 0.9},
         "lags": [1, 24, 168],
         "rolling_windows": [6, 24],
         "model": {"n_estimators": 30, "learning_rate": 0.1, "num_leaves": 15},
@@ -40,6 +40,8 @@ PARAMS = DirectClassificationParams.model_validate(
 task_type = get_task_type("direct_classification")
 WEATHER_FIELDS = ("temperature", "relative_humidity")
 HEALTH = {"min_precision": 0.6, "min_recall": 0.5, "min_f1": 0.55}
+# 1..672 MW 的 P90（線性內插）為 1 + 0.9 × 671。
+P90_OF_THE_WINDOW = 604.9
 
 
 def _training_data(
@@ -72,6 +74,11 @@ def trained():
     return task_type.train(PARAMS, _training_data())
 
 
+def test_produces_the_high_load_alert_contract_and_trains_on_its_label() -> None:
+    assert task_type.output_contracts == {"high_load_alert"}
+    assert HIGH_LOAD_ALERT.label.window_days == WINDOW_DAYS
+
+
 def test_requirements_cover_the_threshold_window_plus_the_longest_lag() -> None:
     requirements = task_type.requirements(PARAMS)
 
@@ -80,10 +87,10 @@ def test_requirements_cover_the_threshold_window_plus_the_longest_lag() -> None:
 
 
 def test_requirements_need_every_hour_of_the_threshold_window() -> None:
-    """A 7-day threshold needs all 168 hourly loads before serving."""
+    """A 28-day threshold needs all 672 hourly loads before serving."""
     coverage = task_type.requirements(PARAMS).history_coverage
 
-    assert coverage == HistoryCoverage(window_hours=WINDOW_DAYS * 24, min_valid_hours=168)
+    assert coverage == HistoryCoverage(window_hours=672, min_valid_hours=672)
 
 
 def test_anchors_whose_threshold_window_misses_one_hour_get_no_training_rows() -> None:
@@ -101,7 +108,7 @@ def test_anchors_whose_threshold_window_misses_one_hour_get_no_training_rows() -
 def test_threshold_is_the_configured_quantile_of_the_window_ending_at_the_anchor(
     trained,
 ) -> None:
-    """P90 of 1..168 MW (linear interpolation) is 1 + 0.9 * 167 = 151.3 MW."""
+    """P90 of 1..672 MW (linear interpolation) is 1 + 0.9 * 671 = 604.9 MW."""
     anchor = pd.Timestamp(LAST_HOUR)
     window_values = [float(value) for value in range(1, WINDOW_DAYS * 24 + 1)]
     older_spike = [1_000_000.0] * 24
@@ -109,8 +116,10 @@ def test_threshold_is_the_configured_quantile_of_the_window_ending_at_the_anchor
 
     predictions = trained.model.predict(_prediction_data(load))
 
-    # 容差小於 float32 在 151 附近的間距，回應的門檻不得是 float32 捨入後的值。
-    assert predictions["threshold_mw"].tolist() == pytest.approx([151.3] * HORIZON_HOURS, abs=1e-9)
+    # 容差小於 float32 在 605 附近的間距，回應的門檻不得是 float32 捨入後的值。
+    assert predictions["threshold_mw"].tolist() == pytest.approx(
+        [P90_OF_THE_WINDOW] * HORIZON_HOURS, abs=1e-9
+    )
 
 
 def test_training_threshold_uses_no_load_after_the_anchor() -> None:
@@ -132,19 +141,19 @@ def test_training_threshold_uses_no_load_after_the_anchor() -> None:
 
 
 def test_training_rows_start_at_the_first_anchor_with_enough_threshold_window_hours() -> None:
-    """The first anchor follows a complete 168-hour threshold window."""
+    """The first anchor follows a complete 672-hour threshold window."""
     data = _training_data()
 
     rows = training_rows(PARAMS, data)
 
-    assert rows["anchor"].min() == data.load["datetime"].min() + pd.Timedelta(hours=167)
+    assert rows["anchor"].min() == data.load["datetime"].min() + pd.Timedelta(hours=671)
 
 
 def test_training_rows_describe_the_target_hour_by_its_lead_from_the_anchor() -> None:
     data = _training_data()
     load_at = data.load.set_index("datetime")["load_mw"]
     temperature_at = data.weather.set_index("datetime")["temperature"]
-    anchor = data.load["datetime"].min() + pd.Timedelta(hours=200)
+    anchor = data.load["datetime"].min() + pd.Timedelta(hours=700)
 
     rows = training_rows(PARAMS, data)
     from_anchor = rows[rows["anchor"] == anchor].sort_values("lead_hours")
@@ -177,10 +186,10 @@ def test_training_features_are_float32_so_a_year_of_rows_fits_in_memory() -> Non
 
 
 def test_load_barely_above_the_threshold_is_labelled_high_despite_float32_features() -> None:
-    """P90 of 1..168 MW is 151.3 MW; 151.300005 MW exceeds it but rounds to the same float32."""
+    """P90 of 1..672 MW is 604.9 MW; 604.900005 MW exceeds it but rounds to the same float32."""
     anchor = pd.Timestamp(LAST_HOUR) - pd.Timedelta(hours=1)
     window_values = [float(value) for value in range(1, WINDOW_DAYS * 24 + 1)]
-    load = _window_load([*window_values, 151.300005], pd.Timestamp(LAST_HOUR))
+    load = _window_load([*window_values, 604.900005], pd.Timestamp(LAST_HOUR))
     _, weather = hourly_load_with_weather(len(load), LAST_HOUR)
 
     rows = training_rows(PARAMS, TrainingData(load, weather, pd.Timestamp(LAST_HOUR)))
@@ -254,12 +263,12 @@ def test_loading_another_task_types_model_fails(tmp_path: Path) -> None:
 def test_validation_split_after_all_rows_reports_no_metrics_so_health_warns() -> None:
     """No validation rows means no measured metrics; reporting zero would hide an unvalidated model."""
     after_last_row = pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
-    thresholds = task_type.health_model.model_validate(HEALTH)
+    thresholds = HIGH_LOAD_ALERT.health_model.model_validate(HEALTH)
 
     result = task_type.train(PARAMS, _training_data(validation_start=after_last_row))
 
     assert result.metrics == {}
-    assert task_type.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
+    assert HIGH_LOAD_ALERT.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
 
 
 def test_validation_split_before_all_rows_refuses_to_train() -> None:
@@ -274,37 +283,6 @@ def test_labels_of_a_single_class_refuse_to_train() -> None:
 
     with pytest.raises(ValueError, match="single class"):
         task_type.train(PARAMS, _training_data(load=flat.assign(load_mw=30000.0)))
-
-
-@pytest.mark.parametrize(
-    ("metrics", "expected", "named"),
-    [
-        ({"precision": 0.6, "recall": 0.5, "f1": 0.55}, HealthStatus.HEALTHY, "min_f1"),
-        ({"precision": 0.59, "recall": 0.9, "f1": 0.7}, HealthStatus.WARNING, "min_precision"),
-        ({"precision": 0.9, "recall": 0.49, "f1": 0.6}, HealthStatus.WARNING, "min_recall"),
-        ({"precision": 0.9, "recall": 0.9, "f1": 0.5}, HealthStatus.WARNING, "min_f1"),
-    ],
-)
-def test_health_requires_each_metric_to_reach_its_configured_floor(
-    metrics: dict[str, float], expected: HealthStatus, named: str
-) -> None:
-    thresholds = task_type.health_model.model_validate(HEALTH)
-
-    assessment = task_type.assess_health(thresholds, metrics)
-
-    assert assessment.status is expected
-    assert named in assessment.reason
-
-
-@pytest.mark.parametrize("missing", ["precision", "recall", "f1"])
-def test_health_without_a_metric_warns_instead_of_passing(missing: str) -> None:
-    thresholds = task_type.health_model.model_validate(HEALTH)
-    metrics = {name: 0.9 for name in ("precision", "recall", "f1") if name != missing}
-
-    assessment = task_type.assess_health(thresholds, metrics)
-
-    assert assessment.status is HealthStatus.WARNING
-    assert missing in assessment.reason
 
 
 def test_predictions_do_not_depend_on_rows_order_of_load_history(trained) -> None:
@@ -341,19 +319,50 @@ def test_day_off_recipe_describes_each_target_hour_by_its_own_date() -> None:
         ({"lags": [1]}, "lags"),
         ({"rolling_windows": [6, 24, 48]}, "rolling_windows"),
         ({"day_off": True}, "day_off"),
-        ({"threshold": {"window_days": 5, "quantile": 0.9}}, "threshold"),
-        ({"threshold": {"window_days": WINDOW_DAYS, "quantile": 0.95}}, "threshold"),
     ],
 )
 def test_a_model_trained_with_another_recipe_is_refused_on_load(
     trained, tmp_path: Path, changed: dict, named: str
 ) -> None:
-    """A shorter threshold window in the definition used to reach the model as a 500."""
     trained.model.save(tmp_path)
     declared = DirectClassificationParams.model_validate({**PARAMS.model_dump(), **changed})
 
     with pytest.raises(ModelRecipeMismatchError, match=f"{named}.*retrain"):
         task_type.load(tmp_path, declared, WEATHER_FIELDS)
+
+
+def _rewrite_metadata(directory: Path, change) -> None:
+    path = directory / "metadata.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    change(metadata)
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+
+
+def test_a_model_labelled_with_another_threshold_than_the_contract_is_refused_on_load(
+    trained, tmp_path: Path
+) -> None:
+    """A shorter threshold window used to reach the model as a 500; the contract now owns it."""
+    trained.model.save(tmp_path)
+    _rewrite_metadata(tmp_path, lambda m: m.update(threshold={"window_days": 7, "quantile": 0.9}))
+
+    with pytest.raises(ModelRecipeMismatchError, match="threshold.*retrain"):
+        task_type.load(tmp_path, PARAMS, WEATHER_FIELDS)
+
+
+def test_a_model_saved_with_the_threshold_among_its_params_still_serves(
+    trained, tmp_path: Path
+) -> None:
+    """Models saved before the threshold moved into the contract keep serving when it matches."""
+    data = _prediction_data(_training_data().load)
+    trained.model.save(tmp_path)
+
+    def legacy(metadata: dict) -> None:
+        metadata["params"]["threshold"] = metadata.pop("threshold")
+
+    _rewrite_metadata(tmp_path, legacy)
+    reloaded = task_type.load(tmp_path, PARAMS, WEATHER_FIELDS)
+
+    pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
 
 
 def test_hyperparameters_and_field_order_do_not_stop_a_model_serving(

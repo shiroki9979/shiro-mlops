@@ -6,27 +6,25 @@ persisted as LightGBM's native text format plus JSON metadata (ADR-0010).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, LOCATION_COL, SUBJECT_COL
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.features.transformers import build_feature_pipeline, create_calendar_features
 from shiro_mlops.models.evaluator import evaluate_forecast
+from shiro_mlops.tasks.output_contracts import LOAD_CURVE
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
-    HealthStatus,
     HistoryCoverage,
     InputRequirements,
     PredictionData,
     Trained,
     TrainingData,
-    WeatherEchoingItem,
     WeatherInput,
     require_trained_recipe,
     split_at_validation,
@@ -44,7 +42,6 @@ if TYPE_CHECKING:
 TASK_TYPE_NAME = "recursive_regression"
 PREDICTION_COL = f"predicted_{LOAD_MW_COL}"
 MODEL_FILES = NativeBoosterFiles(ModelFormat(TASK_TYPE_NAME, version=1))
-HEALTH_METRIC = "mape"
 NON_FEATURE_COLUMNS = frozenset({DATETIME_COL, LOAD_MW_COL, LOCATION_COL, SUBJECT_COL})
 FIXED_LIGHTGBM_PARAMS: dict[str, Any] = {
     **LIGHTGBM_BASE_PARAMS,
@@ -70,28 +67,12 @@ class RecursiveRegressionParams(BaseModel):
         return max(*self.lags, *self.rolling_windows)
 
 
-class RecursiveRegressionPrediction(WeatherEchoingItem):
-    """One served forecast hour: the predicted load, served with the weather that drove it."""
-
-    datetime: str
-    predicted_load_mw: float
-
-
-class RecursiveRegressionHealth(BaseModel):
-    """Monitoring thresholds read from the task definition's ``[health]`` table."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    max_mape: PositiveFloat
-
-
 class RecursiveRegression:
     """Task type adapter for recursive multi-step regression."""
 
     name: ClassVar[str] = TASK_TYPE_NAME
     params_model: ClassVar[type[RecursiveRegressionParams]] = RecursiveRegressionParams
-    prediction_item: ClassVar[type[BaseModel]] = RecursiveRegressionPrediction
-    health_model: ClassVar[type[RecursiveRegressionHealth]] = RecursiveRegressionHealth
+    output_contracts: ClassVar[frozenset[str]] = frozenset({LOAD_CURVE.name})
 
     def requirements(self, params: RecursiveRegressionParams) -> InputRequirements:
         # WHY-NOT(lookback): 要求整段 lookback 完整而非只查各步用到的 lag 小時；實際負載無替代來源
@@ -122,24 +103,6 @@ class RecursiveRegression:
             declared=_recipe(params.lags, params.rolling_windows, params.day_off, weather_fields),
         )
         return model
-
-    def assess_health(
-        self, thresholds: RecursiveRegressionHealth, metrics: Mapping[str, float]
-    ) -> HealthAssessment:
-        """Healthy while validation MAPE stays below ``max_mape``; a missing MAPE warns."""
-        if HEALTH_METRIC not in metrics:
-            return HealthAssessment(
-                HealthStatus.WARNING,
-                f"No {HEALTH_METRIC} metric to compare with max_mape={thresholds.max_mape}",
-            )
-        mape = float(metrics[HEALTH_METRIC])
-        if mape < thresholds.max_mape:
-            return HealthAssessment(
-                HealthStatus.HEALTHY, f"{HEALTH_METRIC}={mape:.4g} < max_mape={thresholds.max_mape}"
-            )
-        return HealthAssessment(
-            HealthStatus.WARNING, f"{HEALTH_METRIC}={mape:.4g} >= max_mape={thresholds.max_mape}"
-        )
 
 
 class RecursiveRegressionModel:
