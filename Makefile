@@ -21,7 +21,7 @@ help:
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
 	@echo "  make compose-down  Stop full local stack"
-	@echo "  make smoke-check   Verify schedules, per-task readiness and forecast issuing in the Dagster container"
+	@echo "  make smoke-check   Verify schedules, per-task readiness, forecast issuing and the load source constraint in the Dagster container"
 	@echo "  make frontend-smoke Verify both built apps (/, /history, /console/) and same-origin API routing through Nginx"
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
