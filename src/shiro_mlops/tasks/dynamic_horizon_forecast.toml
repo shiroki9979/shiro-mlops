@@ -3,6 +3,7 @@ task_id = "dynamic_horizon_forecast"
 task_type = "recursive_regression"
 subject = "nationwide"
 target = "hourly_actual_load"
+output_contract = "load_curve"
 
 [weather]
 reference_points = ["Taipei"]

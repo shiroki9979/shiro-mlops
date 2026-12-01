@@ -9,7 +9,7 @@ from shiro_mlops.tasks.types.direct_classification import DirectClassification
 from shiro_mlops.tasks.types.recursive_regression import RecursiveRegression
 from shiro_mlops.tasks.types.unsupervised_reconstruction import UnsupervisedReconstruction
 
-TASK_TYPES: Mapping[str, TaskType[Any, Any]] = MappingProxyType(
+TASK_TYPES: Mapping[str, TaskType[Any]] = MappingProxyType(
     {
         task_type.name: task_type
         for task_type in (
@@ -25,7 +25,7 @@ class UnknownTaskTypeError(LookupError):
     """A task definition names a task type that is not registered."""
 
 
-def get_task_type(name: str) -> TaskType[Any, Any]:
+def get_task_type(name: str) -> TaskType[Any]:
     """Return the registered task type adapter for ``name``."""
     try:
         return TASK_TYPES[name]

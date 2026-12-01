@@ -9,9 +9,9 @@ import pandas as pd
 import pytest
 from sklearn.neural_network import MLPRegressor
 
+from shiro_mlops.tasks.output_contracts import ANOMALY_FLAG, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    HealthStatus,
     ModelRecipeMismatchError,
     PredictionData,
     TrainingData,
@@ -175,14 +175,14 @@ def test_false_positive_rate_is_measured_on_days_the_threshold_never_saw(trained
 
 def test_validation_within_a_single_day_measures_nothing_so_health_warns() -> None:
     """Calibration days alone provide no holdout for false positive rate or recall; do not report healthy metrics."""
-    thresholds = task_type.health_model.model_validate(THRESHOLDS)
+    thresholds = ANOMALY_FLAG.health_model.model_validate(THRESHOLDS)
 
     result = task_type.train(PARAMS, _training_data(validation_start=ANCHOR.normalize()))
 
     assert "false_positive_rate" not in result.metrics
     assert "recall" not in result.metrics
     assert result.metrics["validation_windows"] == 0.0
-    assert task_type.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
+    assert ANOMALY_FLAG.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
 
 
 def test_threshold_follows_the_configured_quantile_of_validation_errors(trained) -> None:
@@ -287,40 +287,6 @@ def test_no_training_windows_refuses_to_train() -> None:
 
 
 # --- Health --------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("recall", "false_positive_rate", "expected"),
-    [
-        (0.8, 0.05, HealthStatus.HEALTHY),
-        (0.79, 0.01, HealthStatus.WARNING),
-        (0.95, 0.06, HealthStatus.WARNING),
-    ],
-)
-def test_health_requires_minimum_recall_and_maximum_false_positive_rate(
-    recall: float, false_positive_rate: float, expected: HealthStatus
-) -> None:
-    thresholds = task_type.health_model.model_validate(THRESHOLDS)
-
-    assessment = task_type.assess_health(
-        thresholds, {"recall": recall, "false_positive_rate": false_positive_rate}
-    )
-
-    assert assessment.status is expected
-    assert "min_recall" in assessment.reason
-    assert "max_false_positive_rate" in assessment.reason
-
-
-@pytest.mark.parametrize("missing", ["recall", "false_positive_rate"])
-def test_health_without_a_required_metric_warns_instead_of_passing(missing: str) -> None:
-    thresholds = task_type.health_model.model_validate(THRESHOLDS)
-    metrics = {"recall": 0.9, "false_positive_rate": 0.01}
-    del metrics[missing]
-
-    assessment = task_type.assess_health(thresholds, metrics)
-
-    assert assessment.status is HealthStatus.WARNING
-    assert missing in assessment.reason
 
 
 # --- boundary inputs -----------------------------------------------------------------------
