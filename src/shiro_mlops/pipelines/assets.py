@@ -84,8 +84,14 @@ def raw_cwa_station_observation(context: AssetExecutionContext) -> CWAObservatio
     source: CWASource = getattr(context.resources, CWA_SOURCE)
     batch = source.fetch_observation_batch(locations=settings.cwa_locations)
     store: CWAWeatherStore = getattr(context.resources, TIME_SERIES_REPO).cwa_weather_store
-    persisted = store.upsert_cwa_observation_batch(batch)
-    context.log.info("Persisted %s canonical CWA station observations.", persisted)
+    write = store.upsert_cwa_observation_batch(batch)
+    overwrites = {
+        "row_count": write.rows,
+        "overwritten_null_filled_rows": write.null_filled_rows,
+        "overwritten_value_changed_rows": write.value_changed_rows,
+    }
+    context.log.info("Persisted CWA station observations: %s", overwrites)
+    context.add_output_metadata(overwrites)
     if batch.status != CWA_INGESTION_COMPLETE:
         missing = ", ".join(batch.missing_station_ids)
         raise RuntimeError(f"CWA observation batch incomplete; missing station IDs: {missing}")
@@ -109,7 +115,10 @@ def raw_cwa_township_forecast(context: AssetExecutionContext) -> list[CWAForecas
         releases.append(release)
         if release.status != CWA_INGESTION_COMPLETE:
             missing[dataset_id] = release.missing_geocodes
-    store.upsert_cwa_forecast_releases(releases)
+    write = store.upsert_cwa_forecast_releases(releases)
+    overwrites = {"row_count": write.rows, "overwritten_rows": write.overwritten_rows}
+    context.log.info("Persisted CWA township forecast rows: %s", overwrites)
+    context.add_output_metadata(overwrites)
     if missing:
         details = "; ".join(
             f"{dataset}: {', '.join(values)}" for dataset, values in missing.items()
