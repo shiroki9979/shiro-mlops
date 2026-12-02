@@ -1,7 +1,7 @@
 # GitHub Rulesets
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-11-25
+> - Last Updated: 2026-12-02
 
 ---
 
@@ -21,7 +21,7 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 
 ## 2. `protect-dev` 與 `protect-main`：整合分支與發布分支
 
-`dev` 是預設分支與整合分支，`main` 只接收 `dev` 的 release PR（分支流程見 [issue-tracker.md](../agents/issue-tracker.md#branches)）。兩份 ruleset 的規則、必要檢查與 bypass 角色相同，只有允許的合併方式不同：
+`dev` 是預設分支與整合分支，`main` 只接收 `dev` 的 release PR 與止損 PR（分支流程見 [issue-tracker.md](../agents/issue-tracker.md#branches)）。兩份 ruleset 的規則、必要檢查與 bypass 角色相同，只有允許的合併方式與 strict 選項不同：
 
 | 規則 | 設定 | 效果 |
 | :--- | :--- | :--- |
@@ -30,7 +30,8 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 | `pull_request` | 核准數 `0` | 必須透過 PR 合併；不要求審查者核准，因為單人儲存庫無法核准自己的 PR |
 | `pull_request` | `required_review_thread_resolution: true` | 所有審查對話都標為已解決後才能合併 |
 | `pull_request` | `allowed_merge_methods` | `dev` 允許 merge、squash、rebase；`main` 只允許 merge，讓 release PR 以 merge commit 合併，`main` 與 `dev` 的歷史才不會分岔 |
-| `required_status_checks` | `strict_required_status_checks_policy: false` | 合併前必須通過下表的檢查，但不要求 PR 分支先與目標分支同步 |
+| `required_status_checks` | 必要檢查 | 合併前必須通過 §2.1 的檢查 |
+| `required_status_checks` | `strict_required_status_checks_policy` | `dev` 為 `false`：不要求 PR 分支先與 `dev` 同步。`main` 為 `true`：PR 分支必須包含 `main` 的最新 commit 才能合併，見 §2.2 |
 
 ### 2.1 必要檢查
 
@@ -39,12 +40,12 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 | 檢查 | Workflow | 內容 |
 | :--- | :--- | :--- |
 | `lint-and-test` | `.github/workflows/ci.yml` | Ruff lint 與 format、`src/`、`lab/`、`scripts/` 的 mypy 型別檢查、儲存庫慣例檢查（PR 上另檢查每個 commit 的檔案大小與副檔名）、`tests/` 與 `lab/tests` 的 pytest |
-| `frontend` | `.github/workflows/ci.yml` | 前端 lint、測試、建置，以及預報檢視 bundle 檢查 |
+| `frontend` | `.github/workflows/ci.yml` | 前端 lint、測試、建置，以及預報檢視 bundle 檢查；進入 `main` 的 PR 另以 `main` 上的 `tests/fixtures/published/` 驗證預報檢視的 schema（[資料契約 §6.3](data-contracts.md#63-跨版相容)） |
 | `nginx` | `.github/workflows/ci.yml` | 建置 nginx 映像檔，smoke test 兩個前端應用與 API gateway |
 | `backend` | `.github/workflows/ci.yml` | 建置後端映像檔，smoke test API 資料狀態、API readiness 與 MLflow health |
 | `infra` | `.github/workflows/ci.yml` | 測試 CloudFront Functions，檢查 Terraform 格式與有效性，執行 Terraform tests |
 | `docs` | `.github/workflows/ci.yml` | Markdown lint、離線檢查相對連結與錨點、用詞與文件日期檢查、註解種類檢查 |
-| `pr-base-branch` | `.github/workflows/branch-flow.yml` | 進入 `main` 的 PR 的 head 必須是 `dev` |
+| `pr-base-branch` | `.github/workflows/branch-flow.yml` | 進入 `main` 的 PR 的 head 必須是 `dev`，止損 PR 例外（§2.2） |
 
 `ci.yml` 中不在必要檢查內的 job：
 
@@ -52,6 +53,20 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 | :--- | :--- | :--- |
 | `terraform-plan` | 只在進入 `main` 的 PR | 不阻擋合併；只供審查雲端變更 |
 | `deploy` | 只在推送到 `main` | 合併後才執行，不屬於合併門禁 |
+
+### 2.2 止損的短路與合回 `dev`
+
+主機追蹤 `main`（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。止損（解除釘選、退回、下架）不等 `dev` → `main` 的發布，由兩條規則一起成立：
+
+- **`pr-base-branch` 的例外**：head 不是 `dev` 的 PR，變更全部位於 `serving/` 底下、或只刪除 `tasks/<task_id>.toml` 時可以進 `main`。新增或修改 `tasks/` 的檔案、夾帶其他任何檔案（包括 `tasks/` 底下更深一層的檔案）都擋下。判斷寫在 `scripts/check_branch_flow.py`，以 `git diff --name-status --no-renames` 的結果判斷，改名算一刪一增。
+- **strict 強制合回**：止損 PR 合併後，`main` 有一個 `dev` 沒有的 commit。`protect-main` 開啟 strict 後，下一個 release PR 要等 `dev` 包含這個 commit 才能合併，因此止損必須合回 `dev`。止損 PR 本身同樣受 strict 限制，從 `origin/main` 開分支即滿足。
+- **release 之後也要合回**：release PR 以 merge commit 合併，這個 commit 也只在 `main` 上，所以每次 release 後同樣要開一個 head 為 `main`、base 為 `dev` 的 PR 合回。`dev` 受 `protect-dev` 保護，release PR 上的「Update branch」推不進 `dev`，只能走這個 PR。
+
+`branch-flow.yml` 會對 fork PR 執行（[ADR-0016](../adr/0016-make-repository-public.md)），因此：
+
+- token 只有 `contents: read`，不使用任何 secret；checkout 不保留憑證。
+- 判斷腳本取自 PR 的 base（`main`）的版本，不執行 PR 裡的版本，PR 改不了評斷自己的規則。`main` 還沒有這支腳本時，head 不是 `dev` 的 PR 一律擋下。workflow 檔本身仍取自 PR 的 merge commit，改到 `.github/` 的 PR 由審查把關，而且這種 PR 進 `main` 時本來就會被擋下。
+- PR 的分支名稱與檔案路徑只經環境變數與檔案傳遞，不嵌入指令；輸出到 log 前跳脫換行，不會被當成 workflow command。
 
 ## 3. `protect-release-tags`：發布標籤
 
