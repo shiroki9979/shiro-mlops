@@ -104,7 +104,6 @@ class UnsupervisedReconstructionParams(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     window_hours: int = Field(ge=SUDDEN_DROP_HOURS)
-    # 判定門檻的分位數是模型的操作點，寫入宣告的 task_type_params。
     threshold_quantile: float = Field(gt=0.0, lt=1.0)
     model: AutoEncoderParams
 
@@ -180,6 +179,7 @@ class UnsupervisedReconstruction:
     output_contracts: ClassVar[frozenset[str]] = frozenset({ANOMALY_FLAG.name})
     feature_kinds: ClassVar[frozenset[str]] = FEATURE_KINDS
     task_type_params_model: ClassVar[type[BaseModel]] = UnsupervisedReconstructionTaskTypeParams
+    artifact_files: ClassVar[frozenset[str]] = frozenset({ARRAYS_FILE})
 
     def requirements(self, params: UnsupervisedReconstructionParams) -> InputRequirements:
         return _requirements(params.window_hours, ANOMALY_FLAG.max_horizon_hours)

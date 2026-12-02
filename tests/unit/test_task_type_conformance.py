@@ -2,14 +2,22 @@
 
 One case per registered task type: a platform-trained artifact saved and loaded predicts
 the same, writes only non-executable files, predicts the fields of the output contract
-it declares, and serves with the input requirements its declaration implies. Each task
-type also has a golden artifact under ``tests/fixtures/artifacts/<task_type>/format_v1``
-that still loads and predicts what it predicted when it was written.
+it declares, serves with the input requirements its declaration implies, passes the
+servability check, and loads without unpickling anything: the runtime half of the trust
+boundary (ADR-0020 §2.7) refuses ``pickle.find_class`` through an audit hook while an
+artifact loads. Production processes install no audit hook. Each task type also has a
+golden artifact under ``tests/fixtures/artifacts/<task_type>/format_v1`` that still loads
+and predicts what it predicted when it was written.
 """
 
 from __future__ import annotations
 
 import json
+import pickle
+import sys
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +36,7 @@ from shiro_mlops.tasks.definition import TaskDefinition, replace_training, requi
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.runner import fit_task
+from shiro_mlops.tasks.servability import check_servability
 from shiro_mlops.tasks.types import TASK_TYPES
 from shiro_mlops.tasks.types.base import PredictionData, TrainingData
 from tests.helpers import FIXTURES_DIR, hourly_load_with_weather
@@ -112,6 +121,32 @@ CASES = {
     "direct_classification": _direct_classification_case,
     "unsupervised_reconstruction": _unsupervised_reconstruction_case,
 }
+
+
+class UnpicklingRefusedError(RuntimeError):
+    """An artifact load reached ``pickle.find_class``."""
+
+
+_refusing_pickle = False
+
+
+def _refuse_pickle(event: str, args: tuple[object, ...]) -> None:
+    if _refusing_pickle and event == "pickle.find_class":
+        raise UnpicklingRefusedError(f"unpickling resolved {args}")
+
+
+# WHY-NOT(removal): audit hook 加上後無法移除，故整個測試行程只裝一個，只在 refusing_pickle 內拒絕。
+sys.addaudithook(_refuse_pickle)
+
+
+@contextmanager
+def refusing_pickle() -> Iterator[None]:
+    global _refusing_pickle
+    _refusing_pickle = True
+    try:
+        yield
+    finally:
+        _refusing_pickle = False
 
 
 def test_every_registered_task_type_has_a_conformance_case() -> None:
@@ -212,3 +247,30 @@ def test_the_golden_artifact_predicts_what_it_predicted_when_written(
     assert predictions.drop(columns="datetime").to_dict("list") == {
         column: pytest.approx(values, rel=1e-9) for column, values in recorded.items()
     }
+
+
+def test_a_saved_artifact_is_servable(
+    case: ConformanceCase, artifact: DeclaredModel, tmp_path: Path
+) -> None:
+    artifact.save(tmp_path / "artifact")
+
+    report = check_servability(tmp_path / "artifact", case.task)
+
+    assert report.violations == ()
+
+
+def test_loading_an_artifact_unpickles_nothing(artifact: DeclaredModel, tmp_path: Path) -> None:
+    artifact.save(tmp_path / "artifact")
+
+    with refusing_pickle():
+        reloaded = read_artifact(tmp_path / "artifact")
+
+    assert reloaded.declaration == artifact.declaration
+
+
+def test_the_audit_hook_refuses_unpickling_while_loading() -> None:
+    pickled = pickle.dumps(OrderedDict(hour=1))
+
+    with refusing_pickle(), pytest.raises(UnpicklingRefusedError):
+        pickle.loads(pickled)
+    assert pickle.loads(pickled) == OrderedDict(hour=1)

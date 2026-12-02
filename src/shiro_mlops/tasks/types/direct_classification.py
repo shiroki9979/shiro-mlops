@@ -105,7 +105,6 @@ class DirectClassificationParams(BaseModel):
     rolling_windows: list[PositiveInt] = Field(min_length=1)
     # 放假日特徵（GLOSSARY）：依目標小時的日期判定，預設關閉以維持既有特徵集。
     day_off: bool = False
-    # 預警機率門檻是模型的操作點，寫入宣告的 task_type_params。
     alert_probability: float = Field(gt=0.0, lt=1.0)
     model: LightGBMParams
 
@@ -222,6 +221,7 @@ class DirectClassification:
     output_contracts: ClassVar[frozenset[str]] = frozenset({HIGH_LOAD_ALERT.name})
     feature_kinds: ClassVar[frozenset[str]] = FEATURE_KINDS
     task_type_params_model: ClassVar[type[BaseModel]] = DirectClassificationTaskTypeParams
+    artifact_files: ClassVar[frozenset[str]] = frozenset({MODEL_FILE})
 
     def requirements(self, params: DirectClassificationParams) -> InputRequirements:
         return _requirements(_Recipe.from_params(params, ()))

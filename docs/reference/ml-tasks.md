@@ -139,7 +139,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 - **模型版本識別**：`model_directory_sha256(directory) -> str` 為模型目錄檔案內容的 SHA-256（完整 64 字元小寫十六進位），不依賴 MLflow。目錄內所有檔案（含子目錄）依相對 POSIX 路徑排序，每個檔案依序餵入 UTF-8 相對路徑、一個 NUL 位元組、檔案大小（8 位元組 big-endian）與檔案內容；因此雜湊只取決於相對路徑與內容，不受檔案時間戳、列舉順序或目錄所在位置影響，改動任一檔案內容、新增或更名檔案則雜湊改變。訓練固定 seed，相同模型得到相同識別。
 - `save_model(root, task_id, model) -> SavedModel`：回傳 `SavedModel(directory, sha256)`，`sha256` 取自暫存目錄（即安裝的同一組檔案）。模型先寫入暫存目錄；Linux 上以 `renameat2(RENAME_EXCHANGE)` 原子交換新舊非空目錄，首次寫入則以單次 rename 安裝；核心或檔案系統不支援交換（`ENOSYS`、`EINVAL`）時，於同一把排他鎖內以 rename 依序移開舊目錄、安裝新目錄，讀取端因等待鎖而不會看到空窗；僅程序於兩次 rename 之間中止時，任務於下次訓練成功前沒有模型，遺留的舊目錄 `.<task_id>.previous` 於下次保存（持排他鎖、安裝前）清除。每任務檔案鎖 `root/.<task_id>.lock` 保護交換與讀取：只有保存端（排他鎖）會建立鎖檔，且於首次安裝模型目錄前建立；讀取端（共享鎖）以唯讀模式開啟既有鎖檔、不建立鎖檔，因此 `root` 可唯讀掛載（本機 compose 的 API 即唯讀掛載）。交換失敗時舊模型仍在正式路徑。`root` 為 `DATA_DIR/models`。
-- `load_model_with_sha256(root, task) -> LoadedModel | None`：在同一把共享鎖下讀取 `root/<task_id>` 並計算該目錄雜湊，回傳 `LoadedModel(model, sha256)`；交換須等鎖釋放，故載入的模型與雜湊必屬同一目錄版本，不會是半新半舊的組合。目錄不存在時回傳 `None`（任務尚未訓練；鎖檔是否存在皆同，舊版讀取端曾為未訓練任務建立鎖檔）；目錄存在而鎖檔不存在時再找一次鎖檔（涵蓋首次訓練恰於此時建立鎖檔並安裝目錄），仍不存在則拋 `MissingModelLockError`（該目錄非由 `save_model` 安裝，例如手動複製，重新訓練即取代）；既有 `model.joblib` 不載入。
+- `load_model_with_sha256(root, task, *, expected_sha256=None) -> LoadedModel | None`：在同一把共享鎖下先計算 `root/<task_id>` 的目錄雜湊、再解析並載入，回傳 `LoadedModel(model, sha256)`；交換須等鎖釋放，故載入的模型與雜湊必屬同一目錄版本，不會是半新半舊的組合。給了 `expected_sha256` 而雜湊不符時拋 `ModelSha256MismatchError`，不解析任何檔案內容（視為不可服務）。目錄不存在時回傳 `None`（任務尚未訓練；鎖檔是否存在皆同，舊版讀取端曾為未訓練任務建立鎖檔）；目錄存在而鎖檔不存在時再找一次鎖檔（涵蓋首次訓練恰於此時建立鎖檔並安裝目錄），仍不存在則拋 `MissingModelLockError`（該目錄非由 `save_model` 安裝，例如手動複製，重新訓練即取代）；既有 `model.joblib` 不載入。
 - 載入規則：目錄含 `declaration.json` 即為成品，以 `read_artifact` 載入為 `DeclaredModel`；宣告的 `task_id` 不是受載入的任務時拋 `ArtifactTaskMismatchError`。目錄沒有宣告（格式改變前保存的模型）時拋 `UndeclaredModelError`，要求重新訓練；已發布預報的 asset 把它視為模型不可用而不發布。載入不讀任務設定的 `[training]`。
 - `load_model(root, task) -> TaskModel | None`：同上，只回傳模型；替換期間只會載入完整的前一版或新模型。
 - `has_installed_model(root, task_id) -> bool`：以與 `load_model_with_sha256` 相同的規則（同一把共享鎖、鎖檔與目錄皆須存在）判斷任務有沒有可載入的模型，但不載入模型、不計算雜湊；非由 `save_model` 安裝的目錄（載入時會拋 `MissingModelLockError`）視為沒有模型。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷模型目錄。
@@ -147,7 +147,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
   - `recursive_regression`：成品格式版本 1，`declaration.json`（§6）與 `model.txt`（LightGBM Booster 文字格式，以 `lgb.Booster(model_file=...)` 讀取；特徵名稱取自 Booster）。
   - `direct_classification`：成品格式版本 1，`declaration.json` 與 `model.txt`（二元分類 Booster 文字格式；估計器超參數只在這裡）。
   - `unsupervised_reconstruction`：成品格式版本 1，`declaration.json` 與 `model.npz`（`coef_{i}`、`intercept_{i}` 各層權重與偏差，`scaler_mean`、`scaler_scale` 標準化參數，`calibration_errors` 校準窗重建誤差，`feature_names` 輸入列的欄位名稱與順序；以 `allow_pickle=False` 讀取，沒有 object 陣列），推論以 numpy 前向計算，不重建 sklearn 物件；激活函數（`relu`、`identity`）由任務類型固定。
-- `src/` 不得 import `pickle` 或 `joblib`，由測試強制。
+- 模型檔只經允許的載入呼叫讀取，由信任邊界的兩道測試強制（§7.3）。
 
 ## 5. 輸出契約（`tasks/output_contracts.py`）
 
@@ -215,7 +215,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `read_artifact(directory) -> DeclaredModel` | 解析宣告，交由宣告指名的任務類型 `load(directory, declaration)`；任務類型未註冊時拋 `UnknownTaskTypeError`，原生檔與宣告不一致時拋 `ValueError` |
 | `serving_inputs(declared) -> ServingInputs(requirements, weather)` | 由宣告推出輸入需求與加權天氣（`WeatherSpec`）；天氣欄位不在輸入目錄、或代表點不在擷取目錄時拋 `ValueError` |
 
-一致性測試（`tests/unit/test_task_type_conformance.py`）對 registry（`TASK_TYPES`）的每個任務類型檢查：保存後再載入的預測一致、只寫入非執行格式、輸出欄位符合宣告的輸出契約、輸入需求取自宣告；registry 多出沒有測試案例的任務類型即失敗。每個任務類型在每個格式版本都有一份黃金成品 `tests/fixtures/artifacts/<task_type>/format_v<N>/`，旁邊的 `format_v<N>_predictions.json` 記錄寫出時對一致性測試案例的預測；測試載入黃金成品並比對預測，registry 多出沒有黃金成品的任務類型同樣失敗。
+一致性測試（`tests/unit/test_task_type_conformance.py`）對 registry（`TASK_TYPES`）的每個任務類型檢查：保存後再載入的預測一致、只寫入非執行格式、輸出欄位符合宣告的輸出契約、輸入需求取自宣告、通過可服務檢查（§7）、載入期間不反序列化 pickle；registry 多出沒有測試案例的任務類型即失敗。每個任務類型在每個格式版本都有一份黃金成品 `tests/fixtures/artifacts/<task_type>/format_v<N>/`，旁邊的 `format_v<N>_predictions.json` 記錄寫出時對一致性測試案例的預測；測試載入黃金成品並比對預測，registry 多出沒有黃金成品的任務類型同樣失敗。
 
 ### 6.3 三份清單
 
@@ -244,3 +244,60 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - **輸出契約**：§5。
 
 部署注意：成品格式上線後，三個任務類型的平台模型（動態視界預報、高負載預警、用電型態異常偵測）各要重訓一次才有新格式的成品；重訓前舊模型載入時拋 `UndeclaredModelError`，API 回報模型載入失敗、已發布預報不發布。
+
+## 7. 可服務檢查（`tasks/servability.py`）
+
+`check_servability(directory, task, *, expected_sha256=None, source_revision_on_dev=None, task_types=TASK_TYPES, max_total_bytes=MAX_TOTAL_BYTES) -> ServabilityReport` 回答「現有平台能不能服務這份成品」（[ADR-0019 §2.7](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)、[ADR-0020 §2.7](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#27-信任邊界不載入可執行格式)）。它是純函式，不讀資料庫、不寫檔：研究空間的預檢與平台的正式檢查共用它，只有平台的結果算數。成品一律當成非信任位元組。
+
+- `expected_sha256`：呼叫端持有的目錄雜湊（§4 的 `model_directory_sha256`）。不符時報告只有 `servability-sha256-mismatch`，不解析任何檔案內容。
+- `source_revision_on_dev`：回答研究出處的 `source_revision` 是否在開發分支上的函式。預檢傳 `None`，不判這條規則；平台的正式檢查由交付紀錄的祖先檢查提供。
+- `task_types`：任務類型 registry；每個任務類型以 `artifact_files` 宣告 `declaration.json` 以外允許的原生檔案（`recursive_regression` 與 `direct_classification`：`model.txt`；`unsupervised_reconstruction`：`model.npz`）。
+
+### 7.1 三段
+
+前一段有違規就不進下一段；`ServabilityReport.stage` 是最後執行的一段。
+
+1. **靜態**：雜湊、檔案、大小與宣告，不執行任何東西，一次列出這一段的全部違規。只讀取非符號連結、不超過 1 MiB 的 `declaration.json`；檔案白名單以外的檔案、子目錄與符號連結一律拒絕；總大小上限 `MAX_TOTAL_BYTES`（200 MiB），zip 格式（如 `.npz`）只讀 zip 目錄、以解壓後的大小計。
+2. **載入**：宣告指名的任務類型 `load(directory, declaration)`；任何例外都是違規。
+3. **試推論**：依任務類型由宣告推出的輸入需求（`serving_requirements`），在訓練截止所在小時合成每日週期的負載與天氣，經預測輸入關卡（§2）以輸出契約的 `max_horizon_hours` 預測兩次，不用真實資料。預報天氣的任務列數須等於時程，觀測天氣的任務至少一列；欄位須恰為輸出契約的欄位、無缺值、型別相符；兩次結果須相同。
+
+### 7.2 規則代碼
+
+每條違規 `Violation(rule, path, message)` 帶規則代碼、宣告中的路徑（如 `features[1].kind`、`inputs.weather.reference_points[0].alias`；檔案違規為檔名；與整份成品有關時為空字串）與說明。報告以 `to_json()`（`servable`、`stage`、`violations[{rule, path, message}]`）與 `to_text()` 輸出。
+
+| 段 | 規則代碼 | 違規情形 |
+| :--- | :--- | :--- |
+| 靜態 | `servability-sha256-mismatch` | 目錄雜湊與預期值不符；不符時不解析任何檔案內容 |
+| 靜態 | `servability-file-not-allowed` | 任務類型的檔案白名單以外的檔案、子目錄或符號連結；路徑不是目錄 |
+| 靜態 | `servability-size-exceeded` | 總大小超過上限；壓縮格式以解壓後的大小計 |
+| 靜態 | `servability-declaration-schema` | 沒有一般檔案的 `declaration.json`、超過 1 MiB、不符合它的 `format_version` 的 schema 或 `format_version` 不受支援；特徵參數不符合種類的 schema。每個 schema 錯誤各一條 |
+| 靜態 | `servability-task-mismatch` | 宣告的 `task_id` 不是受檢的 ML 任務 |
+| 靜態 | `servability-task-type-unregistered` | 任務類型未註冊 |
+| 靜態 | `servability-output-contract-mismatch` | 宣告的輸出契約與任務設定不同，或任務類型不能產出它 |
+| 靜態 | `servability-feature-kind-unsupported` | 配方引用了任務類型不能解譯的特徵種類 |
+| 靜態 | `servability-input-not-in-catalog` | 輸入宣告引用了輸入目錄（§6.3）以外的序列、主體、天氣欄位、代表點或日曆 |
+| 靜態 | `servability-task-type-params-schema` | 任務類型參數不符合任務類型的 `task_type_params_model` |
+| 靜態 | `servability-horizon-too-short` | 最大時程短於輸出契約承諾的範圍 |
+| 靜態 | `servability-training-cutoff-after-freeze` | 研究出處的訓練截止晚於凍結時刻 |
+| 靜態 | `servability-source-revision-not-on-dev` | `source_revision_on_dev` 判定研究出處的 commit 不在開發分支上；預檢不判 |
+| 載入 | `servability-load-failed` | 任務類型的推論端無法載入 |
+| 試推論 | `servability-inference-failed` | 合成輸入過不了預測輸入關卡，或預測時拋出例外 |
+| 試推論 | `servability-output-shape` | 列數不對、缺少契約欄位、有缺值或型別不符 |
+| 試推論 | `servability-output-field-not-in-contract` | 產出了輸出契約以外的欄位 |
+| 試推論 | `servability-nondeterministic` | 同一輸入兩次預測的結果不同 |
+
+`tests/unit/test_servability.py` 對每個規則代碼各有一個會觸發它的案例。
+
+### 7.3 信任邊界
+
+允許的載入呼叫只有三個；新格式隨任務類型的 PR 加進這份清單、§4 的格式清單與黃金 fixture。
+
+| 載入呼叫 | 讀取 |
+| :--- | :--- |
+| `json.loads(...)`（路徑的 `read_text`／`read_bytes` 只能直接作為它的引數） | `declaration.json` |
+| `np.load(..., allow_pickle=False)` | `.npz` |
+| `lgb.Booster(model_file=...)` | LightGBM 文字格式 `model.txt` |
+
+- **靜態**（`tests/unit/test_model_persistence_boundary.py`）：以 AST 限定 `src/shiro_mlops/tasks/types/` 只能經上表讀檔，攔下 `open`、`pickle`、`joblib`、`torch.load`、`pd.read_*` 等其他讀取；並攔下 `src/` 經 MLflow flavor 的 `log_model`／`load_model` 保存或載入模型。`src/` 的每個 `np.load` 都須明寫 `allow_pickle=False`。
+- **執行期**（`tests/unit/test_task_type_conformance.py`）：載入成品期間以 `sys.addaudithook` 攔截 `pickle.find_class`。正式行程不裝 audit hook。
+- 兩道測試都不掃 `lab/`，各有一個會被攔下的反例。

@@ -170,44 +170,14 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 成品格式、宣告的七節、寫入與讀取函式、`handoff` 出處遇未提交變更即拒絕寫出，以及三份清單已實作，見 [ML 任務設定 §6](ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)。尚未落地的部分：
 
 - **平台出處的 commit**：取自最新一筆工作樹更新紀錄（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update) 的 `WorktreeUpdateStore.latest_commit()`），因為程式改由工作樹執行，映像不再代表程式版本；目前寫出 `null`。
-- **訓練截止不得晚於凍結時刻**：由可服務檢查判定（§6.4 的 `servability-training-cutoff-after-freeze`）。
 - **只能靠釘選上線的任務類型**：訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式 `write_handoff_artifact`。
 
 ### 6.4 可服務檢查
 
-`check_servability(directory, task) -> ServabilityReport`，`src/` 的純函式。`lab/` 交付前呼叫它作為預檢；平台對交付包、每次平台訓練的結果、退回的目標，以及 API 啟動與熱替換時的現役模型執行它，只有平台的結果算數。報告同時有 JSON 與人看的文字，每條違規帶規則代碼、宣告中的路徑與說明。
+`check_servability`、規則代碼、成品檔案白名單與大小上限、信任邊界的兩道測試，以及 `load_model_with_sha256` 先比對雜湊再解析，已實作，見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。尚未落地的部分：
 
-分三段，前一段有違規就不進下一段；靜態檢查一次列出全部違規。
-
-| 段 | 規則代碼（提議） | 違規情形 |
-| :--- | :--- | :--- |
-| 靜態 | `servability-sha256-mismatch` | 目錄雜湊與預期值不符；不符時不解析任何檔案內容 |
-| 靜態 | `servability-file-not-allowed` | 任務類型的檔案白名單以外的檔案、子目錄或符號連結 |
-| 靜態 | `servability-size-exceeded` | 總大小超過上限（提議 200 MB）；壓縮格式以解壓後的大小計 |
-| 靜態 | `servability-declaration-schema` | 宣告不符合它的 `format_version` 的 schema，或 `format_version` 不受支援 |
-| 靜態 | `servability-task-mismatch` | 宣告的 `task_id` 不是受檢的 ML 任務 |
-| 靜態 | `servability-task-type-unregistered` | 任務類型未註冊 |
-| 靜態 | `servability-output-contract-mismatch` | 宣告的輸出契約與任務設定不同，或任務類型不能產出它 |
-| 靜態 | `servability-feature-kind-unsupported` | 配方引用了任務類型不能解譯的特徵種類 |
-| 靜態 | `servability-input-not-in-catalog` | 輸入宣告引用了輸入目錄以外的項目 |
-| 靜態 | `servability-task-type-params-schema` | 任務類型參數不符合任務類型的 schema |
-| 靜態 | `servability-horizon-too-short` | 最大時程短於輸出契約承諾的範圍 |
-| 靜態 | `servability-training-cutoff-after-freeze` | 訓練截止晚於凍結時刻 |
-| 靜態 | `servability-source-revision-not-on-dev` | 交付紀錄的祖先檢查未通過；只有平台的正式檢查會判，預檢不判 |
-| 載入 | `servability-load-failed` | 任務類型的推論端無法載入 |
-| 試推論 | `servability-inference-failed` | 以合成輸入經預測輸入關卡預測時拋出例外 |
-| 試推論 | `servability-output-shape` | 列數不等於時程、有缺值或型別不符 |
-| 試推論 | `servability-output-field-not-in-contract` | 產出了輸出契約以外的欄位 |
-| 試推論 | `servability-nondeterministic` | 同一輸入兩次預測的結果不同 |
-
-試推論的合成輸入由 `src/` 依成品推導出的輸入需求生成，不用真實資料。
-
-**信任邊界的強制**（[ADR-0020 §2.7](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#27-信任邊界不載入可執行格式)）：
-
-- 允許的載入呼叫：`json.loads`、`np.load(..., allow_pickle=False)`、`lgb.Booster(model_file=...)`。新格式隨任務類型的 PR 加進這份清單、[ML 任務 reference](ml-tasks.md) 的格式清單與黃金 fixture。
-- 靜態測試以 AST 限定 `src/shiro_mlops/tasks/types/` 只能經允許清單讀檔，並攔下 `src/` 使用 MLflow flavor 的 `log_model`／`load_model`。
-- 執行期測試在載入期間以 `sys.addaudithook` 攔截 `pickle.find_class`。兩道測試都不掃 `lab/`。
-- 現行 `load_model_with_sha256` 先解析後算雜湊，改為在同一把 shared lock 內先比對雜湊再解析。
+- **呼叫端**：`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）、交付包的正式檢查與報告資料表、平台訓練的結果、退回的目標，以及 API 啟動與熱替換時的現役模型，由各自的實作票接上；只有平台的結果算數。
+- **`servability-source-revision-not-on-dev`**：規則已在，由呼叫端傳入 `source_revision_on_dev`；交付 CLI 的票以交付紀錄的祖先檢查接上。
 
 ### 6.5 評估閘門
 
@@ -330,7 +300,7 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 | 草案 | 落地的文件 |
 | :--- | :--- |
 | §6.1、§6.2，以及 §6.3–§6.6 中 `lab/` 呼叫的介面 | 本文件 §1–§5 改寫 |
-| §6.3 成品與宣告、三份清單、§6.4、§6.5 的評分器、§6.7 的任務設定 | [ml-tasks.md](ml-tasks.md) |
+| §6.3 成品與宣告、三份清單、§6.4 的呼叫端、§6.5 的評分器、§6.7 的任務設定 | [ml-tasks.md](ml-tasks.md) |
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |
 | §6.9 的回應欄位與就緒檢查、回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
