@@ -103,6 +103,20 @@ jobs:
       - name: Run frontend tests (each package and workspace tooling)
         run: pnpm run test
 
+      # The site and the exported JSON go live at different times (ADR-0020 §2.8), so a release
+      # must read what main's exporter publishes (data-contracts §6.3).
+      - name: Check the Forecast View still reads the published JSON fixtures on main
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        working-directory: .
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          mkdir -p "$RUNNER_TEMP/previous-published"
+          git archive "$BASE_SHA" tests/fixtures/published | tar -x -C "$RUNNER_TEMP/previous-published" --strip-components=3
+          cd frontend/apps/forecast-view
+          PREVIOUS_PUBLISHED_DIR="$RUNNER_TEMP/previous-published" pnpm exec vitest run tests/unit/published-compat.test.ts
+
       - name: Build frontend
         run: pnpm run build
 

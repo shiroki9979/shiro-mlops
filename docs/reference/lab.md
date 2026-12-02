@@ -254,4 +254,4 @@ reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |
 | 回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
-| 止損與合回的步驟（主機更新已落地於[如何更新地端主機的部署](../how-to/update-host-deployment.md)） | [github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |
+| 止損與合回的步驟（已落地：[GitHub rulesets §2.2](github-rulesets.md#22-止損的短路與合回-dev)、[issue-tracker.md](../agents/issue-tracker.md#branches)、[如何更新地端主機的部署 §7](../how-to/update-host-deployment.md#7-止損直接進-main-的-pr)；預報檢視的跨版相容見[資料契約 §6.3](data-contracts.md#63-跨版相容)） | [github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |
