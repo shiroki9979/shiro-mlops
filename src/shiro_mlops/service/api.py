@@ -33,7 +33,7 @@ from shiro_mlops.service.served_tasks import (
     ServingUnavailableError,
     Untrained,
 )
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import (
     DYNAMIC_HORIZON_FORECAST,
     UnknownTaskError,
@@ -68,7 +68,12 @@ routes = APIRouter()
 
 
 class TaskModelHealth(BaseModel):
-    task_type: str
+    task_type: str | None = Field(
+        description=(
+            "Task type of the loaded model's declaration, else of the task's [training]; "
+            "null for a task without [training] while no model is loaded"
+        )
+    )
     model_loaded: bool
     model_sha256: str | None = Field(
         description="sha256 of the model directory version being served; null without a model"
@@ -196,7 +201,7 @@ class TaskPredictionEnvelope(BaseModel):
 
 @cache
 def _task_prediction_response(
-    task_id: str, task_type: str, output_contract: str
+    task_id: str, task_type: str | None, output_contract: str
 ) -> type[TaskPredictionEnvelope]:
     """Response model of one task, told apart from the others by its ``task_id`` constant."""
     item = _prediction_item(output_contract, f"{_pascal(output_contract)}PredictionItem")
@@ -205,7 +210,8 @@ def _task_prediction_response(
         __base__=TaskPredictionEnvelope,
         __doc__=f"Prediction of task {task_id}; items follow its output contract {output_contract}.",
         task_id=(Literal[task_id], ...),
-        task_type=(Literal[task_type], ...),
+        # WHY-NOT(Literal): 沒有 [training] 的任務只能靠釘選上線，任務類型由載入的成品宣告決定。
+        task_type=(str if task_type is None else Literal[task_type], ...),
         output_contract=(Literal[output_contract], ...),
         predictions=(list[item], ...),  # type: ignore[valid-type]  # 執行期才由輸出契約建出的 model
     )
@@ -213,7 +219,9 @@ def _task_prediction_response(
 
 def _response_model(task: TaskDefinition) -> type[TaskPredictionEnvelope]:
     return _task_prediction_response(
-        task.task_id, require_training(task).task_type, task.output_contract
+        task.task_id,
+        None if task.training is None else task.training.task_type,
+        task.output_contract,
     )
 
 
@@ -277,7 +285,7 @@ def predict_for_task(
     return _response_model(task)(
         status="success",
         task_id=task.task_id,
-        task_type=require_training(task).task_type,
+        task_type=served.served_models()[task.task_id].task_type,
         output_contract=task.output_contract,
         subject=outcome.subject,
         mode=outcome.mode,

@@ -166,7 +166,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 `check_servability`、規則代碼、成品檔案白名單與大小上限、信任邊界的兩道測試，以及 `load_model_with_sha256` 先比對雜湊再解析，已實作，見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。尚未落地的部分：
 
-- **呼叫端**：`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）、交付包的正式檢查與報告資料表、平台訓練的結果、退回的目標，以及 API 啟動與熱替換時的現役模型，由各自的實作票接上；只有平台的結果算數。
+- **呼叫端**：`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）、交付包的正式檢查與報告資料表、平台訓練的結果（已接上，見 ML 任務 §8.4）、退回的目標（已接上，見 ML 任務 §9.2），以及 API 啟動與熱替換時的現役模型，由各自的實作票接上；只有平台的結果算數。
 - **`servability-source-revision-not-on-dev`**：規則已在，由呼叫端傳入 `source_revision_on_dev`；交付 CLI 的票以交付紀錄的祖先檢查接上。
 
 ### 6.5 評估閘門
@@ -191,25 +191,20 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 成品 | 位置 | 保留 |
 | :--- | :--- | :--- |
 | 交付包 | `DATA_DIR/handoffs/<task_id>/<sha256>/` | 曾經生效過的永久保留，連同它引用的凍結資料；待定的保留；其餘只能以 `delete` 刪除 |
-| 平台模型 | `DATA_DIR/models/<task_id>/<sha256>/` | 目前的平台模型與被釘選的那一份不刪；曾經是現役模型的，不再服務滿 30 天後自動清理；從未服務過的，被取代時立即刪除 |
 
-兩種成品的路徑規則、平台模型的內容定址存放與既有模型接軌已落地，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)；上表的保留與下列其餘細節仍是草案。
+兩種成品的路徑規則、平台模型的內容定址存放與既有模型接軌已落地，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)；平台模型的保留與每日的清理 job 已落地，見 [ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy) 與 [Dagster 排程](dagster-schedules.md)。上表交付包的保留與下列其餘細節仍是草案。
 
 存放的細節：
 
 - **凍結資料不搬運**：凍結檔留在主機的 `DATA_DIR/lab/freezes/`。`submit` 確認被引用的凍結檔在那裡而且 SHA-256 相符，否則拒絕。前提是凍結 CLI 一律寫進主機的 `DATA_DIR`，而不是連結工作樹自己的 `data/`；連結工作樹在 PR 合併後會被移除。
 - **凍結資料的刪除**：提供明確的刪除指令，被任何保留中的交付包引用的凍結檔拒絕刪除。
 - **判定與報告全部保留**：它們是資料庫的 append-only 列，不清理。
-- **平台模型的清理**：每日一次的 Dagster job 依生效紀錄執行，刪除前確認該 SHA 不是目前的平台模型、現役模型或期望狀態指到的 SHA。
 - **冷啟動任務的第一次閘門**：接軌時仍是舊格式的任務沒有平台模型，第一次以新格式訓練的結果和 naive 基準比。
 - **新相依**：新任務類型的套件進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊改變時由主機更新指令重建映像。API 與 Dagster 的相依在 M11 不拆開，因為兩邊都要載入同一批成品。
 
 ### 6.7 任務設定與期望狀態
 
-任務設定 `tasks/<task_id>.toml`（含 `[gate]`）見 [ML 任務 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)；期望狀態檔 `serving/<task_id>.toml` 的 schema、熱生效、`auto_train` 與一對一的離線測試見 [ML 任務 §9.1](ml-tasks.md#91-期望狀態檔servingtask_idtoml)。尚未落地的部分：
-
-- 目前沒有 `[training]` 的任務設定載入失敗；只能靠釘選上線的規則落地之後，這類任務設定才能載入。
-- 離線測試另外檢查：沒有 `[training]` 的 ML 任務必須有 `pinned_model`，且不得 `auto_train = true`。
+任務設定 `tasks/<task_id>.toml`（含 `[gate]`、選填的 `[training]`）見 [ML 任務 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)；期望狀態檔 `serving/<task_id>.toml` 的 schema、熱生效、`auto_train`、一對一與只能靠釘選上線的任務的離線測試見 [ML 任務 §9.1](ml-tasks.md#91-期望狀態檔servingtask_idtoml)。本節已全部落地。
 
 ### 6.8 平台紀錄
 
@@ -222,19 +217,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.9 核對與生效
 
-reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選交付包的生效條件、解除釘選、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分：
-
-| 期望 | 生效條件 |
-| :--- | :--- |
-| `pinned_model` 在同一個 `task_id` 下生效過（退回） | 成品在存放區且雜湊相符；重新做可服務檢查並通過。不看判定，也不分出處種類。生效紀錄的依據為 `rollback`，引用該 SHA 先前的生效紀錄；平台出處的退回同時讓它重新成為平台模型 |
-
-| 代碼（提議） | 情形 |
-| :--- | :--- |
-| `reconcile-pin-required` | 只能靠釘選上線的 ML 任務沒有 `pinned_model` |
-
-`reconcile-model-not-stored` 也涵蓋已被清理的平台模型。
-
-對外介面：
+reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選、釘選交付包與退回的生效條件、解除釘選、只能靠釘選上線的任務、下架、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分是對外介面：
 
 - API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
 - `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。

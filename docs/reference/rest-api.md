@@ -42,6 +42,7 @@
 
 - 此端點只代表 process liveness，存活時固定回傳 HTTP 200；不得因模型或資料尚未就緒而改回 503。
 - `model_loaded` 為相容欄位，僅代表 `/predict` 所服務的動態視界預報任務模型；`tasks` 以 `task_id` 為鍵，逐一揭露每個已部署任務的任務類型與模型載入狀態。
+- `tasks.<task_id>.task_type` 為載入的模型宣告的任務類型，沒有模型時為任務設定 `[training]` 的任務類型；只能靠釘選上線的任務（沒有 `[training]`，[ML 任務設定 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)）沒有模型時為 `null`。預測回應的 `task_type` 同樣取自載入的模型宣告；只能靠釘選上線的任務在 OpenAPI 中為字串，不是常數。
 - `tasks.<task_id>.model_sha256` 為 API 啟動時實際載入的模型目錄雜湊，即當時該任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）的 SHA（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），與已發布預報的 `model_sha256` 同一定義；沒有模型時為 `null`。`reason` 在沒有模型時說明原因，與該任務 `/ready` 的 `reason` 相同（未訓練或載入失敗，見 [§2](#2-就緒狀態檢查)）；模型已載入時為 `null`。
 - `data_explorer_enabled` 表示當前 process 是否開放 Data Explorer 讀取面（`ENVIRONMENT=local` 或 `DATA_EXPLORER_ENABLED=true`）。
 

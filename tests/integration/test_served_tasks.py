@@ -303,3 +303,26 @@ def test_an_unknown_task_is_not_mistaken_for_an_untrained_one(
     ):
         with pytest.raises(UnknownTaskError, match="no_such_task"):
             call()
+
+
+def test_a_task_without_training_serves_its_activated_model_under_the_declared_task_type(
+    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
+) -> None:
+    """Only a pin serves such a task (ADR-0020 §2.5), so its model's declaration names the type."""
+    task = replace(deployed_task(DYNAMIC_HORIZON_FORECAST), training=None)
+    saved = model_store.save(task.task_id, fitted_task_model)
+    activate(model_store, task.task_id, saved.sha256)
+    unserved = replace(task, task_id="unserved_forecast")
+
+    served = ServedTasks.load(
+        {task.task_id: task, unserved.task_id: unserved},
+        model_store,
+        runtime=task_runtime(serving_repo),
+        clock=lambda: FRESH_AS_OF,
+    )
+
+    models = served.served_models()
+    assert models[task.task_id].task_type == "recursive_regression"
+    assert isinstance(models[task.task_id].state, Loaded)
+    assert models[unserved.task_id] == ServedModel(None, Untrained())
+    assert len(served.predict(task.task_id, horizon_hours=3).predictions) == 3

@@ -22,7 +22,7 @@
 ## 資產、job 與排程
 
 1. **任務資產工廠（`pipelines/task_pipelines.py`）**：
-   - **生成規則**：Dagster code location 載入時，依 `deployed_tasks()` 為每份有 `[training]` 的任務設定（[ML 任務設定 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)）產生下列定義；新增一份任務設定即新增一組，不需改動程式，重新載入 code location 即生效。沒有 `[training]` 的任務設定不產生任何定義：監控讀的是 `{task_id}__model` 記下的訓練指標。名稱以 `__` 分隔任務 id 與後綴，資產 group 為 `task_id`。
+   - **生成規則**：Dagster code location 載入時，依 `deployed_tasks()` 為每份有 `[training]` 的任務設定（[ML 任務設定 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)）產生下列定義；新增一份任務設定即新增一組，不需改動程式，重新載入 code location 即生效。沒有 `[training]` 的任務設定（只能靠釘選上線的任務）不產生任何定義：監控讀的是 `{task_id}__model` 記下的訓練指標；它仍由第 11 項的 reconciler 核對。名稱以 `__` 分隔任務 id 與後綴，資產 group 為 `task_id`。
 
      | 種類 | 名稱 | 內容 |
      | :--- | :--- | :--- |
@@ -124,10 +124,15 @@
 10. **本機冷啟動**：
     - 空資料庫啟動後，台電即時快照排程須先累積區域快照，且 `hourly_actual_load_job` 產出的有效逐時觀測達訓練最低累積；之後由操作人員依序 materialize CWA 觀測資產、CWA 預報資產與訓練工作；完成前 `/ready` 回傳 HTTP 503。
     - 不新增一次性 bootstrap sensor，也不等待每日訓練排程自然觸發。
-    - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查排程註冊與啟用狀態（任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果、期望狀態是否生效（`{task_id} desired state`，見第 11 項），並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間首次訓練成功後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 讀第 1 項的冷啟動階段，與排程讀的是同一個判定，訊息為階段名稱加上階段原因：兩邊都沒有模型的三個階段為 `WAIT`，「已訓練」為 `PASS`，「紀錄與目錄不一致」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`），原因點名缺少的一邊與處理方式。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與兩個 tick 皆為 `FAIL`；只讀不到訓練紀錄或模型目錄時只有冷啟動階段那一行為 `FAIL`；兩者都不中斷其餘檢查。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取、發布、預報實績與匯出排程檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。`make smoke-check` 在容器內的檢查之前，先在主機上執行主要 checkout 的主機端檢查（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），任一邊有 `FAIL` 即回傳非零。
+    - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查排程註冊與啟用狀態（任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果、期望狀態是否生效（`{task_id} desired state`，見第 11 項），並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間首次訓練成功後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）與 `platform_model_cleanup_schedule`（第 12 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 讀第 1 項的冷啟動階段，與排程讀的是同一個判定，訊息為階段名稱加上階段原因：兩邊都沒有模型的三個階段為 `WAIT`，「已訓練」為 `PASS`，「紀錄與目錄不一致」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`），原因點名缺少的一邊與處理方式。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與兩個 tick 皆為 `FAIL`；只讀不到訓練紀錄或模型目錄時只有冷啟動階段那一行為 `FAIL`；兩者都不中斷其餘檢查。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取、發布、預報實績與匯出排程檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。`make smoke-check` 在容器內的檢查之前，先在主機上執行主要 checkout 的主機端檢查（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），任一邊有 `FAIL` 即回傳非零。
 11. **reconciler（`serving_reconciler` sensor，`pipelines/serving_reconciler.py`）**：
     - **觸發**：sensor，`minimum_interval_seconds = 30`，預設開啟（`DefaultSensorStatus.RUNNING`），需要 `time_series_repo`。不啟動 run：每次 tick 對每個已部署的 ML 任務（依 `task_id` 排序）重讀 `serving/<task_id>.toml`，以 `Reconciler.reconcile` 核對，驗證通過而且目標還不是現役模型時直接寫一筆生效紀錄（規則與拒絕理由的代碼見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)）。
     - **回報**：tick 以 `SkipReason` 結束，訊息每個任務一行 `<task_id>: <outcome>[ <reconcile- 代碼>]: <detail>`；被拒的任務另以 warning 寫入 sensor 的 log。期望狀態檔無效時 tick 失敗（離線測試先擋下）。
     - **smoke check**：`{task_id} desired state` 以 `Reconciler.plan` 做同樣的判定但不寫入：已生效為 `PASS`；被拒為 `FAIL`，訊息含 `reconcile-` 代碼與理由；驗證通過、等待下一次 tick 寫入，或沒有釘選也還沒有平台模型時為 `WAIT`；讀不到紀錄時為 `FAIL`。
     - 第一次有結果勝出的訓練 run 結束到下一次 tick 之間還沒有生效紀錄，冷啟動階段（第 1 項）短暫為「紀錄與目錄不一致」。
     - API 仍只在啟動時載入最新一筆生效紀錄，新的生效紀錄要重啟 API 才服務；已發布預報每次 run 都讀最新一筆。
+    - 退回（釘選生效過的 SHA）與只能靠釘選上線的任務沒有 `pinned_model` 時的 `reconcile-pin-required` 也在這裡判定；已下架的任務不在已部署的任務裡，不再核對。
+12. **`platform_model_cleanup_job`（平台模型的清理，`pipelines/platform_model_cleanup.py`）**：
+    - **觸發**：`platform_model_cleanup_schedule`，cron `50 3 * * *`（`Asia/Taipei`），每日一次，避開各任務的訓練排程；新排程預設停用，須在 Dagster UI 開啟。job 只有一個 op，需要 `time_series_repo`，不讀也不寫資產。
+    - **行為**：對每個已部署的 ML 任務（依 `task_id` 排序）重讀 `serving/<task_id>.toml`，以 `clean_platform_models` 刪除保留規則不再保留的平台模型目錄：不再服務滿 30 天、或從未服務過而已被取代的；目前的平台模型、現役模型與期望狀態指到的 SHA 不刪（[ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy)）。生效紀錄、判定與報告不動，交付包不碰。每個任務在 log 寫一行 `<task_id>: removed <SHA…|nothing>; kept <n> platform model(s)`。
+    - 任一份期望狀態檔無效時 run 在刪除任何目錄之前失敗。刪除是冪等的，手動執行與重試都安全。
