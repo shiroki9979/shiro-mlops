@@ -1,7 +1,8 @@
 name: Branch Flow
 
 # Feature and fix PRs target dev; main takes dev releases and stop-loss PRs, whose changes all sit
-# under serving/ or only delete task configs (docs/agents/issue-tracker.md#branches, ADR-0020 §2.8).
+# under serving/ or only delete task configs with their desired states
+# (docs/agents/issue-tracker.md#branches, ADR-0020 §2.8).
 # `edited` re-evaluates the guard when a PR is retargeted, and running on every base lets a PR
 # moved from main to dev replace its earlier failure, without re-running the full CI.
 on:
@@ -20,33 +21,38 @@ env:
 jobs:
   pr-base-branch:
     runs-on: ubuntu-latest
+    env:
+      # A release is this repository's dev; a fork's branch named dev is judged like any other.
+      IS_RELEASE: ${{ github.base_ref != 'main' || (github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - name: Pass PRs into dev and dev releases into main
-        if: github.base_ref != 'main' || github.head_ref == 'dev'
+        if: env.IS_RELEASE == 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
         run: echo "PR ${HEAD_REF} -> ${BASE_REF} follows the branch flow"
 
       - name: Checkout repository
-        if: github.base_ref == 'main' && github.head_ref != 'dev'
+        if: env.IS_RELEASE != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Install uv
-        if: github.base_ref == 'main' && github.head_ref != 'dev'
+        if: env.IS_RELEASE != 'true'
         uses: astral-sh/setup-uv@6dfebec6ddbcd197e02256fbdf54deb334fb7f06 # v2.1.2
         with:
           version: ${{ env.UV_VERSION }}
 
       # The rule is read from main, not from the PR, so a PR cannot loosen the rule it is judged by.
+      # The head is passed as its label (owner:branch), so the script never takes a fork's dev
+      # for the release head.
       - name: Allow a PR from another branch into main only as a stop-loss
-        if: github.base_ref == 'main' && github.head_ref != 'dev'
+        if: env.IS_RELEASE != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.label }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |

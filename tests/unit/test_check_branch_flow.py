@@ -1,7 +1,8 @@
 """Offline tests for the PR branch-flow guard in scripts/check_branch_flow.py.
 
 Feature and fix PRs go to `dev`; `main` takes `dev` release PRs plus the stop-loss shortcut
-(ADR-0020 §2.8): a PR whose changes all sit under `serving/`, or that only deletes task configs.
+(ADR-0020 §2.8): a PR whose changes all sit under `serving/`, or that only deletes task configs
+together with their desired states.
 Changes are given as `git diff --name-status -z --no-renames` output.
 """
 
@@ -54,6 +55,30 @@ def test_adding_or_changing_a_task_config_is_not_a_stop_loss(status: str) -> Non
 
     assert problem is not None
     assert "tasks/high_load_alert.toml" in problem
+
+
+def test_deleting_a_task_config_without_its_desired_state_is_blocked() -> None:
+    """Every deployed task has a desired state, so a retirement deletes both (#486)."""
+    changes = name_status(("D", "tasks/load_pattern_anomaly.toml"))
+
+    problem = branch_flow_problem("main", "retire-anomaly", changes)
+
+    assert problem is not None
+    assert "serving/load_pattern_anomaly.toml" in problem
+
+
+def test_retiring_one_task_while_changing_another_tasks_desired_state_is_blocked() -> None:
+    changes = name_status(
+        ("D", "tasks/load_pattern_anomaly.toml"),
+        ("D", "serving/load_pattern_anomaly.toml"),
+        ("M", "serving/high_load_alert.toml"),
+    )
+
+    problem = branch_flow_problem("main", "retire-and-pin", changes)
+
+    assert problem is not None
+    assert "serving/high_load_alert.toml" in problem
+    assert "tasks/load_pattern_anomaly.toml" not in problem
 
 
 def test_deleting_a_file_nested_under_tasks_is_not_a_task_retirement() -> None:

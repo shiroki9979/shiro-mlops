@@ -58,7 +58,7 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 
 主機追蹤 `main`（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。止損（解除釘選、退回、下架）不等 `dev` → `main` 的發布，由兩條規則一起成立：
 
-- **`pr-base-branch` 的例外**：head 不是 `dev` 的 PR，變更全部位於 `serving/` 底下、或只刪除 `tasks/<task_id>.toml` 時可以進 `main`。新增或修改 `tasks/` 的檔案、夾帶其他任何檔案（包括 `tasks/` 底下更深一層的檔案）都擋下。判斷寫在 `scripts/check_branch_flow.py`，以 `git diff --name-status --no-renames` 的結果判斷，改名算一刪一增。
+- **`pr-base-branch` 的例外**：head 不是本儲存庫 `dev` 的 PR，變更全部位於 `serving/` 底下、或只下架任務（每個刪除的 `tasks/<task_id>.toml` 都連同刪除 `serving/<task_id>.toml`，此外沒有其他變更）時可以進 `main`。每個已部署的任務都有期望狀態檔，所以只刪 `tasks/<task_id>.toml` 而不刪它的 `serving/` 檔會擋下；下架夾帶其他任務的 `serving/` 變更、新增或修改 `tasks/` 的檔案、夾帶其他任何檔案（包括 `tasks/` 底下更深一層的檔案）也都擋下。fork 上名為 `dev` 的分支不算 release：workflow 以 `head.repo.full_name` 比對本儲存庫，並把 head 以 `owner:branch` 標籤交給判斷腳本。判斷寫在 `scripts/check_branch_flow.py`，以 `git diff --name-status --no-renames` 的結果判斷，改名算一刪一增。
 - **strict 強制合回**：止損 PR 合併後，`main` 有一個 `dev` 沒有的 commit。`protect-main` 開啟 strict 後，下一個 release PR 要等 `dev` 包含這個 commit 才能合併，因此止損必須合回 `dev`。止損 PR 本身同樣受 strict 限制，從 `origin/main` 開分支即滿足。
 - **release 之後也要合回**：release PR 以 merge commit 合併，這個 commit 也只在 `main` 上，所以每次 release 後同樣要開一個 head 為 `main`、base 為 `dev` 的 PR 合回。`dev` 受 `protect-dev` 保護，release PR 上的「Update branch」推不進 `dev`，只能走這個 PR。
 
