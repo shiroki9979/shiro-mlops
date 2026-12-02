@@ -1,9 +1,10 @@
 """FastAPI dynamic on-demand load forecasting service."""
 
+import asyncio
 import logging
 import operator
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import cache, reduce
 from typing import Annotated, Any, Literal, assert_never
 
@@ -19,8 +20,11 @@ from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.activation_store import ActivationStore
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore
+from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
 from shiro_mlops.service.served_tasks import (
@@ -28,6 +32,7 @@ from shiro_mlops.service.served_tasks import (
     Loaded,
     LoadFailed,
     ServedModel,
+    ServedPrediction,
     ServedTasks,
     ServingFailedError,
     ServingUnavailableError,
@@ -42,7 +47,9 @@ from shiro_mlops.tasks.deployed import (
 )
 from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.output_contracts import get_output_contract
+from shiro_mlops.tasks.reconciler import Reconciler
 from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
+from shiro_mlops.tasks.serving_state import load_serving_state
 from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 
 logger = logging.getLogger(__name__)
@@ -51,6 +58,7 @@ FORECAST_MODE_DESCRIPTION = (
     "Forecast operating mode: normal, or degraded when any weather value was filled "
     "by an observation substitute"
 )
+MODEL_SHA256_DESCRIPTION = "sha256 of the model that made this prediction"
 
 
 def _served_task() -> TaskDefinition:
@@ -102,6 +110,17 @@ class ReadyResponse(BaseModel):
     )
     model_loaded: bool
     reason: str | None = None
+    desired_sha: str | None = Field(
+        default=None,
+        description=(
+            "sha256 of the model the task's desired state names (serving/<task_id>.toml, "
+            "or the platform model when nothing is pinned); null when there is none or it "
+            "cannot be read. A desired model that does not serve does not change the status"
+        ),
+    )
+    serving_sha: str | None = Field(
+        default=None, description="sha256 of the model this process serves; null without one"
+    )
 
 
 class TaskPredictionRequest(BaseModel):
@@ -187,6 +206,7 @@ class PredictionResponse(BaseModel):
     horizon_hours: int
     subject: str = Field(description="Prediction subject whose load is forecast")
     mode: ForecastMode = Field(description=FORECAST_MODE_DESCRIPTION)
+    model_sha256: str = Field(description=MODEL_SHA256_DESCRIPTION)
     predictions: list[PredictionItem]  # type: ignore[valid-type]  # 執行期才由任務設定建出的 model
 
 
@@ -197,6 +217,7 @@ class TaskPredictionEnvelope(BaseModel):
     task_id: str
     subject: str = Field(description="Prediction subject of the task")
     mode: ForecastMode = Field(description=FORECAST_MODE_DESCRIPTION)
+    model_sha256: str = Field(description=MODEL_SHA256_DESCRIPTION)
 
 
 @cache
@@ -260,13 +281,17 @@ def task_readiness_check(task_id: str, served: Served) -> ReadyResponse | JSONRe
 @routes.post("/predict", response_model=PredictionResponse)
 def predict_dynamic_horizon(request: PredictionRequest, served: Served) -> PredictionResponse:
     """Predict dynamic horizon future power loads from persisted weather and load data."""
-    outcome = _predict(served, DYNAMIC_HORIZON_FORECAST, horizon_hours=request.horizon_hours)
+    served_prediction = _predict(
+        served, DYNAMIC_HORIZON_FORECAST, horizon_hours=request.horizon_hours
+    )
+    outcome = served_prediction.outcome
     rows = _prediction_rows(outcome)
     return PredictionResponse(
         status="success",
         horizon_hours=len(rows),
         subject=outcome.subject,
         mode=outcome.mode,
+        model_sha256=served_prediction.model_sha256,
         predictions=rows,
     )
 
@@ -281,7 +306,8 @@ def predict_for_task(
 ) -> TaskPredictionEnvelope:
     """Predict with one task; the prediction item schema follows its output contract."""
     task = _task_or_404(served, task_id)
-    outcome = _predict(served, task.task_id, horizon_hours=request.horizon_hours)
+    served_prediction = _predict(served, task.task_id, horizon_hours=request.horizon_hours)
+    outcome = served_prediction.outcome
     return _response_model(task)(
         status="success",
         task_id=task.task_id,
@@ -289,6 +315,7 @@ def predict_for_task(
         output_contract=task.output_contract,
         subject=outcome.subject,
         mode=outcome.mode,
+        model_sha256=served_prediction.model_sha256,
         predictions=_prediction_rows(outcome),
     )
 
@@ -318,24 +345,38 @@ def _task_or_404(served: ServedTasks, task_id: str) -> TaskDefinition:
 
 
 def _readiness(served: ServedTasks, task_id: str) -> ReadyResponse | JSONResponse:
-    """A failed readiness check answers 503 like any other not-ready state, never 500."""
-    match served.readiness(task_id):
+    """A failed readiness check answers 503 like any other not-ready state, never 500.
+
+    The desired and the serving SHA-256 never change the status: a desired model that
+    has not taken effect still answers 200 when the serving one is ready.
+    """
+    report = served.readiness_report(task_id)
+    shas = {"desired_sha": report.desired_sha256, "serving_sha": report.serving_sha256}
+    match report.state:
         case Ready(mode=mode):
-            return ReadyResponse(status="ready", mode=mode, model_loaded=True)
+            return ReadyResponse(status="ready", mode=mode, model_loaded=True, **shas)
         case Untrained() | LoadFailed() as missing:
-            return _not_ready(model_loaded=False, reason=missing.reason)
+            return _not_ready(model_loaded=False, reason=missing.reason, **shas)
         case InputsUnavailable() | Failed() as unserved:
-            return _not_ready(model_loaded=True, reason=unserved.reason)
+            return _not_ready(model_loaded=True, reason=unserved.reason, **shas)
         case unprojected:
             assert_never(unprojected)
 
 
-def _not_ready(*, model_loaded: bool, reason: str) -> JSONResponse:
-    response = ReadyResponse(status="not_ready", model_loaded=model_loaded, reason=reason)
+def _not_ready(
+    *, model_loaded: bool, reason: str, desired_sha: str | None, serving_sha: str | None
+) -> JSONResponse:
+    response = ReadyResponse(
+        status="not_ready",
+        model_loaded=model_loaded,
+        reason=reason,
+        desired_sha=desired_sha,
+        serving_sha=serving_sha,
+    )
     return JSONResponse(status_code=503, content=response.model_dump())
 
 
-def _predict(served: ServedTasks, task_id: str, *, horizon_hours: int) -> PredictionOutcome:
+def _predict(served: ServedTasks, task_id: str, *, horizon_hours: int) -> ServedPrediction:
     """Map an unavailable task to HTTP 503 and an unexpected failure to HTTP 500."""
     try:
         return served.predict(task_id, horizon_hours=horizon_hours)
@@ -384,6 +425,10 @@ def create_app(
 ) -> FastAPI:
     """Build the API; whatever is not injected is set up at startup from settings.
 
+    Startup fails when a model the newest activation names is not servable
+    (``StartupLoadError``). Afterwards the served tasks are refreshed every
+    ``MODEL_POLL_INTERVAL_SECONDS``, so a new activation serves without a restart.
+
     ``repository`` is the composition root: the Data Explorer reads its engine
     and served tasks built at startup read its two task stores. Inject it
     together with ``served_tasks``: injected alone, ``served_tasks`` reads
@@ -397,17 +442,15 @@ def create_app(
         verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
         root = repository or _startup_repository()
         app.state.repository = root
-        app.state.served_tasks = served_tasks or ServedTasks.load(
-            deployed_tasks(),
-            ModelStore(
-                settings.models_dir,
-                ActivationStore(root.engine),
-                handoffs_root=settings.handoffs_dir,
-            ),
-            runtime=TaskRuntime.from_composition_root(root),
-            clock=taiwan_now,
-        )
-        yield
+        served = served_tasks or _load_served_tasks(root)
+        app.state.served_tasks = served
+        poller = asyncio.create_task(_poll_activations(served))
+        try:
+            yield
+        finally:
+            poller.cancel()
+            with suppress(asyncio.CancelledError):
+                await poller
 
     app = FastAPI(
         title="shiro-mlops Dynamic Horizon Load Forecasting API",
@@ -424,6 +467,33 @@ def create_app(
     app.include_router(routes)
     app.include_router(data_explorer_router)
     return app
+
+
+def _load_served_tasks(root: TimeSeriesRepository) -> ServedTasks:
+    """Load every task's activated model; a model that is not servable stops startup."""
+    models = ModelStore(
+        settings.models_dir, ActivationStore(root.engine), handoffs_root=settings.handoffs_dir
+    )
+    reconciler = Reconciler(models, GateVerdictStore(root.engine), WorktreeUpdateStore(root.engine))
+    return ServedTasks.load(
+        deployed_tasks(),
+        models,
+        loads=ModelLoadStore(root.engine),
+        runtime=TaskRuntime.from_composition_root(root),
+        clock=taiwan_now,
+        desired=lambda task: (
+            reconciler.plan(
+                task, load_serving_state(settings.serving_dir, task.task_id)
+            ).desired_sha256
+        ),
+    )
+
+
+async def _poll_activations(served: ServedTasks) -> None:
+    """Every ``MODEL_POLL_INTERVAL_SECONDS``, swap in the models newer activations name."""
+    while True:
+        await asyncio.sleep(settings.MODEL_POLL_INTERVAL_SECONDS)
+        await asyncio.to_thread(served.refresh)
 
 
 def _startup_repository() -> TimeSeriesRepository:

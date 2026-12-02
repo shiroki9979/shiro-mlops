@@ -1,7 +1,11 @@
 """The deployed tasks as this API process serves them: model state, readiness and prediction.
 
-Each task's model is loaded once into its state: the model the task's newest activation
-names, with that sha256. ``served_models`` hands callers that state itself, not flags derived from it.
+Each task's model state holds the model the task's newest activation names, with that
+sha256. It is loaded at startup, which fails when that model is not servable, and
+swapped by ``refresh`` when a newer activation names another model (ADR-0020 §2.4);
+every load attempt is recorded in ``model_load``. A swap replaces the whole state at
+once, and a request reads the state once, so a prediction carries the SHA-256 of the
+model that made it. ``served_models`` hands callers that state itself, not flags derived from it.
 Without a model, the state's ``reason`` is the only source of the text that model
 state, readiness and prediction report. Readiness is the closed ``ReadinessState``
 union, handed to callers as it is, never as flags. ``_classify`` decides what an error
@@ -24,10 +28,17 @@ from typing import ClassVar, Self, assert_never
 import pandas as pd
 from sqlalchemy.exc import SQLAlchemyError
 
+from shiro_mlops.data.activation_store import RecordedActivation
+from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import UnknownTaskError
-from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.model_store import (
+    ModelNotStoredError,
+    ModelStore,
+    load_model_with_sha256,
+    model_directory,
+)
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
@@ -37,6 +48,7 @@ from shiro_mlops.tasks.runner import (
     check_task_ready,
     predict_task,
 )
+from shiro_mlops.tasks.servability import check_servability
 
 MODEL_NOT_LOADED_REASON = "Model is not loaded or trained yet."
 PERSISTENCE_UNAVAILABLE_REASON = "Persistence unavailable"
@@ -92,10 +104,79 @@ class ServingFailedError(RuntimeError):
     """The prediction failed unexpectedly; the traceback is already logged."""
 
 
+class StartupLoadError(RuntimeError):
+    """The model a task's newest activation names did not load at startup; the API does not start."""
+
+
+@dataclass(frozen=True)
+class ServedPrediction:
+    """A prediction and the SHA-256 of the model that made it, taken from one model state."""
+
+    outcome: PredictionOutcome
+    model_sha256: str
+
+
+@dataclass(frozen=True)
+class ServedReadiness:
+    """A task's readiness, the model it serves and the model its desired state names.
+
+    ``desired_sha256`` is what the reconciler would have serve now
+    (``Reconciler.plan``); ``None`` when nothing is desired or it cannot be told.
+    """
+
+    state: ReadinessState
+    serving_sha256: str | None
+    desired_sha256: str | None
+
+
+class ActivatedModels:
+    """Load the model a task's newest activation names, and record every attempt in ``model_load``.
+
+    A model loads only after its servability check passes (``check_servability``) and
+    its directory hashes to its name. The failure of an attempt is its reason text.
+    """
+
+    def __init__(self, models: ModelStore, loads: ModelLoadStore) -> None:
+        self._models = models
+        self._loads = loads
+
+    def latest(self, task_id: str) -> RecordedActivation | None:
+        return self._models.activations.latest(task_id)
+
+    def load(self, task: TaskDefinition, activation: RecordedActivation) -> Loaded | str:
+        """The loaded model, or why it is not served; writes no record."""
+        sha256 = activation.model_sha256
+        try:
+            root = self._models.root_for(activation.activation.provenance)
+        except ModelNotStoredError as error:
+            return str(error)
+        directory = model_directory(root, task.task_id, sha256)
+        if not directory.is_dir():
+            return f"model {sha256} is not stored in {directory.parent}"
+        report = check_servability(directory, task, expected_sha256=sha256)
+        if not report.servable:
+            return "not servable: " + "; ".join(
+                f"{v.rule.value} at {v.path or '<artifact>'}: {v.message}"
+                for v in report.violations
+            )
+        try:
+            loaded = load_model_with_sha256(root, task, sha256)
+        except Exception as error:  # WHY-NOT(Exception): 任何載入例外都只讓這次嘗試失敗
+            return f"{type(error).__name__}: {error}"
+        return Loaded(loaded.model, sha256)
+
+    def record(self, task_id: str, activation: RecordedActivation, *, reason: str | None) -> None:
+        self._loads.record(
+            task_id, activation.model_sha256, activation_id=activation.id, reason=reason
+        )
+
+
 class ServedTasks:
     """Model state, readiness and prediction of every deployed task, keyed by task id.
 
-    A task missing from ``models`` is untrained.
+    A task missing from ``models`` is untrained. ``refresh`` swaps in the model a newer
+    activation names; without ``activated`` there is nothing to refresh from.
+    ``desired`` names the SHA-256 a task's desired state would have serve.
     """
 
     def __init__(
@@ -105,11 +186,16 @@ class ServedTasks:
         *,
         runtime: TaskRuntime,
         clock: Callable[[], pd.Timestamp],
+        activated: ActivatedModels | None = None,
+        desired: Callable[[TaskDefinition], str | None] | None = None,
     ) -> None:
         self._tasks = dict(tasks)
         self._models = dict(models)
         self._runtime = runtime
         self._clock = clock
+        self._activated = activated
+        self._desired = desired
+        self._failures: dict[str, tuple[str, str]] = {}
 
     @classmethod
     def load(
@@ -117,12 +203,82 @@ class ServedTasks:
         tasks: Mapping[str, TaskDefinition],
         models: ModelStore,
         *,
+        loads: ModelLoadStore,
         runtime: TaskRuntime,
         clock: Callable[[], pd.Timestamp],
+        desired: Callable[[TaskDefinition], str | None] | None = None,
     ) -> Self:
-        """Load each task's activated model with its sha256; a failed load leaves only that task unserved."""
-        states = {task_id: _load_state(models, task) for task_id, task in tasks.items()}
-        return cls(tasks, states, runtime=runtime, clock=clock)
+        """Load each task's activated model and record each attempt.
+
+        Raises ``StartupLoadError`` when a model an activation names fails its
+        servability check or does not load: no other model serves instead. Activations
+        that cannot be read leave only their own task unserved until a later ``refresh``.
+        """
+        activated = ActivatedModels(models, loads)
+        states: dict[str, ModelState] = {}
+        failures = []
+        for task_id, task in tasks.items():
+            try:
+                activation = activated.latest(task_id)
+            except Exception as error:
+                logger.exception("Could not read the %s activation.", task_id)
+                states[task_id] = LoadFailed(f"Model failed to load: {_describe(error)}")
+                continue
+            if activation is None:
+                continue
+            loaded = activated.load(task, activation)
+            activated.record(
+                task_id, activation, reason=loaded if isinstance(loaded, str) else None
+            )
+            if isinstance(loaded, str):
+                failures.append(f"{task_id}: {activation.model_sha256}: {loaded}")
+            else:
+                states[task_id] = loaded
+        if failures:
+            raise StartupLoadError("; ".join(failures))
+        return cls(
+            tasks, states, runtime=runtime, clock=clock, activated=activated, desired=desired
+        )
+
+    def refresh(self) -> None:
+        """Swap in the model each task's newest activation names, when it is not the loaded one.
+
+        The old model keeps serving when the new one fails; a failure is recorded again
+        only when its reason changes, and the attempt that later succeeds is recorded.
+        A request reads one model state, so it gets the whole old or the whole new model.
+        """
+        if self._activated is None:
+            return
+        for task_id, task in self._tasks.items():
+            try:
+                self._refresh(task_id, task, self._activated)
+            except Exception:
+                logger.exception("Could not refresh the %s model.", task_id)
+
+    def _refresh(self, task_id: str, task: TaskDefinition, activated: ActivatedModels) -> None:
+        activation = activated.latest(task_id)
+        current = self._models.get(task_id)
+        if activation is None or (
+            isinstance(current, Loaded) and current.sha256 == activation.model_sha256
+        ):
+            return
+        loaded = activated.load(task, activation)
+        if isinstance(loaded, str):
+            failure = (activation.model_sha256, loaded)
+            if self._failures.get(task_id) != failure:
+                activated.record(task_id, activation, reason=loaded)
+                self._failures[task_id] = failure
+                logger.warning(
+                    "%s keeps serving its loaded model; %s did not load: %s",
+                    task_id,
+                    activation.model_sha256,
+                    loaded,
+                )
+            return
+        activated.record(task_id, activation, reason=None)
+        self._failures.pop(task_id, None)
+        self._models = {**self._models, task_id: loaded}
+        logger.info("%s now serves model %s.", task_id, loaded.sha256)
 
     def task(self, task_id: str) -> TaskDefinition:
         """One served task definition; unknown ids fail loudly."""
@@ -140,7 +296,29 @@ class ServedTasks:
         }
 
     def readiness(self, task_id: str) -> ReadinessState:
+        return self._readiness(task_id, self._state(task_id))
+
+    def readiness_report(self, task_id: str) -> ServedReadiness:
+        """Readiness with the serving and the desired SHA-256; a desired model not serving keeps the state."""
         state = self._state(task_id)
+        return ServedReadiness(
+            self._readiness(task_id, state),
+            serving_sha256=state.sha256 if isinstance(state, Loaded) else None,
+            desired_sha256=self._desired_sha256(self.task(task_id)),
+        )
+
+    def _desired_sha256(self, task: TaskDefinition) -> str | None:
+        if self._desired is None:
+            return None
+        try:
+            return self._desired(task)
+        except Exception as error:
+            logger.warning(
+                "Cannot tell the desired model of task %s: %s", task.task_id, _describe(error)
+            )
+            return None
+
+    def _readiness(self, task_id: str, state: ModelState) -> ReadinessState:
         if not isinstance(state, Loaded):
             return state
         try:
@@ -150,12 +328,12 @@ class ServedTasks:
         except Exception as error:
             return _classify(error, activity="Readiness check", task_id=task_id)
 
-    def predict(self, task_id: str, *, horizon_hours: int) -> PredictionOutcome:
+    def predict(self, task_id: str, *, horizon_hours: int) -> ServedPrediction:
         state = self._state(task_id)
         if not isinstance(state, Loaded):
             raise ServingUnavailableError(state.reason)
         try:
-            return predict_task(
+            outcome = predict_task(
                 self.task(task_id),
                 state.model,
                 self._runtime,
@@ -170,6 +348,7 @@ class ServedTasks:
                     raise ServingFailedError(f"Prediction error: {reason}") from error
                 case unraised:
                     assert_never(unraised)
+        return ServedPrediction(outcome, state.sha256)
 
     def _state(self, task_id: str) -> ModelState:
         return self._models.get(self.task(task_id).task_id, Untrained())
@@ -208,13 +387,5 @@ def _classify(error: Exception, *, activity: str, task_id: str) -> InputsUnavail
             return Failed(str(error))
 
 
-def _load_state(models: ModelStore, task: TaskDefinition) -> ModelState:
-    """A broken model or unreadable activation leaves only its own task unserved."""
-    try:
-        loaded = models.load_active(task)
-    except Exception as error:
-        logger.exception("Could not load the %s model from %s.", task.task_id, models.root)
-        return LoadFailed(f"Model failed to load: {type(error).__name__}: {error}")
-    if loaded is None:
-        return Untrained()
-    return Loaded(loaded.model, loaded.sha256)
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {' '.join(str(error).split())}"
