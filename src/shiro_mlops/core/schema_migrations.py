@@ -295,6 +295,91 @@ def _create_activation(connection: Connection) -> None:
     _reject_row_changes(connection, "activation")
 
 
+def _create_servability_report(connection: Connection) -> None:
+    """Create the append-only log of servability checks the platform ran (ADR-0020 §2.4).
+
+    One row per check of one artifact; ``violations`` holds the report's rule codes,
+    paths and messages as JSON text. Every report is kept.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE servability_report (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                provenance VARCHAR(16) NOT NULL
+                    CHECK (provenance IN ('platform', 'handoff')),
+                servable BOOLEAN NOT NULL,
+                stage VARCHAR(16) NOT NULL,
+                violations TEXT NOT NULL,
+                platform_commit VARCHAR(64),
+                checked_at {time_type} NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX servability_report_model_idx "
+            "ON servability_report (task_id, model_sha256, id)"
+        )
+    )
+    _reject_row_changes(connection, "servability_report")
+
+
+def _create_gate_verdict(connection: Connection) -> None:
+    """Create the append-only log of evaluation gate verdicts (ADR-0020 §2.3).
+
+    One row per evaluation of a candidate against an opponent, keyed by both SHA-256s
+    and the scorer version; ``opponent_sha256`` is NULL when the opponent was the
+    output contract's naive baseline. ``report`` holds the evaluation's details as JSON
+    text. Every verdict is kept.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE gate_verdict (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                candidate_sha256 CHAR(64) NOT NULL,
+                candidate_provenance VARCHAR(16) NOT NULL
+                    CHECK (candidate_provenance IN ('platform', 'handoff')),
+                opponent_sha256 CHAR(64),
+                verdict VARCHAR(16) NOT NULL
+                    CHECK (verdict IN ('passed', 'failed', 'inconclusive')),
+                scorer_version INTEGER NOT NULL,
+                core_metric VARCHAR(64) NOT NULL,
+                tolerance DOUBLE PRECISION,
+                candidate_core_metric DOUBLE PRECISION,
+                opponent_core_metric DOUBLE PRECISION,
+                naive_core_metric DOUBLE PRECISION,
+                window_start {time_type},
+                window_end {time_type},
+                report TEXT NOT NULL,
+                evaluated_at {time_type} NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX gate_verdict_candidate_idx "
+            "ON gate_verdict (task_id, candidate_sha256, id)"
+        )
+    )
+    _reject_row_changes(connection, "gate_verdict")
+
+
+def _record_columns(connection: Connection) -> tuple[str, str]:
+    """The id column and timestamp type of a platform record table on this dialect."""
+    if connection.dialect.name == "sqlite":
+        return "id INTEGER NOT NULL PRIMARY KEY", "TIMESTAMP"
+    return "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "TIMESTAMPTZ"
+
+
 def _reject_row_changes(connection: Connection, table: str) -> None:
     """Make ``table`` append-only: the database itself rejects UPDATE, DELETE and TRUNCATE."""
     message = f"{table} is append-only"
@@ -337,6 +422,8 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     ),
     SchemaMigration("0007_create_worktree_update", _create_worktree_update),
     SchemaMigration("0008_create_activation", _create_activation),
+    SchemaMigration("0009_create_servability_report", _create_servability_report),
+    SchemaMigration("0010_create_gate_verdict", _create_gate_verdict),
 )
 
 

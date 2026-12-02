@@ -335,7 +335,7 @@
 原文：*If you produce a model based on the data until January 5th, test the model on the data from January 6th and after.*
 
 - **要點**：以訓練資料之後蒐集的資料評估模型，較能反映正式表現。新資料上的表現會差一些，但不應差太多。
-- **對照（已落實）**：依時間切分是共用元件：runner 以 `validation_fraction` 推導 `validation_start`，任務類型不得自行切分（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。滾動起點回測在每個起點只用起點以前的資料訓練；超參數搜尋與採用判定分用兩組起點，評估起點全部晚於搜尋起點，且兩組的目標時段不重疊（[研究空間 §3](../reference/lab.md#3-搜尋起點與評估起點)）。GLOSSARY 也明列不以會打亂時間順序的交叉驗證代替滾動起點回測。
+- **對照（已落實）**：依時間切分是共用元件：runner 以固定的最後 14 天驗證窗推導 `validation_start`（與評估閘門的評估窗一致），任務類型不得自行切分（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。滾動起點回測在每個起點只用起點以前的資料訓練；超參數搜尋與採用判定分用兩組起點，評估起點全部晚於搜尋起點，且兩組的目標時段不重疊（[研究空間 §3](../reference/lab.md#3-搜尋起點與評估起點)）。GLOSSARY 也明列不以會打亂時間順序的交叉驗證代替滾動起點回測。
 
 #### Rule 34：在過濾用的二元分類中，以短期表現換取非常乾淨的資料
 

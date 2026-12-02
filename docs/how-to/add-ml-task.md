@@ -1,7 +1,7 @@
 # 如何新增 ML 任務
 
 > - Created: 2026-12-01
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 平台維護者可依本指南，沿用已註冊的任務類型新增一個 ML 任務：只新增一份任務設定，不改 `src/`，也不重建映像。任務設定的欄位與驗證規則見 [ML 任務 §1](../reference/ml-tasks.md#1-任務設定-schemataskstask_idtoml)，生成的資產與排程見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。需要新的任務類型時，要先以 PR 把任務類型加進 `src/shiro_mlops/tasks/types/`，不適用本指南。
 
@@ -20,7 +20,7 @@
    cp tasks/high_load_alert.toml tasks/evening_peak_alert.toml
    ```
 
-2. 編輯新檔：`task_id` 改成與檔名相同的 `evening_peak_alert`，`[training].schedule` 改成和其他任務錯開的時間，再依研究結論調整 `[training.params]`、`[training.weather]` 與 `[health]`。
+2. 編輯新檔：`task_id` 改成與檔名相同的 `evening_peak_alert`，`[training].schedule` 改成和其他任務錯開的時間，再依研究結論調整 `[training.params]`、`[training.weather]`、`[health]` 與 `[gate]`（平台訓練結果的容忍幅度，見 [ML 任務設定 §8](../reference/ml-tasks.md#8-評估閘門tasksgatepy)）。
 3. 以離線測試確認每份任務設定都通過驗證：
 
    ```bash

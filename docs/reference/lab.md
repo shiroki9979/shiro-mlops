@@ -92,7 +92,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 
 | 欄位 | 說明 |
 | :--- | :--- |
-| `overall_mape` | 所有起點、所有提前時數合併的 MAPE（`evaluate_forecast`） |
+| `overall_mape` | 輸出契約 `load_curve` 的評分器（[ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)）：提前時數 `1..horizon_hours` 各自的 MAPE 等權平均；每個起點都預測全部提前時數，所以等於所有起點、所有提前時數合併的 MAPE |
 | `mape_by_horizon` | 提前時數 `1..horizon_hours` 各自的 MAPE |
 | `predictions` | 每個起點的預報值序列（依提前時數排序，從 T 起算） |
 | `origins`、`horizon_hours` | 正規化後的起點清單與視界 |
@@ -172,18 +172,9 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.5 評估閘門
 
-評分器在 `src/`，每個輸出契約一個；閘門、標準回測（§2）與監控共用。各契約的核心指標、naive 基準與評分器版本已實作，見 [ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)。
+評估窗、勝出規則、判定的鍵與沿用、平台模型的推導，以及平台訓練走可服務檢查與閘門的流程已實作，見 [ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)。尚未落地的部分：
 
-- **對手**：平台訓練的結果比目前的平台模型；交付包比目前的現役模型；沒有對手時比 naive 基準。有對手時 naive 基準的分數仍列在報告裡，不參與判定。
-- **評估窗**：起點晚於雙方訓練截止中較晚者、目標小時已有實際值，只取最近 14 天；每個提前時數至少要有 7 天的配對，不足判 `inconclusive`。輸入以 `known_by=T` 照標準模式取用。
-- **共同起點與可用率**：核心指標只在雙方都通過預測輸入關卡的起點上計算；候選模型通過關卡的起點比例低於對手即落敗。雙方被拒的起點都列在報告裡。
-- **勝出**：平台訓練的結果在相對容忍幅度內即勝出（任務設定 `[gate]`，預設 5%），打平選較新的；交付包必須嚴格優於對手。
-- **判定值**：`passed`、`failed`、`inconclusive`。`inconclusive` 由每日排程重評，對手是重評當下要取代的對象，第一次有足夠資料的評估即為終局；`failed` 是終局。核心指標在評估窗內無法計算時（例如沒有任何高負載的小時）判 `inconclusive`，不判 `failed`。
-- **鍵與對手**：每筆判定記下候選與對手的 SHA-256，以及評分器的版本。
-  - `failed` 以候選為準，不論對手是誰都是終局；相同位元組重新交付時沿用既有判定。
-  - `passed` 只對判定當時的對手與評分器版本有效。釘選要生效時對手或版本已經不同的，對目前的現役模型重評一次；仍須嚴格優於，落敗即終局。
-  - 平台訓練結果的 `passed` 在對手已不是目前的平台模型時無效，隔天的訓練再和正確的對手比。
-- **平台訓練**：驗證窗固定 14 天，取代 `training.policies.validation_fraction`。可服務檢查未通過算 run 失敗；`failed` 與 `inconclusive` 不算 run 失敗，`{task_id}__model` 的 metadata 與 MLflow 記下判定、雙方分數與評估窗。
+- **交付包的對手與重評**：交付包比目前的現役模型；`inconclusive` 由每日排程重評，對手是重評當下要取代的對象，第一次有足夠資料的評估即為終局；釘選要生效時 `passed` 已過時（`verdict_holds` 為假）的，對目前的現役模型重評一次，仍須嚴格優於，落敗即終局。規則（`judge` 的嚴格優於、`gate_candidate` 的沿用）已在，由交付評估的票接上。
 - **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `handoff status` 查出，不複製、也不讓 `lab/` 讀資料庫。
 
 ### 6.6 交付、存放與保留
@@ -234,17 +225,14 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.8 平台紀錄
 
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update` 與生效紀錄 `activation` 已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)與 [§3.6](data-contracts.md#36-生效紀錄-activation)；下表其餘四張的表名與欄位為提議。
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update`、生效紀錄 `activation`、可服務檢查報告 `servability_report` 與閘門判定 `gate_verdict` 已落地，見[資料契約 §3.5–§3.8](data-contracts.md#35-工作樹更新紀錄-worktree_update)；平台模型的推導見 [ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)。下表其餘兩張的表名與欄位為提議。
 
 | 資料表 | 一列代表 | 主要欄位 |
 | :--- | :--- | :--- |
 | `model_handoff`（交付紀錄） | 一次 `submit` | `task_id`、`model_sha256`、`source_revision`、祖先檢查的結果、交付時間 |
-| `servability_report` | 一次可服務檢查 | `task_id`、`model_sha256`、出處種類、是否通過、違規清單（JSON）、平台 commit、檢查時間 |
-| `gate_verdict` | 一次閘門評估 | `task_id`、候選 SHA、對手 SHA（比 naive 基準時為空）、判定值、評分器版本、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點、容忍幅度、評估時間 |
 | `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
 
 - **解除釘選**時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
-- **平台模型是哪一份**：取下列三種事件中最近的一筆：平台訓練結果的 `passed` 判定（對手仍是當時的平台模型）、出處種類為 `platform` 的 `rollback` 生效、`grandfathered`。
 
 ### 6.9 核對與生效
 

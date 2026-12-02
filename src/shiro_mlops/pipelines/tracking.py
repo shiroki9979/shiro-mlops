@@ -30,13 +30,23 @@ class TrackedRun:
 
 
 def log_training_run(
-    task: TaskDefinition, metrics: Mapping[str, float], model_dir: Path
+    task: TaskDefinition,
+    metrics: Mapping[str, float],
+    model_dir: Path,
+    *,
+    tags: Mapping[str, str] | None = None,
 ) -> TrackedRun:
-    """Log metrics, flattened params and the native model files, then register a new version."""
+    """Log metrics, flattened params, ``tags`` and the native model files, then register a new version.
+
+    Platform training passes its gate verdict and window as ``tags`` and the core
+    metrics behind it among ``metrics``, so a version that lost the gate is marked so.
+    """
     mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
     mlflow.set_experiment(task.task_id)
     with mlflow.start_run(run_name=f"{task.task_id}_training") as run:
         mlflow.log_metrics(dict(metrics))
+        if tags:
+            mlflow.set_tags(dict(tags))
         mlflow.log_params(flatten_params(task))
         mlflow.log_artifacts(str(model_dir), artifact_path=MODEL_ARTIFACT_PATH)
         source = mlflow.get_artifact_uri(MODEL_ARTIFACT_PATH)

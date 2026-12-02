@@ -32,8 +32,8 @@ from tests.helpers import (
 HIGH_LOAD_ALERT = "high_load_alert"
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 ANCHOR = pd.Timestamp(LAST_HOUR)
-# 輸出契約的 28 日門檻窗之後，再留兩週有完整門檻窗的錨點可訓練與驗證。
-HOURS = 24 * 42
+# 輸出契約的 28 日門檻窗之後，再留一週可擬合、兩週驗證窗（固定 14 天）的錨點。
+HOURS = 24 * 49
 HORIZON_HOURS = 6
 FRESH_AS_OF = ANCHOR + pd.Timedelta(minutes=30)
 STALE_AS_OF = ANCHOR + pd.Timedelta(hours=3, minutes=1)

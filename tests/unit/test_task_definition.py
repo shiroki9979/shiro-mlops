@@ -37,7 +37,6 @@ fields = ["temperature", "relative_humidity"]
 
 [training.policies]
 min_training_hours = 672
-validation_fraction = 0.2
 
 [training.params]
 lags = [1, 2, 24]
@@ -164,7 +163,7 @@ def test_shipped_tasks_train_at_distinct_times() -> None:
 def test_stale_anchor_lag_is_a_serving_rule_outside_training(tmp_path: Path) -> None:
     """Pinned-only tasks need it too, so it cannot move into [training] with the other policies."""
     text = _definition().replace(
-        "validation_fraction = 0.2\n", "validation_fraction = 0.2\nstale_anchor_max_lag_hours = 3\n"
+        "min_training_hours = 672\n", "min_training_hours = 672\nstale_anchor_max_lag_hours = 3\n"
     )
     path = _write(tmp_path, text)
 
@@ -172,6 +171,39 @@ def test_stale_anchor_lag_is_a_serving_rule_outside_training(tmp_path: Path) -> 
         TaskDefinitionError, match=r"training\.policies\.stale_anchor_max_lag_hours"
     ):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_gate_tolerance_defaults_to_five_percent(tmp_path: Path) -> None:
+    task = load_task_definition(_write(tmp_path, _definition()), DEFAULT_CWA_LOCATIONS)
+
+    assert task.gate.tolerance == 0.05
+
+
+def test_gate_tolerance_is_read_from_the_gate_table(tmp_path: Path) -> None:
+    text = _definition().replace("[health]\n", "[gate]\ntolerance = 0.1\n\n[health]\n")
+
+    task = load_task_definition(_write(tmp_path, text), DEFAULT_CWA_LOCATIONS)
+
+    assert task.gate.tolerance == 0.1
+
+
+@pytest.mark.parametrize("tolerance", ["-0.01", "1.0"])
+def test_gate_tolerance_outside_zero_to_one_is_rejected(tmp_path: Path, tolerance: str) -> None:
+    text = _definition().replace("[health]\n", f"[gate]\ntolerance = {tolerance}\n\n[health]\n")
+
+    with pytest.raises(TaskDefinitionError, match=r"gate\.tolerance"):
+        load_task_definition(_write(tmp_path, text), DEFAULT_CWA_LOCATIONS)
+
+
+def test_a_validation_fraction_is_rejected_since_the_validation_window_is_fixed(
+    tmp_path: Path,
+) -> None:
+    text = _definition().replace(
+        "min_training_hours = 672\n", "min_training_hours = 672\nvalidation_fraction = 0.2\n"
+    )
+
+    with pytest.raises(TaskDefinitionError, match="validation_fraction"):
+        load_task_definition(_write(tmp_path, text), DEFAULT_CWA_LOCATIONS)
 
 
 def test_platform_training_fields_outside_training_are_rejected(tmp_path: Path) -> None:

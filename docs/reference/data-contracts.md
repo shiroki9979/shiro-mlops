@@ -199,7 +199,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - `applied_at` (TIMESTAMPTZ, NOT NULL DEFAULT NOW())：套用時刻。
   - **Constraint**: `PRIMARY KEY (id)`。
 - **查詢**：`SELECT * FROM schema_migration ORDER BY id` 即資料庫已套用的遷移。程式不提供讀取函式。
-- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5、§3.6）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
+- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5–§3.8）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
 - **套用**：`ensure_timescale_hypertables` 是唯一入口，由 API 啟動與每個建立 repository 的 Dagster run 執行。它先執行基線，再依序套用紀錄表裡沒有的遷移；全新與既有資料庫走同一條路。全部已記錄時，遷移只做一次查詢；基線不取任何表的鎖，不必等正在讀取的交易。
 - **已發布的遷移**：
 
@@ -213,6 +213,8 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0006_move_unit_generation_payload_to_batch` | 機組快照的完整回應移入 `raw_taipower_unit_generation_batch`，每個 `observed_at` 一筆，再移除 `raw_taipower_unit_generation_snapshot.raw_payload`（§3 第 8 項） |
 | `0007_create_worktree_update` | 建立 append-only 的 `worktree_update` 與拒絕修改、刪除的 trigger（§3.5） |
 | `0008_create_activation` | 建立 append-only 的 `activation` 與拒絕修改、刪除的 trigger（§3.6） |
+| `0009_create_servability_report` | 建立 append-only 的 `servability_report` 與拒絕修改、刪除的 trigger（§3.7） |
+| `0010_create_gate_verdict` | 建立 append-only 的 `gate_verdict` 與拒絕修改、刪除的 trigger（§3.8） |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
@@ -263,8 +265,48 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
 - **讀寫**：`shiro_mlops.data.activation_store.ActivationStore`。`append(Activation)` 回傳帶 `id` 的 `RecordedActivation`；`latest(task_id)` 回傳該任務 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。帶時鐘的寫入入口是 `ModelStore.record_activation`。
 - **目前的寫入者**：
   - 既有模型接軌：模型存放的 `ModelStore.adopt_existing`，寫 `platform`、`grandfathered`（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
-  - 平台訓練：`{task_id}__model` 存入模型後寫一筆 `platform`、`grandfathered`，平台訓練的結果因此直接上線（[Dagster 排程](dagster-schedules.md)）。這是評估閘門與 reconciler 上線前的過渡做法：閘門上線後改引用判定（`gate`），reconciler 上線後改由它寫入並填 `platform_commit`。
+  - 平台訓練：`{task_id}__model` 的結果通過評估閘門時，存入模型並寫一筆 `platform`、`gate`，`basis_record_id` 為那一筆閘門判定（§3.8）的 `id`；`failed` 與 `inconclusive` 不寫（[Dagster 排程](dagster-schedules.md)）。這是 reconciler 上線前的過渡做法：reconciler 上線後改由它寫入（釘選期間不讓平台模型生效）並填 `platform_commit`。
 - **已發布預報的平台版本**：已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
+
+### 3.7 可服務檢查報告 `servability_report`
+
+平台每做一次可服務檢查寫一列（[ADR-0020 §2.4](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#24-期望狀態在-repo平台紀錄在資料庫)）；只有平台的檢查算數，研究空間的預檢不寫。規則代碼與三段見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0009_create_servability_report` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序。
+  - `task_id` (VARCHAR(128), NOT NULL)、`model_sha256` (CHAR(64), NOT NULL)：受檢成品的 ML 任務與目錄雜湊。
+  - `provenance` (VARCHAR(16), NOT NULL)：`platform` 或 `handoff`。
+  - `servable` (BOOLEAN, NOT NULL)：沒有任何違規時為真（`ServabilityCheck` 建構時檢查兩者一致）。
+  - `stage` (VARCHAR(16), NOT NULL)：最後執行的階段，`static`、`load` 或 `inference`。
+  - `violations` (TEXT, NOT NULL)：違規清單的 JSON 陣列，每項含 `rule`、`path`、`message`。
+  - `platform_commit` (VARCHAR(64))：檢查時主機執行的 commit，取自 `WorktreeUpdateStore.latest_commit()`（§3.5），沒有更新紀錄時為 `NULL`。
+  - `checked_at` (TIMESTAMPTZ, NOT NULL)：檢查時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance`；索引 `(task_id, model_sha256, id)`。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `servability_report is append-only`。全部保留。
+- **讀寫**：`shiro_mlops.data.servability_report_store.ServabilityReportStore`。`append(ServabilityCheck)` 回傳帶 `id` 的 `RecordedServabilityCheck`；`for_model(task_id, model_sha256)` 依 `id` 由舊到新回傳一份成品的全部檢查。
+- **目前的寫入者**：平台訓練的 `{task_id}__model`，在進閘門之前（[Dagster 排程](dagster-schedules.md)）。交付包、退回與 API 載入的檢查由各自的票接上。
+
+### 3.8 閘門判定 `gate_verdict`
+
+每評估一次候選對一個對手寫一列（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定的規則與評估窗見 [ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0010_create_gate_verdict` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序；`gate` 生效紀錄以它引用判定。
+  - `task_id` (VARCHAR(128), NOT NULL)。
+  - `candidate_sha256` (CHAR(64), NOT NULL)、`candidate_provenance` (VARCHAR(16), NOT NULL)：候選成品與其出處種類（`platform` 或 `handoff`）。
+  - `opponent_sha256` (CHAR(64))：對手成品；對手是輸出契約的 naive 基準（冷啟動）時為 `NULL`。
+  - `verdict` (VARCHAR(16), NOT NULL)：`passed`、`failed` 或 `inconclusive`。
+  - `scorer_version` (INTEGER, NOT NULL)：評分所用輸出契約評分器的版本。
+  - `core_metric` (VARCHAR(64), NOT NULL)：核心指標名稱，例如 `mape`。
+  - `tolerance` (DOUBLE PRECISION)：平台訓練結果所用的相對容忍幅度；交付包必須嚴格優於對手，為 `NULL`。
+  - `candidate_core_metric`、`opponent_core_metric`、`naive_core_metric` (DOUBLE PRECISION)：雙方在共同起點上的核心指標與 naive 基準的核心指標；無法計算或沒有對手時為 `NULL`。
+  - `window_start`、`window_end` (TIMESTAMPTZ)：評估窗的第一個與最後一個起點；窗內沒有起點時為 `NULL`。
+  - `report` (TEXT, NOT NULL)：JSON 物件，含 `reason`（決定判定的規則）、`origins`（評估窗的起點數）、`candidate` 與 `opponent`（`sha256`、`core_metric`、`qualified`、`metrics`、`admitted_origins`、被預測輸入關卡拒絕的 `rejected_origins`，每項含 `origin` 與 `reason`；沒有對手時 `opponent` 為 `null`）、`naive`（`core_metric`、`metrics`）。
+  - `evaluated_at` (TIMESTAMPTZ, NOT NULL)：評估時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `candidate_provenance` 與 `verdict`；索引 `(task_id, candidate_sha256, id)`。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `gate_verdict is append-only`。全部保留：`inconclusive` 重評時另寫一列，不改舊列。
+- **讀寫**：`shiro_mlops.data.gate_verdict_store.GateVerdictStore`。`append(GateVerdict)` 回傳帶 `id` 的 `RecordedGateVerdict`；`get(id)`；`for_candidate(task_id, candidate_sha256)` 與 `history(task_id)` 依 `id` 由舊到新回傳。判定值為 `Verdict`（StrEnum）。
+- **目前的寫入者**：平台訓練的 `{task_id}__model`，經 `shiro_mlops.tasks.gate.gate_candidate`（[Dagster 排程](dagster-schedules.md)）。交付包的評估與重評由 #482 接上。
 
 ## 4. Feast 特徵庫視圖 (Feature View Schema)
 

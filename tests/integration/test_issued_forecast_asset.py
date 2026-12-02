@@ -44,7 +44,7 @@ from tests.helpers import (
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 LOAD_ANCHOR = datetime(2026, 11, 20, 9, 0)
-HOURS = 24 * 21
+HOURS = 24 * 28
 TICK = datetime(2026, 11, 20, 10, 15, tzinfo=TAIPEI)
 ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 # 負載起點 09:00 落後 12:15 超過 3 小時。

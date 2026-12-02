@@ -1,6 +1,5 @@
 """Integration tests for Feast Parquet export, offline feature retrieval, and full pipeline."""
 
-import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,7 +12,6 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager
 from shiro_mlops.data.activation_store import ActivationStore
-from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.features.definitions import (
     create_load_source,
@@ -36,6 +34,7 @@ from shiro_mlops.tasks.types.base import TrainingData
 from tests.helpers import (
     FixtureCWASource,
     canonical_observation_batch,
+    hourly_load_with_weather,
     insert_other_source_load_row,
     override_task_policies,
     task_runtime,
@@ -44,6 +43,7 @@ from tests.helpers import (
 
 # 夾具最後一筆負載為 2026-08-21 23:00；以明確 as_of 使訓練資料時間點可重現。
 FIXTURE_AS_OF = pd.Timestamp("2026-08-22 00:00").to_pydatetime()
+FULL_PIPELINE_LAST_HOUR = pd.Timestamp("2026-08-21 23:00").to_pydatetime()
 
 
 def _training_data(
@@ -314,49 +314,30 @@ def test_feast_offline_feature_retrieval(
 
 def test_full_dagster_mlops_pipeline_materialization(
     sqlite_engine: Engine,
-    taipower_raw_df: pd.DataFrame,
-    cwa_obs_df: pd.DataFrame,
     dagster_instance,
     tmp_path: Path,
     monkeypatch,
 ):
     """Verify full Dagster pipeline executes end-to-end from ingestion to monitoring offline and fast."""
-    observation_batch = CWAObservationBatch(
-        fetched_at=cwa_obs_df["datetime"].max().to_pydatetime(),
-        observations=tuple(
-            CWAStationObservation(
-                observed_at=row.datetime.to_pydatetime(),
-                station_id="466920",
-                station_name="Taipei",
-                town_code="63000050",
-                temperature_c=float(row.temperature),
-                relative_humidity_pct=float(row.relative_humidity),
-                air_pressure_hpa=None,
-                precipitation_mm=None,
-                wind_speed_m_s=None,
-                wind_direction_deg=None,
-            )
-            for row in cwa_obs_df.itertuples()
-        ),
-        missing_station_ids=(),
-        raw_payload={},
-    )
+    # 24 天：lag 168 先吃掉 7 天，再保留 14 天驗證窗，剩下的才是擬合列。
+    load, weather = hourly_load_with_weather(24 * 24, FULL_PIPELINE_LAST_HOUR)
     repository = TimeSeriesRepository(engine=sqlite_engine)
     raw_cwa_station_observation(
         build_asset_context(
             resources={
                 "time_series_repo": repository,
-                CWA_SOURCE: FixtureCWASource(observation_batch),
+                CWA_SOURCE: FixtureCWASource(
+                    canonical_observation_batch(weather.assign(location="Taipei"))
+                ),
             }
         )
     )
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    # fixture 只有 48 小時；降低訓練最低累積門檻以驗證完整鏈路。
-    override_task_policies(monkeypatch, min_training_hours=len(taipower_raw_df))
+    override_task_policies(monkeypatch, min_training_hours=len(load))
     repo = TimeSeriesRepository(engine=sqlite_engine)
     feast_io_manager = get_feast_parquet_io_manager(data_dir=tmp_path)
 
-    write_derived_load(repo.engine, taipower_raw_df)
+    write_derived_load(repo.engine, load)
 
     with patch(
         "shiro_mlops.pipelines.task_pipelines.log_training_run",
@@ -372,13 +353,10 @@ def test_full_dagster_mlops_pipeline_materialization(
         )
 
     assert res.success
-    active = ActivationStore(sqlite_engine).latest(DYNAMIC_HORIZON_FORECAST)
-    assert active is not None
-    model_dir = tmp_path / "models" / "dynamic_horizon_forecast" / active.model_sha256
-    assert sorted(path.name for path in model_dir.iterdir()) == ["declaration.json", "model.txt"]
-    declaration = json.loads((model_dir / "declaration.json").read_text(encoding="utf-8"))
-    assert declaration["provenance"]["origin"] == "platform"
-    assert declaration["training_cutoff"] == taipower_raw_df["datetime"].max().isoformat()
+    # 手動 run 以現在時刻為 as_of，遠晚於資料：評估窗沒有起點，判定待定，結果不安裝。
+    model = res.output_for_node(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
+    assert (model["gate_verdict"], model["model_path"]) == ("inconclusive", None)
+    assert ActivationStore(sqlite_engine).latest(DYNAMIC_HORIZON_FORECAST) is None
     assert not (tmp_path / "model.joblib").exists()
     assert (tmp_path / "taipower_features.parquet").exists()
     assert (tmp_path / "weather_features.parquet").exists()
@@ -386,10 +364,10 @@ def test_full_dagster_mlops_pipeline_materialization(
     report = res.output_for_node(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).monitoring)
     assert report["status"] in {"HEALTHY", "WARNING"}
     assert "max_mape=10.0" in report["health_reason"]
-    assert report["training_rows"] == len(taipower_raw_df)
-    assert report["target_hours"] == len(taipower_raw_df)
+    assert report["training_rows"] == len(load)
+    assert report["target_hours"] == len(load)
     assert report["latest_target_time"] == "2026-08-21T23:00:00"
-    assert report["latest_target_value"] == 29100.0
+    assert report["latest_target_value"] == load["load_mw"].iloc[-1]
 
 
 def test_feast_feature_view_sources_default_to_data_dir(tmp_path, monkeypatch):

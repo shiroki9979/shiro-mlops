@@ -93,6 +93,12 @@ def test_timescaledb_records_every_shipped_migration_once(migrated_engine: Engin
         ("activation", "UPDATE activation SET platform_commit = ''"),
         ("activation", "DELETE FROM activation"),
         ("activation", "TRUNCATE activation"),
+        ("servability_report", "UPDATE servability_report SET servable = FALSE"),
+        ("servability_report", "DELETE FROM servability_report"),
+        ("servability_report", "TRUNCATE servability_report"),
+        ("gate_verdict", "UPDATE gate_verdict SET verdict = 'passed'"),
+        ("gate_verdict", "DELETE FROM gate_verdict"),
+        ("gate_verdict", "TRUNCATE gate_verdict"),
     ],
 )
 def test_timescaledb_keeps_platform_record_tables_append_only(

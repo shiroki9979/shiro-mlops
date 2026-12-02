@@ -259,6 +259,44 @@ def test_anomaly_flag_naive_baseline_never_flags_and_scores_zero_recall() -> Non
     assert score.core_metric == 0.0
 
 
+def _history(hours: int) -> pd.DataFrame:
+    """Load 1000, 1001, ... MW: each hour's load names its position."""
+    return pd.DataFrame(
+        {"datetime": _hours(hours), "load_mw": [1000.0 + hour for hour in range(hours)]}
+    )
+
+
+def _injected(kind: str) -> list[float]:
+    return ANOMALY_FLAG.inject(_history(30), kind)["load_mw"].tolist()
+
+
+def test_a_sudden_drop_cuts_the_last_six_hours_by_a_fifth() -> None:
+    injected = _injected("sudden_drop")
+
+    assert injected[:24] == [1000.0 + hour for hour in range(24)]
+    assert injected[24:] == pytest.approx([0.8 * (1000.0 + hour) for hour in range(24, 30)])
+
+
+def test_a_pattern_swap_rotates_the_last_day_by_twelve_hours() -> None:
+    injected = _injected("pattern_swap")
+
+    assert injected[:6] == [1000.0 + hour for hour in range(6)]
+    assert injected[6:18] == [1000.0 + hour for hour in range(18, 30)]
+    assert injected[18:] == [1000.0 + hour for hour in range(6, 18)]
+
+
+def test_a_level_shift_raises_the_last_day_by_a_tenth() -> None:
+    injected = _injected("level_shift")
+
+    assert injected[:6] == [1000.0 + hour for hour in range(6)]
+    assert injected[6:] == pytest.approx([1.1 * (1000.0 + hour) for hour in range(6, 30)])
+
+
+def test_injection_refuses_an_unknown_anomaly() -> None:
+    with pytest.raises(ValueError, match="unknown synthetic anomaly"):
+        ANOMALY_FLAG.inject(_history(30), "blackout")
+
+
 # --- health --------------------------------------------------------------------------------
 
 

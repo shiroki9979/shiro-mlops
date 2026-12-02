@@ -11,6 +11,10 @@ stale_anchor_max_lag_hours = 3
 # Asia/Taipei 時間：監控每小時第 5 分。
 monitoring = "5 * * * *"
 
+[gate]
+# 評估閘門：平台訓練的結果在平台模型核心指標的相對 5% 內即勝出（ADR-0020 §2.3）。
+tolerance = 0.05
+
 [health]
 # 驗證期 precision、recall、F1 皆需達到下限才為 HEALTHY，任一不足或缺少即 WARNING。
 min_precision = 0.5
@@ -32,7 +36,6 @@ min_training_hours = 1344
 # 訓練窗上限：365 日的標籤加上第一個標籤前的 28 日門檻窗（393 日）。每個錨點展開 168 列，
 # 不設上限時訓練列隨歷史無上限成長；一年的標籤仍涵蓋每個季節的尖峰。
 max_training_hours = 9432
-validation_fraction = 0.2
 
 [training.params]
 lags = [1, 2, 24, 168]       # 錨點前 k 小時的實際負載；錨點當下負載恆為特徵

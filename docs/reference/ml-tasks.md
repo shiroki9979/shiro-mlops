@@ -22,6 +22,7 @@
 | `stale_anchor_max_lag_hours` | 正整數 | 負載起點過舊門檻（[REST API §2](rest-api.md#2-就緒狀態檢查)）。這是 serving 的規則，所以在頂層，不在 `[training]` |
 | `schedule.monitoring` | cron string | 監控排程（`Asia/Taipei`，[Dagster 排程](dagster-schedules.md)）；五個欄位，只接受數字、`*`、範圍、步進與逗號清單，超出欄位範圍即拒絕 |
 | `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
+| `gate.tolerance` | 0 ≤ x < 1，選填 | 評估閘門（§8）給平台訓練結果的相對容忍幅度，預設 `0.05`；省略 `[gate]` 即用預設值 |
 | `training` | table | 平台訓練的欄位，見下表。沒有這張表的 ML 任務不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，只能靠釘選的模型服務；釘選還不能宣告，所以目前載入時以 `training` 為欄位路徑拒絕 |
 
 `[training]`：
@@ -34,9 +35,10 @@
 | `training.weather.weights` | list[float] | 與 `reference_points` 一一對應的權重，每個大於 0、總和為 1（容許 `1e-6` 浮點誤差）；只有一個代表點時可省略（權重為 1），多個代表點時必填 |
 | `training.weather.fields` | list[`temperature` \| `relative_humidity`] | 訓練觀測與預報皆提供的氣象欄位，不得重複；可只列其中一個 |
 | `training.policies.min_training_hours` | 正整數 | 最低累積門檻（[Dagster 排程](dagster-schedules.md)的「最低累積」） |
-| `training.policies.validation_fraction` | 0 < x < 1 | 依時間切分的驗證比例 |
 | `training.policies.max_training_hours` | 正整數，選填 | 訓練窗上限：訓練只讀取 `as_of` 所在整點往前這麼多小時的目標序列（以時間長度計，窗內缺漏的小時不補讀更早的資料）；不得小於 `min_training_hours`。省略時讀取全部歷史 |
 | `training.params` | table | 依任務類型驗證；為特徵配方與模型超參數的唯一來源 |
+
+驗證窗固定為最後 14 天（`runner.VALIDATION_WINDOW`），與評估閘門的評估窗一致，不可設定；`training.policies.validation_fraction` 已移除，寫了即以未知欄位拒絕。最低累積須足以在 14 天驗證窗之前留下擬合列。
 
 serving 目前從 `[training]` 讀取任務類型、`[training.params]` 與 `training.weather`。
 
@@ -46,11 +48,11 @@ serving 目前從 `[training]` 讀取任務類型、`[training.params]` 與 `tra
 
 `unsupervised_reconstruction` 的 `[training.params]`：`window_hours`（整數 ≥ 6，時間窗長度）、`threshold_quantile`（0 < x < 1，判定門檻取驗證期校準日重建誤差的分位數；平台訓練時寫入宣告的 `task_type_params`）、`[training.params.model]` 的 `hidden_layer_sizes`（一至三個正整數，淺層）、`alpha`（≥ 0）、`learning_rate_init`（正數）、`max_iter`（正整數）；激活函數（隱藏層 `relu`、輸出層 `identity`）、solver `adam` 與 random seed 由任務類型固定。
 
-動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[health]` `max_mape = 10.0`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`validation_fraction = 0.2`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
+動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
 
-高負載預警任務設定 `tasks/high_load_alert.toml`：`output_contract = "high_load_alert"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "5 * * * *"`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`；`[training]` `task_type = "direct_classification"`、`schedule = "30 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`validation_fraction = 0.2`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`alert_probability = 0.5`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
+高負載預警任務設定 `tasks/high_load_alert.toml`：`output_contract = "high_load_alert"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "5 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`；`[training]` `task_type = "direct_classification"`、`schedule = "30 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`alert_probability = 0.5`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
 
-用電型態異常偵測任務設定 `tasks/load_pattern_anomaly.toml`：`output_contract = "anomaly_flag"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[health]` `min_recall = 0.8`、`max_false_positive_rate = 0.05`；`[training]` `task_type = "unsupervised_reconstruction"`、`schedule = "0 1 * * *"`、氣象代表點 `Taipei`（`temperature`、`relative_humidity`）、`min_training_hours = 672`、`validation_fraction = 0.2`、`window_hours = 24`、`threshold_quantile = 0.99`、`hidden_layer_sizes = [32, 8, 32]`、`alpha = 0.0001`、`learning_rate_init = 0.001`、`max_iter = 500`。
+用電型態異常偵測任務設定 `tasks/load_pattern_anomaly.toml`：`output_contract = "anomaly_flag"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_recall = 0.8`、`max_false_positive_rate = 0.05`；`[training]` `task_type = "unsupervised_reconstruction"`、`schedule = "0 1 * * *"`、氣象代表點 `Taipei`（`temperature`、`relative_humidity`）、`min_training_hours = 672`、`window_hours = 24`、`threshold_quantile = 0.99`、`hidden_layer_sizes = [32, 8, 32]`、`alpha = 0.0001`、`learning_rate_init = 0.001`、`max_iter = 500`。
 
 ### 1.1 映像只提供相依
 
@@ -107,12 +109,13 @@ Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件�
 | 函式 | 行為 |
 | :--- | :--- |
 | `check_training_readiness(task, runtime, *, as_of=None)` | 回傳累積摘要，其 `outcome`（`AccumulationOutcome`）為三種結果之一：`BLOCKED_BY_LEGACY_ROWS`（有 `source IS NULL` 的舊列，不論有效逐時觀測是否已達門檻）、`BELOW_MINIMUM_ACCUMULATION`（有效逐時觀測未達最低累積）、`MINIMUM_ACCUMULATION_REACHED`（唯一可訓練的結果）；`ready` 與 `reason` 皆由 `outcome` 導出。傳入 `as_of` 時只計該時間以前的有效逐時負載，全表任何時間的 legacy 列仍阻擋訓練；未傳入時供排程 skip 與 smoke check 檢查目前累積量 |
-| `load_training_data(task, runtime, *, as_of)` | 未達門檻拋 `TaskNotReady`（門檻以全部已累積的歷史判定）；讀取 `as_of` 以前的目標序列與同期觀測天氣，任務設定 `training.policies.max_training_hours` 時只讀 `[floor(as_of) + 1h - max_training_hours, as_of]`（`max_training_hours` 個整點，含起點），並以讀到的目標小時依 `validation_fraction` 推導 `validation_start`。觀測天氣為加權天氣：各代表點在同一觀測整點皆有值才合成，任一點缺少的整點沒有加權值，交由任務類型既有的缺值規則處理 |
+| `load_training_data(task, runtime, *, as_of)` | 未達門檻拋 `TaskNotReady`（門檻以全部已累積的歷史判定）；讀取 `as_of` 以前的目標序列與同期觀測天氣，任務設定 `training.policies.max_training_hours` 時只讀 `[floor(as_of) + 1h - max_training_hours, as_of]`（`max_training_hours` 個整點，含起點），並以讀到的最後一個目標小時往前 14 天（`VALIDATION_WINDOW`）為驗證窗：`validation_start = 最後一個目標小時 - 14 日 + 1 小時`，驗證窗共 336 個整點。觀測天氣為加權天氣：各代表點在同一觀測整點皆有值才合成，任一點缺少的整點沒有加權值，交由任務類型既有的缺值規則處理 |
 | `train_task(task, runtime, *, as_of) -> Trained` | `load_training_data` 後交由 `fit_task` |
 | `fit_task(task, data) -> Trained` | 以已讀取且通過門檻的 `TrainingData` 交由任務類型訓練 |
 | `training_table(data)`／`training_data_from_table(task, table)` | 以目標序列與觀測天氣的時間軸聯集將 `TrainingData` 攤平序列化以便跨 run 保存（包含無負載但有觀測天氣的小時），並無損還原：`load` 只保留有 `load_mw` 的列、`weather` 只保留有任一氣象欄位值的列（完全沒有觀測天氣的小時仍為缺口而非 NaN 列），`validation_start` 由還原後的目標小時以相同切分規則重算 |
 | `monitor_task(task, runtime, metrics, *, as_of) -> MonitoringReport` | 未達門檻拋 `TaskNotReady`；以有界查詢讀取有效逐時觀測數與 `as_of` 以前最新目標列，交由輸出契約的 `assess_health` 依 `[health]` 判定（§5）；結果含 `health`、`metrics`、`target_hours`、`latest_target_time`、`latest_target_value` |
 | `check_task_ready(task, model, runtime, *, as_of) -> Ready \| InputsUnavailable` | 呼叫端須提供已載入的模型；只回兩態之一。負載起點、任務類型宣告的 `history_coverage` 與完整 168 小時天氣皆可用時回 `Ready`，帶預報運行狀態 `mode`（`ForecastMode`）；`OBSERVED` 任務只需 lookback 內有測站觀測，`mode` 固定 `normal`。上述任一項不可用（`TaskUnavailableError`）時回 `InputsUnavailable`，帶拒絕訊息 `reason`、不帶 `mode`。資料庫錯誤（`SQLAlchemyError`）與其他例外原樣拋出，由 `ServedTasks` 分類（[REST API §2](rest-api.md#2-就緒狀態檢查)） |
+| `prepare_inputs(task, model, runtime, *, as_of, horizon_hours) -> PreparedInputs`／`predict_prepared(model, prepared) -> PredictionOutcome` | `predict_task` 拆成的兩步：先讀取並通過預測輸入關卡（拋出與 `predict_task` 相同的例外），再預測。`PreparedInputs.inputs` 是宣告推出的 `ServingInputs`；宣告相同輸入的模型可共用一份，`predict_prepared` 遇到宣告其他輸入的模型拋 `ValueError`。評估閘門以此讓雙方在每個起點只讀一次輸入（§8） |
 | `predict_task(task, model, runtime, *, as_of, horizon_hours) -> PredictionOutcome` | 拋出 `MissingLoadHistoryError`、`StaleLoadAnchorError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError`、`ObservedInputsIncompleteError`（皆為 `TaskUnavailableError`，API 對應 HTTP 503）；資料庫錯誤（`SQLAlchemyError`）原樣拋出，不得轉為空資料而偽裝成資料缺口（API 同樣對應 503）；結果含負載起點 `load_anchor`、`mode`、預測、逐時天氣與其來源，後三者逐列對應 |
 
 `TaskRuntime` 只持有 runner 讀取的兩個 store，即全台逐時實際負載（`hourly_actual_load`）與 CWA 天氣（`cwa_weather`），不持有 `TimeSeriesRepository`。Dagster 任務管線與已發布預報 asset、API 的 `ServedTasks`、smoke check 與凍結資料的 `open_freeze` 都以 `TaskRuntime.from_composition_root(root)` 建構它：這個唯一的 factory 從 composition root（`src/shiro_mlops/data/repository.py` 的 `TimeSeriesRepository`）取出這兩個 store，不保留 root 的參照；`ServedTasks` 只收 `TaskRuntime`。
@@ -150,7 +153,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
   - `has_active_model(task_id) -> bool`：最新一筆生效紀錄指到的目錄是否存在，不載入模型、不計算雜湊。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
   - `record_activation(task_id, sha256, *, provenance, basis, basis_record_id=None, platform_commit=None)`：以 `clock` 為生效時刻寫一筆生效紀錄並回傳 `RecordedActivation`；不檢查該 SHA 是否已存入。
   - `adopt_existing(task_id) -> RecordedActivation | None`：既有模型接軌，見下。
-- **既有模型接軌**：內容定址之前，每個任務只有一份模型，放在 `root/<task_id>/` 本身。`adopt_existing` 在排他鎖內把它改名為 `root/.<task_id>.adopting`，任務還沒有生效紀錄時寫一筆（`platform`、`grandfathered`、`platform_commit` 為 `NULL`），再移到 `root/<task_id>/<sha256>/`；中途中斷時下一次呼叫從 `.adopting` 接著做完，不會再寫第二筆。只接軌已是成品格式（有 `declaration.json`）的模型；格式改變前保存的模型不搬也不登記，該任務視為冷啟動，下一次訓練的結果直接上線。已接軌、或沒有舊目錄時什麼都不做，回傳 `None`。Dagster 每次經 `platform_model_store`（`pipelines/task_pipelines.py`）開啟模型存放時，對每個已部署任務呼叫一次，因此升級後第一個讀寫模型的 run 或排程 tick 完成接軌；API 唯讀掛載模型，不接軌，在接軌之後重新啟動才載入接軌的模型。
+- **既有模型接軌**：內容定址之前，每個任務只有一份模型，放在 `root/<task_id>/` 本身。`adopt_existing` 在排他鎖內把它改名為 `root/.<task_id>.adopting`，任務還沒有生效紀錄時寫一筆（`platform`、`grandfathered`、`platform_commit` 為 `NULL`），再移到 `root/<task_id>/<sha256>/`；中途中斷時下一次呼叫從 `.adopting` 接著做完，不會再寫第二筆。只接軌已是成品格式（有 `declaration.json`）的模型；格式改變前保存的模型不搬也不登記，該任務視為冷啟動，下一次訓練的結果和輸出契約的 naive 基準比（§8）。已接軌、或沒有舊目錄時什麼都不做，回傳 `None`。Dagster 每次經 `platform_model_store`（`pipelines/task_pipelines.py`）開啟模型存放時，對每個已部署任務呼叫一次，因此升級後第一個讀寫模型的 run 或排程 tick 完成接軌；API 唯讀掛載模型，不接軌，在接軌之後重新啟動才載入接軌的模型。
 - 模型檔只使用原生非執行格式（格式清單）：
   - `recursive_regression`：成品格式版本 1，`declaration.json`（§6）與 `model.txt`（LightGBM Booster 文字格式，以 `lgb.Booster(model_file=...)` 讀取；特徵名稱取自 Booster）。
   - `direct_classification`：成品格式版本 1，`declaration.json` 與 `model.txt`（二元分類 Booster 文字格式；估計器超參數只在這裡）。
@@ -189,7 +192,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `high_load_alert` | `min_precision`、`min_recall`、`min_f1`（皆為 0–1） | 三項指標皆 `>=` 各自的 `min_*` 為 `HEALTHY`；任一不足或缺少即 `WARNING` |
 | `anomaly_flag` | `min_recall`（0 < x ≤ 1）、`max_false_positive_rate`（0 ≤ x < 1） | `recall >= min_recall` 且 `false_positive_rate <= max_false_positive_rate` 為 `HEALTHY`；否則或缺少任一指標為 `WARNING` |
 
-異常旗標的合成異常目前由 `unsupervised_reconstruction` 在訓練時注入特徵列（§2）；在輸入層注入、讓評估閘門以任何任務類型的模型產出 `score` 所需判定的做法，隨評估閘門定案。
+異常旗標在輸入層注入合成異常，讓評估閘門以任何任務類型的模型產出 `score` 所需的判定：`ANOMALY_FLAG.inject(load_history, kind)` 回傳依時間排序的負載歷史，只改最後一個 `injection_hours = 24` 小時：`sudden_drop` 將最後 6 小時降 20%、`pattern_swap` 將最後 24 小時循環位移 12 小時、`level_shift` 將最後 24 小時升 10%；未知的 `kind` 拋 `ValueError`。`unsupervised_reconstruction` 訓練時的評估仍在特徵列上注入（§2），兩者的幅度相同。
 
 ## 6. 成品與宣告（`tasks/artifact.py`、`tasks/declaration.py`）
 
@@ -206,7 +209,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | 3. 輸入 | `inputs` | `series`（`name`、`subject`）、`weather`（`mode`：`forecast`／`observed`；`fields`；`reference_points`：`[{"alias", "weight"}]`，權重皆 > 0 且總和為 1，不得重複）、`calendars`；名稱取自輸入目錄（§6.3） |
 | 4. 任務類型參數 | `task_type_params` | schema 為任務類型的 `task_type_params_model`；只放模型的操作點 |
 | 5. 最大時程 | `max_horizon_hours` | 寫入函式填入輸出契約的 `max_horizon_hours` |
-| 6. 訓練截止 | `training_cutoff` | 由寫入函式取訓練資料（`TrainingData.load`）中有實際負載的最後一個目標小時，呼叫端不能傳入 |
+| 6. 訓練截止 | `training_cutoff` | 由寫入函式取訓練資料（`TrainingData.load`）中 `validation_start` 之前、有實際負載的最後一個目標小時，即擬合用到的最後一個小時，呼叫端不能傳入；驗證小時不算，評估閘門因此能在驗證窗上評分平台的結果。沒有驗證小時時即最後一個目標小時 |
 | 7. 出處 | `provenance` | 依 `origin` 區分，見下 |
 
 - **平台出處**（`origin = "platform"`）：`as_of`（訓練 run 的 `as_of`）與 `commit`。`commit` 目前一律為 `null`，由 #456 的後續票改取最新一筆工作樹更新紀錄。
@@ -309,3 +312,42 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - **靜態**（`tests/unit/test_model_persistence_boundary.py`）：以 AST 限定 `src/shiro_mlops/tasks/types/` 只能經上表讀檔，攔下 `open`、`pickle`、`joblib`、`torch.load`、`pd.read_*` 等其他讀取；並攔下 `src/` 經 MLflow flavor 的 `log_model`／`load_model` 保存或載入模型。`src/` 的每個 `np.load` 都須明寫 `allow_pickle=False`。
 - **執行期**（`tests/unit/test_task_type_conformance.py`）：載入成品期間以 `sys.addaudithook` 攔截 `pickle.find_class`。正式行程不裝 audit hook。
 - 兩道測試都不掃 `lab/`，各有一個會被攔下的反例。
+
+## 8. 評估閘門（`tasks/gate.py`）
+
+平台訓練的結果（以及之後的交付包）要在最近的真實資料上不劣於（交付包：嚴格優於）對手，才能取代它（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定一律由平台重算：雙方都經 runner 的標準路徑（`prepare_inputs`／`predict_prepared`，§3）在每個起點 `T` 以 `as_of=T`、輸入以 `known_by=T` 取用，由輸出契約的評分器（§5）以最終的實際負載評分；成品附帶的評估一概不採信。
+
+### 8.1 評估窗與評分
+
+- **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
+- **配對足夠**：負載曲線與高負載預警的每個提前時數 1–168，都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有實際負載的目標小時；異常旗標的起點要涵蓋 7 個日期。不足判 `inconclusive`。只與評估窗的資料有關，與模型無關。
+- **預測**：負載曲線與高負載預警在每個起點預測到最後一個實際負載小時為止（最多 168 小時）；異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
+- **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
+
+### 8.2 勝出規則（`judge`）
+
+`judge(candidate, opponent, *, provenance, higher_is_better, tolerance, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準：
+
+1. 配對不足：`inconclusive`。
+2. 候選通過關卡的起點數少於對手：`failed`，不論核心指標（同一組起點，比例與個數等價）。對手是 naive 基準時不判。
+3. 任一方核心指標無法計算（例如評估窗內沒有任何高負載的小時）：`inconclusive`，不判 `failed`。
+4. 候選未達契約的必要條件（`Score.qualified`，例如異常旗標的誤報率上限）：`failed`；只有對手未達時：`passed`。
+5. 平台訓練的結果：在相對容忍幅度 `[gate] tolerance`（§1）內即 `passed`，打平亦同（選較新的）。越低越好時上限為對手 × (1 + tolerance)，越高越好時下限為對手 × (1 − tolerance)。例：對手 MAPE 5.00、容忍 5%，候選 5.20 通過、5.30 落敗；對手 F1 0.80，候選 0.77 通過（下限 0.76）。
+6. 交付包：必須嚴格優於對手，打平即 `failed`。
+
+### 8.3 判定與沿用
+
+| 函式 | 行為 |
+| :--- | :--- |
+| `evaluate_gate(task, candidate, opponent, runtime, *, provenance, as_of) -> GateEvaluation` | 評估一次，不寫紀錄。`candidate`／`opponent` 為 `Contender(sha256, model)`；`opponent` 為 `None` 時對手是 naive 基準（冷啟動）。結果含判定與原因、核心指標名稱、評分器版本、容忍幅度（交付包為 `None`）、評估窗的第一與最後起點與起點數、雙方的 `ContenderScore`（`score`、`admitted_origins`、`rejected`），以及 naive 基準的 `Score`（有對手時仍列出，不參與判定）；`to_verdict(task_id, evaluated_at=...)` 轉為 `gate_verdict` 的一列 |
+| `gate_candidate(task, candidate, opponent, runtime, verdicts, *, provenance, as_of, clock=taiwan_now) -> GateOutcome(recorded, evaluated)` | 先以 `standing_verdict` 找現有判定：候選已有 `failed` 時直接回傳，不論對手是誰都不再評估；同一對手與評分器版本已有 `passed` 時沿用。否則評估並寫入一筆新判定（`inconclusive` 每次都重評、另寫一列）。`evaluated` 表示這次是否評估 |
+| `standing_verdict(verdicts, *, opponent_sha256, scorer_version)` | 一個候選的判定（由舊到新）中仍然算數的那一筆：最早的 `failed`，否則最新一筆對 `opponent_sha256` 與 `scorer_version` 仍然有效的 `passed`；都沒有時為 `None` |
+| `verdict_holds(verdict, *, opponent_sha256, scorer_version)` | `passed` 的判定是否仍可讓候選取代 `opponent_sha256`：對手與評分器版本都要相同，否則視同過時，要對目前的對手重評（由 #482 觸發） |
+
+判定寫入 `gate_verdict`（[資料契約 §3.8](data-contracts.md#38-閘門判定-gate_verdict)）。評分器版本是輸出契約的 `scorer_version`（§5）：改版後，舊版本的 `passed` 都過時。
+
+### 8.4 平台模型與平台訓練
+
+- **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model_sha256(task_id, *, activations, verdicts)`）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。
+- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與安裝，對手為 `platform_model_sha256` 指到的模型（以 `load_model_with_sha256` 從模型存放載入），見 [Dagster 排程](dagster-schedules.md)。
+- **已知限制**：`unsupervised_reconstruction` 的判定門檻取自驗證期的校準日（§2），平台訓練的結果因此在評估窗的一半日期上用過資料；其餘任務類型只以驗證窗之前的資料擬合。

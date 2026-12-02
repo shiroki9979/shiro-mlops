@@ -3,8 +3,8 @@
 The format has one definition, here and in ``tasks/declaration.py`` (ADR-0019 §2.2).
 Platform training (``platform_artifact``) and research hand-offs
 (``write_handoff_artifact``) both build the declaration through this module, which
-takes the training cutoff from the training data itself: the last target hour holding
-actual load. Nobody passes a cutoff in. A hand-off is refused while the worktree has
+takes the training cutoff from the training data itself: the last fitted target hour
+holding actual load. Nobody passes a cutoff in. A hand-off is refused while the worktree has
 uncommitted changes, since its ``source_revision`` must name the code that trained it.
 
 Serving reads an artifact with ``read_artifact`` and derives its inputs with
@@ -174,10 +174,16 @@ def write_handoff_artifact(
 
 
 def training_cutoff(training_data: TrainingData) -> datetime:
-    """The last target hour of the training data that holds actual load."""
-    hours = training_data.load.loc[training_data.load[LOAD_MW_COL].notna(), DATETIME_COL]
+    """The last fitted target hour that holds actual load: the last one before ``validation_start``.
+
+    Validation hours are held out of fitting, so the evaluation gate can score the model
+    on them (ADR-0020 §2.3).
+    """
+    load = training_data.load
+    fitted = load[LOAD_MW_COL].notna() & (load[DATETIME_COL] < training_data.validation_start)
+    hours = load.loc[fitted, DATETIME_COL]
     if hours.empty:
-        raise ValueError("Training data holds no target hour with actual load")
+        raise ValueError("Training data holds no fitted target hour with actual load")
     return pd.Timestamp(hours.max()).to_pydatetime()
 
 

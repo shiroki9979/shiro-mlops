@@ -2,10 +2,12 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 import pytest
 from dagster import (
@@ -23,14 +25,16 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
-from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
+from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.cwa_weather_store import (
     CWAWeatherStore,
     ForecastReleaseWrite,
     ObservationBatchWrite,
 )
+from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
@@ -47,12 +51,15 @@ from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.tasks.servability import check_servability
 from tests.helpers import (
     REEXECUTION,
     FixtureCWASource,
+    canonical_observation_batch,
     derived_hourly_load,
     derived_load_series,
     forecast_release,
+    hourly_load_with_weather,
     insert_other_source_load_row,
     override_task_policies,
     scheduled_run_tags,
@@ -63,6 +70,8 @@ from tests.helpers import (
 from tests.scenarios.cwa_overwrite_counts import OVERWRITE_SCENARIOS
 
 LAST_LOAD_HOUR = datetime(2026, 9, 26, 13, 0)
+# 動態視界預報的 lag 168 先吃掉 7 天，再保留 14 天驗證窗，剩下的才是擬合列。
+TRAINABLE_HOURS = 24 * 24
 TAIPEI = ZoneInfo("Asia/Taipei")
 TRACKED = TrackedRun(run_id="run-1", model_version="1")
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
@@ -320,18 +329,34 @@ def test_dagster_materialize_ingestion_and_feature_pipeline(
     assert len(persisted_weather) == len(cwa_obs_df)
 
 
+@pytest.fixture
+def trainable_load() -> pd.DataFrame:
+    """24 days of rising nationwide load: enough to fit, validate on 14 days, and beat the naive baseline."""
+    load, _ = hourly_load_with_weather(TRAINABLE_HOURS, LAST_LOAD_HOUR)
+    return load.assign(load_mw=load["load_mw"] + 20.0 * np.arange(TRAINABLE_HOURS))[
+        ["datetime", "load_mw"]
+    ]
+
+
+@pytest.fixture
+def trainable_weather() -> CWAObservationBatch:
+    """Taipei observations over every hour of ``trainable_load``."""
+    _, weather = hourly_load_with_weather(TRAINABLE_HOURS, LAST_LOAD_HOUR)
+    return canonical_observation_batch(weather.assign(location="Taipei"))
+
+
 def _trainable_task_definitions(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Definitions:
     """Task jobs over a repository holding exactly enough history to train."""
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    override_task_policies(monkeypatch, min_training_hours=len(taipower_raw_df))
-    write_derived_load(test_repo.engine, taipower_raw_df)
-    test_repo.cwa_weather_store.upsert_cwa_observation_batch(cwa_observation_batch)
+    override_task_policies(monkeypatch, min_training_hours=len(trainable_load))
+    write_derived_load(test_repo.engine, trainable_load)
+    test_repo.cwa_weather_store.upsert_cwa_observation_batch(trainable_weather)
     return _task_job_definitions(test_repo, tmp_path)
 
 
@@ -358,38 +383,52 @@ def _latest_model_metadata(instance) -> dict:
     return event.asset_materialization.metadata
 
 
-def test_model_materialization_records_the_saved_model_hash_and_mlflow_version(
+def _gated_candidate(engine: Engine) -> GateVerdict:
+    (recorded,) = GateVerdictStore(engine).history(DYNAMIC_HORIZON_FORECAST)
+    return recorded.verdict
+
+
+def test_model_materialization_records_the_trained_model_hash_verdict_and_mlflow_version(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A manual run reads as of now, long after the data: no origin to score, so inconclusive."""
     job_defs = _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
 
     with patch(
         "shiro_mlops.pipelines.task_pipelines.log_training_run",
         return_value=TrackedRun(run_id="run-1", model_version="7"),
-    ):
+    ) as log_training_run:
         training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
             instance=dagster_instance
         )
 
     assert training.success
     metadata = _latest_model_metadata(dagster_instance)
-    activated = ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST)
-    assert activated is not None
-    assert metadata["model_sha256"] == MetadataValue.text(activated.model_sha256)
+    verdict = _gated_candidate(test_repo.engine)
+    assert metadata["model_sha256"] == MetadataValue.text(verdict.candidate_sha256)
     assert metadata["mlflow_model_version"] == MetadataValue.text("7")
+    assert metadata["gate_verdict"] == MetadataValue.text("inconclusive")
+    assert log_training_run.call_args.kwargs["tags"]["gate_verdict"] == "inconclusive"
+    assert training.output_for_node(NAMES.model)["model_path"] is None
+    assert ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST) is None
 
 
 def _train_with_n_estimators(
-    test_repo: TimeSeriesRepository, tmp_path, monkeypatch: pytest.MonkeyPatch, n_estimators: int
-) -> str:
-    """Run the training job with a model size of ``n_estimators``; return the stored model's hash."""
+    test_repo: TimeSeriesRepository,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    n_estimators: int,
+    *,
+    tags: dict[str, str],
+):
+    """Run the training job with a model size of ``n_estimators``; return its model materialization."""
     tasks = deployed_tasks()
     task = tasks[DYNAMIC_HORIZON_FORECAST]
     params = require_training(task).params
@@ -407,49 +446,104 @@ def _train_with_n_estimators(
         result = (
             _task_job_definitions(test_repo, tmp_path)
             .resolve_job_def(NAMES.training_job)
-            .execute_in_process(instance=DagsterInstance.ephemeral())
+            .execute_in_process(instance=DagsterInstance.ephemeral(), tags=tags)
         )
     assert result.success
     (materialization,) = result.asset_materializations_for_node(NAMES.model)
-    return materialization.metadata["model_sha256"].value
+    return materialization.metadata
 
 
-def test_each_training_stores_its_model_beside_the_earlier_one_and_activates_it(
+def test_only_training_results_that_win_the_gate_become_the_platform_model(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Until the gate exists, platform training activates its model as ``grandfathered`` (#478)."""
-    _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+    """Scheduled at the data's end, the gate scores the 14 validation days.
+
+    The first result beats the naive baseline (cold start) and becomes the platform
+    model; a one-tree model then loses to it: it is neither stored nor activated, and
+    the run still succeeds.
+    """
+    _trainable_task_definitions(test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch)
+    tick = (trainable_load["datetime"].max() + pd.Timedelta(hours=1)).to_pydatetime()
+    tags = scheduled_run_tags(
+        _task_schedule(NAMES.training_schedule),
+        tick.replace(tzinfo=TAIPEI),
+        dagster_instance,
+        resources={"time_series_repo": test_repo},
     )
 
-    first = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 5)
-    second = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 6)
+    winner = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
+    loser = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 1, tags=tags)
 
-    assert first != second
-    history = ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST)
-    assert [row.model_sha256 for row in history] == [first, second]
-    assert {(row.activation.provenance, row.activation.basis) for row in history} == {
-        (Provenance.PLATFORM, ActivationBasis.GRANDFATHERED)
-    }
-    for sha256 in (first, second):
-        stored = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST, sha256)
-        assert model_directory_sha256(stored) == sha256
+    assert (winner["gate_verdict"].value, loser["gate_verdict"].value) == ("passed", "failed")
+    assert winner["gate_opponent_sha256"] == MetadataValue.null()
+    assert loser["gate_opponent_sha256"].value == winner["model_sha256"].value
+    (activation,) = ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST)
+    assert activation.model_sha256 == winner["model_sha256"].value
+    assert (activation.activation.basis, activation.activation.basis_record_id) == (
+        ActivationBasis.GATE,
+        winner["gate_verdict_id"].value,
+    )
+    stored = model_directory(
+        settings.models_dir, DYNAMIC_HORIZON_FORECAST, winner["model_sha256"].value
+    )
+    assert model_directory_sha256(stored) == winner["model_sha256"].value
+    assert not model_directory(
+        settings.models_dir, DYNAMIC_HORIZON_FORECAST, loser["model_sha256"].value
+    ).exists()
+    (report,) = ServabilityReportStore(test_repo.engine).for_model(
+        DYNAMIC_HORIZON_FORECAST, loser["model_sha256"].value
+    )
+    assert report.check.servable
 
 
-def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
+def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_defs = _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    )
+    # 成品超過大小上限即不可服務；以 1 位元組的上限模擬。
+    monkeypatch.setattr(
+        "shiro_mlops.pipelines.task_pipelines.check_servability",
+        partial(check_servability, max_total_bytes=1),
+    )
+
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
+        training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
+            instance=dagster_instance, raise_on_error=False
+        )
+
+    assert not training.success
+    failure = training.failure_data_for_node(NAMES.model)
+    assert failure is not None and failure.user_failure_data is not None
+    sha256 = failure.user_failure_data.metadata["model_sha256"].value
+    (report,) = ServabilityReportStore(test_repo.engine).for_model(DYNAMIC_HORIZON_FORECAST, sha256)
+    assert not report.check.servable
+    assert [v["rule"] for v in report.check.violations] == ["servability-size-exceeded"]
+    assert GateVerdictStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
+    assert ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST) is None
+
+
+def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
+    test_repo: TimeSeriesRepository,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_defs = _trainable_task_definitions(
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
 
     with patch(
@@ -463,23 +557,23 @@ def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
     assert training.success
     assert training.output_for_node(NAMES.model)["run_id"] == "local_run"
     metadata = _latest_model_metadata(dagster_instance)
-    activated = ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST)
-    assert activated is not None
-    assert metadata["model_sha256"] == MetadataValue.text(activated.model_sha256)
+    assert metadata["model_sha256"] == MetadataValue.text(
+        _gated_candidate(test_repo.engine).candidate_sha256
+    )
     assert metadata["mlflow_model_version"] == MetadataValue.null()
 
 
 def test_training_then_monitoring_jobs_read_latest_persisted_actual_load(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Monitoring uses the latest persisted actual load and prior model without running ingestion assets."""
     job_defs = _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
 
     with patch(
@@ -489,7 +583,7 @@ def test_training_then_monitoring_jobs_read_latest_persisted_actual_load(
         training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
             instance=dagster_instance
         )
-    next_hour = taipower_raw_df["datetime"].max() + pd.Timedelta(hours=1)
+    next_hour = trainable_load["datetime"].max() + pd.Timedelta(hours=1)
     write_derived_load(test_repo.engine, derived_hourly_load(1, next_hour.to_pydatetime()))
 
     def refuse_full_history(*_: object, **__: object) -> None:
@@ -508,8 +602,8 @@ def test_training_then_monitoring_jobs_read_latest_persisted_actual_load(
     report = monitoring.output_for_node(NAMES.monitoring)
     assert report["task_id"] == DYNAMIC_HORIZON_FORECAST
     assert report["latest_target_time"] == next_hour.isoformat()
-    assert report["target_hours"] == len(taipower_raw_df) + 1
-    assert report["training_rows"] == len(taipower_raw_df)
+    assert report["target_hours"] == len(trainable_load) + 1
+    assert report["training_rows"] == len(trainable_load)
 
 
 def _task_schedule(name: str) -> ScheduleDefinition:
@@ -527,17 +621,17 @@ def _persist_hours_after(repository: TimeSeriesRepository, tick: datetime, hours
 
 def test_scheduled_training_reads_features_and_monitors_as_of_its_tick(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A run that starts late trains and reports on what was known at the tick, both from one as_of."""
     job_defs = _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
-    last_hour_at_tick = taipower_raw_df["datetime"].max()
+    last_hour_at_tick = trainable_load["datetime"].max()
     # 動態視界預報每日 00:00 訓練；tick 之後才入庫的小時不得進入這次訓練與監控。
     tick = (last_hour_at_tick + pd.Timedelta(hours=1)).to_pydatetime().replace(tzinfo=TAIPEI)
     tags = scheduled_run_tags(
@@ -557,23 +651,23 @@ def test_scheduled_training_reads_features_and_monitors_as_of_its_tick(
     assert training.output_for_node(NAMES.features)["datetime"].max() == last_hour_at_tick
     report = training.output_for_node(NAMES.monitoring)
     assert report["latest_target_time"] == last_hour_at_tick.isoformat()
-    assert report["target_hours"] == len(taipower_raw_df)
+    assert report["target_hours"] == len(trainable_load)
 
 
 def test_scheduled_monitoring_reports_on_the_target_known_at_its_tick(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_defs = _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
     with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
         job_defs.resolve_job_def(NAMES.training_job).execute_in_process(instance=dagster_instance)
-    last_hour_at_tick = taipower_raw_df["datetime"].max()
+    last_hour_at_tick = trainable_load["datetime"].max()
     tick = (last_hour_at_tick + pd.Timedelta(minutes=30)).to_pydatetime().replace(tzinfo=TAIPEI)
     tags = scheduled_run_tags(
         _task_schedule(NAMES.monitoring_schedule),
@@ -590,14 +684,14 @@ def test_scheduled_monitoring_reports_on_the_target_known_at_its_tick(
     assert monitoring.success
     report = monitoring.output_for_node(NAMES.monitoring)
     assert report["latest_target_time"] == last_hour_at_tick.isoformat()
-    assert report["target_hours"] == len(taipower_raw_df)
+    assert report["target_hours"] == len(trainable_load)
 
 
 @pytest.mark.parametrize("reexecuted", [False, True], ids=["manual", "re-execution-of-tick-run"])
 def test_training_without_a_scheduled_tick_reads_as_of_the_run_creation_time(
     test_repo: TimeSeriesRepository,
-    taipower_raw_df: pd.DataFrame,
-    cwa_observation_batch: CWAObservationBatch,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
     dagster_instance,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
@@ -605,9 +699,9 @@ def test_training_without_a_scheduled_tick_reads_as_of_the_run_creation_time(
 ) -> None:
     """A re-execution copies the tick run's tags but runs later, so the tick is not its as_of."""
     job_defs = _trainable_task_definitions(
-        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
-    last_hour_at_tick = taipower_raw_df["datetime"].max()
+    last_hour_at_tick = trainable_load["datetime"].max()
     tick = (last_hour_at_tick + pd.Timedelta(hours=1)).to_pydatetime().replace(tzinfo=TAIPEI)
     tick_tags = scheduled_run_tags(
         _task_schedule(NAMES.training_schedule),

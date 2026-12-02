@@ -8,6 +8,7 @@ number compares directly with the issued forecasts' track record.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,7 +16,6 @@ from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 from shiro_mlops.core.constants import DATETIME_COL, HOURS_PER_DAY, LOAD_MW_COL, SUBJECT_COL
@@ -23,9 +23,9 @@ from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR, is_stale_load_anchor
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.features.transformers import merge_weather_features
-from shiro_mlops.models.evaluator import evaluate_forecast
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, training_cutoff
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
+from shiro_mlops.tasks.output_contracts import LOAD_CURVE, ORIGIN_COL
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     TaskUnavailableError,
@@ -396,11 +396,16 @@ class _BacktestContext:
         """A stand-in that reads the inputs a fitted model of this task declares, without predicting.
 
         Serving reads what a model's declaration names, and the declaration depends only
-        on the task's recipe, so one fit on the whole training data declares it for every
-        origin the checks run on.
+        on the task's recipe, so one fit on the whole training data, validation hours
+        included, declares it for every origin the checks run on.
         """
-        model = fit_task(self.task, self.data).model
-        declared = platform_artifact(self.task, model, self.data, as_of=training_cutoff(self.data))
+        everything = dataclasses.replace(
+            self.data, validation_start=self.load[DATETIME_COL].max() + ONE_HOUR
+        )
+        model = fit_task(self.task, everything).model
+        declared = platform_artifact(
+            self.task, model, everything, as_of=training_cutoff(everything)
+        )
         return DeclaredModel(_InputsOnly(), declared.declaration)
 
     @cached_property
@@ -736,11 +741,30 @@ def _compute_horizon_mape(
     forecasts: dict[pd.Timestamp, _OriginForecast],
     horizon_hours: int,
 ) -> tuple[float, dict[int, float]]:
-    actual = np.array([forecast.actual for forecast in forecasts.values()], dtype=float)
-    predicted = np.array([forecast.predicted for forecast in forecasts.values()], dtype=float)
-    overall_mape = float(evaluate_forecast(actual.ravel(), predicted.ravel())["mape"])
+    """Score with the load curve contract's scorer, the one the evaluation gate uses.
+
+    Every origin forecasts every lead hour, so the scorer's equal-weight mean of the
+    per-lead MAPEs is the backtest's overall MAPE.
+    """
+    predictions = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    ORIGIN_COL: origin.floor("h"),
+                    DATETIME_COL: target_hours(origin, horizon_hours),
+                    PREDICTION_COL: forecast.predicted,
+                    LOAD_MW_COL: forecast.actual,
+                }
+            )
+            for origin, forecast in forecasts.items()
+        ],
+        ignore_index=True,
+    )
+    actual = predictions[[DATETIME_COL, LOAD_MW_COL]].drop_duplicates(DATETIME_COL)
+    score = LOAD_CURVE.score(predictions.drop(columns=LOAD_MW_COL), actual)
+    if score.core_metric is None:
+        raise ValueError("No origin forecast holds a scorable lead hour")
     mape_by_horizon = {
-        step: float(evaluate_forecast(actual[:, step - 1], predicted[:, step - 1])["mape"])
-        for step in range(1, horizon_hours + 1)
+        step: float(score.metrics[f"mape_lead_{step}"]) for step in range(1, horizon_hours + 1)
     }
-    return overall_mape, mape_by_horizon
+    return float(score.core_metric), mape_by_horizon

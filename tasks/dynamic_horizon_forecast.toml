@@ -10,6 +10,10 @@ stale_anchor_max_lag_hours = 3
 # Asia/Taipei 時間：每小時整點產生監控報告。
 monitoring = "0 * * * *"
 
+[gate]
+# 評估閘門：平台訓練的結果在平台模型核心指標的相對 5% 內即勝出（ADR-0020 §2.3）。
+tolerance = 0.05
+
 [health]
 # 驗證期 MAPE（%）低於此值為 HEALTHY，否則 WARNING。
 max_mape = 10.0
@@ -26,7 +30,6 @@ fields = ["temperature", "relative_humidity"]
 [training.policies]
 # 推算序列無法回補；未滿 28 日（672 小時）不得訓練（ADR-0008）。
 min_training_hours = 672
-validation_fraction = 0.2
 
 [training.params]
 lags = [1, 2, 24, 48, 168]   # 現行模型實際使用的 lag；lag 3 從未進入訓練特徵

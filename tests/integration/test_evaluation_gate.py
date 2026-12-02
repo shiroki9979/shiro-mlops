@@ -1,0 +1,344 @@
+"""The evaluation gate through the runner (spec seam 1): verdicts from models scored on persisted data.
+
+Expected values come from the spec's examples and ADR-0020 §2.3. The model doubles
+predict the persisted actual load scaled by a known factor, so their MAPE on any window
+is that factor's error exactly.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from shiro_mlops.data.activation_store import Provenance
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
+from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.tasks.artifact import DeclaredModel
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.gate import Contender, evaluate_gate, gate_candidate
+from shiro_mlops.tasks.output_contracts import LoadCurve
+from shiro_mlops.tasks.runner import TaskRuntime
+from shiro_mlops.tasks.types.base import PredictionData
+from tests.helpers import (
+    canonical_observation_batch,
+    fixture_clock,
+    task_runtime,
+    write_derived_load,
+)
+
+ARTIFACTS = Path(__file__).parents[1] / "fixtures" / "artifacts"
+HIGH_LOAD_ALERT = "high_load_alert"
+LOAD_PATTERN_ANOMALY = "load_pattern_anomaly"
+LAST_HOUR = datetime(2026, 11, 30, 23, 0)
+AS_OF = LAST_HOUR + timedelta(minutes=30)
+HOURS = 24 * 40
+FULL_WINDOW_CUTOFF = AS_OF - timedelta(days=15)
+TEN_DAY_CUTOFF = datetime(2026, 11, 20, 23, 0)
+A, B, C = "a" * 64, "b" * 64, "c" * 64
+
+
+def _trending_load(hours: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """A daily pattern on a rising trend, so the week-ago naive baseline misses by about 8%."""
+    times = pd.date_range(end=LAST_HOUR, periods=hours, freq="h")
+    daily = np.sin(2 * np.pi * times.hour / 24.0)
+    load = pd.DataFrame(
+        {"datetime": times, "load_mw": 30000.0 + 3000.0 * daily + 20.0 * np.arange(hours)}
+    )
+    weather = pd.DataFrame(
+        {"datetime": times, "temperature": 28.0 + 4.0 * daily, "relative_humidity": 75.0}
+    )
+    return load, weather
+
+
+def _seed(repository: TimeSeriesRepository, load: pd.DataFrame, weather: pd.DataFrame) -> None:
+    write_derived_load(repository.engine, load)
+    repository.cwa_weather_store.upsert_cwa_observation_batch(
+        canonical_observation_batch(weather.assign(location="Taipei"))
+    )
+
+
+@pytest.fixture
+def actual() -> pd.DataFrame:
+    return _trending_load(HOURS)[0]
+
+
+@pytest.fixture
+def runtime(test_repo: TimeSeriesRepository, actual: pd.DataFrame) -> TaskRuntime:
+    _seed(test_repo, actual, _trending_load(HOURS)[1])
+    return task_runtime(test_repo)
+
+
+@dataclass(frozen=True)
+class _ScaledActual:
+    """Predicts the persisted actual load of each weather hour times ``factor``."""
+
+    actual: pd.Series
+    factor: float
+
+    def predict(self, data: PredictionData) -> pd.DataFrame:
+        hours = pd.DatetimeIndex(pd.to_datetime(data.weather["datetime"]))
+        return pd.DataFrame(
+            {
+                "datetime": hours,
+                "predicted_load_mw": self.actual.reindex(hours).to_numpy() * self.factor,
+            }
+        )
+
+    def save(self, directory: Path) -> None:
+        raise AssertionError("the gate never saves a model")
+
+
+@dataclass(frozen=True)
+class _NeverHighLoad:
+    """Never alerts: every hour is predicted below the threshold."""
+
+    def predict(self, data: PredictionData) -> pd.DataFrame:
+        hours = pd.DatetimeIndex(pd.to_datetime(data.weather["datetime"]))
+        return pd.DataFrame(
+            {
+                "datetime": hours,
+                "is_high_load": False,
+                "probability": 0.0,
+                "threshold_mw": 30000.0,
+            }
+        )
+
+    def save(self, directory: Path) -> None:
+        raise AssertionError("the gate never saves a model")
+
+
+@dataclass(frozen=True)
+class _DayOverDayJump:
+    """Flags the window ending at the anchor when its load moved over 5% from a day earlier."""
+
+    def predict(self, data: PredictionData) -> pd.DataFrame:
+        load = data.load_history.sort_values("datetime")["load_mw"].to_numpy()
+        jump = abs(load[-1] / load[-25] - 1.0)
+        return pd.DataFrame(
+            {
+                "datetime": [data.anchor],
+                "anomaly_score": [jump],
+                "is_anomaly": [jump > 0.05],
+                "threshold": [0.05],
+            }
+        )
+
+    def save(self, directory: Path) -> None:
+        raise AssertionError("the gate never saves a model")
+
+
+def _declaration(task_type: str, task_id: str, cutoff: datetime) -> Declaration:
+    golden = ARTIFACTS / task_type / "format_v1" / DECLARATION_FILE
+    declaration = Declaration.from_json(golden.read_text(encoding="utf-8"))
+    return declaration.model_copy(update={"task_id": task_id, "training_cutoff": cutoff})
+
+
+def _load_curve_model(
+    actual: pd.DataFrame, sha256: str, factor: float, *, cutoff: datetime = FULL_WINDOW_CUTOFF
+) -> Contender:
+    series = actual.set_index("datetime")["load_mw"]
+    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, cutoff)
+    return Contender(sha256, DeclaredModel(_ScaledActual(series, factor), declaration))
+
+
+def _evaluate(
+    runtime: TaskRuntime,
+    candidate: Contender,
+    opponent: Contender | None,
+    *,
+    provenance: Provenance = Provenance.PLATFORM,
+):
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    return evaluate_gate(task, candidate, opponent, runtime, provenance=provenance, as_of=AS_OF)
+
+
+@pytest.fixture
+def verdicts(test_repo: TimeSeriesRepository) -> GateVerdictStore:
+    return GateVerdictStore(test_repo.engine)
+
+
+def _gate(runtime: TaskRuntime, verdicts: GateVerdictStore, candidate, opponent):
+    return gate_candidate(
+        deployed_task(DYNAMIC_HORIZON_FORECAST),
+        candidate,
+        opponent,
+        runtime,
+        verdicts,
+        provenance=Provenance.PLATFORM,
+        as_of=AS_OF,
+        clock=fixture_clock,
+    )
+
+
+# --- verdicts ------------------------------------------------------------------------------
+
+
+def test_a_platform_result_within_tolerance_passes_and_keeps_its_verdict(
+    runtime: TaskRuntime, actual: pd.DataFrame, verdicts: GateVerdictStore
+) -> None:
+    """Platform model MAPE 5.00, training result 5.20, tolerance 5%: passed (bound 5.25)."""
+    candidate, opponent = _load_curve_model(actual, A, 1.052), _load_curve_model(actual, B, 1.05)
+    first = _gate(runtime, verdicts, candidate, opponent)
+
+    again = _gate(runtime, verdicts, candidate, opponent)
+
+    verdict = first.recorded.verdict
+    assert verdict.verdict is Verdict.PASSED
+    assert verdict.candidate_core_metric == pytest.approx(5.2)
+    assert verdict.opponent_core_metric == pytest.approx(5.0)
+    assert verdict.naive_core_metric == pytest.approx(8.0, abs=1.5)
+    assert (verdict.tolerance, verdict.scorer_version, verdict.core_metric) == (0.05, 1, "mape")
+    assert verdict.report["candidate"]["admitted_origins"] == verdict.report["origins"] > 300
+    assert first.evaluated and not again.evaluated
+    assert again.recorded == first.recorded
+    assert verdicts.for_candidate(DYNAMIC_HORIZON_FORECAST, A) == (first.recorded,)
+
+
+def test_a_platform_result_beyond_tolerance_fails_for_good(
+    runtime: TaskRuntime, actual: pd.DataFrame, verdicts: GateVerdictStore
+) -> None:
+    """MAPE 5.00 against 5.30 fails; a failed candidate is never evaluated again, whoever the opponent."""
+    candidate = _load_curve_model(actual, A, 1.053)
+    failed = _gate(runtime, verdicts, candidate, _load_curve_model(actual, B, 1.05))
+
+    against_weaker = _gate(runtime, verdicts, candidate, _load_curve_model(actual, C, 1.30))
+
+    assert failed.recorded.verdict.verdict is Verdict.FAILED
+    assert not against_weaker.evaluated
+    assert against_weaker.recorded == failed.recorded
+
+
+def test_a_handoff_that_only_ties_the_serving_model_fails(
+    runtime: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    """Serving model MAPE 5.00, hand-off 5.00: failed, the serving model stays."""
+    evaluation = _evaluate(
+        runtime,
+        _load_curve_model(actual, A, 1.05),
+        _load_curve_model(actual, B, 0.95),
+        provenance=Provenance.HANDOFF,
+    )
+
+    assert evaluation.verdict is Verdict.FAILED
+    assert evaluation.tolerance is None
+
+
+def test_without_a_platform_model_the_opponent_is_the_naive_baseline(
+    runtime: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    evaluation = _evaluate(runtime, _load_curve_model(actual, A, 1.05), None)
+
+    assert evaluation.opponent is None
+    assert evaluation.verdict is Verdict.PASSED
+    assert evaluation.naive.core_metric is not None
+    assert evaluation.naive.core_metric > 5.0
+
+
+def test_a_window_without_any_high_load_hour_is_inconclusive_not_failed(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    times = pd.date_range(end=LAST_HOUR, periods=HOURS, freq="h")
+    flat = pd.DataFrame({"datetime": times, "load_mw": 30000.0})
+    _seed(
+        test_repo,
+        flat,
+        pd.DataFrame({"datetime": times, "temperature": 28.0, "relative_humidity": 75.0}),
+    )
+    task = deployed_task(HIGH_LOAD_ALERT)
+    candidate = Contender(
+        A,
+        DeclaredModel(
+            _NeverHighLoad(),
+            _declaration("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF),
+        ),
+    )
+
+    evaluation = evaluate_gate(
+        task, candidate, None, task_runtime(test_repo), provenance=Provenance.PLATFORM, as_of=AS_OF
+    )
+
+    assert evaluation.verdict is Verdict.INCONCLUSIVE
+    assert evaluation.candidate.score.core_metric is None
+
+
+def test_anomaly_flags_are_scored_on_windows_with_injected_anomalies(
+    runtime: TaskRuntime,
+) -> None:
+    """Every model of the anomaly flag contract is scored on the same injected windows."""
+    task = deployed_task(LOAD_PATTERN_ANOMALY)
+    candidate = Contender(
+        A,
+        DeclaredModel(
+            _DayOverDayJump(),
+            _declaration("unsupervised_reconstruction", LOAD_PATTERN_ANOMALY, FULL_WINDOW_CUTOFF),
+        ),
+    )
+
+    evaluation = evaluate_gate(
+        task, candidate, None, runtime, provenance=Provenance.PLATFORM, as_of=AS_OF
+    )
+
+    metrics = evaluation.candidate.score.metrics
+    assert (metrics["false_positive_rate"], metrics["recall_sudden_drop"]) == (0.0, 1.0)
+    assert metrics["recall_level_shift"] == 1.0
+    assert evaluation.naive.core_metric == 0.0
+    assert evaluation.verdict is Verdict.PASSED
+
+
+# --- the verdict log ------------------------------------------------------------------------
+
+
+def test_a_pass_against_one_opponent_is_evaluated_again_against_another(
+    runtime: TaskRuntime, actual: pd.DataFrame, verdicts: GateVerdictStore
+) -> None:
+    candidate = _load_curve_model(actual, A, 1.052)
+    against_b = _gate(runtime, verdicts, candidate, _load_curve_model(actual, B, 1.05))
+
+    against_c = _gate(runtime, verdicts, candidate, _load_curve_model(actual, C, 1.01))
+
+    assert against_c.evaluated
+    assert against_c.recorded.verdict.opponent_sha256 == C
+    assert against_c.recorded.verdict.verdict is Verdict.FAILED
+    assert verdicts.for_candidate(DYNAMIC_HORIZON_FORECAST, A) == (
+        against_b.recorded,
+        against_c.recorded,
+    )
+
+
+def test_a_pass_under_an_older_scorer_version_is_stale(
+    runtime: TaskRuntime,
+    actual: pd.DataFrame,
+    verdicts: GateVerdictStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, opponent = _load_curve_model(actual, A, 1.052), _load_curve_model(actual, B, 1.05)
+    old = _gate(runtime, verdicts, candidate, opponent)
+    monkeypatch.setattr(LoadCurve, "scorer_version", LoadCurve.scorer_version + 1)
+
+    new = _gate(runtime, verdicts, candidate, opponent)
+
+    assert new.evaluated
+    assert new.recorded.verdict.scorer_version == old.recorded.verdict.scorer_version + 1
+
+
+def test_ten_days_of_origins_after_the_training_cutoffs_is_inconclusive_until_evaluated_again(
+    runtime: TaskRuntime, actual: pd.DataFrame, verdicts: GateVerdictStore
+) -> None:
+    """A perfect candidate is still inconclusive: lead 168 has pairs on fewer than 7 days."""
+    candidate = _load_curve_model(actual, A, 1.0, cutoff=TEN_DAY_CUTOFF)
+    opponent = _load_curve_model(actual, B, 1.05)
+    first = _gate(runtime, verdicts, candidate, opponent)
+
+    again = _gate(runtime, verdicts, candidate, opponent)
+
+    assert first.recorded.verdict.verdict is Verdict.INCONCLUSIVE
+    assert first.recorded.verdict.window_start is not None
+    assert first.recorded.verdict.window_start > TEN_DAY_CUTOFF
+    assert again.evaluated
+    assert again.recorded.id != first.recorded.id

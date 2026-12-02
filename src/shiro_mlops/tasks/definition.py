@@ -61,7 +61,6 @@ class TrainingPolicies(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     min_training_hours: PositiveInt
-    validation_fraction: float = Field(gt=0.0, lt=1.0)
     max_training_hours: PositiveInt | None = None
 
     @model_validator(mode="after")
@@ -112,6 +111,21 @@ class TaskSchedule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     monitoring: CronExpression
+
+
+DEFAULT_GATE_TOLERANCE = 0.05
+
+
+class GateSettings(BaseModel):
+    """The ``[gate]`` table: how the evaluation gate judges this task's platform training results.
+
+    ``tolerance`` is the relative margin by which a platform training result may score
+    worse than the platform model and still win (ADR-0020 §2.3).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tolerance: float = Field(default=DEFAULT_GATE_TOLERANCE, ge=0.0, lt=1.0)
 
 
 # 權重總和容許的浮點誤差；TOML 中的十進位權重（例如 0.45、0.3、0.25）相加不一定剛好為 1。
@@ -173,6 +187,7 @@ class _TaskFile(BaseModel):
     stale_anchor_max_lag_hours: PositiveInt
     schedule: TaskSchedule
     health: dict[str, Any]
+    gate: GateSettings = GateSettings()
     training: _TrainingSection | None = None
 
 
@@ -221,6 +236,7 @@ class TaskDefinition:
     health: BaseModel
     """Thresholds of the output contract's ``health_model``; the contract owns the rule."""
     training: TrainingSpec | None
+    gate: GateSettings = GateSettings()
 
 
 class TaskNotTrainedError(LookupError):
@@ -277,6 +293,7 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         schedule=spec.schedule,
         health=_validate(path, contract.health_model, spec.health, location="health"),
         training=training,
+        gate=spec.gate,
     )
 
 

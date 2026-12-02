@@ -76,6 +76,8 @@ if TYPE_CHECKING:
     from shiro_mlops.data.repository import TimeSeriesRepository
 
 TARGET_COLUMNS = [DATETIME_COL, SUBJECT_COL, LOAD_MW_COL]
+VALIDATION_WINDOW = timedelta(days=14)
+"""Platform training validates on, and the evaluation gate scores, this many days (ADR-0020 §2.3)."""
 
 
 @dataclass(frozen=True)
@@ -181,7 +183,7 @@ def load_training_data(
 
     The gate counts all accumulated history; the read keeps only the training window
     (``training.policies.max_training_hours``) when the task declares one. Observed weather and
-    the validation split follow the target rows that were read. Every row counts, however
+    the validation split (the last ``VALIDATION_WINDOW``) follow the target rows that were read. Every row counts, however
     late it was written, so targets take their final values.
     """
     policies = require_training(task).policies
@@ -201,7 +203,7 @@ def load_training_data(
     return TrainingData(
         load=load,
         weather=load_observed_weather(task, runtime, start=first, end=last, known_by=None),
-        validation_start=_validation_start(load[DATETIME_COL], policies.validation_fraction),
+        validation_start=_validation_start(load[DATETIME_COL]),
     )
 
 
@@ -243,9 +245,7 @@ def training_data_from_table(task: TaskDefinition, table: pd.DataFrame) -> Train
     return TrainingData(
         load=load,
         weather=weather,
-        validation_start=_validation_start(
-            load[DATETIME_COL], require_training(task).policies.validation_fraction
-        ),
+        validation_start=_validation_start(load[DATETIME_COL]),
     )
 
 
@@ -348,12 +348,54 @@ def predict_task(
     ``ObservedInputsIncompleteError`` (all ``TaskUnavailableError``) instead of
     degrading where no substitute exists.
     """
+    return predict_prepared(
+        model, prepare_inputs(task, model, runtime, as_of=as_of, horizon_hours=horizon_hours)
+    )
+
+
+@dataclass(frozen=True)
+class PreparedInputs:
+    """Prediction inputs read and admitted for one request; any model declaring the same inputs can use them.
+
+    ``inputs`` is what the declaration asked for, so a caller predicting several models
+    at one ``as_of`` reads the stores once per distinct ``inputs``.
+    """
+
+    request: _ServingRequest
+    data: PredictionData
+    weather: WeightedWeather
+
+    @property
+    def inputs(self) -> ServingInputs:
+        return self.request.inputs
+
+
+def prepare_inputs(
+    task: TaskDefinition,
+    model: DeclaredModel,
+    runtime: TaskRuntime,
+    *,
+    as_of: datetime,
+    horizon_hours: int | None,
+) -> PreparedInputs:
+    """Read and admit the inputs ``model`` declares, as ``predict_task`` does before predicting.
+
+    Raises the same ``TaskUnavailableError`` subclasses as ``predict_task``.
+    """
     request = _ServingRequest(task, serving_inputs(model), runtime, as_of, horizon_hours)
     data, weather = _prepare_prediction(request)
+    return PreparedInputs(request, data, weather)
+
+
+def predict_prepared(model: DeclaredModel, prepared: PreparedInputs) -> PredictionOutcome:
+    """Predict on inputs ``prepare_inputs`` read for a model declaring the same inputs."""
+    if serving_inputs(model) != prepared.inputs:
+        raise ValueError("The model declares other inputs than the prepared ones")
+    request, data = prepared.request, prepared.data
     predictions = model.predict(data)
-    weather = request.weather_path.align(predictions, weather)
+    weather = request.weather_path.align(predictions, prepared.weather)
     return PredictionOutcome(
-        subject=task.subject,
+        subject=request.task.subject,
         load_anchor=data.anchor,
         mode=weather.mode,
         predictions=predictions,
@@ -625,8 +667,10 @@ def _training_window_start(max_training_hours: int | None, as_of: datetime) -> d
     return floor_to_hour(as_of) + ONE_HOUR - timedelta(hours=max_training_hours)
 
 
-def _validation_start(times: pd.Series, validation_fraction: float) -> pd.Timestamp:
-    """The shared out-of-time split: the latest ``validation_fraction`` of target hours validate."""
-    ordered = pd.Series(pd.to_datetime(times).sort_values().unique())
-    split_index = min(int(len(ordered) * (1.0 - validation_fraction)), len(ordered) - 1)
-    return pd.Timestamp(ordered.iloc[split_index])
+def _validation_start(times: pd.Series) -> pd.Timestamp:
+    """The shared out-of-time split: target hours in the ``VALIDATION_WINDOW`` ending at the last one validate.
+
+    The window is the evaluation gate's (ADR-0020 §2.3), so a model's training cutoff
+    falls before it and the gate can score the platform's result on the same days.
+    """
+    return pd.Timestamp(pd.to_datetime(times).max()) - VALIDATION_WINDOW + ONE_HOUR

@@ -53,7 +53,7 @@ from tests.helpers import (
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 ANCHOR = pd.Timestamp(LAST_HOUR)
-HOURS = 24 * 21
+HOURS = 24 * 28
 HORIZON_HOURS = 6
 FRESH_AS_OF = ANCHOR + pd.Timedelta(minutes=30)
 STALE_AS_OF = ANCHOR + pd.Timedelta(hours=3, minutes=1)
@@ -174,7 +174,7 @@ def test_training_reads_no_target_hour_starting_after_as_of(
 def test_training_reads_only_the_training_window_ending_at_as_of(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
-    """A 400-hour window over 504 stored hours keeps the latest 400 and splits within them."""
+    """A 400-hour window over 672 stored hours keeps the latest 400 and splits within them."""
     windowed = replace_training(
         task,
         policies=require_training(task).policies.model_copy(
@@ -189,16 +189,17 @@ def test_training_reads_only_the_training_window_ending_at_as_of(
     assert data.load["datetime"].max() == ANCHOR
     assert len(data.load) == 400
     assert data.weather["datetime"].min() == first_hour
-    assert data.validation_start == first_hour + pd.Timedelta(hours=320)
+    assert data.validation_start == ANCHOR - pd.Timedelta(hours=14 * 24 - 1)
 
 
-def test_training_data_splits_the_latest_validation_fraction_of_target_hours(
+def test_training_data_validates_on_the_latest_14_days_of_target_hours(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
     data = load_training_data(task, runtime, as_of=FRESH_AS_OF)
 
-    expected_split = data.load["datetime"].iloc[int(HOURS * 0.8)]
-    assert data.validation_start == expected_split
+    validated = data.load[data.load["datetime"] >= data.validation_start]
+    assert len(validated) == 14 * 24
+    assert validated["datetime"].max() == ANCHOR
     assert list(data.weather.columns) == ["datetime", "temperature", "relative_humidity"]
 
 

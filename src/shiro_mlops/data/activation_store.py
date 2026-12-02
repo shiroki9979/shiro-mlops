@@ -6,8 +6,8 @@ The newest row of a task names the model the API serves and issued forecasts use
 database rejects UPDATE and DELETE (migration ``0008_create_activation``), so this store
 only appends and reads.
 
-Until the reconciler exists, platform training writes the rows itself, with basis
-``grandfathered`` since no gate verdict exists yet to refer to.
+Until the reconciler exists, platform training writes the rows itself when its result
+passes the evaluation gate, with basis ``gate`` referring to that verdict.
 """
 
 from __future__ import annotations

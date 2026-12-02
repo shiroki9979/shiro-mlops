@@ -113,15 +113,38 @@ def test_a_platform_artifact_declares_the_task_the_recipe_and_its_training(train
     assert declaration.provenance == PlatformProvenance(as_of=TRAINED_AS_OF, commit=None)
 
 
-def test_the_training_cutoff_is_the_last_target_hour_holding_actual_load(trained_model) -> None:
+def test_the_training_cutoff_is_the_last_fitted_target_hour_holding_actual_load(
+    trained_model,
+) -> None:
+    """Validation hours are held out of fitting, so the gate can score the model on them."""
     hourly, _ = hourly_load_with_weather(24 * 21, LAST_HOUR)
-    trailing_gap = hourly.assign(load_mw=hourly["load_mw"].where(hourly.index < len(hourly) - 3))
+    fitted = hourly.index < len(hourly) - 48
+    gap_before_validation = hourly.assign(
+        load_mw=hourly["load_mw"].where(~fitted | (hourly.index < len(hourly) - 51))
+    )
 
     declaration = platform_artifact(
-        _task(), trained_model, _training_data(trailing_gap), as_of=TRAINED_AS_OF
+        _task(), trained_model, _training_data(gap_before_validation), as_of=TRAINED_AS_OF
     ).declaration
 
-    assert declaration.training_cutoff == LAST_HOUR - pd.Timedelta(hours=3)
+    assert declaration.training_cutoff == LAST_HOUR - pd.Timedelta(hours=51)
+
+
+def test_without_validation_hours_the_training_cutoff_is_the_last_target_hour(
+    trained_model,
+) -> None:
+    hourly, weather = hourly_load_with_weather(24 * 21, LAST_HOUR)
+    everything_fitted = TrainingData(
+        load=hourly,
+        weather=weather,
+        validation_start=pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1),
+    )
+
+    declaration = platform_artifact(
+        _task(), trained_model, everything_fitted, as_of=TRAINED_AS_OF
+    ).declaration
+
+    assert declaration.training_cutoff == LAST_HOUR
 
 
 def test_the_declaration_is_written_beside_the_native_model_file(
@@ -145,7 +168,7 @@ def test_the_declaration_is_written_beside_the_native_model_file(
         "training_cutoff",
         "provenance",
     ]
-    assert written["training_cutoff"] == "2026-09-20T23:00:00"
+    assert written["training_cutoff"] == "2026-09-18T23:00:00"
     assert written["provenance"] == {
         "origin": "platform",
         "as_of": "2026-09-21T00:05:00",

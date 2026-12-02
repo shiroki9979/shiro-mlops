@@ -51,7 +51,7 @@ from tests.helpers import (
 )
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
-HOURS = 24 * 21
+HOURS = 24 * 28
 HORIZON_HOURS = 6
 AS_OF = datetime(2026, 9, 20, 23, 30)
 # 晚於 AS_OF 才寫入、但早於凍結：以 AS_OF 為知悉時間時不可見，以 AFTER_LATE_ROWS 為知悉時間時可見。
@@ -326,11 +326,13 @@ def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(
     }
     assert manifest.excluded_tables == (
         "activation",
+        "gate_verdict",
         "legacy_cwa_weather",
         "raw_cwa_observation_batch",
         "raw_taipower_supply_demand_snapshot",
         "raw_taipower_unit_generation_batch",
         "raw_taipower_unit_generation_snapshot",
+        "servability_report",
         "worktree_update",
     )
     assert manifest.excluded_columns == {"raw_cwa_forecast_release": ("raw_payload",)}

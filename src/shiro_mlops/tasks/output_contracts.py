@@ -321,6 +321,33 @@ class AnomalyFlag:
     scorer_version: ClassVar[int] = 1
     health_model: ClassVar[type[AnomalyFlagHealth]] = AnomalyFlagHealth
     max_false_positive_rate: ClassVar[float] = 0.05
+    injection_hours: ClassVar[int] = HOURS_PER_DAY
+    sudden_drop_hours: ClassVar[int] = 6
+    sudden_drop_fraction: ClassVar[float] = 0.2
+    level_shift_fraction: ClassVar[float] = 0.1
+
+    def inject(self, load_history: pd.DataFrame, kind: str) -> pd.DataFrame:
+        """``load_history`` with one synthetic anomaly in the ``injection_hours`` ending at its last hour.
+
+        How the evaluation gate makes injected windows for any model of this contract:
+        ``sudden_drop`` cuts the last ``sudden_drop_hours`` by ``sudden_drop_fraction``
+        (a large outage); ``pattern_swap`` rotates the last day by half a day (night-time
+        demand at noon); ``level_shift`` raises the last day by ``level_shift_fraction``.
+        """
+        if kind not in SYNTHETIC_ANOMALY_KINDS:
+            raise ValueError(
+                f"unknown synthetic anomaly {kind!r}; known: {list(SYNTHETIC_ANOMALY_KINDS)}"
+            )
+        ordered = load_history.sort_values(DATETIME_COL, ignore_index=True)
+        load = ordered[LOAD_MW_COL].to_numpy(dtype=float).copy()
+        day = slice(max(len(load) - self.injection_hours, 0), len(load))
+        if kind == "sudden_drop":
+            load[len(load) - self.sudden_drop_hours :] *= 1.0 - self.sudden_drop_fraction
+        elif kind == "pattern_swap":
+            load[day] = np.roll(load[day], self.injection_hours // 2)
+        else:
+            load[day] *= 1.0 + self.level_shift_fraction
+        return ordered.assign(**{LOAD_MW_COL: load})
 
     def score(self, clean: pd.DataFrame, injected: Mapping[str, pd.DataFrame]) -> Score:
         """Mean recall over the three synthetic anomalies, qualified only within the false-alarm cap.

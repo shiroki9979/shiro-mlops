@@ -282,7 +282,7 @@ def declared_for(model: TaskModel, task_id: str) -> TaskModel:
 
 
 def activate(models: ModelStore, task_id: str, sha256: str) -> None:
-    """Make ``sha256`` the task's serving model, as platform training does until the gate exists."""
+    """Make ``sha256`` the task's serving model, as adopting a model of the earlier layout does."""
     models.activations.append(
         Activation(
             task_id=task_id,

@@ -38,6 +38,8 @@ RECORDED_IDS = [
     "0006_move_unit_generation_payload_to_batch",
     "0007_create_worktree_update",
     "0008_create_activation",
+    "0009_create_servability_report",
+    "0010_create_gate_verdict",
 ]
 
 
