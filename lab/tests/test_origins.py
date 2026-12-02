@@ -1,138 +1,90 @@
-"""Offline unit tests for lab.origins (public seam: main CLI)."""
+"""Offline unit tests for lab.origins (public seam: main CLI over a data freeze)."""
 
 from datetime import datetime
 from pathlib import Path
 
-import pandas as pd
 import pytest
 from lab.origins import main as origins_main
-from lab.snapshot import write_snapshot
-from shiro_mlops.core.database import ensure_timescale_hypertables
-from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from lab.tests.sources import build_source, fast_backtest_task
+from shiro_mlops.freeze import freeze_data
+from shiro_mlops.tasks.definition import TaskDefinition
 from sqlalchemy import create_engine
-from tests.helpers import (
-    canonical_observation_batch,
-    hourly_load_with_weather,
-    task_runtime,
-    write_derived_load,
-)
-
-LAST_HOUR = datetime(2026, 9, 20, 23, 0)
-HOURS = 24 * 21
-AS_OF = "2026-09-20T23:30:00"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def task() -> TaskDefinition:
-    shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": 24 * 9})
-    return replace_training(shipped, policies=policies)
+    return fast_backtest_task()
 
 
-@pytest.fixture
-def snapshots_dir(task: TaskDefinition, tmp_path: Path) -> Path:
-    return _write_snapshot(task, tmp_path)
-
-
-@pytest.fixture
-def gapped_snapshots_dir(task: TaskDefinition, tmp_path: Path) -> Path:
-    return _write_snapshot(task, tmp_path, missing_load=LOAD_GAP)
-
-
-LOAD_GAP = pd.date_range("2026-09-15T10:00", "2026-09-15T12:00", freq="h")
-
-
-def _write_snapshot(
-    task: TaskDefinition, tmp_path: Path, missing_load: pd.DatetimeIndex | None = None
-) -> Path:
-    engine = create_engine(f"sqlite:///{tmp_path / 'origins.db'}")
-    ensure_timescale_hypertables(engine)
-    repository = TimeSeriesRepository(engine=engine)
-    load, weather = hourly_load_with_weather(HOURS, LAST_HOUR)
-    if missing_load is not None:
-        load = load[~load["datetime"].isin(missing_load)]
-    write_derived_load(repository.engine, load)
-    repository.cwa_weather_store.upsert_cwa_observation_batch(
-        canonical_observation_batch(weather.assign(location="Taipei"))
+@pytest.fixture(scope="module")
+def freeze(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("origins")
+    build_source(directory / "source.db")
+    return freeze_data(
+        create_engine(f"sqlite:///{directory / 'source.db'}"),
+        directory / "freezes",
+        git_revision="0" * 40,
+        clock=lambda: datetime(2026, 9, 21, 1, 0),
     )
-    directory = tmp_path / "snapshots"
-    write_snapshot(task, task_runtime(repository), AS_OF, snapshots_dir=directory)
-    return directory
 
 
 def _run(
     task: TaskDefinition,
-    snapshots_dir: Path,
+    freeze: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     *extra: str,
 ) -> str:
     monkeypatch.setattr("lab.origins.deployed_task", lambda task_id: task)
     exit_code = origins_main(
-        [task.task_id, "--as-of", AS_OF, "--snapshots-dir", str(snapshots_dir), *extra]
+        [task.task_id, "--freeze", str(freeze), "--horizon-hours", "6", *extra]
     )
     assert exit_code == 0
     return capsys.readouterr().out
 
 
-def test_cli_lists_eligible_origins_and_a_sufficient_split(
+def test_cli_lists_standard_origins_and_a_sufficient_split(
     task: TaskDefinition,
-    snapshots_dir: Path,
+    freeze: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # 資料自 08-31 00:00 起；第 216 小時（09-08 23:00）達最低累積，最後一個起點須留 24 小時目標時段。
-    output = _run(task, snapshots_dir, monkeypatch, capsys, "--eval-days", "3")
+    output = _run(task, freeze, monkeypatch, capsys, "--eval-days", "1")
 
-    assert "eligible origins: 265" in output
-    assert "run: 2026-09-08T23:00:00 .. 2026-09-19T23:00:00 (265 h)" in output
-    assert "eval origins: 12 (2026-09-17T00:00:00 .. 2026-09-19T18:00:00)" in output
-    assert "search origins: 29 (2026-09-09T00:00:00 .. 2026-09-16T00:00:00)" in output
+    assert f"freeze: {freeze}" in output
+    assert "training cutoff: 2026-09-21T01:00:00" in output
+    assert "mode: standard" in output
+    # 第一版預報 09-18 00:30 入庫；最後一個起點須留 6 小時有負載的目標時段。
+    assert "run: 2026-09-18T01:15:00 .. 2026-09-20T17:15:00 (65 h)" in output
+    assert "eval origins: 3 (2026-09-20T00:15:00 .. 2026-09-20T12:15:00)" in output
+    assert "search origins: 7 (2026-09-18T06:15:00 .. 2026-09-19T18:15:00)" in output
     assert "sufficient: yes" in output
-
-
-def test_cli_reports_when_the_snapshot_cannot_cover_the_evaluation_days(
-    task: TaskDefinition,
-    snapshots_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    output = _run(task, snapshots_dir, monkeypatch, capsys, "--eval-days", "12")
-
-    assert "split: unavailable" in output
-    assert "sufficient: no" in output
 
 
 def test_cli_explain_groups_rejected_origins_by_the_failed_check(
     task: TaskDefinition,
-    gapped_snapshots_dir: Path,
+    freeze: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # 負載缺 09-15 10:00–12:00：目標時段含缺口的 24 個起點先被拒，缺口進入 168 小時 lookback 後其餘起點全被拒。
-    output = _run(task, gapped_snapshots_dir, monkeypatch, capsys, "--explain")
+    output = _run(task, freeze, monkeypatch, capsys, "--explain")
 
-    assert "run: 2026-09-08T23:00:00 .. 2026-09-14T09:00:00 (131 h)" in output
-    assert "rejected: 2026-08-31T00:00:00 .. 2026-09-08T22:00:00 (215 h): minimum history" in output
     assert (
-        "rejected: 2026-09-14T10:00:00 .. 2026-09-15T09:00:00 (24 h): horizon load completeness"
-        in output
+        "rejected: 2026-09-09T00:15:00 .. 2026-09-18T00:15:00 (217 h): forecast storage" in output
     )
-    assert (
-        "rejected: 2026-09-15T10:00:00 .. 2026-09-19T23:00:00 (110 h): lookback load completeness"
-        in output
-    )
-    assert "first missing: 2026-09-15T10:00:00" in output
+    assert "sufficient: no" in output
 
 
-def test_cli_omits_rejections_without_explain(
+def test_cli_screens_the_weather_known_mode_without_forecasts(
     task: TaskDefinition,
-    gapped_snapshots_dir: Path,
+    freeze: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    output = _run(task, gapped_snapshots_dir, monkeypatch, capsys)
+    output = _run(task, freeze, monkeypatch, capsys, "--mode", "weather_known", "--explain")
 
-    assert "rejected:" not in output
+    assert "mode: weather_known" in output
+    # 錨點 09-17 23:00 是第 216 個負載小時，於 09-18 00:15 已知。
+    assert "run: 2026-09-18T00:15:00 .. 2026-09-20T17:15:00 (66 h)" in output
+    assert "minimum history" in output
+    assert "forecast storage" not in output

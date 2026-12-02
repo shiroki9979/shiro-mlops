@@ -143,8 +143,6 @@ LAB_DATA_ACCESS_NAMES = frozenset(
 )
 LAB_DATA_ACCESS_MODULE = "shiro_mlops.data.repository"
 LAB_CONNECTION_SETTING_PREFIX = "TIMESCALE_"
-# TODO(#475): drop both once the snapshot CLI is removed and regional weights read a freeze.
-LAB_DATA_ACCESS_PENDING = frozenset({"lab/snapshot.py", "lab/regional_weights.py"})
 CHECKS_REQUIRING_BASE = ("doc-dates", "comment-kinds", "blob-limits")
 
 # Single source for terminology: banned term -> preferred replacement.
@@ -1265,12 +1263,7 @@ def check_lab_data_access(repo_root: Path) -> list[Violation]:
 
 def is_lab_data_access_source(path: str) -> bool:
     parts = PurePosixPath(path).parts
-    return (
-        path.endswith(".py")
-        and parts[0] == "lab"
-        and parts[1:2] != ("tests",)
-        and path not in LAB_DATA_ACCESS_PENDING
-    )
+    return path.endswith(".py") and parts[0] == "lab" and parts[1:2] != ("tests",)
 
 
 def find_lab_data_access(source: str) -> list[SourceLine]:

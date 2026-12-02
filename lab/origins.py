@@ -1,6 +1,6 @@
-"""List the rolling-origin backtest origins a frozen snapshot offers (docs/reference/lab.md §2, §3).
+"""List the rolling-origin backtest origins a data freeze offers (docs/reference/lab.md §2, §3).
 
-Run before a study to see whether the snapshot leaves room for search origins and
+Run before a study to see whether the freeze leaves room for search origins and
 evaluation origins on enough calendar days, without fitting any model.
 """
 
@@ -8,22 +8,26 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
 
 import pandas as pd
+from shiro_mlops.core.config import settings
+from shiro_mlops.freeze import open_freeze, read_freeze_manifest
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    build_weather_spec,
+    replace_training,
+    require_training,
+)
 from shiro_mlops.tasks.deployed import deployed_task
+from shiro_mlops.tasks.runner import load_training_data
 
 from lab.backtest import (
+    BacktestMode,
     RejectedOrigin,
     origin_runs,
     screen_origins,
     split_search_and_eval_origins,
-)
-from lab.snapshot import (
-    add_snapshot_selection_arguments,
-    parse_snapshot_selection,
-    read_snapshot,
-    snapshot_path,
-    task_for_selection,
 )
 
 DEFAULT_HORIZON_HOURS = 24
@@ -35,11 +39,20 @@ DEFAULT_HOUR_STEP = 6
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m lab.origins",
-        description="List the backtest origins a snapshot offers and propose a search/eval split.",
+        description="List the backtest origins a data freeze offers and propose a search/eval split.",
     )
     parser.add_argument("task_id", help="Deployed task_id (e.g. dynamic_horizon_forecast).")
     parser.add_argument(
-        "--as-of", required=True, dest="as_of", help="Snapshot as_of, Asia/Taipei ISO."
+        "--freeze",
+        required=True,
+        type=Path,
+        help="Data freeze file (python -m shiro_mlops.freeze).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=[mode.value for mode in BacktestMode],
+        default=BacktestMode.STANDARD.value,
+        help="Backtest mode (default standard; weather_known is a diagnostic).",
     )
     parser.add_argument("--horizon-hours", type=int, default=DEFAULT_HORIZON_HOURS)
     parser.add_argument(
@@ -59,18 +72,55 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Also list the rejected origins, grouped by the origin check they failed.",
     )
-    add_snapshot_selection_arguments(parser)
-    return parse_snapshot_selection(parser, argv)
+    parser.add_argument(
+        "--reference-points",
+        nargs="+",
+        dest="reference_points",
+        help="Weather reference points replacing the task's ones (e.g. Taipei Taichung Kaohsiung).",
+    )
+    parser.add_argument(
+        "--weights",
+        nargs="+",
+        type=float,
+        help="One weight per --reference-points entry, summing to 1.",
+    )
+    args = parser.parse_args(argv)
+    if args.weights is not None and args.reference_points is None:
+        parser.error("--weights needs --reference-points")
+    return args
+
+
+def with_weather(
+    task: TaskDefinition, reference_points: Sequence[str] | None, weights: Sequence[float] | None
+) -> TaskDefinition:
+    """``task`` reading weather at other reference points, validated as a task definition is.
+
+    Reference points and weights are research variables read from the same freeze
+    (ADR-0018); the task keeps its weather fields.
+    """
+    if reference_points is None:
+        return task
+    weather = build_weather_spec(
+        reference_points,
+        weights,
+        require_training(task).weather.fields,
+        settings.cwa_locations,
+    )
+    return replace_training(task, weather=weather)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    task = task_for_selection(deployed_task(args.task_id), args)
-    selection = {"variant": args.variant, "snapshots_dir": args.snapshots_dir}
-    data = read_snapshot(task, args.as_of, **selection)
-    screening = screen_origins(task, data, args.horizon_hours)
+    task = with_weather(deployed_task(args.task_id), args.reference_points, args.weights)
+    runtime = open_freeze(args.freeze)
+    cutoff = read_freeze_manifest(args.freeze).frozen_at
+    data = load_training_data(task, runtime, as_of=cutoff)
+    mode = BacktestMode(args.mode)
+    screening = screen_origins(task, data, args.horizon_hours, runtime=runtime, mode=mode)
     eligible = screening.eligible
-    print(f"snapshot: {snapshot_path(task, args.as_of, **selection)}")
+    print(f"freeze: {args.freeze}")
+    print(f"training cutoff: {cutoff.isoformat()}")
+    print(f"mode: {mode.value}")
     print(f"eligible origins: {len(eligible)}")
     print(f"calendar days: {len({origin.date() for origin in eligible})}")
     for first, last in origin_runs(eligible):
@@ -102,7 +152,7 @@ def _print_rejections(rejected: Sequence[RejectedOrigin]) -> None:
     """One line per run of consecutive origins failing the same check, with the run's last reason.
 
     The last origin's reason names the gap that still blocks the latest origins, which is
-    what decides when the snapshot will offer enough of them.
+    what decides when the freeze will offer enough of them.
     """
     for run in _rejection_runs(rejected):
         first, last = run[0], run[-1]

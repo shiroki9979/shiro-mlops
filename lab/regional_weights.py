@@ -11,14 +11,15 @@ import argparse
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 from shiro_mlops.data.hourly_actual_load import complete_region_loads
-from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
     TaipowerRegionalSupplyDemandSnapshot,
 )
+from shiro_mlops.freeze import open_freeze_regional_supply_demand
 
 from lab.timestamps import normalize_taiwan_timestamp
 
@@ -102,9 +103,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m lab.regional_weights",
         description=(
-            "Compute weather reference-point weights from stored regional supply-demand "
-            "snapshots over a source-time period [start, end)."
+            "Compute weather reference-point weights from the regional supply-demand "
+            "snapshots of a data freeze over a source-time period [start, end)."
         ),
+    )
+    parser.add_argument(
+        "--freeze",
+        required=True,
+        type=Path,
+        help="Data freeze file (python -m shiro_mlops.freeze).",
     )
     parser.add_argument("--start", required=True, help="Period start, Asia/Taipei ISO format.")
     parser.add_argument("--end", required=True, help="Period end (exclusive), Asia/Taipei ISO.")
@@ -118,11 +125,12 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     start = normalize_taiwan_timestamp(args.start)
     end = normalize_taiwan_timestamp(args.end)
-    snapshots = TimeSeriesRepository().regional_supply_demand_store.fetch_by_source_time(
+    snapshots = open_freeze_regional_supply_demand(args.freeze).fetch_by_source_time(
         start.to_pydatetime(), end.to_pydatetime()
     )
     shares = regional_load_shares(snapshots, start=start, end=end)
     weights = shares.reference_point_weights(decimals=args.decimals)
+    print(f"freeze: {args.freeze}")
     print(f"period: [{shares.start.isoformat()}, {shares.end.isoformat()})")
     print(f"complete samples: {shares.sample_count}")
     for region, share in shares.shares.items():
@@ -130,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     for point, weight in weights.items():
         print(f"{point} weight: {weight}")
     values = " ".join(str(weight) for weight in weights.values())
-    print(f"snapshot arguments: --reference-points {' '.join(weights)} --weights {values}")
+    print(f"weather arguments: --reference-points {' '.join(weights)} --weights {values}")
     return 0
 
 

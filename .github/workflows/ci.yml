@@ -58,7 +58,7 @@ jobs:
         # Each lab study is a script named study.py; one run per study keeps the names from clashing.
         run: |
           uv run mypy
-          for study in lab/*/study.py; do uv run mypy "$study"; done
+          for study in lab/*/study.py; do [ -e "$study" ] || continue; uv run mypy "$study"; done
 
       - name: Check Python runs through uv, Docker images and pip installs are pinned, actions and uv are pinned, copies of a pinned version agree, tech-debt markers name an issue, comment refs resolve, lab reads data only through a data freeze
         run: uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync debt-markers comment-refs lab-data-access
