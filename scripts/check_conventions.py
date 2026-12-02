@@ -85,6 +85,15 @@ Checks:
              reminders into SYNC, and to-dos into TODO(#n) once a tech-debt issue exists; give
              noqa and type: ignore a reason. When a WHY-NOT name is missing, move the comment
              onto the code it protects or correct the name, or delete it with removed code.
+  lab-data-access
+             Python files under lab/, outside lab/tests/, must read data only through a data
+             freeze, `open_freeze` in src/shiro_mlops/freeze.py (ADR-0018 §2.3): they must not
+             import or build `TimeSeriesRepository`, create an engine (`create_engine`,
+             `get_timescale_engine`), or read the database connection settings (`timescale_uri`,
+             `TIMESCALE_*`, as attributes, names or strings). lab/tests/ builds source databases to
+             freeze, so it is not checked.
+             To fix: freeze with `uv run python -m shiro_mlops.freeze` and read the freeze with
+             `open_freeze(path)`.
   blob-limits
              Each commit between --base and --head must not add or modify a file over 5 MiB,
              one whose extension is blocked (.parquet .pkl .joblib .onnx .ipynb .tfstate
@@ -102,6 +111,7 @@ Checks:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import shlex
@@ -128,6 +138,13 @@ EXCLUDED_DIRS = frozenset({"node_modules", ".venv"})
 DOC_SCOPE_EXCLUDED_ROOTS = frozenset({"lab", "data"})
 """Top-level directories whose Markdown the doc checks skip, besides EXCLUDED_DIRS at any depth."""
 COMMENT_KINDS_DIRS = ("src", "scripts")
+LAB_DATA_ACCESS_NAMES = frozenset(
+    {"TimeSeriesRepository", "create_engine", "get_timescale_engine", "timescale_uri"}
+)
+LAB_DATA_ACCESS_MODULE = "shiro_mlops.data.repository"
+LAB_CONNECTION_SETTING_PREFIX = "TIMESCALE_"
+# TODO(#475): drop both once the snapshot CLI is removed and regional weights read a freeze.
+LAB_DATA_ACCESS_PENDING = frozenset({"lab/snapshot.py", "lab/regional_weights.py"})
 CHECKS_REQUIRING_BASE = ("doc-dates", "comment-kinds", "blob-limits")
 
 # Single source for terminology: banned term -> preferred replacement.
@@ -460,6 +477,7 @@ CHECKS: dict[str, Callable[[argparse.Namespace], list[Violation]]] = {
     "debt-markers": lambda args: check_debt_markers(REPO_ROOT),
     "comment-refs": lambda args: check_comment_refs(REPO_ROOT),
     "comment-kinds": lambda args: check_comment_kinds(GitRange(REPO_ROOT, args.base, args.head)),
+    "lab-data-access": lambda args: check_lab_data_access(REPO_ROOT),
     "blob-limits": lambda args: check_blob_limits(GitRange(REPO_ROOT, args.base, args.head)),
 }
 
@@ -1229,6 +1247,59 @@ def check_debt_markers(repo_root: Path) -> list[Violation]:
         if is_debt_marker_source(path)
         for hit in find_unlinked_debt_markers((repo_root / path).read_text(encoding="utf-8"))
     ]
+
+
+def check_lab_data_access(repo_root: Path) -> list[Violation]:
+    return [
+        Violation(
+            path,
+            hit.line,
+            f"lab/ reaches the database through '{hit.text}'; read a data freeze with "
+            "open_freeze(path) from shiro_mlops.freeze instead (ADR-0018 §2.3)",
+        )
+        for path in tracked_files(repo_root, "lab")
+        if is_lab_data_access_source(path)
+        for hit in find_lab_data_access((repo_root / path).read_text(encoding="utf-8"))
+    ]
+
+
+def is_lab_data_access_source(path: str) -> bool:
+    parts = PurePosixPath(path).parts
+    return (
+        path.endswith(".py")
+        and parts[0] == "lab"
+        and parts[1:2] != ("tests",)
+        and path not in LAB_DATA_ACCESS_PENDING
+    )
+
+
+def find_lab_data_access(source: str) -> list[SourceLine]:
+    hits: dict[int, str] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.stmt, ast.expr)):
+            for text in lab_data_access_names(node):
+                hits.setdefault(node.lineno, text)
+    return [SourceLine(line, text) for line, text in sorted(hits.items())]
+
+
+def lab_data_access_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names if alias.name == LAB_DATA_ACCESS_MODULE]
+    if isinstance(node, ast.ImportFrom):
+        if node.module == LAB_DATA_ACCESS_MODULE:
+            return [node.module]
+        return [alias.name for alias in node.names if is_lab_data_access_name(alias.name)]
+    if isinstance(node, ast.Name):
+        return [node.id] if is_lab_data_access_name(node.id) else []
+    if isinstance(node, ast.Attribute):
+        return [node.attr] if is_lab_data_access_name(node.attr) else []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value] if node.value.startswith(LAB_CONNECTION_SETTING_PREFIX) else []
+    return []
+
+
+def is_lab_data_access_name(name: str) -> bool:
+    return name in LAB_DATA_ACCESS_NAMES or name.startswith(LAB_CONNECTION_SETTING_PREFIX)
 
 
 def is_debt_marker_source(path: str) -> bool:

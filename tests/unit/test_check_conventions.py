@@ -15,6 +15,7 @@ from check_conventions import (
     find_banned_terms,
     find_host_python_in_makefile,
     find_host_python_in_workflow,
+    find_lab_data_access,
     find_last_updated,
     find_unlinked_debt_markers,
     find_unpinned_actions,
@@ -23,6 +24,7 @@ from check_conventions import (
     find_unpinned_pip_installs,
     find_unpinned_uv_setups,
     is_debt_marker_source,
+    is_lab_data_access_source,
     is_terms_exempt_path,
     python_comments,
 )
@@ -1290,3 +1292,38 @@ def test_intro_list_with_bold_terms_before_the_first_h2_is_not_a_stray_key() -> 
     )
 
     assert _metadata_hits(DOC_PATH, _general_doc(intro=intro)) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from shiro_mlops.data.repository import TimeSeriesRepository\n",
+        "import shiro_mlops.data.repository\n",
+        "from shiro_mlops.data import TimeSeriesRepository\n",
+        "engine = get_timescale_engine()\n",
+        "from sqlalchemy import create_engine\n",
+        "uri = settings.timescale_uri\n",
+        "host = settings.TIMESCALE_HOST\n",
+        "password = os.environ['TIMESCALE_PASSWORD']\n",
+    ],
+)
+def test_lab_reaching_the_database_other_than_through_open_freeze_is_flagged(source: str) -> None:
+    assert [hit.line for hit in find_lab_data_access(source)] == [1]
+
+
+def test_lab_reading_a_freeze_through_open_freeze_is_allowed() -> None:
+    source = (
+        "from shiro_mlops.freeze import open_freeze\n"
+        "runtime = open_freeze(path)\n"
+        "mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)\n"
+    )
+
+    assert find_lab_data_access(source) == []
+
+
+def test_lab_code_is_checked_for_data_access_but_its_tests_and_src_are_not() -> None:
+    assert is_lab_data_access_source("lab/backtest.py")
+    assert is_lab_data_access_source("lab/2026-11-08-dhf-hyperparameter-search/study.py")
+    assert not is_lab_data_access_source("lab/tests/test_backtest.py")
+    assert not is_lab_data_access_source("src/shiro_mlops/freeze.py")
+    assert not is_lab_data_access_source("lab/pyproject.toml")

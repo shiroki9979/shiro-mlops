@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform for dynamic horizon power load forecasting.
 
@@ -48,6 +48,9 @@ uv run pytest tests/ -v
 uv sync --package lab
 uv run --package lab pytest lab/tests -v
 
+# Freeze the stored data for lab research into the main checkout's data/lab/freezes/ (read it with open_freeze)
+uv run python -m shiro_mlops.freeze
+
 # Freeze an immutable training table snapshot for lab research
 uv run --package lab python -m lab.snapshot dynamic_horizon_forecast --as-of 2026-11-08T22:00:00
 
@@ -61,7 +64,7 @@ uv run mypy
 for study in lab/*/study.py; do uv run mypy "$study"; done
 
 # Repository convention & Markdown checks (also run in CI)
-uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync terms debt-markers comment-refs doc-dates doc-metadata comment-kinds blob-limits --base origin/dev
+uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync terms debt-markers comment-refs lab-data-access doc-dates doc-metadata comment-kinds blob-limits --base origin/dev
 npx markdownlint-cli2 "**/*.md"
 
 # Local API dev server

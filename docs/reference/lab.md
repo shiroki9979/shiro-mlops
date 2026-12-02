@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 ---
 
@@ -32,6 +32,44 @@
 - **權重**：`reference_point_weights(region_points=REGION_REFERENCE_POINTS, *, decimals=None)` 將北部、中部、南部對應臺北、臺中、高雄；東部占比依三點比例分配，等同三區占比重新正規化。指定 `decimals` 時逐一四捨五入，差額歸給最大權重，使總和恰為 1。
 
 CLI：`uv run --package lab python -m lab.regional_weights --start <ISO> --end <ISO> [--decimals 3]`，輸出期間、有效樣本數、四區占比、權重，以及可直接傳給 `lab.snapshot` 的 `--reference-points`／`--weights` 參數。
+
+## 1.2 凍結資料（`src/shiro_mlops/freeze.py`）
+
+依 [ADR-0018 §2.2–§2.3](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)。凍結資料是同一凍結時刻、與正式 schema 相同的唯讀 SQLite 檔，經平台的 repository 與 runner 讀取，研究與 serving 共用同一套查詢。
+
+**凍結指令**：`uv run python -m shiro_mlops.freeze`，不接受參數。
+
+- **凍結時刻**：執行當下的台灣時間，取到秒；讀取交易開始前取得。PostgreSQL 上在一個 `REPEATABLE READ READ ONLY` 交易內讀完所有表，只取 `created_at <= 凍結時刻` 的列（`schema_migration` 全取）。
+- **存放**：一律寫進主機主 checkout 的 `DATA_DIR/lab/freezes/`（主 checkout 由 `git rev-parse --git-common-dir` 求得），在連結工作樹執行也一樣：連結工作樹在 PR 合併後會被移除。檔名為 `<凍結時刻>.sqlite`（例：`2026-12-02T10:15:30.sqlite`），清單為同名的 `.json`。
+- **不可覆寫**：同一凍結時刻的檔案已存在時拋 `FileExistsError`，原檔與清單不變。先寫同目錄的暫存檔，再以 hard link 放到定位，中斷不會在目標路徑留下殘缺檔。
+- **schema**：凍結檔取執行程式的 schema（基線 DDL 加全部遷移）。資料庫記錄的遷移與程式不同時拋 `FreezeSchemaError`，不寫任何檔案；請在與部署版本一致的工作樹執行。
+- 執行後印出凍結檔路徑與 SHA-256。
+
+**範圍**（`FROZEN_TABLES`，擴充以修改這份清單的 PR 進行）：
+
+| 資料表 | `raw_payload` |
+| :--- | :--- |
+| `raw_taipower_load`、`raw_cwa_station_observation`、`raw_cwa_township_forecast`、`issued_forecast`、`issued_forecast_step`、`schema_migration` | 無此欄 |
+| `raw_cwa_forecast_release` | 以 NULL 表示，凍結檔在此欄放寬 NOT NULL |
+| `raw_taipower_regional_supply_demand_snapshot` | 保留 |
+
+其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、`legacy_cwa_weather`、`worktree_update`）在凍結檔中存在但為空。
+
+**清單**（`FreezeManifest`，`read_freeze_manifest(path)` 讀取）：
+
+| 鍵 | 內容 |
+| :--- | :--- |
+| `frozen_at` | 凍結時刻，台灣時間、無時區的 ISO 字串 |
+| `git_revision` | 執行凍結的 checkout 的 HEAD |
+| `schema_migrations` | 遷移 id，依序 |
+| `row_counts` | 每張凍結資料表的列數 |
+| `sha256` | 凍結檔的 SHA-256，凍結資料的身分 |
+| `excluded_tables` | 不凍結的資料表 |
+| `excluded_columns` | 凍結資料表中以 NULL 表示的欄位，`{表: [欄位]}` |
+
+**讀取**：`open_freeze(path) -> TaskRuntime` 先依清單驗證檔案的 SHA-256，不符時拋 `FreezeChecksumError`；再以 SQLite `mode=ro` 開啟，回傳包著同一個 `TimeSeriesRepository` 的 `TaskRuntime`，寫入時拋錯。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
+
+**邊界**：`lab/`（`lab/tests/` 除外，它要建立被凍結的來源資料庫）只能經由 `open_freeze` 讀資料，不得 import 或建構 `TimeSeriesRepository`、建立 engine，或讀取資料庫連線設定；由 `scripts/check_conventions.py lab-data-access` 在 CI 檢查。`lab/snapshot.py` 與 `lab/regional_weights.py` 暫時豁免，於 §6.1 的取代完成時移除。
 
 ## 2. 滾動起點回測（`lab/backtest.py`）
 
@@ -109,10 +147,8 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.1 凍結資料與知悉時間
 
-- **凍結**：`src/` 的唯讀 CLI（提議：`uv run python -m shiro_mlops.freeze`），不接受參數，凍結時刻是執行當下。輸出 `data/lab/freezes/<凍結時刻>.sqlite` 與同名的清單檔；目標已存在時拋 `FileExistsError`。
-- **清單**：凍結時刻、git revision、schema 遷移版本、各表列數、檔案 SHA-256、被排除的表與欄位。
-- **範圍**：見 [ADR-0018 §2.2](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)；擴充範圍以修改清單的 PR 進行。
-- **讀取**：`open_freeze(path) -> TaskRuntime`，以唯讀模式開啟並依清單驗證 SHA-256。`lab/` 不得以其他方式建構 repository 或讀取資料庫連線設定。
+凍結指令、清單、範圍與 `open_freeze` 已落地於 §1.2。
+
 - **取代 §1**：`write_snapshot`、`read_snapshot`、`snapshot_path`、`variant` 與 `lab.snapshot` CLI 移除；代表點與權重改為讀取時的研究變數，§1.1 的權重計算改讀凍結資料。
 
 ### 6.2 標準回測

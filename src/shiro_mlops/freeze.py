@@ -1,0 +1,342 @@
+"""Data freeze (凍結資料, ADR-0018 §2.2–§2.3): a read-only, same-schema SQLite slice of the store.
+
+A freeze holds the rows of ``FROZEN_TABLES`` first written at or before the freeze instant,
+read in one consistent transaction. Research reads it only through ``open_freeze``, which
+returns the runtime the runner reads, so research and serving share one set of queries.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Connection, Engine
+
+from shiro_mlops.core.config import settings
+from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
+from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.schema_migrations import MIGRATIONS, SCHEMA_MIGRATION_TABLE
+from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.deployment.git_checkout import GitCheckout
+from shiro_mlops.tasks.runner import TaskRuntime
+
+FROZEN_TABLES = (
+    "raw_taipower_load",
+    "raw_taipower_regional_supply_demand_snapshot",
+    "raw_cwa_station_observation",
+    "raw_cwa_forecast_release",
+    "raw_cwa_township_forecast",
+    "issued_forecast",
+    "issued_forecast_step",
+    SCHEMA_MIGRATION_TABLE,
+)
+"""ADR-0018 §2.2: the tables that can be an ML task's target, input or comparison."""
+
+PAYLOAD_KEPT_TABLES = frozenset({"raw_taipower_regional_supply_demand_snapshot"})
+"""Tables whose ``raw_payload`` the freeze keeps; every other frozen table holds it as NULL."""
+
+FREEZES_SUBDIR = Path("lab") / "freezes"
+"""Where freezes live under the host's ``DATA_DIR``, the main checkout's, never a linked worktree's."""
+
+CLI_DESCRIPTION = (
+    "Freeze the data research reads (ADR-0018) into the main checkout's DATA_DIR/lab/freezes/. "
+    "Takes no arguments: the freeze instant is now."
+)
+
+PAYLOAD_COLUMN = "raw_payload"
+KNOWLEDGE_TIME_COLUMN = "created_at"
+_COPY_BATCH_ROWS = 10_000
+
+
+class FreezeChecksumError(ValueError):
+    """A freeze file's SHA-256 differs from the one its manifest recorded."""
+
+
+class FreezeSchemaError(RuntimeError):
+    """The source records other schema migrations than this program, so its tables may differ.
+
+    The freeze file takes this program's schema; run the freeze from a checkout whose
+    migrations match the database's.
+    """
+
+
+@dataclass(frozen=True)
+class FreezeManifest:
+    """What a freeze holds, written beside it as ``<freeze instant>.json``.
+
+    ``frozen_at`` is Taiwan-local naive time; ``row_counts`` covers every frozen table;
+    ``excluded_columns`` names the columns of frozen tables held as NULL.
+    """
+
+    frozen_at: datetime
+    git_revision: str
+    schema_migrations: tuple[str, ...]
+    row_counts: dict[str, int]
+    sha256: str
+    excluded_tables: tuple[str, ...]
+    excluded_columns: dict[str, tuple[str, ...]]
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "frozen_at": self.frozen_at.isoformat(),
+                "git_revision": self.git_revision,
+                "schema_migrations": list(self.schema_migrations),
+                "row_counts": self.row_counts,
+                "sha256": self.sha256,
+                "excluded_tables": list(self.excluded_tables),
+                "excluded_columns": {
+                    table: list(columns) for table, columns in self.excluded_columns.items()
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @classmethod
+    def from_json(cls, document: str) -> FreezeManifest:
+        raw = json.loads(document)
+        return cls(
+            frozen_at=datetime.fromisoformat(raw["frozen_at"]),
+            git_revision=raw["git_revision"],
+            schema_migrations=tuple(raw["schema_migrations"]),
+            row_counts={table: int(count) for table, count in raw["row_counts"].items()},
+            sha256=raw["sha256"],
+            excluded_tables=tuple(raw["excluded_tables"]),
+            excluded_columns={
+                table: tuple(columns) for table, columns in raw["excluded_columns"].items()
+            },
+        )
+
+
+def manifest_path(freeze: Path) -> Path:
+    """The manifest beside a freeze file: the same name with ``.json``."""
+    return freeze.with_suffix(".json")
+
+
+def read_freeze_manifest(freeze: Path) -> FreezeManifest:
+    """Read the manifest written beside ``freeze``; does not verify the file against it."""
+    return FreezeManifest.from_json(manifest_path(freeze).read_text(encoding="utf-8"))
+
+
+def freeze_data(
+    source: Engine,
+    freezes_dir: Path,
+    *,
+    git_revision: str,
+    clock: Callable[[], datetime] = taiwan_now,
+) -> Path:
+    """Freeze ``source`` now into ``<freezes_dir>/<freeze instant>.sqlite`` and its manifest.
+
+    The freeze instant is ``clock()`` to the second, taken just before the read transaction.
+    Every frozen table keeps the rows whose ``created_at`` is at or before it, read in one
+    transaction (``REPEATABLE READ READ ONLY`` on PostgreSQL). The file is written under a
+    temporary name and hard-linked into place, so the target is never left half written.
+
+    Raises
+    ------
+    FileExistsError
+        A freeze of the same instant already exists; it is left unchanged.
+    """
+    frozen_at = _to_the_second(clock())
+    target = freezes_dir / f"{frozen_at.isoformat()}.sqlite"
+    if target.exists():
+        raise FileExistsError(f"A freeze of {frozen_at.isoformat()} already exists: {target}")
+    freezes_dir.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(dir=freezes_dir, prefix=".freeze-", suffix=".partial")
+    os.close(descriptor)
+    temporary = Path(name)
+    temporary_manifest = temporary.with_suffix(".json.partial")
+    try:
+        content = _write_freeze(source, temporary, frozen_at)
+        manifest = FreezeManifest(
+            frozen_at=frozen_at,
+            git_revision=git_revision,
+            schema_migrations=content.schema_migrations,
+            row_counts=content.row_counts,
+            sha256=_sha256(temporary),
+            excluded_tables=content.excluded_tables,
+            excluded_columns=content.excluded_columns,
+        )
+        temporary_manifest.write_text(manifest.to_json(), encoding="utf-8")
+        os.link(temporary, target)
+        os.link(temporary_manifest, manifest_path(target))
+        return target
+    finally:
+        temporary.unlink(missing_ok=True)
+        temporary_manifest.unlink(missing_ok=True)
+
+
+def open_freeze(freeze: Path) -> TaskRuntime:
+    """The runtime over a freeze file, opened read-only after checking it against its manifest.
+
+    Raises
+    ------
+    FreezeChecksumError
+        The file's SHA-256 is not the one its manifest recorded.
+    """
+    expected = read_freeze_manifest(freeze).sha256
+    actual = _sha256(freeze)
+    if actual != expected:
+        raise FreezeChecksumError(
+            f"{freeze} has SHA-256 {actual}, but its manifest records {expected}"
+        )
+    engine = get_timescale_engine(uri=_read_only_uri(freeze))
+    return TaskRuntime.from_composition_root(TimeSeriesRepository(engine=engine, auto_init=False))
+
+
+def _read_only_uri(freeze: Path) -> str:
+    return f"sqlite:///file:{quote(str(freeze.resolve()))}?mode=ro&uri=true"
+
+
+@dataclass(frozen=True)
+class _FrozenContent:
+    schema_migrations: tuple[str, ...]
+    row_counts: dict[str, int]
+    excluded_tables: tuple[str, ...]
+    excluded_columns: dict[str, tuple[str, ...]]
+
+
+def _write_freeze(source: Engine, target_file: Path, frozen_at: datetime) -> _FrozenContent:
+    target = get_timescale_engine(uri=f"sqlite:///{target_file}")
+    try:
+        _create_freeze_schema(target)
+        with source.connect() as reading, target.begin() as writing:
+            if reading.dialect.name != "sqlite":
+                reading.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            _require_this_programs_migrations(reading)
+            writing.execute(text(f"DELETE FROM {SCHEMA_MIGRATION_TABLE}"))
+            row_counts = {
+                table: _copy_table(reading, writing, table, frozen_at) for table in FROZEN_TABLES
+            }
+            return _FrozenContent(
+                schema_migrations=tuple(
+                    writing.execute(
+                        text(f"SELECT id FROM {SCHEMA_MIGRATION_TABLE} ORDER BY id")
+                    ).scalars()
+                ),
+                row_counts=row_counts,
+                excluded_tables=tuple(
+                    sorted(set(inspect(writing).get_table_names()) - set(FROZEN_TABLES))
+                ),
+                excluded_columns={
+                    table: (PAYLOAD_COLUMN,) for table in _payload_dropped_tables(writing)
+                },
+            )
+    finally:
+        target.dispose()
+
+
+def _require_this_programs_migrations(reading: Connection) -> None:
+    recorded = set(reading.execute(text(f"SELECT id FROM {SCHEMA_MIGRATION_TABLE}")).scalars())
+    known = {migration.id for migration in MIGRATIONS}
+    if recorded != known:
+        raise FreezeSchemaError(
+            "The database and this program disagree on schema migrations; "
+            f"only the database records: {sorted(recorded - known)}; "
+            f"only this program knows: {sorted(known - recorded)}"
+        )
+
+
+def _to_the_second(instant: datetime) -> datetime:
+    return datetime(
+        instant.year, instant.month, instant.day, instant.hour, instant.minute, instant.second
+    )
+
+
+def _create_freeze_schema(target: Engine) -> None:
+    """The program's schema, with ``raw_payload`` nullable in the frozen tables that drop it."""
+    ensure_timescale_hypertables(target)
+    with target.begin() as connection:
+        for table in _payload_dropped_tables(connection):
+            create = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name"),
+                {"name": table},
+            ).scalar_one()
+            relaxed, replaced = re.subn(
+                rf"(\b{PAYLOAD_COLUMN}\s+\w+)\s+NOT\s+NULL", r"\1", create, flags=re.IGNORECASE
+            )
+            if replaced != 1:
+                raise RuntimeError(f"Cannot relax NOT NULL on {table}.{PAYLOAD_COLUMN}: {create}")
+            connection.execute(text(f"DROP TABLE {table}"))
+            connection.execute(text(relaxed))
+
+
+def _payload_dropped_tables(connection: Connection) -> list[str]:
+    inspector = inspect(connection)
+    return [
+        table
+        for table in FROZEN_TABLES
+        if table not in PAYLOAD_KEPT_TABLES
+        and PAYLOAD_COLUMN in {column["name"] for column in inspector.get_columns(table)}
+    ]
+
+
+def _copy_table(reading: Connection, writing: Connection, table: str, frozen_at: datetime) -> int:
+    columns = [column["name"] for column in inspect(writing).get_columns(table)]
+    dropped = table not in PAYLOAD_KEPT_TABLES and PAYLOAD_COLUMN in columns
+    selected = ", ".join(
+        f"NULL AS {name}" if dropped and name == PAYLOAD_COLUMN else name for name in columns
+    )
+    known = (
+        f" WHERE {KNOWLEDGE_TIME_COLUMN} <= :frozen_at" if KNOWLEDGE_TIME_COLUMN in columns else ""
+    )
+    insert = text(
+        f"INSERT INTO {table} ({', '.join(columns)}) "
+        f"VALUES ({', '.join(f':{name}' for name in columns)})"
+    )
+    result = reading.execution_options(stream_results=True).execute(
+        text(f"SELECT {selected} FROM {table}{known}"),
+        {"frozen_at": to_storage_time(frozen_at)},
+    )
+    copied = 0
+    for rows in result.partitions(_COPY_BATCH_ROWS):
+        writing.execute(insert, [_storage_row(row._mapping) for row in rows])
+        copied += len(rows)
+    return copied
+
+
+def _storage_row(row: Any) -> dict[str, Any]:
+    """Bind instants as aware UTC, the one form SQLite stores; PostgreSQL returns session time."""
+    return {
+        name: value.astimezone(UTC)
+        if isinstance(value, datetime) and value.tzinfo is not None
+        else value
+        for name, value in row.items()
+    }
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Freeze the TimescaleDB store now and print the freeze file and its SHA-256."""
+    argparse.ArgumentParser(description=CLI_DESCRIPTION).parse_args(argv)
+    checkout = GitCheckout(Path.cwd())
+    freezes_dir = checkout.main_checkout().directory / settings.DATA_DIR / FREEZES_SUBDIR
+    frozen = freeze_data(get_timescale_engine(), freezes_dir, git_revision=checkout.head())
+    print(frozen)
+    print(f"sha256 {read_freeze_manifest(frozen).sha256}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -60,8 +60,8 @@ jobs:
           uv run mypy
           for study in lab/*/study.py; do uv run mypy "$study"; done
 
-      - name: Check Python runs through uv, Docker images and pip installs are pinned, actions and uv are pinned, copies of a pinned version agree, tech-debt markers name an issue, comment refs resolve
-        run: uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync debt-markers comment-refs
+      - name: Check Python runs through uv, Docker images and pip installs are pinned, actions and uv are pinned, copies of a pinned version agree, tech-debt markers name an issue, comment refs resolve, lab reads data only through a data freeze
+        run: uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync debt-markers comment-refs lab-data-access
 
       # Stands in for a push ruleset, which a public repository cannot have (ADR-0016).
       - name: Check no commit in the PR adds a file over the size limit or with a blocked extension

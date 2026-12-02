@@ -1,0 +1,370 @@
+"""Data freeze (凍結資料, ADR-0018 §2.2–§2.3): a read-only SQLite slice read through the same runner."""
+
+import hashlib
+import sqlite3
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+
+from shiro_mlops import freeze as freeze_module
+from shiro_mlops.core.config import settings
+from shiro_mlops.core.schema_migrations import MIGRATIONS
+from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
+from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
+from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
+from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.freeze import (
+    FreezeChecksumError,
+    FreezeSchemaError,
+    freeze_data,
+    manifest_path,
+    open_freeze,
+    read_freeze_manifest,
+)
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.runner import (
+    TaskRuntime,
+    check_task_ready,
+    load_training_data,
+    predict_task,
+    train_task,
+)
+from shiro_mlops.tasks.types.base import TaskModel
+from tests.helpers import (
+    canonical_observation_batch,
+    forecast_release,
+    hourly_load_with_weather,
+    regional_supply_demand_snapshots,
+    supply_demand_snapshot,
+    task_runtime,
+    township_forecast,
+    unit_generation_batch,
+    write_derived_load,
+)
+
+LAST_HOUR = datetime(2026, 9, 20, 23, 0)
+HOURS = 24 * 21
+HORIZON_HOURS = 6
+AS_OF = datetime(2026, 9, 20, 23, 30)
+# 晚於 AS_OF 才寫入、但早於凍結：以 AS_OF 為知悉時間時不可見，以 AFTER_LATE_ROWS 為知悉時間時可見。
+LATE_WRITE = datetime(2026, 9, 20, 23, 40)
+AFTER_LATE_ROWS = datetime(2026, 9, 21, 0, 50)
+GIT_REVISION = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture
+def task() -> TaskDefinition:
+    shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    training = require_training(shipped)
+    return replace_training(
+        shipped,
+        params=training.params.model_copy(
+            update={"model": training.params.model.model_copy(update={"n_estimators": 20})}
+        ),
+        policies=training.policies.model_copy(update={"min_training_hours": HOURS}),
+    )
+
+
+@pytest.fixture
+def source(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
+    """Three weeks of load and observations, plus a load hour and a forecast version written late."""
+    load, weather = hourly_load_with_weather(HOURS, LAST_HOUR)
+    write_derived_load(test_repo.engine, load)
+    test_repo.cwa_weather_store.upsert_cwa_observation_batch(
+        canonical_observation_batch(weather.assign(location="Taipei"))
+    )
+    late_hour = LAST_HOUR + pd.Timedelta(hours=1)
+    HourlyActualLoadStore(test_repo.engine, clock=lambda: LATE_WRITE).write(
+        pd.DataFrame({"datetime": [late_hour], "load_mw": [30500.0]})
+    )
+    CWAWeatherStore(test_repo.engine, clock=lambda: LATE_WRITE).upsert_cwa_forecast_releases(
+        [
+            forecast_release(
+                datetime(2026, 9, 20, 23, 0),
+                tuple(
+                    township_forecast(
+                        LAST_HOUR + pd.Timedelta(hours=hour), 30.0, relative_humidity_pct=70.0
+                    )
+                    for hour in range(1, HORIZON_HOURS + 2)
+                ),
+            )
+        ]
+    )
+    return test_repo
+
+
+@pytest.fixture
+def frozen(source: TimeSeriesRepository, tmp_path: Path) -> Path:
+    return freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+
+
+@pytest.fixture
+def model(task: TaskDefinition, source: TimeSeriesRepository) -> TaskModel:
+    return train_task(task, task_runtime(source), as_of=AS_OF).model
+
+
+def _runtimes(source: TimeSeriesRepository, frozen: Path) -> tuple[TaskRuntime, TaskRuntime]:
+    return task_runtime(source), open_freeze(frozen)
+
+
+@pytest.mark.parametrize("as_of", [AS_OF, AFTER_LATE_ROWS])
+def test_training_data_read_from_a_freeze_equals_the_source(
+    task: TaskDefinition, source: TimeSeriesRepository, frozen: Path, as_of: datetime
+) -> None:
+    original, freeze = _runtimes(source, frozen)
+
+    expected = load_training_data(task, original, as_of=as_of)
+    actual = load_training_data(task, freeze, as_of=as_of)
+
+    pd.testing.assert_frame_equal(actual.load, expected.load)
+    pd.testing.assert_frame_equal(actual.weather, expected.weather)
+    assert actual.validation_start == expected.validation_start
+
+
+@pytest.mark.parametrize("as_of", [AS_OF, AFTER_LATE_ROWS])
+def test_readiness_and_prediction_read_from_a_freeze_equal_the_source(
+    task: TaskDefinition,
+    source: TimeSeriesRepository,
+    frozen: Path,
+    model: TaskModel,
+    as_of: datetime,
+) -> None:
+    original, freeze = _runtimes(source, frozen)
+
+    expected = predict_task(task, model, original, as_of=as_of, horizon_hours=HORIZON_HOURS)
+    actual = predict_task(task, model, freeze, as_of=as_of, horizon_hours=HORIZON_HOURS)
+
+    assert check_task_ready(task, model, freeze, as_of=as_of) == check_task_ready(
+        task, model, original, as_of=as_of
+    )
+    assert (actual.subject, actual.load_anchor, actual.mode) == (
+        expected.subject,
+        expected.load_anchor,
+        expected.mode,
+    )
+    pd.testing.assert_frame_equal(actual.predictions, expected.predictions)
+    pd.testing.assert_frame_equal(actual.weather, expected.weather)
+    assert actual.inputs == expected.inputs
+
+
+def test_the_late_rows_change_what_is_known_so_the_round_trip_compares_both_views(
+    task: TaskDefinition, frozen: Path, model: TaskModel
+) -> None:
+    """Guards the round trip against passing vacuously: the two as_of values see different inputs."""
+    freeze = open_freeze(frozen)
+
+    before = predict_task(task, model, freeze, as_of=AS_OF, horizon_hours=HORIZON_HOURS)
+    after = predict_task(task, model, freeze, as_of=AFTER_LATE_ROWS, horizon_hours=HORIZON_HOURS)
+
+    assert before.load_anchor == pd.Timestamp(LAST_HOUR)
+    assert after.load_anchor == pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
+
+
+# --- The freeze file -----------------------------------------------------------------------
+
+FROZEN_AT = datetime(2026, 9, 21, 1, 0)
+
+
+def _frozen_clock() -> datetime:
+    return FROZEN_AT
+
+
+def test_a_runtime_over_a_freeze_cannot_write(frozen: Path) -> None:
+    freeze = open_freeze(frozen)
+
+    with pytest.raises(OperationalError, match="readonly"):
+        freeze.hourly_actual_load.write(
+            pd.DataFrame({"datetime": [datetime(2026, 9, 21, 1)], "load_mw": [30000.0]})
+        )
+
+
+def test_opening_a_freeze_whose_sha256_differs_from_its_manifest_raises(frozen: Path) -> None:
+    with frozen.open("ab") as file:
+        file.write(b"\0")
+
+    with pytest.raises(FreezeChecksumError, match="SHA-256"):
+        open_freeze(frozen)
+
+
+def test_freezing_an_instant_already_frozen_raises_and_keeps_the_first_freeze(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    freezes = tmp_path / "freezes"
+    first = freeze_data(source.engine, freezes, git_revision=GIT_REVISION, clock=_frozen_clock)
+    original = (first.read_bytes(), manifest_path(first).read_bytes())
+    write_derived_load(source.engine, pd.DataFrame({"datetime": [FROZEN_AT], "load_mw": [3e4]}))
+
+    with pytest.raises(FileExistsError, match=FROZEN_AT.isoformat()):
+        freeze_data(source.engine, freezes, git_revision="f" * 40, clock=_frozen_clock)
+
+    assert (first.read_bytes(), manifest_path(first).read_bytes()) == original
+    assert sorted(path.name for path in freezes.iterdir()) == [
+        f"{FROZEN_AT.isoformat()}.json",
+        f"{FROZEN_AT.isoformat()}.sqlite",
+    ]
+
+
+def test_rows_first_written_after_the_freeze_instant_are_not_frozen(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    after = FROZEN_AT + pd.Timedelta(seconds=1)
+    HourlyActualLoadStore(source.engine, clock=lambda: after).write(
+        pd.DataFrame({"datetime": [datetime(2026, 9, 21, 0)], "load_mw": [31000.0]})
+    )
+
+    frozen = freeze_data(
+        source.engine, tmp_path / "freezes", git_revision=GIT_REVISION, clock=_frozen_clock
+    )
+
+    series = open_freeze(frozen).hourly_actual_load.series(end=datetime.max, known_by=None)
+    assert series["datetime"].max() == pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
+
+
+def _rows(freeze: Path, query: str) -> list[tuple]:
+    connection = sqlite3.connect(f"file:{freeze}?mode=ro", uri=True)
+    try:
+        return connection.execute(query).fetchall()
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def source_with_every_dataset(source: TimeSeriesRepository) -> TimeSeriesRepository:
+    """Also the tables a freeze leaves out, and an issued forecast."""
+    source.regional_supply_demand_store.upsert(regional_supply_demand_snapshots())
+    source.supply_demand_store.upsert(supply_demand_snapshot())
+    source.unit_generation_store.upsert(unit_generation_batch())
+    source.issued_forecast_store.insert(
+        IssuedForecast(
+            issued_at=datetime(2026, 9, 20, 22, 10),
+            load_anchor=datetime(2026, 9, 20, 21, 0),
+            status=ForecastMode.NORMAL,
+            model_sha256="a" * 64,
+            mlflow_model_version=None,
+            steps=(IssuedForecastStep(datetime(2026, 9, 20, 22, 0), 30000.0),),
+        )
+    )
+    return source
+
+
+def test_only_regional_snapshots_keep_their_raw_payload(
+    source_with_every_dataset: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    frozen = freeze_data(
+        source_with_every_dataset.engine, tmp_path / "freezes", git_revision=GIT_REVISION
+    )
+
+    assert _rows(frozen, "SELECT DISTINCT raw_payload IS NULL FROM raw_cwa_forecast_release") == [
+        (1,)
+    ]
+    assert _rows(
+        frozen,
+        "SELECT DISTINCT raw_payload IS NULL FROM raw_taipower_regional_supply_demand_snapshot",
+    ) == [(0,)]
+
+
+def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(
+    source_with_every_dataset: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    frozen = freeze_data(
+        source_with_every_dataset.engine,
+        tmp_path / "freezes",
+        git_revision=GIT_REVISION,
+        clock=lambda: datetime(2099, 1, 1, 8, 30, 15, 999999),
+    )
+
+    manifest = read_freeze_manifest(frozen)
+
+    assert frozen.name == "2099-01-01T08:30:15.sqlite"
+    assert manifest.frozen_at == datetime(2099, 1, 1, 8, 30, 15)
+    assert manifest.git_revision == GIT_REVISION
+    assert manifest.schema_migrations == tuple(migration.id for migration in MIGRATIONS)
+    assert manifest.sha256 == hashlib.sha256(frozen.read_bytes()).hexdigest()
+    assert manifest.row_counts == {
+        "raw_taipower_load": HOURS + 1,
+        "raw_taipower_regional_supply_demand_snapshot": 4,
+        "raw_cwa_station_observation": HOURS,
+        "raw_cwa_forecast_release": 1,
+        "raw_cwa_township_forecast": HORIZON_HOURS + 1,
+        "issued_forecast": 1,
+        "issued_forecast_step": 1,
+        "schema_migration": len(MIGRATIONS),
+    }
+    assert manifest.excluded_tables == (
+        "legacy_cwa_weather",
+        "raw_cwa_observation_batch",
+        "raw_taipower_supply_demand_snapshot",
+        "raw_taipower_unit_generation_batch",
+        "raw_taipower_unit_generation_snapshot",
+        "worktree_update",
+    )
+    assert manifest.excluded_columns == {"raw_cwa_forecast_release": ("raw_payload",)}
+    for table in manifest.excluded_tables:
+        assert _rows(frozen, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+
+def test_a_source_migrated_differently_from_this_program_is_not_frozen(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    newest = MIGRATIONS[-1].id
+    with source.engine.begin() as connection:
+        connection.execute(text("DELETE FROM schema_migration WHERE id = :id"), {"id": newest})
+
+    with pytest.raises(FreezeSchemaError, match=newest):
+        freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+
+    assert list((tmp_path / "freezes").glob("*")) == []
+
+
+# --- The command ---------------------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def test_the_command_writes_into_the_main_checkouts_data_dir_even_from_a_linked_worktree(
+    source: TimeSeriesRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A linked worktree is removed once its PR merges, so its own data/ would lose the freeze."""
+    main_checkout, worktree = tmp_path / "host", tmp_path / "worktree"
+    _git(tmp_path, "init", "-q", "--initial-branch=main", str(main_checkout))
+    (main_checkout / "README.md").write_text("host\n", encoding="utf-8")
+    _git(main_checkout, "add", "README.md")
+    _git(
+        main_checkout,
+        "-c",
+        "user.name=Host",
+        "-c",
+        "user.email=host@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    )
+    _git(main_checkout, "worktree", "add", "-q", "-b", "study", str(worktree))
+    monkeypatch.chdir(worktree)
+    monkeypatch.setattr(settings, "DATA_DIR", Path("data"))
+    connect = freeze_module.get_timescale_engine
+    monkeypatch.setattr(
+        freeze_module,
+        "get_timescale_engine",
+        lambda uri=None: source.engine if uri is None else connect(uri=uri),
+    )
+
+    assert freeze_module.main([]) == 0
+
+    (frozen,) = (main_checkout / "data" / "lab" / "freezes").glob("*.sqlite")
+    assert read_freeze_manifest(frozen).git_revision == _git(worktree, "rev-parse", "HEAD")
+    assert not (worktree / "data").exists()
+    open_freeze(frozen)

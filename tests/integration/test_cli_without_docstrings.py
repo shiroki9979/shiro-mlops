@@ -9,6 +9,7 @@ from rederive_hourly_actual_load import CLI_DESCRIPTION as REDERIVE_DESCRIPTION
 
 from shiro_mlops.deployment.host_check import CLI_DESCRIPTION as HOST_CHECK_DESCRIPTION
 from shiro_mlops.deployment.host_update import CLI_DESCRIPTION as HOST_UPDATE_DESCRIPTION
+from shiro_mlops.freeze import CLI_DESCRIPTION as FREEZE_DESCRIPTION
 from shiro_mlops.pipelines import smoke_check
 from shiro_mlops.pipelines.smoke_check import CLI_DESCRIPTION as SMOKE_CHECK_DESCRIPTION
 
@@ -41,6 +42,11 @@ def _unwrapped(help_text: str) -> str:
             ["-m", "shiro_mlops.deployment.host_check"],
             HOST_CHECK_DESCRIPTION,
             id="host_check",
+        ),
+        pytest.param(
+            ["-m", "shiro_mlops.freeze"],
+            FREEZE_DESCRIPTION,
+            id="freeze",
         ),
     ],
 )
