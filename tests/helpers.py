@@ -57,6 +57,7 @@ from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.tasks.declaration import DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import SavedModel, model_directory, save_model
@@ -249,6 +250,26 @@ class _ModelFilesDouble:
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True)
         (directory / "model.txt").write_text("trained", encoding="utf-8")
+
+
+def train_declared(task: TaskDefinition, runtime: TaskRuntime, *, as_of: datetime) -> DeclaredModel:
+    """Train ``task`` on data known at ``as_of`` and declare it as platform training would."""
+    data = load_training_data(task, runtime, as_of=as_of)
+    return platform_artifact(task, fit_task(task, data).model, data, as_of=as_of)
+
+
+def redeclare_weather(model: DeclaredModel, task: TaskDefinition) -> DeclaredModel:
+    """``model`` declared to read the weighted weather of ``task``'s reference points."""
+    points = tuple(
+        DeclaredReferencePoint(alias=point.location.alias, weight=point.weight)
+        for point in require_training(task).weather.reference_points
+    )
+    inputs = model.declaration.inputs
+    weather = inputs.weather.model_copy(update={"reference_points": points})
+    declaration = model.declaration.model_copy(
+        update={"inputs": inputs.model_copy(update={"weather": weather})}
+    )
+    return dataclasses.replace(model, declaration=declaration)
 
 
 def declared_for(model: TaskModel, task_id: str) -> TaskModel:

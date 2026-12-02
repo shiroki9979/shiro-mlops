@@ -1,0 +1,83 @@
+{
+  "format_version": 1,
+  "task_id": "high_load_alert",
+  "output_contract": "high_load_alert",
+  "task_type": "direct_classification",
+  "features": [
+    {
+      "kind": "calendar",
+      "params": {}
+    },
+    {
+      "kind": "weather",
+      "params": {
+        "fields": [
+          "temperature",
+          "relative_humidity"
+        ]
+      }
+    },
+    {
+      "kind": "anchor_load",
+      "params": {}
+    },
+    {
+      "kind": "anchor_load_lag",
+      "params": {
+        "hours": [
+          1,
+          2,
+          24,
+          168
+        ]
+      }
+    },
+    {
+      "kind": "anchor_load_rolling",
+      "params": {
+        "windows": [
+          6,
+          24
+        ]
+      }
+    },
+    {
+      "kind": "anchor_high_load_threshold",
+      "params": {}
+    },
+    {
+      "kind": "lead_hours",
+      "params": {}
+    }
+  ],
+  "inputs": {
+    "series": {
+      "name": "hourly_actual_load",
+      "subject": "nationwide"
+    },
+    "weather": {
+      "mode": "forecast",
+      "fields": [
+        "temperature",
+        "relative_humidity"
+      ],
+      "reference_points": [
+        {
+          "alias": "Taipei",
+          "weight": 1.0
+        }
+      ]
+    },
+    "calendars": []
+  },
+  "task_type_params": {
+    "alert_probability": 0.5
+  },
+  "max_horizon_hours": 168,
+  "training_cutoff": "2026-09-20T23:00:00",
+  "provenance": {
+    "origin": "platform",
+    "as_of": "2026-09-21T00:05:00",
+    "commit": null
+  }
+}

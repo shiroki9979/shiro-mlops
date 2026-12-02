@@ -19,6 +19,7 @@ import pandas as pd
 from pydantic import BaseModel
 
 from shiro_mlops.core.constants import DATETIME_COL
+from shiro_mlops.features.vocabulary import feature_params
 
 # WHY-NOT(WeatherInput): 天氣模式屬於輸入目錄；此處重新匯出，沿用既有的匯入路徑。
 from shiro_mlops.tasks.input_catalog import WeatherInput as WeatherInput
@@ -115,28 +116,45 @@ class Trained:
     metrics: Mapping[str, float]
 
 
-class ModelRecipeMismatchError(ValueError):
-    """A saved model was trained with other inputs than the task definition now declares.
+def declared_feature_params(
+    declaration: Declaration,
+    *,
+    kinds: frozenset[str],
+    required: frozenset[str],
+) -> dict[str, BaseModel]:
+    """Each declared feature kind's validated parameters, keyed by kind.
 
-    The runner reads history and weather for the declared recipe while the model builds its
-    own features, so serving it anyway predicts from missing lags without any error.
+    ``ValueError`` names a kind the task type cannot interpret, a kind declared twice,
+    or a required kind missing.
     """
+    declared: dict[str, BaseModel] = {}
+    for feature in declaration.features:
+        if feature.kind not in kinds:
+            raise ValueError(
+                f"{declaration.task_type} cannot interpret feature kind {feature.kind!r}; it "
+                f"interprets {sorted(kinds)}"
+            )
+        if feature.kind in declared:
+            raise ValueError(f"feature kind {feature.kind!r} is declared more than once")
+        declared[feature.kind] = feature_params(feature.kind, feature.params)
+    missing = required - declared.keys()
+    if missing:
+        raise ValueError(f"{declaration.task_type} needs feature kinds {sorted(missing)}")
+    return declared
 
 
-def require_trained_recipe(
-    directory: Path, *, trained: Mapping[str, object], declared: Mapping[str, object]
+def require_declared_weather(
+    declaration: Declaration, mode: WeatherInput, weather_columns: Sequence[str]
 ) -> None:
-    """Refuse a model whose input recipe differs from the declared one, naming each difference."""
-    differences = [
-        f"{name} is {trained.get(name)!r} in the model but {value!r} in the task definition"
-        for name, value in declared.items()
-        if trained.get(name) != value
-    ]
-    if differences:
-        raise ModelRecipeMismatchError(
-            f"Model in {directory} was trained with another input recipe: "
-            f"{'; '.join(differences)}; retrain the task before serving it"
+    """Refuse another weather mode, or weather features the declared inputs do not supply."""
+    weather = declaration.inputs.weather
+    if weather.mode is not mode:
+        raise ValueError(
+            f"{declaration.task_type} predicts from {mode.value} weather, not {weather.mode.value}"
         )
+    undeclared = set(weather_columns) - set(weather.fields)
+    if undeclared:
+        raise ValueError(f"Weather features {sorted(undeclared)} are not declared inputs")
 
 
 class TaskType(Protocol[P]):
@@ -147,47 +165,23 @@ class TaskType(Protocol[P]):
     them and judges health, so the metrics ``train`` reports are diagnostics the
     contract's health rule reads by name. ``requirements`` derives the inputs of
     ``[training.params]``, the recipe platform training and research try out.
-    """
 
-    name: ClassVar[str]
-    params_model: ClassVar[type[P]]
-    output_contracts: ClassVar[frozenset[str]]
-
-    def requirements(self, params: P) -> InputRequirements: ...
-
-    def train(self, params: P, data: TrainingData) -> Trained: ...
-
-
-class LegacyTaskType(TaskType[P], Protocol[P]):
-    """A task type still saving ``metadata.json``; serving reads its inputs from ``[training]``.
-
-    TODO(#476): remove once every task type writes the artifact format.
-    """
-
-    def load(self, directory: Path, params: P, weather_fields: Sequence[str]) -> TaskModel:
-        """Read the saved model, refusing it when ``params`` and ``weather_fields`` declare
-        other inputs than it was trained with (``ModelRecipeMismatchError``)."""
-        ...
-
-
-@runtime_checkable
-class DeclaredTaskModel(TaskModel, Protocol):
-    """A trained model of a declared task type: it reports what it decides of its declaration."""
-
-    def recipe(self) -> ModelRecipe: ...
-
-
-class DeclaredTaskType(TaskType[P], Protocol[P]):
-    """A task type whose models are artifacts: a declaration beside native model files.
-
+    Its models are artifacts: a declaration beside native model files.
     ``feature_kinds`` names the kinds of the feature vocabulary
     (``features/vocabulary.py``) it can interpret; ``task_type_params_model`` is the
     schema of the declaration's ``task_type_params``. Its inference is decided by the
     declaration alone, never by ``[training]``.
     """
 
+    name: ClassVar[str]
+    params_model: ClassVar[type[P]]
+    output_contracts: ClassVar[frozenset[str]]
     feature_kinds: ClassVar[frozenset[str]]
     task_type_params_model: ClassVar[type[BaseModel]]
+
+    def requirements(self, params: P) -> InputRequirements: ...
+
+    def train(self, params: P, data: TrainingData) -> Trained: ...
 
     def serving_requirements(self, declaration: Declaration) -> InputRequirements:
         """Lookback and history coverage derived from the declared feature recipe."""
@@ -196,3 +190,10 @@ class DeclaredTaskType(TaskType[P], Protocol[P]):
     def load(self, directory: Path, declaration: Declaration) -> TaskModel:
         """Read the native model files the declaration describes; ``ValueError`` when they disagree."""
         ...
+
+
+@runtime_checkable
+class DeclaredTaskModel(TaskModel, Protocol):
+    """A trained model of a task type: it reports what it decides of its declaration."""
+
+    def recipe(self) -> ModelRecipe: ...

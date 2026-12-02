@@ -45,7 +45,7 @@ from shiro_mlops.tasks.definition import (
     require_training,
 )
 from shiro_mlops.tasks.output_contracts import get_output_contract
-from shiro_mlops.tasks.types import get_declared_task_type
+from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
     DeclaredTaskModel,
     InputRequirements,
@@ -87,11 +87,11 @@ def read_artifact(directory: Path) -> DeclaredModel:
     """Parse ``declaration.json`` and load the native files with the task type it names.
 
     Raises ``pydantic.ValidationError`` for a declaration that does not fit its format
-    version, ``UnknownTaskTypeError`` for a task type that loads no artifact, and
+    version, ``UnknownTaskTypeError`` for a task type that is not registered, and
     ``ValueError`` when the native files disagree with the declaration.
     """
     declaration = Declaration.from_json((directory / DECLARATION_FILE).read_text(encoding="utf-8"))
-    model = get_declared_task_type(declaration.task_type).load(directory, declaration)
+    model = get_task_type(declaration.task_type).load(directory, declaration)
     return DeclaredModel(model, declaration)
 
 
@@ -104,9 +104,7 @@ def serving_inputs(declared: DeclaredModel) -> ServingInputs:
         raise ValueError(f"Weather fields {sorted(unknown)} are not in the input catalog")
     catalog = input_catalog.reference_points()
     return ServingInputs(
-        requirements=get_declared_task_type(declaration.task_type).serving_requirements(
-            declaration
-        ),
+        requirements=get_task_type(declaration.task_type).serving_requirements(declaration),
         weather=WeatherSpec(
             reference_points=tuple(
                 WeightedReferencePoint(resolve_cwa_location(catalog, point.alias), point.weight)

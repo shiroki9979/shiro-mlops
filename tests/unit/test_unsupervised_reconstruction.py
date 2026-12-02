@@ -1,5 +1,6 @@
 """Public-interface tests for the unsupervised_reconstruction task type (shallow AutoEncoder)."""
 
+import json
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -9,10 +10,12 @@ import pandas as pd
 import pytest
 from sklearn.neural_network import MLPRegressor
 
+from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.tasks.deployed import deployed_task
 from shiro_mlops.tasks.output_contracts import ANOMALY_FLAG, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    ModelRecipeMismatchError,
     PredictionData,
     TrainingData,
     WeatherInput,
@@ -242,34 +245,46 @@ def test_missing_weather_field_fails_instead_of_using_a_constant(trained) -> Non
         trained.model.predict(replace(data, weather=data.weather.drop(columns="relative_humidity")))
 
 
+def _save_declared(model, directory: Path) -> Path:
+    task = deployed_task("load_pattern_anomaly")
+    platform_artifact(task, model, _training_data(), as_of=LAST_HOUR).save(directory)
+    return directory
+
+
+def _edit_declaration(directory: Path, edit) -> Declaration:
+    path = directory / DECLARATION_FILE
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    edit(raw)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return Declaration.from_json(path.read_text(encoding="utf-8"))
+
+
+def _feature(raw: dict, kind: str) -> dict:
+    return next(feature for feature in raw["features"] if feature["kind"] == kind)
+
+
 def test_saved_model_reloads_without_pickle_and_predicts_identically(
     trained, tmp_path: Path
 ) -> None:
     data = _prediction_data(horizon_hours=24)
-    directory = tmp_path / "model"
+    directory = _save_declared(trained.model, tmp_path / "model")
 
-    trained.model.save(directory)
-    reloaded = task_type.load(directory, PARAMS, WEATHER_FIELDS)
+    reloaded = read_artifact(directory)
 
     pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
-    assert sorted(path.name for path in directory.iterdir()) == ["metadata.json", "model.npz"]
+    assert sorted(path.name for path in directory.iterdir()) == ["declaration.json", "model.npz"]
     with np.load(directory / "model.npz", allow_pickle=False) as arrays:
         assert all(arrays[name].dtype != object for name in arrays.files)
 
 
-def test_loading_a_model_of_another_task_type_fails(trained, tmp_path: Path) -> None:
-    directory = tmp_path / "model"
-    trained.model.save(directory)
-    metadata = directory / "metadata.json"
-    metadata.write_text(
-        metadata.read_text(encoding="utf-8").replace(
-            '"unsupervised_reconstruction"', '"recursive_regression"'
-        ),
-        encoding="utf-8",
+def test_a_feature_kind_the_task_type_cannot_interpret_is_refused(trained, tmp_path: Path) -> None:
+    directory = _save_declared(trained.model, tmp_path / "model")
+    declaration = _edit_declaration(
+        directory, lambda raw: raw["features"].append({"kind": "load_lag", "params": {}})
     )
 
-    with pytest.raises(ValueError, match="recursive_regression"):
-        task_type.load(directory, PARAMS, WEATHER_FIELDS)
+    with pytest.raises(ValueError, match="cannot interpret feature kind 'load_lag'"):
+        task_type.load(directory, declaration)
 
 
 def test_too_few_validation_windows_refuses_to_train() -> None:
@@ -342,35 +357,44 @@ def test_pattern_swap_still_shifts_a_day_long_window_by_twelve_hours() -> None:
     assert np.array_equal(swapped, np.roll(load, 12, axis=1))
 
 
-def test_a_model_trained_with_another_window_is_refused_on_load(trained, tmp_path: Path) -> None:
-    """A shorter window in the definition would read less history than the model's windows span."""
-    trained.model.save(tmp_path)
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda raw: _feature(raw, "load_window")["params"].update(hours=12),
+        lambda raw: _feature(raw, "weather_window")["params"].update(fields=["temperature"]),
+        lambda raw: _feature(raw, "weather_window")["params"]["fields"].reverse(),
+    ],
+)
+def test_a_declaration_whose_window_layout_disagrees_with_the_model_file_is_refused(
+    trained, tmp_path: Path, edit
+) -> None:
+    """A shorter window would read less history; reordered fields would feed the wrong weights."""
+    directory = _save_declared(trained.model, tmp_path / "model")
+    declaration = _edit_declaration(directory, edit)
 
-    with pytest.raises(ModelRecipeMismatchError, match="window_hours.*retrain"):
-        task_type.load(tmp_path, PARAMS.model_copy(update={"window_hours": 12}), WEATHER_FIELDS)
+    with pytest.raises(ValueError, match="recipe yields"):
+        task_type.load(directory, declaration)
 
 
-def test_a_model_trained_on_other_weather_fields_is_refused_on_load(
+def test_the_declared_quantile_sets_the_threshold_without_retraining(
     trained, tmp_path: Path
 ) -> None:
-    trained.model.save(tmp_path)
-
-    with pytest.raises(ModelRecipeMismatchError, match="weather_fields"):
-        task_type.load(tmp_path, PARAMS, ("temperature",))
-
-
-def test_the_decision_quantile_and_network_size_do_not_stop_a_model_serving(
-    trained, tmp_path: Path
-) -> None:
-    """The threshold was fixed at training; a new quantile takes effect at the next training."""
-    trained.model.save(tmp_path)
-    declared = PARAMS.model_copy(
-        update={
-            "threshold_quantile": 0.95,
-            "model": PARAMS.model.model_copy(update={"hidden_layer_sizes": [16, 4, 16]}),
-        }
+    directory = _save_declared(trained.model, tmp_path / "model")
+    declaration = _edit_declaration(
+        directory, lambda raw: raw["task_type_params"].update(threshold_quantile=0.5)
     )
 
-    reloaded = task_type.load(tmp_path, declared, tuple(reversed(WEATHER_FIELDS)))
+    reloaded = task_type.load(directory, declaration)
 
-    assert reloaded.threshold == trained.model.threshold
+    median = task_type.train(
+        PARAMS.model_copy(update={"threshold_quantile": 0.5}), _training_data()
+    )
+    assert reloaded.threshold == pytest.approx(median.metrics["threshold"])
+    assert reloaded.threshold < trained.model.threshold
+
+
+def test_serving_requirements_follow_the_declared_window(trained, tmp_path: Path) -> None:
+    directory = _save_declared(trained.model, tmp_path / "model")
+    declaration = Declaration.from_json((directory / DECLARATION_FILE).read_text("utf-8"))
+
+    assert task_type.serving_requirements(declaration) == task_type.requirements(PARAMS)

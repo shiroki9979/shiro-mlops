@@ -1,12 +1,15 @@
-"""The conformance suite every task type that writes the artifact format passes (ADR-0019 §4).
+"""The conformance suite every registered task type passes (ADR-0019 §4).
 
-One case per declared task type: a platform-trained artifact saved and loaded predicts
+One case per registered task type: a platform-trained artifact saved and loaded predicts
 the same, writes only non-executable files, predicts the fields of the output contract
-it declares, and serves with the input requirements its declaration implies.
+it declares, and serves with the input requirements its declaration implies. Each task
+type also has a golden artifact under ``tests/fixtures/artifacts/<task_type>/format_v1``
+that still loads and predicts what it predicted when it was written.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,9 +28,9 @@ from shiro_mlops.tasks.definition import TaskDefinition, replace_training, requi
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.runner import fit_task
-from shiro_mlops.tasks.types import DECLARED_TASK_TYPES
+from shiro_mlops.tasks.types import TASK_TYPES
 from shiro_mlops.tasks.types.base import PredictionData, TrainingData
-from tests.helpers import hourly_load_with_weather
+from tests.helpers import FIXTURES_DIR, hourly_load_with_weather
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 TRAINING_HOURS = 24 * 21
@@ -35,6 +38,12 @@ HORIZON_HOURS = 6
 TRAINED_AS_OF = datetime(2026, 9, 21, 0, 5)
 NON_EXECUTABLE_SUFFIXES = frozenset({".json", ".txt", ".npz"})
 PICKLE_PROTOCOL_PREFIX = b"\x80"
+GOLDEN_DIR = FIXTURES_DIR / "artifacts"
+GOLDEN_FORMAT = "format_v1"
+HIGH_LOAD_ALERT_TASK = "high_load_alert"
+LOAD_PATTERN_ANOMALY_TASK = "load_pattern_anomaly"
+# 門檻窗是輸出契約的 28 日；42 日資料在驗證切分點前後都留有完整門檻窗的錨點。
+HIGH_LOAD_ALERT_TRAINING_HOURS = 24 * 42
 
 
 @dataclass(frozen=True)
@@ -46,16 +55,15 @@ class ConformanceCase:
     prediction_data: PredictionData
 
 
-def _recursive_regression_case() -> ConformanceCase:
-    shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    params = require_training(shipped).params
-    task = replace_training(
-        shipped,
-        params=params.model_copy(
-            update={"model": params.model.model_copy(update={"n_estimators": 20})}
-        ),
+def _with_model(task: TaskDefinition, **model: object) -> TaskDefinition:
+    params = require_training(task).params
+    return replace_training(
+        task, params=params.model_copy(update={"model": params.model.model_copy(update=model)})
     )
-    load, weather = hourly_load_with_weather(TRAINING_HOURS, LAST_HOUR)
+
+
+def _forecast_case(task: TaskDefinition, training_hours: int) -> ConformanceCase:
+    load, weather = hourly_load_with_weather(training_hours, LAST_HOUR)
     future = pd.date_range(LAST_HOUR + pd.Timedelta(hours=1), periods=HORIZON_HOURS, freq="h")
     _, future_weather = hourly_load_with_weather(HORIZON_HOURS, future[-1].to_pydatetime())
     return ConformanceCase(
@@ -72,11 +80,49 @@ def _recursive_regression_case() -> ConformanceCase:
     )
 
 
-CASES = {"recursive_regression": _recursive_regression_case}
+def _recursive_regression_case() -> ConformanceCase:
+    task = _with_model(deployed_task(DYNAMIC_HORIZON_FORECAST), n_estimators=20)
+    return _forecast_case(task, TRAINING_HOURS)
 
 
-def test_every_declared_task_type_has_a_conformance_case() -> None:
-    assert sorted(CASES) == sorted(DECLARED_TASK_TYPES)
+def _direct_classification_case() -> ConformanceCase:
+    task = _with_model(deployed_task(HIGH_LOAD_ALERT_TASK), n_estimators=20)
+    return _forecast_case(task, HIGH_LOAD_ALERT_TRAINING_HOURS)
+
+
+def _unsupervised_reconstruction_case() -> ConformanceCase:
+    task = _with_model(deployed_task(LOAD_PATTERN_ANOMALY_TASK), max_iter=50)
+    load, weather = hourly_load_with_weather(TRAINING_HOURS, LAST_HOUR)
+    return ConformanceCase(
+        task=task,
+        training_data=TrainingData(
+            load=load, weather=weather, validation_start=load["datetime"].iloc[-72]
+        ),
+        prediction_data=PredictionData(
+            anchor=pd.Timestamp(LAST_HOUR),
+            load_history=load,
+            weather=weather,
+            horizon_hours=HORIZON_HOURS,
+        ),
+    )
+
+
+CASES = {
+    "recursive_regression": _recursive_regression_case,
+    "direct_classification": _direct_classification_case,
+    "unsupervised_reconstruction": _unsupervised_reconstruction_case,
+}
+
+
+def test_every_registered_task_type_has_a_conformance_case() -> None:
+    assert sorted(CASES) == sorted(TASK_TYPES)
+
+
+@pytest.mark.parametrize("task_type", sorted(TASK_TYPES))
+def test_every_registered_task_type_has_a_golden_artifact(task_type: str) -> None:
+    golden = read_artifact(GOLDEN_DIR / task_type / GOLDEN_FORMAT)
+
+    assert golden.declaration.task_type == task_type
 
 
 @pytest.fixture(scope="module", params=sorted(CASES))
@@ -136,7 +182,7 @@ def test_input_requirements_follow_the_declaration_not_the_task_definition(
     artifact.save(tmp_path / "artifact")
     reloaded = read_artifact(tmp_path / "artifact")
     training = require_training(case.task)
-    task_type = DECLARED_TASK_TYPES[training.task_type]
+    task_type = TASK_TYPES[training.task_type]
 
     inputs = serving_inputs(reloaded)
 
@@ -147,3 +193,22 @@ def test_input_requirements_follow_the_declaration_not_the_task_definition(
     assert inputs.weather.aliases == tuple(
         point.alias for point in declared_weather.reference_points
     )
+
+
+def _golden_predictions_path(task_type: str) -> Path:
+    return GOLDEN_DIR / task_type / f"{GOLDEN_FORMAT}_predictions.json"
+
+
+def test_the_golden_artifact_predicts_what_it_predicted_when_written(
+    case: ConformanceCase,
+) -> None:
+    task_type = require_training(case.task).task_type
+    golden = read_artifact(GOLDEN_DIR / task_type / GOLDEN_FORMAT)
+    recorded = json.loads(_golden_predictions_path(task_type).read_text(encoding="utf-8"))
+
+    predictions = golden.predict(case.prediction_data)
+
+    assert golden.declaration.output_contract == case.task.output_contract
+    assert predictions.drop(columns="datetime").to_dict("list") == {
+        column: pytest.approx(values, rel=1e-9) for column, values in recorded.items()
+    }

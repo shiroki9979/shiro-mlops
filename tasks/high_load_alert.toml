@@ -37,6 +37,8 @@ validation_fraction = 0.2
 [training.params]
 lags = [1, 2, 24, 168]       # 錨點前 k 小時的實際負載；錨點當下負載恆為特徵
 rolling_windows = [6, 24]
+# 預警機率門檻（模型的操作點）：機率達此值即判定高負載；0.5 為 LightGBM 二元分類的預設決策界線。
+alert_probability = 0.5
 
 [training.params.model]
 n_estimators = 200

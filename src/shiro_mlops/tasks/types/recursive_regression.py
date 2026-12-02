@@ -34,7 +34,6 @@ from shiro_mlops.features.vocabulary import (
     LoadLagParams,
     LoadRollingParams,
     WeatherParams,
-    feature_params,
 )
 from shiro_mlops.models.evaluator import evaluate_forecast
 from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
@@ -47,12 +46,15 @@ from shiro_mlops.tasks.types.base import (
     Trained,
     TrainingData,
     WeatherInput,
+    declared_feature_params,
+    require_declared_weather,
     split_at_validation,
 )
 from shiro_mlops.tasks.types.lightgbm_common import (
     LIGHTGBM_BASE_PARAMS,
     MODEL_FILE,
     LightGBMParams,
+    read_booster,
 )
 
 if TYPE_CHECKING:
@@ -141,19 +143,9 @@ class _Recipe:
     @classmethod
     def from_declaration(cls, declaration: Declaration) -> _Recipe:
         """Interpret the declared recipe; ``ValueError`` names what this task type cannot serve."""
-        declared: dict[str, BaseModel] = {}
-        for feature in declaration.features:
-            if feature.kind not in FEATURE_KINDS:
-                raise ValueError(
-                    f"{TASK_TYPE_NAME} cannot interpret feature kind {feature.kind!r}; it "
-                    f"interprets {sorted(FEATURE_KINDS)}"
-                )
-            if feature.kind in declared:
-                raise ValueError(f"feature kind {feature.kind!r} is declared more than once")
-            declared[feature.kind] = feature_params(feature.kind, feature.params)
-        missing = REQUIRED_FEATURE_KINDS - declared.keys()
-        if missing:
-            raise ValueError(f"{TASK_TYPE_NAME} needs feature kinds {sorted(missing)}")
+        declared = declared_feature_params(
+            declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
+        )
         lags, rolling = declared[LOAD_LAG.name], declared[LOAD_ROLLING.name]
         weather = declared.get(WEATHER.name)
         assert isinstance(lags, LoadLagParams) and isinstance(rolling, LoadRollingParams)
@@ -199,19 +191,10 @@ class RecursiveRegression:
 
     def load(self, directory: Path, declaration: Declaration) -> RecursiveRegressionModel:
         """Read ``model.txt`` and refuse it unless its features are exactly the declared recipe's."""
-        # WHY-NOT(lgb): 用到時才 import；lightgbm 4.7.0 在 python -OO 下一 import 就崩潰，
-        # 放在模組頂層會讓只讀任務設定的 CLI（smoke check 的 --help）在解析參數前就失敗。
-        import lightgbm as lgb
-
         recipe = _Recipe.from_declaration(declaration)
         RecursiveRegressionTaskTypeParams.model_validate(declaration.task_type_params)
-        weather = declaration.inputs.weather
-        if weather.mode is not WeatherInput.FORECAST:
-            raise ValueError(f"{TASK_TYPE_NAME} predicts from forecast weather, not {weather.mode}")
-        undeclared = set(recipe.weather_columns) - set(weather.fields)
-        if undeclared:
-            raise ValueError(f"Weather features {sorted(undeclared)} are not declared inputs")
-        booster = lgb.Booster(model_file=str(directory / MODEL_FILE))
+        require_declared_weather(declaration, WeatherInput.FORECAST, recipe.weather_columns)
+        booster = read_booster(directory)
         if set(booster.feature_name()) != recipe.columns():
             raise ValueError(
                 f"Model in {directory} has features {sorted(booster.feature_name())}, but its "

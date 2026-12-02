@@ -1,7 +1,7 @@
 # Coding Standards
 
 > - Created: 2026-10-25
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-02
 
 本檔列出本 repo 特有、需由審查者判斷的規則。可機械判定的規則由 CI 執行（ruff、markdownlint、`scripts/check_conventions.py`），不在此重述。
 
@@ -21,6 +21,11 @@
 ## 前端
 
 - **查詢畫面狀態經共用 module**：讀取遠端資料的元件經 `@shiro-mlops/shared/query-view` 的 `toQueryView` 取得畫面狀態，只宣告資料優先或錯誤優先與空判定；不自行讀 `isLoading`、`isError`、`fetchStatus` 等查詢旗標決定畫面，也不把載入中旗標當 props 傳給子元件。操作控制項不屬畫面狀態，可直接讀旗標，例如 Refresh 按鈕依 `isFetching` 停用與轉圈。hook 若設 `notifyOnChangeProps`，清單須含 `...QUERY_VIEW_FIELDS`，否則畫面狀態漏掉它依賴的變化。
+
+## ML 任務類型
+
+- **任務類型不留會隨研究改變的常數**：預警機率門檻、判定分位數這類模型的操作點放進宣告的 `task_type_params`，特徵配方放進宣告的 `features`，時程範圍與標籤定義屬於輸出契約；任務類型的程式只保留定義演算法本身的設定（objective、激活函數、seed）。審查時看到一個研究者可能想試別的值的常數，就要求移出程式。
+- **已被引用的名稱不改語意**：特徵詞彙（`src/shiro_mlops/features/vocabulary.py`）、輸入目錄（`src/shiro_mlops/tasks/input_catalog.py`）與輸出契約（`src/shiro_mlops/tasks/output_contracts.py`）的名稱，一旦被平台存放的成品引用，計算方式就不再改；修正計算時新增名稱（如 `load_rolling_v2`），舊名稱繼續服務引用它的成品。
 
 ## 技術債
 

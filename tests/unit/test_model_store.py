@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from shiro_mlops.tasks import model_store
+from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import (
     MissingModelLockError,
@@ -26,6 +27,8 @@ from shiro_mlops.tasks.model_store import (
     model_directory_sha256,
     save_model,
 )
+
+_RECORDING_TASK_ID = "sample_task"
 
 
 @pytest.fixture
@@ -41,6 +44,7 @@ class _RecordingModel:
     def __init__(self, version: str, fail: bool = False):
         self.version = version
         self.fail = fail
+        self.declaration = SimpleNamespace(task_id=_RECORDING_TASK_ID)
 
     def predict(self, data) -> pd.DataFrame:  # pragma: no cover - never called
         raise NotImplementedError
@@ -48,6 +52,7 @@ class _RecordingModel:
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True)
         (directory / "version.txt").write_text(self.version, encoding="utf-8")
+        (directory / DECLARATION_FILE).write_text("{}", encoding="utf-8")
         if self.fail:
             raise OSError("disk full")
 
@@ -154,12 +159,8 @@ def test_reader_waits_for_model_replacement(root: Path, monkeypatch: pytest.Monk
     _stub_renameat2(monkeypatch, pause_then_report_unsupported)
     monkeypatch.setattr(
         model_store,
-        "get_task_type",
-        lambda _name: SimpleNamespace(
-            load=lambda directory, _params, _weather_fields: _RecordingModel(
-                (directory / "version.txt").read_text(encoding="utf-8")
-            )
-        ),
+        "read_artifact",
+        lambda directory: _RecordingModel((directory / "version.txt").read_text(encoding="utf-8")),
     )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -253,20 +254,15 @@ def _hash_of_saved(tmp_path: Path, version: str) -> str:
 def _stub_recording_task_type(
     monkeypatch: pytest.MonkeyPatch, on_load: Callable[[], None] = lambda: None
 ) -> None:
-    def load(directory: Path, _params: object, _weather_fields: object) -> _RecordingModel:
+    def read_artifact(directory: Path) -> _RecordingModel:
         model = _RecordingModel((directory / "version.txt").read_text(encoding="utf-8"))
         on_load()
         return model
 
-    monkeypatch.setattr(model_store, "get_task_type", lambda _name: SimpleNamespace(load=load))
+    monkeypatch.setattr(model_store, "read_artifact", read_artifact)
 
 
-_RECORDING_TASK = SimpleNamespace(
-    task_id="sample_task",
-    training=SimpleNamespace(
-        task_type="recording", params=None, weather=SimpleNamespace(fields=())
-    ),
-)
+_RECORDING_TASK = SimpleNamespace(task_id=_RECORDING_TASK_ID)
 
 
 def test_saving_reports_the_hash_of_the_installed_model(root: Path, tmp_path: Path) -> None:

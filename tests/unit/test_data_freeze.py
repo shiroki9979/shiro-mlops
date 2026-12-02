@@ -34,7 +34,6 @@ from shiro_mlops.tasks.runner import (
     check_task_ready,
     load_training_data,
     predict_task,
-    train_task,
 )
 from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
@@ -45,6 +44,7 @@ from tests.helpers import (
     supply_demand_snapshot,
     task_runtime,
     township_forecast,
+    train_declared,
     unit_generation_batch,
     write_derived_load,
 )
@@ -107,7 +107,7 @@ def frozen(source: TimeSeriesRepository, tmp_path: Path) -> Path:
 
 @pytest.fixture
 def model(task: TaskDefinition, source: TimeSeriesRepository) -> TaskModel:
-    return train_task(task, task_runtime(source), as_of=AS_OF).model
+    return train_declared(task, task_runtime(source), as_of=AS_OF)
 
 
 def _runtimes(source: TimeSeriesRepository, frozen: Path) -> tuple[TaskRuntime, TaskRuntime]:

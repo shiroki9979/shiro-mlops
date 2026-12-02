@@ -316,10 +316,10 @@ def monitor_task(
 
 
 def check_task_ready(
-    task: TaskDefinition, model: TaskModel, runtime: TaskRuntime, *, as_of: datetime
+    task: TaskDefinition, model: DeclaredModel, runtime: TaskRuntime, *, as_of: datetime
 ) -> Ready | InputsUnavailable:
     """Whether a fresh load anchor and full-horizon weather are available to the model."""
-    request = _readiness_request(task, _inputs_of(task, model), runtime, as_of)
+    request = _readiness_request(task, serving_inputs(model), runtime, as_of)
     try:
         data, weather = _prepare_prediction(request)
         weather = request.weather_path.probe(model, data, weather)
@@ -330,13 +330,15 @@ def check_task_ready(
 
 def predict_task(
     task: TaskDefinition,
-    model: TaskModel,
+    model: DeclaredModel,
     runtime: TaskRuntime,
     *,
     as_of: datetime,
     horizon_hours: int | None,
 ) -> PredictionOutcome:
-    """Predict from persisted data as known at ``as_of``.
+    """Predict from persisted data as known at ``as_of``, reading the inputs the model declares.
+
+    The declaration alone decides lookback, weather mode and weighted weather (ADR-0019 §2.5).
 
     Forecast-weather tasks predict ``horizon_hours`` hours after the load anchor;
     observed-weather tasks score the latest ``horizon_hours`` hours up to the anchor.
@@ -346,7 +348,7 @@ def predict_task(
     ``ObservedInputsIncompleteError`` (all ``TaskUnavailableError``) instead of
     degrading where no substitute exists.
     """
-    request = _ServingRequest(task, _inputs_of(task, model), runtime, as_of, horizon_hours)
+    request = _ServingRequest(task, serving_inputs(model), runtime, as_of, horizon_hours)
     data, weather = _prepare_prediction(request)
     predictions = model.predict(data)
     weather = request.weather_path.align(predictions, weather)
@@ -391,21 +393,6 @@ class _WeatherPath:
     align: Callable[[pd.DataFrame, WeightedWeather], WeightedWeather]
     readiness_horizon_hours: int
     probe: Callable[[TaskModel, PredictionData, WeightedWeather], WeightedWeather]
-
-
-def _inputs_of(task: TaskDefinition, model: TaskModel) -> ServingInputs:
-    """A declared model's inputs come from its declaration alone (ADR-0019 §2.5).
-
-    TODO(#476): a model without a declaration still reads ``[training]``, until every
-    task type writes the artifact format.
-    """
-    if isinstance(model, DeclaredModel):
-        return serving_inputs(model)
-    training = require_training(task)
-    return ServingInputs(
-        requirements=get_task_type(training.task_type).requirements(training.params),
-        weather=training.weather,
-    )
 
 
 def _weather_path(requirements: InputRequirements) -> _WeatherPath:

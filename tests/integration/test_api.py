@@ -19,6 +19,7 @@ from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, Hou
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import app, create_app
 from shiro_mlops.service.served_tasks import MODEL_NOT_LOADED_REASON, Loaded, ServedTasks
+from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, save_model
@@ -27,7 +28,6 @@ from shiro_mlops.tasks.runner import (
     StaleLoadAnchorError,
     TaskRuntime,
     WeatherUnavailableError,
-    train_task,
 )
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
@@ -39,6 +39,7 @@ from tests.helpers import (
     override_task_policies,
     rfc3339,
     task_runtime,
+    train_declared,
     with_dynamic_horizon_lookback,
     write_derived_load,
 )
@@ -366,11 +367,13 @@ def test_task_predict_answers_503_when_the_task_model_is_not_loaded() -> None:
         WeatherUnavailableError("Weather coverage is unavailable."),
     ],
 )
-def test_task_predict_answers_503_when_serving_inputs_are_unavailable(error: Exception) -> None:
+def test_task_predict_answers_503_when_serving_inputs_are_unavailable(
+    error: Exception, fitted_task_model: TaskModel
+) -> None:
     """The task endpoint and alias both return 503 when load history, anchor freshness, or weather is unavailable."""
     runtime = _fake_runtime()
     runtime.hourly_actual_load.latest_observation.side_effect = error
-    client = _client({DYNAMIC_HORIZON_FORECAST: MagicMock()}, runtime)
+    client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     task = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1})
     alias = client.post("/predict", json={"horizon_hours": 1})
@@ -402,13 +405,13 @@ def test_dynamic_horizon_with_a_missing_lookback_hour_answers_503(
     assert "168-hour window" in ready.json()["reason"]
 
 
-def test_unexpected_task_errors_answer_not_ready_and_500() -> None:
+def test_unexpected_task_errors_answer_not_ready_and_500(fitted_task_model: TaskModel) -> None:
     """Unexpected errors make readiness not_ready and prediction an HTTP 500 with the cause."""
     runtime = _fake_runtime()
     runtime.hourly_actual_load.latest_observation.side_effect = RuntimeError(
         "feature column mismatch"
     )
-    client = _client({DYNAMIC_HORIZON_FORECAST: MagicMock()}, runtime)
+    client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
     predict = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1})
@@ -420,7 +423,7 @@ def test_unexpected_task_errors_answer_not_ready_and_500() -> None:
 
 
 def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no_traceback(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, fitted_task_model: TaskModel
 ) -> None:
     """An outage is an expected unavailability: both endpoints say the same fixed text, and
     the database error, which names hosts and SQL, reaches only a warning in the log."""
@@ -428,7 +431,7 @@ def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no
     runtime.hourly_actual_load.latest_observation.side_effect = OperationalError(
         "SELECT 1", {}, Exception("connection refused")
     )
-    client = _client({DYNAMIC_HORIZON_FORECAST: MagicMock()}, runtime)
+    client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     with caplog.at_level("DEBUG"):
         ready = client.get("/ready")
@@ -625,7 +628,8 @@ def _fitted_high_load_alert(
         weather=weather[["datetime", *training.weather.fields]],
         validation_start=last_hour + pd.Timedelta(hours=1),
     )
-    return get_task_type(training.task_type).train(training.params, data).model, load
+    model = get_task_type(training.task_type).train(training.params, data).model
+    return platform_artifact(task, model, data, as_of=last_hour.to_pydatetime()), load
 
 
 def test_high_load_alert_predicts_each_hour_with_verdict_probability_and_threshold(
@@ -729,7 +733,7 @@ def serve_anomaly_task(test_repo, monkeypatch) -> Callable[..., TestClient]:
     )
     task = override_task_policies(monkeypatch, ANOMALY_TASK, min_training_hours=hours)
     as_of = ANOMALY_ANCHOR + pd.Timedelta(minutes=30)
-    model = train_task(task, task_runtime(test_repo), as_of=as_of).model
+    model = train_declared(task, task_runtime(test_repo), as_of=as_of)
 
     def client(request_time: pd.Timestamp = as_of) -> TestClient:
         return _client({ANOMALY_TASK: model}, task_runtime(test_repo), as_of=request_time)
