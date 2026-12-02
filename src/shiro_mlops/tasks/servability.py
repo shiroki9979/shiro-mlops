@@ -432,8 +432,6 @@ def _unpacked_size(path: Path) -> int:
         return size
 
 
-# --- trial inference -------------------------------------------------------------------------
-
 _SYNTHETIC_WEATHER_BASE = {"temperature": 28.0, "relative_humidity": 75.0}
 _SYNTHETIC_LOAD_MW = 30000.0
 
