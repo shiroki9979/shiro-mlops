@@ -4,7 +4,7 @@ Task types never touch repositories and never see Dagster or Feast:
 tests/unit/test_task_type_import_boundary.py rejects direct imports of the data
 layer, SQLAlchemy, Dagster and Feast. The runner applies the shared components
 (accumulation gate, data retrieval, stale load anchor, weather resolution with
-degradation); the prediction input gate (``tasks/prediction_inputs.py``) then
+degradation); the prediction input gate (``src/shiro_mlops/tasks/prediction_inputs.py``) then
 judges the frames, so every ``PredictionData`` a task type receives has passed it.
 """
 
@@ -160,7 +160,7 @@ def require_declared_weather(
 class TaskType(Protocol[P]):
     """How one family of tasks builds features, trains and predicts.
 
-    ``output_contracts`` names the output contracts (``tasks/output_contracts.py``)
+    ``output_contracts`` names the output contracts (``src/shiro_mlops/tasks/output_contracts.py``)
     whose fields its predictions carry; the contract, not the task type, scores
     them and judges health, so the metrics ``train`` reports are diagnostics the
     contract's health rule reads by name. ``requirements`` derives the inputs of
@@ -168,7 +168,7 @@ class TaskType(Protocol[P]):
 
     Its models are artifacts: a declaration beside native model files.
     ``feature_kinds`` names the kinds of the feature vocabulary
-    (``features/vocabulary.py``) it can interpret; ``task_type_params_model`` is the
+    (``src/shiro_mlops/features/vocabulary.py``) it can interpret; ``task_type_params_model`` is the
     schema of the declaration's ``task_type_params``; ``artifact_files`` names the
     native files its artifacts may hold beside ``declaration.json``, and the
     servability check rejects any other file. Its inference is decided by the

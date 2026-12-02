@@ -1,7 +1,7 @@
 """The feature vocabulary: kinds of feature a declaration's recipe may name (ADR-0019 §2.3).
 
 Each kind is computed by one function in ``src/``, which research training and serving
-both call: ``features/transformers.py`` for the target-hour kinds, the task type that
+both call: ``src/shiro_mlops/features/transformers.py`` for the target-hour kinds, the task type that
 interprets them for the anchor and window kinds. A kind's parameters are its recipe, never estimator
 hyperparameters. Each task type declares which kinds it can interpret. Names are
 contracts: once an artifact the platform stores names a kind, its meaning never
@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
@@ -43,13 +43,38 @@ class LoadWindowParams(_Params):
     hours: PositiveInt
 
 
+P_co = TypeVar("P_co", bound=BaseModel, covariant=True)
+
+
 @dataclass(frozen=True)
-class FeatureKind:
+class FeatureKind(Generic[P_co]):
     """One kind of the vocabulary: its name, parameter schema and meaning."""
 
     name: str
-    params_model: type[BaseModel]
+    params_model: type[P_co]
     meaning: str
+
+    def params_in(self, declared: Mapping[str, BaseModel]) -> P_co | None:
+        """This kind's validated parameters among a recipe's (``None`` when not declared).
+
+        ``TypeError`` when ``declared`` holds parameters of another schema under this name.
+        """
+        params = declared.get(self.name)
+        if params is None:
+            return None
+        if not isinstance(params, self.params_model):
+            raise TypeError(
+                f"feature kind {self.name!r} holds {type(params).__name__}, "
+                f"not {self.params_model.__name__}"
+            )
+        return params
+
+    def required_in(self, declared: Mapping[str, BaseModel]) -> P_co:
+        """This kind's validated parameters among a recipe's; ``KeyError`` when not declared."""
+        params = self.params_in(declared)
+        if params is None:
+            raise KeyError(f"feature kind {self.name!r} is not declared")
+        return params
 
 
 CALENDAR = FeatureKind(
@@ -110,7 +135,7 @@ WINDOW_END_CYCLE = FeatureKind(
     "hour_sin, hour_cos, dayofweek_sin and dayofweek_cos of the window's end hour",
 )
 
-FEATURE_KINDS: Mapping[str, FeatureKind] = MappingProxyType(
+FEATURE_KINDS: Mapping[str, FeatureKind[BaseModel]] = MappingProxyType(
     {
         kind.name: kind
         for kind in (

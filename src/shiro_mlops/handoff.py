@@ -177,9 +177,7 @@ class HandoffHost:
 
     def submit(self, directory: Path) -> SubmittedHandoff:
         """Check the freeze, record the ancestry check, store the package and record the submission."""
-        declaration = self._handoff_declaration(directory)
-        provenance = declaration.provenance
-        assert isinstance(provenance, HandoffProvenance)
+        declaration, provenance = self._handoff_declaration(directory)
         self._require_freeze(provenance)
         on_dev = self._on_dev(provenance.source_revision)
         saved = store_directory(self.handoffs_root, declaration.task_id, directory)
@@ -269,7 +267,8 @@ class HandoffHost:
             raise HandoffRefusedError(f"There is no hand-off {sha256}")
         return submissions
 
-    def _handoff_declaration(self, directory: Path) -> Declaration:
+    def _handoff_declaration(self, directory: Path) -> tuple[Declaration, HandoffProvenance]:
+        """The package's declaration and its hand-off provenance; refuses any other package."""
         path = directory / DECLARATION_FILE
         try:
             declaration = Declaration.from_json(path.read_text(encoding="utf-8"))
@@ -278,13 +277,14 @@ class HandoffHost:
                 f"{directory} holds no readable {DECLARATION_FILE}; write the hand-off with "
                 f"write_handoff_artifact and pre-check it: {error}"
             ) from error
-        if not isinstance(declaration.provenance, HandoffProvenance):
+        provenance = declaration.provenance
+        if not isinstance(provenance, HandoffProvenance):
             raise HandoffRefusedError(f"{directory} declares no hand-off provenance")
         if declaration.task_id not in self.tasks:
             raise HandoffRefusedError(
                 f"{directory} declares task {declaration.task_id!r}, which is not deployed"
             )
-        return declaration
+        return declaration, provenance
 
     def _require_freeze(self, provenance: HandoffProvenance) -> None:
         freeze = self.freezes_dir / f"{provenance.frozen_at.isoformat()}.sqlite"

@@ -23,8 +23,10 @@ from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR, is_stale_load_anchor
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.features.transformers import merge_weather_features
+from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, training_cutoff
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
+from shiro_mlops.tasks.gate import ISSUE_MINUTE
 from shiro_mlops.tasks.output_contracts import LOAD_CURVE, ORIGIN_COL
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
@@ -48,9 +50,6 @@ from shiro_mlops.tasks.types.recursive_regression import (
 from lab.timestamps import normalize_taiwan_timestamp
 
 PREDICTION_COL = f"predicted_{LOAD_MW_COL}"
-# SYNC(src/shiro_mlops/pipelines/issued_forecast.py): issued_forecast_schedule 的 cron 為
-# "15 * * * *"，起點即模擬的發布時刻，對齊同一個分鐘。
-ISSUE_MINUTE = 15
 
 
 class BacktestMode(StrEnum):
@@ -154,12 +153,10 @@ class OriginSplit:
 
 
 @dataclass(frozen=True)
-class RejectedOrigin:
-    """A candidate origin and the first origin check it failed (docs/reference/lab.md §2)."""
+class RejectedOrigin(gate.RejectedOrigin):
+    """A refused origin with the first origin check it failed (docs/reference/lab.md §2)."""
 
-    origin: pd.Timestamp
     check: str
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -228,7 +225,7 @@ def screen_origins(
         try:
             _check_origin(context, origin)
         except OriginRejectedError as error:
-            rejected.append(RejectedOrigin(origin, error.check, str(error)))
+            rejected.append(RejectedOrigin(origin=origin, reason=str(error), check=error.check))
             continue
         accepted.append(origin)
     return OriginScreening(eligible=tuple(accepted), rejected=tuple(rejected))

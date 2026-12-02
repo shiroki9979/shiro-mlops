@@ -6,7 +6,7 @@ Which one serves is not a property of the files: the task's newest activation
 (``shiro_mlops.data.activation_store``) names it, and ``ModelStore`` looks it up there.
 
 Only native, non-executable formats are written or read (ADR-0010). A directory holding
-``declaration.json`` is an artifact (``tasks/artifact.py``) and loads as a
+``declaration.json`` is an artifact (``src/shiro_mlops/tasks/artifact.py``) and loads as a
 ``DeclaredModel``. Every directory is hashed before any of its files is parsed, and a
 hash other than its name refuses it (ADR-0020 §2.7).
 

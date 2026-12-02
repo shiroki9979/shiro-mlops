@@ -305,7 +305,14 @@ class AnomalyFlagHealth(BaseModel):
     max_false_positive_rate: float = Field(ge=0.0, lt=1.0)
 
 
-SYNTHETIC_ANOMALY_KINDS = ("sudden_drop", "pattern_swap", "level_shift")
+class SyntheticAnomaly(StrEnum):
+    """The synthetic anomalies the anomaly flag contract injects (``AnomalyFlag.inject``)."""
+
+    SUDDEN_DROP = "sudden_drop"
+    PATTERN_SWAP = "pattern_swap"
+    LEVEL_SHIFT = "level_shift"
+
+
 RECALL_METRIC = "recall"
 FALSE_POSITIVE_RATE_METRIC = "false_positive_rate"
 
@@ -334,16 +341,17 @@ class AnomalyFlag:
         (a large outage); ``pattern_swap`` rotates the last day by half a day (night-time
         demand at noon); ``level_shift`` raises the last day by ``level_shift_fraction``.
         """
-        if kind not in SYNTHETIC_ANOMALY_KINDS:
-            raise ValueError(
-                f"unknown synthetic anomaly {kind!r}; known: {list(SYNTHETIC_ANOMALY_KINDS)}"
-            )
+        try:
+            anomaly = SyntheticAnomaly(kind)
+        except ValueError:
+            known = [str(known) for known in SyntheticAnomaly]
+            raise ValueError(f"unknown synthetic anomaly {kind!r}; known: {known}") from None
         ordered = load_history.sort_values(DATETIME_COL, ignore_index=True)
         load = ordered[LOAD_MW_COL].to_numpy(dtype=float).copy()
         day = slice(max(len(load) - self.injection_hours, 0), len(load))
-        if kind == "sudden_drop":
+        if anomaly is SyntheticAnomaly.SUDDEN_DROP:
             load[len(load) - self.sudden_drop_hours :] *= 1.0 - self.sudden_drop_fraction
-        elif kind == "pattern_swap":
+        elif anomaly is SyntheticAnomaly.PATTERN_SWAP:
             load[day] = np.roll(load[day], self.injection_hours // 2)
         else:
             load[day] *= 1.0 + self.level_shift_fraction
@@ -356,14 +364,14 @@ class AnomalyFlag:
         holds, per synthetic anomaly kind, the verdicts on the same windows with that
         anomaly injected. A model above ``max_false_positive_rate`` is not qualified.
         """
-        missing = [kind for kind in SYNTHETIC_ANOMALY_KINDS if kind not in injected]
+        missing = [kind for kind in SyntheticAnomaly if kind not in injected]
         if missing:
             raise ValueError(f"Missing verdicts for synthetic anomalies: {missing}")
-        if clean.empty or any(injected[kind].empty for kind in SYNTHETIC_ANOMALY_KINDS):
+        if clean.empty or any(injected[kind].empty for kind in SyntheticAnomaly):
             return Score(core_metric=None)
         recalls = {
             f"{RECALL_METRIC}_{kind}": _flagged_fraction(injected[kind])
-            for kind in SYNTHETIC_ANOMALY_KINDS
+            for kind in SyntheticAnomaly
         }
         false_positive_rate = _flagged_fraction(clean)
         recall = float(np.mean(list(recalls.values())))

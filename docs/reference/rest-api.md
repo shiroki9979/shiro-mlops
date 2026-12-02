@@ -365,9 +365,9 @@ Data Explorer 圖表使用的有界序列查詢。與 list endpoints 相同，�
   | `status` | `HEALTHY` 或 `WARNING`；`warnings` 非空時即為 `WARNING` |
   | `warnings[]` | `source`（`health`、`no_platform_win`、`desired_not_in_effect`、`not_loaded` 四者之一）與 `detail` |
   | `serving` | 現役模型；沒有生效紀錄時為 `null`。`sha256`、`provenance`（`platform`／`handoff`）、`activation_id`、`activated_at`、`training_cutoff`、`training_cutoff_age_hours`（訓練截止距 `as_of` 的時數）、`pinned`、`pinned_platform`、`standby_platform_sha256`、`standby_platform_changed`（後兩者只在 `pinned_platform` 為 `true` 時有值） |
-  | `evaluations[]` | 每個評估對象一筆：`target`（`serving` 或 `platform`）、`sha256`、`provenance`、`training_cutoff`、`core_metric`、`core_metric_value`、`health_status`（`HEALTHY`／`WARNING`；評估窗撐不起核心指標時為 `null`）、`health_reason`、`window_start`、`window_end`、`origins`、`beats_serving`（只有平台模型那一筆有值：是否已贏過現役模型，待定為 `null`） |
+  | `evaluations[]` | 每個評估對象一筆：`target`（`serving` 或 `platform`）、`sha256`、`provenance`、`training_cutoff`、`core_metric`、`core_metric_value`、`health_status`（`HEALTHY`／`WARNING`；評估窗撐不起核心指標時為 `null`）、`health_reason`、`window_start`、`window_end`、`origins`、`beats_serving`（只有平台模型那一筆有值：以平台訓練的勝出規則，即 `[gate] tolerance` 內不劣於，和現役模型比是否會通過閘門，不是嚴格優於；待定為 `null`） |
   | `unevaluated[]` | 該評估卻載入不到的模型（例如平台模型已被清理，[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）：`target`、`sha256`、`reason`；不影響 `status` |
   | `desired` | reconciler 的計畫：`pinned_model`、`outcome`、`desired_sha256`、`rejection`（拒絕理由的代碼，未拒絕為 `null`）、`detail` |
   | `load` | API 是否載入最新一筆生效紀錄：`activation_id`、`loaded`、`deadline`（逾時期限）、`latest_failure`；沒有生效紀錄時為 `null` |
-  | `platform_days_without_win` | 平台訓練最近一次勝出之後，有判定而沒有勝出的台灣日期數 |
+  | `platform_days_without_win` | 平台訓練最近一次勝出之後，有沒勝出的判定、或有結果沒通過可服務性檢查（因此沒有判定）的台灣日期數 |
   | `track_record` | 動態視界預報的預報實績：`sha256`、`core_metric`、`core_metric_value`、`pairs`、`window_start`、`window_end`；其他任務為 `null` |

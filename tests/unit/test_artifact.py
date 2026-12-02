@@ -14,6 +14,7 @@ import pytest
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.tasks.artifact import (
     DeclaredModel,
+    HandoffSource,
     UncommittedChangesError,
     platform_artifact,
     read_artifact,
@@ -277,9 +278,9 @@ def _hand_off(model, directory: Path, checkout: GitCheckout) -> DeclaredModel:
         task=task,
         training_data=_training_data(),
         reference_points=require_training(task).weather.reference_points,
-        freeze_sha256=FREEZE_SHA256,
-        frozen_at=FROZEN_AT,
-        study_directory=STUDY,
+        source=HandoffSource(
+            freeze_sha256=FREEZE_SHA256, frozen_at=FROZEN_AT, study_directory=STUDY
+        ),
         checkout=checkout,
     )
 

@@ -28,6 +28,7 @@ from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, V
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
@@ -111,6 +112,7 @@ def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> PlatformRecords:
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         worktree_updates=WorktreeUpdateStore(engine),
+        servability=ServabilityReportStore(engine),
         track_record=ForecastTrackRecordStore(engine),
     )
 
@@ -396,6 +398,34 @@ def test_platform_training_without_a_win_warns_on_the_third_day(
     assert report.platform_days_without_win == days
     assert (WarningSource.NO_PLATFORM_WIN in _sources(report)) is warns
     assert (report.status is HealthStatus.WARNING) is warns
+
+
+def test_a_day_whose_training_result_was_not_servable_counts_as_a_day_without_a_win(
+    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+) -> None:
+    """A result failing the servability check gets no verdict, yet that day had no win."""
+    models.store(PLATFORM, 1.05)
+    _activate(records, PLATFORM)
+    _verdict(records, PLATFORM, Verdict.PASSED, at=AS_OF - timedelta(days=5))
+    _verdict(records, OTHER, Verdict.FAILED, at=AS_OF - timedelta(hours=1))
+    for day in (1, 2):
+        records.servability.append(
+            ServabilityCheck(
+                task_id=TASK.task_id,
+                model_sha256=f"{day}" * 64,
+                provenance=Provenance.PLATFORM,
+                servable=False,
+                stage="load",
+                violations=({"rule": "load-failed", "path": "model.txt", "message": "broken"},),
+                platform_commit=None,
+                checked_at=AS_OF - timedelta(days=day, hours=1),
+            )
+        )
+
+    report = _monitor(runtime, records, models)
+
+    assert report.platform_days_without_win == 3
+    assert WarningSource.NO_PLATFORM_WIN in _sources(report)
 
 
 def test_a_desired_state_that_did_not_take_effect_warns_with_the_reconcilers_reason(

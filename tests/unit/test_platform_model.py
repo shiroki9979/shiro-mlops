@@ -1,4 +1,4 @@
-"""Which model is the platform model, derived from the platform records (ADR-0020 §2.4, lab.md §6.8).
+"""Which model is the platform model, derived from the platform records (ADR-0020 §2.4, docs/reference/ml-tasks.md §8.4).
 
 The newest of: a platform training result's ``passed`` verdict whose opponent was then
 the platform model, a ``rollback`` activation of a platform model, a ``grandfathered`` one.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -178,7 +179,7 @@ def _rejection_runs(rejected: Sequence[RejectedOrigin]) -> list[list[RejectedOri
     return runs
 
 
-def _span_hours(first: pd.Timestamp, last: pd.Timestamp) -> int:
+def _span_hours(first: datetime, last: datetime) -> int:
     return int((last - first).total_seconds() // 3600) + 1
 
 

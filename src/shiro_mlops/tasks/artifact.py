@@ -1,6 +1,6 @@
 """Writing and reading artifacts: a declaration beside a task type's native model files.
 
-The format has one definition, here and in ``tasks/declaration.py`` (ADR-0019 §2.2).
+The format has one definition, here and in ``src/shiro_mlops/tasks/declaration.py`` (ADR-0019 §2.2).
 Platform training (``platform_artifact``) and research hand-offs
 (``write_handoff_artifact``) both build the declaration through this module, which
 takes the training cutoff from the training data itself: the last fitted target hour
@@ -57,6 +57,28 @@ from shiro_mlops.tasks.types.base import (
 
 class UncommittedChangesError(RuntimeError):
     """The worktree has uncommitted changes, so no commit names the code behind a hand-off."""
+
+
+@dataclass(frozen=True)
+class HandoffSource:
+    """Where a hand-off was trained: the data freeze and the study directory.
+
+    The hand-off provenance (``HandoffProvenance``) adds the commit, which
+    ``write_handoff_artifact`` reads from the checkout instead of taking it from the
+    caller. ``study_directory`` is the study's ``lab/<YYYY-MM-DD>-<topic>`` path.
+    """
+
+    freeze_sha256: str
+    frozen_at: datetime
+    study_directory: str
+
+    def provenance(self, source_revision: str) -> HandoffProvenance:
+        return HandoffProvenance(
+            freeze_sha256=self.freeze_sha256,
+            frozen_at=self.frozen_at,
+            source_revision=source_revision,
+            study_directory=self.study_directory,
+        )
 
 
 @dataclass(frozen=True)
@@ -146,15 +168,12 @@ def write_handoff_artifact(
     task: TaskDefinition,
     training_data: TrainingData,
     reference_points: Sequence[WeightedReferencePoint],
-    freeze_sha256: str,
-    frozen_at: datetime,
-    study_directory: str,
+    source: HandoffSource,
     checkout: GitCheckout,
 ) -> DeclaredModel:
     """Write a research-trained model as a hand-off artifact (研究出處) into ``directory``.
 
-    ``reference_points`` are the weighted reference points the study trained with;
-    ``study_directory`` is the study's ``lab/<YYYY-MM-DD>-<topic>`` path. The
+    ``reference_points`` are the weighted reference points the study trained with. The
     ``source_revision`` is the checkout's ``HEAD``; ``UncommittedChangesError`` is
     raised before anything is written while the checkout has uncommitted changes.
     """
@@ -169,12 +188,7 @@ def write_handoff_artifact(
         model,
         training_data,
         reference_points=reference_points,
-        provenance=HandoffProvenance(
-            freeze_sha256=freeze_sha256,
-            frozen_at=frozen_at,
-            source_revision=checkout.head(),
-            study_directory=study_directory,
-        ),
+        provenance=source.provenance(checkout.head()),
     )
     declared.save(directory)
     return declared

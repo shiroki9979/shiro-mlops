@@ -38,9 +38,6 @@ from shiro_mlops.features.vocabulary import (
     DAY_OFF,
     LEAD_HOURS,
     WEATHER,
-    LoadLagParams,
-    LoadRollingParams,
-    WeatherParams,
 )
 from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
 from shiro_mlops.tasks.input_catalog import TAIWAN_HOLIDAYS
@@ -194,14 +191,12 @@ class _Recipe:
         declared = declared_feature_params(
             declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
         )
-        lags, rolling = declared[ANCHOR_LOAD_LAG.name], declared[ANCHOR_LOAD_ROLLING.name]
-        weather = declared.get(WEATHER.name)
-        assert isinstance(lags, LoadLagParams) and isinstance(rolling, LoadRollingParams)
+        weather = WEATHER.params_in(declared)
         return cls(
-            lags=tuple(lags.hours),
-            rolling_windows=tuple(rolling.windows),
+            lags=tuple(ANCHOR_LOAD_LAG.required_in(declared).hours),
+            rolling_windows=tuple(ANCHOR_LOAD_ROLLING.required_in(declared).windows),
             day_off=DAY_OFF.name in declared,
-            weather_columns=tuple(weather.fields) if isinstance(weather, WeatherParams) else (),
+            weather_columns=() if weather is None else tuple(weather.fields),
         )
 
 

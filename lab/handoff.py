@@ -1,4 +1,4 @@
-"""Hand-off path of a research study (交付, ADR-0020 §2.1; docs/reference/lab.md §6).
+"""Hand-off path of a research study (交付, ADR-0020 §2.1; docs/reference/lab.md §2.1).
 
 A study trains on a data freeze and hands the model off as a package the host's
 ``python -m shiro_mlops.handoff submit`` accepts. Before submitting, the researcher can:
@@ -25,7 +25,12 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.freeze import open_freeze, read_freeze_manifest
-from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact, write_handoff_artifact
+from shiro_mlops.tasks.artifact import (
+    DeclaredModel,
+    HandoffSource,
+    read_artifact,
+    write_handoff_artifact,
+)
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.gate import Contender, GateEvaluation, evaluate_gate
 from shiro_mlops.tasks.model_store import (
@@ -68,9 +73,11 @@ def train_handoff(
         task=task,
         training_data=data,
         reference_points=require_training(task).weather.reference_points,
-        freeze_sha256=manifest.sha256,
-        frozen_at=manifest.frozen_at,
-        study_directory=study_directory,
+        source=HandoffSource(
+            freeze_sha256=manifest.sha256,
+            frozen_at=manifest.frozen_at,
+            study_directory=study_directory,
+        ),
         checkout=checkout or GitCheckout(Path.cwd()),
     )
 

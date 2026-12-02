@@ -120,14 +120,26 @@ class ServabilityReportStore:
 
     def for_model(self, task_id: str, model_sha256: str) -> tuple[RecordedServabilityCheck, ...]:
         """Every check of one artifact of the task, oldest first."""
+        return self._select(
+            "task_id = :task_id AND model_sha256 = :model_sha256",
+            {"task_id": task_id, "model_sha256": model_sha256},
+        )
+
+    def history(self, task_id: str) -> tuple[RecordedServabilityCheck, ...]:
+        """Every check of the task's artifacts, oldest first."""
+        return self._select("task_id = :task_id", {"task_id": task_id})
+
+    def _select(
+        self, condition: str, parameters: Mapping[str, str]
+    ) -> tuple[RecordedServabilityCheck, ...]:
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
                     text(
                         f"SELECT id, {_COLUMNS} FROM servability_report "
-                        "WHERE task_id = :task_id AND model_sha256 = :model_sha256 ORDER BY id"
+                        f"WHERE {condition} ORDER BY id"
                     ),
-                    {"task_id": task_id, "model_sha256": model_sha256},
+                    parameters,
                 )
                 .mappings()
                 .all()

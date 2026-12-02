@@ -288,7 +288,11 @@ class ModelEvaluationBody(BaseModel):
     window_end: str | None
     origins: int
     beats_serving: bool | None = Field(
-        description="For the platform model while pinned: whether it beats the serving model; else null"
+        description=(
+            "For the platform model while pinned: whether it would pass the gate against the "
+            "serving model by the platform win rule (non-inferior within [gate] tolerance); "
+            "null when inconclusive or for the serving model"
+        )
     )
 
 

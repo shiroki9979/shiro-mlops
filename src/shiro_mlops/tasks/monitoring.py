@@ -8,8 +8,10 @@ read as the serving model's:
   inputs known by each origin) and judged by the output contract's health rule with
   the task's ``[health]`` thresholds. A window that cannot support the core metric is
   inconclusive, not a warning.
-- **Platform model while pinned**: evaluated against the serving model on the same
-  rules, so the report shows whether it has beaten the pin; its health never counts.
+- **Platform model while pinned**: evaluated against the serving model by the gate's
+  platform win rule (non-inferior within ``[gate] tolerance``, ADR-0020 §2.3), the same
+  rule that makes a training result the platform model, so the report shows whether it
+  would pass the gate against the pin; its health never counts.
 - **Freshness**: the serving model's training cutoff and its age at ``as_of``,
   whatever its provenance; a pinned platform model also says whether the standby
   platform model has changed since.
@@ -26,7 +28,7 @@ import os
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,7 @@ from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore, Tra
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
+from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
@@ -68,7 +71,10 @@ The API polls every 30 seconds (``MODEL_POLL_INTERVAL_SECONDS``); the margin cov
 API restart and a large model's load.
 """
 PLATFORM_NO_WIN_DAYS = 3
-"""Calendar days with platform training results and no win, since the last win, that warn."""
+"""Calendar days with platform training results and no win, since the last win, that warn.
+
+A result that fails the servability check gets no verdict; its day counts all the same.
+"""
 
 ModelLoader = Callable[[Provenance, str], DeclaredModel]
 """Loads a stored model by provenance and SHA-256."""
@@ -104,6 +110,7 @@ class PlatformRecords:
     verdicts: GateVerdictStore
     loads: ModelLoadStore
     worktree_updates: WorktreeUpdateStore
+    servability: ServabilityReportStore
     track_record: ForecastTrackRecordStore | None = None
 
 
@@ -112,7 +119,8 @@ class ModelEvaluation:
     """One model replayed on the window; ``health`` is ``None`` when the core metric is inconclusive.
 
     ``beats_serving`` is set only for the platform model evaluated against the serving
-    model: ``True`` when it would pass the gate against it, ``None`` when inconclusive.
+    model: ``True`` when it would pass the gate against it by the platform win rule
+    (non-inferior within the tolerance, not strictly better), ``None`` when inconclusive.
     """
 
     target: EvaluationTarget
@@ -278,47 +286,24 @@ def monitor_serving(
     """
     load = load_model or _stored(task, records.models)
     activation = records.models.activations.latest(task.task_id)
-    platform_sha256 = platform_model_sha256(
-        task.task_id, activations=records.models.activations, verdicts=records.verdicts
-    )
-    plan = Reconciler(records.models, records.verdicts, records.worktree_updates).plan(
-        task, desired
-    )
-    planned = DesiredState(
-        pinned_model=desired.pinned_model,
-        outcome=plan.outcome.value,
-        desired_sha256=plan.desired_sha256,
-        rejection=None if plan.rejection is None else plan.rejection.value,
-        detail=plan.detail,
-    )
-    days_without_win = _days_without_win(task.task_id, records.verdicts)
-    warnings: list[MonitoringWarning] = []
-    if plan.outcome is ReconcileOutcome.REJECTED:
-        warnings.append(
-            MonitoringWarning(
-                WarningSource.DESIRED_NOT_IN_EFFECT, f"{planned.rejection}: {plan.detail}"
-            )
-        )
-    if days_without_win >= PLATFORM_NO_WIN_DAYS:
-        warnings.append(
-            MonitoringWarning(
-                WarningSource.NO_PLATFORM_WIN,
-                f"platform training has not won on {days_without_win} days since its last win",
-            )
-        )
+    planned = _planned(task, desired, records)
+    days_without_win = _days_without_win(task.task_id, records.verdicts, records.servability)
+    warnings = _record_warnings(planned, days_without_win)
     if activation is None:
-        return _report(task, as_of, warnings, planned, days_without_win)
+        return MonitoringReport(
+            task_id=task.task_id,
+            as_of=as_of,
+            status=_status(warnings),
+            warnings=tuple(warnings),
+            serving=None,
+            evaluations=(),
+            desired=planned,
+            load=None,
+            platform_days_without_win=days_without_win,
+        )
 
     api_load = _api_load(task.task_id, activation, records.loads)
-    if not api_load.loaded and as_of > api_load.deadline:
-        warnings.append(
-            MonitoringWarning(
-                WarningSource.NOT_LOADED,
-                f"the API has not loaded activation {activation.id} ({activation.model_sha256}) "
-                f"within {API_LOAD_TIMEOUT}; latest failure: "
-                f"{api_load.latest_failure or 'no load attempt recorded'}",
-            )
-        )
+    warnings += _load_warnings(activation, api_load, as_of)
     provenance = activation.activation.provenance
     serving = Contender(activation.model_sha256, load(provenance, activation.model_sha256))
     serving_evaluation = _evaluation(
@@ -328,98 +313,136 @@ def monitor_serving(
         serving,
         evaluate_gate(task, serving, None, runtime, provenance=provenance, as_of=as_of),
     )
-    if serving_evaluation.health is not None and (
-        serving_evaluation.health.status is HealthStatus.WARNING
-    ):
-        warnings.append(MonitoringWarning(WarningSource.HEALTH, serving_evaluation.health.reason))
-    evaluations = [serving_evaluation]
-    unevaluated: list[UnevaluatedModel] = []
-    pinned = desired.pinned_model is not None and desired.pinned_model == activation.model_sha256
-    if (
-        desired.pinned_model is not None
-        and platform_sha256 is not None
-        and platform_sha256 != activation.model_sha256
-    ):
-        try:
-            platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
-        except (ModelNotStoredError, ModelSha256MismatchError) as error:
-            unevaluated.append(
-                UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error))
-            )
-        else:
-            evaluations.append(
-                _evaluation(
-                    task,
-                    EvaluationTarget.PLATFORM,
-                    Provenance.PLATFORM,
-                    platform,
-                    evaluate_gate(
-                        task,
-                        platform,
-                        serving,
-                        runtime,
-                        provenance=Provenance.PLATFORM,
-                        as_of=as_of,
-                    ),
-                )
-            )
-    pinned_platform = pinned and provenance is Provenance.PLATFORM
-    cutoff = serving.model.declaration.training_cutoff
-    return _report(
-        task,
-        as_of,
-        warnings,
-        planned,
-        days_without_win,
-        serving=ServingModel(
-            sha256=activation.model_sha256,
-            provenance=provenance,
-            activation_id=activation.id,
-            activated_at=activation.activation.activated_at,
-            training_cutoff=cutoff,
-            training_cutoff_age=as_of - cutoff,
-            pinned=pinned,
-            pinned_platform=pinned_platform,
-            standby_platform_sha256=platform_sha256 if pinned_platform else None,
-            standby_platform_changed=(platform_sha256 != activation.model_sha256)
-            if pinned_platform
-            else None,
-        ),
-        evaluations=tuple(evaluations),
-        unevaluated=tuple(unevaluated),
+    health = serving_evaluation.health
+    if health is not None and health.status is HealthStatus.WARNING:
+        warnings.append(MonitoringWarning(WarningSource.HEALTH, health.reason))
+    platform_sha256 = platform_model_sha256(
+        task.task_id, activations=records.models.activations, verdicts=records.verdicts
+    )
+    platform_evaluations, unevaluated = _platform_evaluation(
+        task, runtime, desired, serving, platform_sha256, load, as_of=as_of
+    )
+    return MonitoringReport(
+        task_id=task.task_id,
+        as_of=as_of,
+        status=_status(warnings),
+        warnings=tuple(warnings),
+        serving=_serving_model(activation, serving, desired, platform_sha256, as_of=as_of),
+        evaluations=(serving_evaluation, *platform_evaluations),
+        unevaluated=unevaluated,
+        desired=planned,
         load=api_load,
+        platform_days_without_win=days_without_win,
         track_record=None
         if records.track_record is None
         else _track_record(task, activation.model_sha256, records.track_record, as_of),
     )
 
 
-def _report(
-    task: TaskDefinition,
-    as_of: datetime,
-    warnings: list[MonitoringWarning],
-    desired: DesiredState,
-    days_without_win: int,
-    *,
-    serving: ServingModel | None = None,
-    evaluations: tuple[ModelEvaluation, ...] = (),
-    unevaluated: tuple[UnevaluatedModel, ...] = (),
-    load: ApiLoad | None = None,
-    track_record: TrackRecordScore | None = None,
-) -> MonitoringReport:
-    return MonitoringReport(
-        task_id=task.task_id,
-        as_of=as_of,
-        status=HealthStatus.WARNING if warnings else HealthStatus.HEALTHY,
-        warnings=tuple(warnings),
-        serving=serving,
-        evaluations=evaluations,
-        unevaluated=unevaluated,
-        desired=desired,
-        load=load,
-        platform_days_without_win=days_without_win,
-        track_record=track_record,
+def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecords) -> DesiredState:
+    plan = Reconciler(records.models, records.verdicts, records.worktree_updates).plan(
+        task, desired
     )
+    return DesiredState(
+        pinned_model=desired.pinned_model,
+        outcome=plan.outcome.value,
+        desired_sha256=plan.desired_sha256,
+        rejection=None if plan.rejection is None else plan.rejection.value,
+        detail=plan.detail,
+    )
+
+
+def _record_warnings(planned: DesiredState, days_without_win: int) -> list[MonitoringWarning]:
+    """The warnings the platform records raise whatever model serves."""
+    warnings: list[MonitoringWarning] = []
+    if planned.outcome == ReconcileOutcome.REJECTED.value:
+        warnings.append(
+            MonitoringWarning(
+                WarningSource.DESIRED_NOT_IN_EFFECT, f"{planned.rejection}: {planned.detail}"
+            )
+        )
+    if days_without_win >= PLATFORM_NO_WIN_DAYS:
+        warnings.append(
+            MonitoringWarning(
+                WarningSource.NO_PLATFORM_WIN,
+                f"platform training has not won on {days_without_win} days since its last win",
+            )
+        )
+    return warnings
+
+
+def _load_warnings(
+    activation: RecordedActivation, api_load: ApiLoad, as_of: datetime
+) -> list[MonitoringWarning]:
+    if api_load.loaded or as_of <= api_load.deadline:
+        return []
+    return [
+        MonitoringWarning(
+            WarningSource.NOT_LOADED,
+            f"the API has not loaded activation {activation.id} ({activation.model_sha256}) "
+            f"within {API_LOAD_TIMEOUT}; latest failure: "
+            f"{api_load.latest_failure or 'no load attempt recorded'}",
+        )
+    ]
+
+
+def _platform_evaluation(
+    task: TaskDefinition,
+    runtime: TaskRuntime,
+    desired: ServingState,
+    serving: Contender,
+    platform_sha256: str | None,
+    load: ModelLoader,
+    *,
+    as_of: datetime,
+) -> tuple[tuple[ModelEvaluation, ...], tuple[UnevaluatedModel, ...]]:
+    """While pinned, the platform model against the serving one, or why it could not be loaded."""
+    if desired.pinned_model is None or platform_sha256 is None:
+        return (), ()
+    if platform_sha256 == serving.sha256:
+        return (), ()
+    try:
+        platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
+    except (ModelNotStoredError, ModelSha256MismatchError) as error:
+        return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
+    evaluation = evaluate_gate(
+        task, platform, serving, runtime, provenance=Provenance.PLATFORM, as_of=as_of
+    )
+    return (
+        _evaluation(task, EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, evaluation),
+    ), ()
+
+
+def _serving_model(
+    activation: RecordedActivation,
+    serving: Contender,
+    desired: ServingState,
+    platform_sha256: str | None,
+    *,
+    as_of: datetime,
+) -> ServingModel:
+    provenance = activation.activation.provenance
+    pinned = desired.pinned_model is not None and desired.pinned_model == activation.model_sha256
+    pinned_platform = pinned and provenance is Provenance.PLATFORM
+    cutoff = serving.model.declaration.training_cutoff
+    return ServingModel(
+        sha256=activation.model_sha256,
+        provenance=provenance,
+        activation_id=activation.id,
+        activated_at=activation.activation.activated_at,
+        training_cutoff=cutoff,
+        training_cutoff_age=as_of - cutoff,
+        pinned=pinned,
+        pinned_platform=pinned_platform,
+        standby_platform_sha256=platform_sha256 if pinned_platform else None,
+        standby_platform_changed=(platform_sha256 != activation.model_sha256)
+        if pinned_platform
+        else None,
+    )
+
+
+def _status(warnings: list[MonitoringWarning]) -> HealthStatus:
+    return HealthStatus.WARNING if warnings else HealthStatus.HEALTHY
 
 
 def _stored(task: TaskDefinition, models: ModelStore) -> ModelLoader:
@@ -464,17 +487,28 @@ def _evaluation(
     )
 
 
-def _days_without_win(task_id: str, verdicts: GateVerdictStore) -> int:
-    """Distinct days with platform training verdicts after its newest ``passed`` one."""
-    days: set[date] = set()
-    for recorded in reversed(verdicts.history(task_id)):
-        verdict = recorded.verdict
-        if verdict.candidate_provenance is not Provenance.PLATFORM:
-            continue
-        if verdict.verdict is Verdict.PASSED:
-            break
-        days.add(verdict.evaluated_at.date())
-    return len(days)
+def _days_without_win(
+    task_id: str, verdicts: GateVerdictStore, servability: ServabilityReportStore
+) -> int:
+    """Distinct days with platform training results after its newest ``passed`` verdict.
+
+    A result is a verdict that is not ``passed``, or a servability check that failed
+    (such a result never reaches the gate, so it has no verdict).
+    """
+    platform = [
+        recorded.verdict
+        for recorded in verdicts.history(task_id)
+        if recorded.verdict.candidate_provenance is Provenance.PLATFORM
+    ]
+    wins = [verdict.evaluated_at for verdict in platform if verdict.verdict is Verdict.PASSED]
+    last_win = max(wins, default=None)
+    losses = [verdict.evaluated_at for verdict in platform if verdict.verdict is not Verdict.PASSED]
+    unservable = [
+        recorded.check.checked_at
+        for recorded in servability.history(task_id)
+        if recorded.check.provenance is Provenance.PLATFORM and not recorded.check.servable
+    ]
+    return len({at.date() for at in [*losses, *unservable] if last_win is None or at > last_win})
 
 
 def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStore) -> ApiLoad:

@@ -58,6 +58,8 @@
 
 API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容器以 `PYTHONPATH=/workspace/src` 執行掛載的工作樹。映像建置時寫入 `uv export --frozen --no-dev --no-emit-workspace --package shiro-mlops --no-header` 輸出的 SHA-256（`IMAGE_DEPENDENCIES_SHA256_FILE` 指向的檔案）。API 啟動與 Dagster 載入 code location 時以工作樹重算，不一致就啟動失敗並要求重建映像；`make smoke-check` 先做同樣的檢查，不一致時只回報這一項 `FAIL`。dev extras 與 `lab/` 的相依不在匯出內，變動不會擋下啟動。不在映像內執行（沒有這個設定項）時不檢查。程式在 `src/shiro_mlops/core/image_dependencies.py`。
 
+新任務類型需要的套件加進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊因此改變，主機更新指令（`make host-update`）重建映像。API 與 Dagster 共用同一份相依，因為兩邊都要載入同一批成品。
+
 ## 2. 任務類型介面（`tasks/types/`）
 
 任務類型為純計算 adapter，不接觸 repository；以 `tasks/types/__init__.py` 的明確 registry（`TASK_TYPES`、`get_task_type(name)`）依名稱對應。這個 registry 只把任務類型名稱對應到程式，與 MLflow Model Registry 無關，不記錄模型版本。
@@ -236,7 +238,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | 函式 | 行為 |
 | :--- | :--- |
 | `platform_artifact(task, model, training_data, *, as_of, commit=None) -> DeclaredModel` | 組成平台出處的宣告；代表點與權重取自 `[training.weather]`，其餘取自模型的 `recipe()` 與任務設定的身分。`{task_id}__model` asset 以它寫出訓練結果，`commit` 傳最新一筆工作樹更新紀錄的 commit（[Dagster 排程](dagster-schedules.md)） |
-| `write_handoff_artifact(directory, model, *, task, training_data, reference_points, freeze_sha256, frozen_at, study_directory, checkout)` | 寫出研究出處的成品。`checkout`（`GitCheckout`）有未提交的變更（`git status --porcelain` 非空，含未追蹤檔案）時拋 `UncommittedChangesError`，不寫入任何檔案 |
+| `write_handoff_artifact(directory, model, *, task, training_data, reference_points, source, checkout)` | 寫出研究出處的成品。`source`（`HandoffSource(freeze_sha256, frozen_at, study_directory)`）是凍結資料與研究目錄，`source_revision` 一律取 `checkout` 的 `HEAD`，不由呼叫端傳入。`checkout`（`GitCheckout`）有未提交的變更（`git status --porcelain` 非空，含未追蹤檔案）時拋 `UncommittedChangesError`，不寫入任何檔案 |
 | `DeclaredModel(model, declaration)` | `predict` 交給模型；`save(directory)` 先寫原生模型檔，再寫 `declaration.json` |
 | `read_artifact(directory) -> DeclaredModel` | 解析宣告，交由宣告指名的任務類型 `load(directory, declaration)`；任務類型未註冊時拋 `UnknownTaskTypeError`，原生檔與宣告不一致時拋 `ValueError` |
 | `serving_inputs(declared) -> ServingInputs(requirements, weather)` | 由宣告推出輸入需求與加權天氣（`WeatherSpec`）；天氣欄位不在輸入目錄、或代表點不在擷取目錄時拋 `ValueError` |

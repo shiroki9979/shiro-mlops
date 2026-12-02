@@ -1,6 +1,6 @@
 """Explicit registry mapping task type names used in task definitions to their adapters.
 
-Every registered task type writes the artifact format (``tasks/artifact.py``) and passes
+Every registered task type writes the artifact format (``src/shiro_mlops/tasks/artifact.py``) and passes
 the conformance suite in tests/unit/test_task_type_conformance.py.
 """
 

@@ -1,7 +1,7 @@
 """Shared, source-centric Dagster assets: ingestion plus the frozen Feast export.
 
 Per-task features, model, and monitoring assets come from the asset factory in
-``pipelines/task_pipelines.py``.
+``src/shiro_mlops/pipelines/task_pipelines.py``.
 """
 
 from datetime import datetime

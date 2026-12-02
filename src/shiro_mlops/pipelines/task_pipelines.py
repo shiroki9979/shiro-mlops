@@ -449,6 +449,7 @@ def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         worktree_updates=WorktreeUpdateStore(engine),
+        servability=ServabilityReportStore(engine),
         track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
     )
 

@@ -83,8 +83,9 @@ export const en: Messages = {
       metric: (name, value) => `${name} ${value === null ? '—' : value.toFixed(2)}`,
       inconclusive: 'Inconclusive',
       unevaluated: (reason) => `not evaluated, cannot be loaded: ${reason}`,
-      beatsServing: 'The platform model has beaten the pinned model',
-      doesNotBeatServing: 'The platform model has not beaten the pinned model',
+      beatsServing:
+        'The platform model would pass the gate against the pinned model (non-inferior within the tolerance)',
+      doesNotBeatServing: 'The platform model would not pass the gate against the pinned model',
       desired: 'Desired state',
       daysWithoutWin: 'Days without a platform win',
       trackRecord: 'Track record',

@@ -64,6 +64,7 @@ from shiro_mlops.pipelines.task_pipelines import (
     TIME_SERIES_REPO,
     platform_model_store,
 )
+from shiro_mlops.tasks.gate import ISSUE_MINUTE
 from shiro_mlops.tasks.runner import TaskRuntime
 
 ISSUED_FORECAST_ASSET = "issued_forecast"
@@ -158,7 +159,7 @@ issued_forecast_job = define_asset_job(
     name=ISSUED_FORECAST_SCHEDULE,
     job=issued_forecast_job,
     # 排在逐時負載推算（:05）與觀測擷取（:10）之後。
-    cron_schedule="15 * * * *",
+    cron_schedule=f"{ISSUE_MINUTE} * * * *",
     execution_timezone=TAIWAN_TZ,
     description="Issue the dynamic horizon forecast at fifteen minutes past each hour",
     required_resource_keys={TIME_SERIES_REPO},

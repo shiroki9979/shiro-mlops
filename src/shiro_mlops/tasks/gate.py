@@ -35,7 +35,7 @@ from typing import Any, Protocol, cast
 import numpy as np
 import pandas as pd
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
+from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, ONE_HOUR_NS
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import (
@@ -48,11 +48,12 @@ from shiro_mlops.data.hourly_actual_load import ONE_HOUR, floor_to_hour
 from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.output_contracts import (
+    ANOMALY_FLAG,
     ORIGIN_COL,
-    SYNTHETIC_ANOMALY_KINDS,
     AnomalyFlag,
     OutputContract,
     Score,
+    SyntheticAnomaly,
     get_output_contract,
 )
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
@@ -69,11 +70,10 @@ GATE_WINDOW = VALIDATION_WINDOW
 """The gate scores the latest days platform training holds out for validation (ADR-0020 §2.3)."""
 MIN_PAIR_DAYS = 7
 """Every lead hour needs scored pairs on this many calendar days, or the verdict is inconclusive."""
-# SYNC(src/shiro_mlops/pipelines/issued_forecast.py): issued_forecast_schedule 的 cron 為
-# "15 * * * *"；評估起點即模擬的發布時刻，與標準回測（lab/backtest.py 的 ISSUE_MINUTE）同一個分鐘。
 ISSUE_MINUTE = 15
+"""Minute past each hour forecasts are issued at; ``issued_forecast_schedule`` runs on it, and
+gate origins and standard backtest origins (``lab/backtest.py``) simulate it."""
 _ISSUE_OFFSET = pd.Timedelta(minutes=ISSUE_MINUTE)
-ONE_HOUR_NS = int(ONE_HOUR.total_seconds()) * 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -313,7 +313,7 @@ def evaluate_gate(
         provenance=provenance,
         higher_is_better=contract.higher_is_better,
         tolerance=task.gate.tolerance,
-        enough_pairs=scoring.enough_pairs(origins, actual),
+        enough_pairs=scoring.enough_pairs(sorted(common), actual),
     )
     results = [
         ContenderScore(side.sha256, score, len(run.predicted), run.rejected)
@@ -444,7 +444,10 @@ class _Scoring:
         return ()
 
     def enough_pairs(self, origins: Sequence[pd.Timestamp], actual: pd.DataFrame) -> bool:
-        """Every lead hour has a target with actual load on ``MIN_PAIR_DAYS`` origin dates."""
+        """Every lead hour has a target with actual load on ``MIN_PAIR_DAYS`` dates of ``origins``.
+
+        ``origins`` are the common ones, where every side was admitted.
+        """
         if not origins:
             return False
         leads = np.arange(1, self.contract.max_horizon_hours + 1) * ONE_HOUR_NS
@@ -476,7 +479,7 @@ class _AnomalyScoring(_Scoring):
         return 1
 
     def injections(self) -> Sequence[str]:
-        return SYNTHETIC_ANOMALY_KINDS
+        return tuple(SyntheticAnomaly)
 
     def enough_pairs(self, origins: Sequence[pd.Timestamp], actual: pd.DataFrame) -> bool:
         return len({origin.date() for origin in origins}) >= MIN_PAIR_DAYS
@@ -486,13 +489,13 @@ class _AnomalyScoring(_Scoring):
             _frames(run.predicted, common),
             {
                 kind: _frames({o: run.injected[o][kind] for o in run.injected}, common)
-                for kind in SYNTHETIC_ANOMALY_KINDS
+                for kind in SyntheticAnomaly
             },
         )
 
     def naive(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
         never = self.anomaly.naive_baseline(_frames(run.predicted, common))
-        return self.anomaly.score(never, dict.fromkeys(SYNTHETIC_ANOMALY_KINDS, never))
+        return self.anomaly.score(never, dict.fromkeys(SyntheticAnomaly, never))
 
 
 def _scoring(contract: OutputContract[Any]) -> _Scoring:
@@ -581,10 +584,10 @@ class _InjectedLoad:
     kind: str
 
     def predict(self, data: PredictionData) -> pd.DataFrame:
-        anomaly = get_output_contract(AnomalyFlag.name)
-        assert isinstance(anomaly, AnomalyFlag)
         return self.model.predict(
-            dataclasses.replace(data, load_history=anomaly.inject(data.load_history, self.kind))
+            dataclasses.replace(
+                data, load_history=ANOMALY_FLAG.inject(data.load_history, self.kind)
+            )
         )
 
     def save(self, directory: Path) -> None:

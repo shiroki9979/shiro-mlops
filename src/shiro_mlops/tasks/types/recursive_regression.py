@@ -17,7 +17,13 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, LOCATION_COL, SUBJECT_COL
+from shiro_mlops.core.constants import (
+    DATETIME_COL,
+    LOAD_MW_COL,
+    LOCATION_COL,
+    ONE_HOUR_NS,
+    SUBJECT_COL,
+)
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.features.transformers import (
     CALENDAR_COLUMNS,
@@ -31,9 +37,6 @@ from shiro_mlops.features.vocabulary import (
     LOAD_LAG,
     LOAD_ROLLING,
     WEATHER,
-    LoadLagParams,
-    LoadRollingParams,
-    WeatherParams,
 )
 from shiro_mlops.models.evaluator import evaluate_forecast
 from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
@@ -125,7 +128,7 @@ class _Recipe:
         return tuple(recipe)
 
     def columns(self) -> frozenset[str]:
-        """Feature columns the recipe yields, named as ``features/transformers.py`` names them."""
+        """Feature columns the recipe yields, named as ``src/shiro_mlops/features/transformers.py`` names them."""
         return frozenset(
             (
                 *CALENDAR_COLUMNS,
@@ -146,14 +149,12 @@ class _Recipe:
         declared = declared_feature_params(
             declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
         )
-        lags, rolling = declared[LOAD_LAG.name], declared[LOAD_ROLLING.name]
-        weather = declared.get(WEATHER.name)
-        assert isinstance(lags, LoadLagParams) and isinstance(rolling, LoadRollingParams)
+        weather = WEATHER.params_in(declared)
         return cls(
-            lags=tuple(lags.hours),
-            rolling_windows=tuple(rolling.windows),
+            lags=tuple(LOAD_LAG.required_in(declared).hours),
+            rolling_windows=tuple(LOAD_ROLLING.required_in(declared).windows),
             day_off=DAY_OFF.name in declared,
-            weather_columns=tuple(weather.fields) if isinstance(weather, WeatherParams) else (),
+            weather_columns=() if weather is None else tuple(weather.fields),
         )
 
 
@@ -305,9 +306,6 @@ def training_features(params: RecursiveRegressionParams, data: TrainingData) -> 
     )
 
 
-_HOUR_NS = 3_600_000_000_000
-
-
 class _LoadHistory:
     """Time-ordered load that yields one hour's lag and rolling features without a full recompute.
 
@@ -340,10 +338,10 @@ class _LoadHistory:
         now = moment.value
         features: dict[str, float] = {}
         for lag in lags:
-            features[f"{LOAD_MW_COL}_lag_{lag}"] = self._load_at(now - lag * _HOUR_NS)
+            features[f"{LOAD_MW_COL}_lag_{lag}"] = self._load_at(now - lag * ONE_HOUR_NS)
         end = np.searchsorted(self._times, now, side="left")
         for window in rolling_windows:
-            start = np.searchsorted(self._times, now - window * _HOUR_NS, side="left")
+            start = np.searchsorted(self._times, now - window * ONE_HOUR_NS, side="left")
             observed = self._loads[start:end]
             observed = observed[~np.isnan(observed)]
             features[f"{LOAD_MW_COL}_rolling_mean_{window}"] = (

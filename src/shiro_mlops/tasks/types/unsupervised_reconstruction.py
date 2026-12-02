@@ -41,14 +41,13 @@ from shiro_mlops.features.vocabulary import (
     WEATHER_WINDOW,
     WEEKEND_WINDOW,
     WINDOW_END_CYCLE,
-    LoadWindowParams,
-    WeatherParams,
 )
 from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
 from shiro_mlops.tasks.output_contracts import (
     ANOMALY_FLAG,
     FALSE_POSITIVE_RATE_METRIC,
     RECALL_METRIC,
+    SyntheticAnomaly,
 )
 from shiro_mlops.tasks.types.base import (
     InputRequirements,
@@ -80,10 +79,6 @@ SCORE_COL = "anomaly_score"
 IS_ANOMALY_COL = "is_anomaly"
 THRESHOLD_COL = "threshold"
 THRESHOLD_METRIC = "threshold"
-# 合成異常強度以常態負載的比例表示；對應颱風停班停課、大規模停電等用電型態異常的量級。
-SUDDEN_DROP_HOURS = 6
-SUDDEN_DROP_FRACTION = 0.2
-LEVEL_SHIFT_FRACTION = 0.1
 
 
 class AutoEncoderParams(BaseModel):
@@ -103,7 +98,7 @@ class UnsupervisedReconstructionParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    window_hours: int = Field(ge=SUDDEN_DROP_HOURS)
+    window_hours: int = Field(ge=ANOMALY_FLAG.sudden_drop_hours)
     threshold_quantile: float = Field(gt=0.0, lt=1.0)
     model: AutoEncoderParams
 
@@ -151,11 +146,10 @@ class _Recipe:
         declared = declared_feature_params(
             declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
         )
-        window, weather = declared[LOAD_WINDOW.name], declared.get(WEATHER_WINDOW.name)
-        assert isinstance(window, LoadWindowParams)
+        weather = WEATHER_WINDOW.params_in(declared)
         return cls(
-            window_hours=window.hours,
-            weather_columns=tuple(weather.fields) if isinstance(weather, WeatherParams) else (),
+            window_hours=LOAD_WINDOW.required_in(declared).hours,
+            weather_columns=() if weather is None else tuple(weather.fields),
         )
 
 
@@ -572,7 +566,8 @@ def _require_enough_windows(
 def _sudden_drop(features: np.ndarray, window_hours: int) -> np.ndarray:
     """The latest hours of the window lose a fraction of their load, as in a large outage."""
     injected = features.copy()
-    injected[:, window_hours - SUDDEN_DROP_HOURS : window_hours] *= 1.0 - SUDDEN_DROP_FRACTION
+    drop_start = window_hours - ANOMALY_FLAG.sudden_drop_hours
+    injected[:, drop_start:window_hours] *= 1.0 - ANOMALY_FLAG.sudden_drop_fraction
     return injected
 
 
@@ -590,12 +585,12 @@ def _pattern_swap(features: np.ndarray, window_hours: int) -> np.ndarray:
 def _level_shift(features: np.ndarray, window_hours: int) -> np.ndarray:
     """The whole window keeps its shape at a higher level than its conditions explain."""
     injected = features.copy()
-    injected[:, :window_hours] *= 1.0 + LEVEL_SHIFT_FRACTION
+    injected[:, :window_hours] *= 1.0 + ANOMALY_FLAG.level_shift_fraction
     return injected
 
 
-SYNTHETIC_ANOMALIES: Mapping[str, Callable[[np.ndarray, int], np.ndarray]] = {
-    "sudden_drop": _sudden_drop,
-    "pattern_swap": _pattern_swap,
-    "level_shift": _level_shift,
+SYNTHETIC_ANOMALIES: Mapping[SyntheticAnomaly, Callable[[np.ndarray, int], np.ndarray]] = {
+    SyntheticAnomaly.SUDDEN_DROP: _sudden_drop,
+    SyntheticAnomaly.PATTERN_SWAP: _pattern_swap,
+    SyntheticAnomaly.LEVEL_SHIFT: _level_shift,
 }

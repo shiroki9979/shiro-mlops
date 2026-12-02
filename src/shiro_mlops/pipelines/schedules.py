@@ -1,7 +1,7 @@
 """Dagster jobs and schedules for the shared ingestion assets.
 
 Per-task training and monitoring jobs and schedules come from the asset factory
-in ``pipelines/task_pipelines.py``.
+in ``src/shiro_mlops/pipelines/task_pipelines.py``.
 """
 
 from dagster import (

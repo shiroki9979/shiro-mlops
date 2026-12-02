@@ -23,6 +23,7 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.gate import Contender, evaluate_gate, gate_candidate
 from shiro_mlops.tasks.output_contracts import LoadCurve
+from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.types.base import PredictionData
 from tests.helpers import (
@@ -89,6 +90,22 @@ class _ScaledActual:
                 "predicted_load_mw": self.actual.reindex(hours).to_numpy() * self.factor,
             }
         )
+
+    def save(self, directory: Path) -> None:
+        raise AssertionError("the gate never saves a model")
+
+
+@dataclass(frozen=True)
+class _RefusedBefore:
+    """A ``_ScaledActual`` the prediction input gate refuses at every anchor before ``admitted_from``."""
+
+    scaled: _ScaledActual
+    admitted_from: datetime
+
+    def predict(self, data: PredictionData) -> pd.DataFrame:
+        if pd.Timestamp(data.anchor) < pd.Timestamp(self.admitted_from):
+            raise TaskUnavailableError("inputs missing at this anchor")
+        return self.scaled.predict(data)
 
     def save(self, directory: Path) -> None:
         raise AssertionError("the gate never saves a model")
@@ -342,3 +359,19 @@ def test_ten_days_of_origins_after_the_training_cutoffs_is_inconclusive_until_ev
     assert first.recorded.verdict.window_start > TEN_DAY_CUTOFF
     assert again.evaluated
     assert again.recorded.id != first.recorded.id
+
+
+def test_too_few_days_both_models_were_admitted_at_is_inconclusive(
+    runtime: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    """The opponent is admitted only on the last 5 days: 5 days of common pairs is inconclusive."""
+    series = actual.set_index("datetime")["load_mw"]
+    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
+    refused = _RefusedBefore(_ScaledActual(series, 1.10), AS_OF - timedelta(days=5))
+    opponent = Contender(B, DeclaredModel(refused, declaration))
+
+    evaluation = _evaluate(runtime, _load_curve_model(actual, A, 1.0), opponent)
+
+    assert evaluation.opponent is not None
+    assert evaluation.opponent.admitted_origins < evaluation.candidate.admitted_origins
+    assert evaluation.verdict is Verdict.INCONCLUSIVE
