@@ -114,8 +114,12 @@ class ForecastTrackRecordStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def fetch_pairs(self, window: TrackRecordWindow) -> tuple[TrackRecordPair, ...]:
+    def fetch_pairs(
+        self, window: TrackRecordWindow, *, model_sha256: str | None = None
+    ) -> tuple[TrackRecordPair, ...]:
         """Pair issued steps targeting the window with valid hourly observations.
+
+        ``model_sha256`` keeps only forecasts that model issued; ``None`` keeps every one.
 
         Only steps whose target hour is after their issue time count, and only
         target hours with a nationwide ``regional_snapshot_sum`` load row. One SQL
@@ -136,6 +140,14 @@ class ForecastTrackRecordStore:
             "subject": NATIONWIDE_SUBJECT,
             "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
         }
+        model_filter = ""
+        if model_sha256 is not None:
+            params["model_sha256"] = model_sha256
+            model_filter = (
+                "AND step.issued_at IN (SELECT issued_at FROM issued_forecast "
+                "WHERE model_sha256 = :model_sha256 AND issued_at > :earliest_issued_at "
+                "AND issued_at < :latest_issued_at)"
+            )
         query = text(
             f"""
             SELECT step.issued_at, step.target_hour, step.predicted_load_mw, actual.load_mw
@@ -148,6 +160,7 @@ class ForecastTrackRecordStore:
               AND {load_time.sql}
               AND actual.subject = :subject
               AND actual.source = :source
+              {model_filter}
             ORDER BY step.target_hour, step.issued_at
             """
         )

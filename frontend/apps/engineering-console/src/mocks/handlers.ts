@@ -172,6 +172,8 @@ export const handlers = [
     return HttpResponse.json(generateMockPredictions(horizon))
   }),
 
+  http.get('*/monitoring', () => HttpResponse.json({ tasks: [] })),
+
   http.get('*/data/status', () => HttpResponse.json(statusPayload)),
 
   http.get('*/data/power/load', ({ request }) => {

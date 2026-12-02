@@ -106,7 +106,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件（累積門檻、取資料、負載起點過舊、天氣解析與降級、加權天氣）；所有時間相關判斷皆傳入明確 `as_of`（台灣本地 naive 時間）。
 
-`as_of` 同時是預測輸入的知悉時間（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)）：`check_task_ready` 與 `predict_task` 讀負載起點、負載歷史、觀測天氣時一律傳 `known_by=as_of`，預報天氣經 `resolve_weather(as_of=as_of)` 以同一時刻篩選，所以 `created_at` 晚於 `as_of` 的列在該次預測中不存在；serving 與回測走同一段程式。`load_training_data` 與 `monitor_task` 傳 `known_by=None`，目標與觀測天氣取最終值，晚補的小時也計入。在 `as_of` 當下執行時，所有已寫入的列都已知，行為與不篩相同。
+`as_of` 同時是預測輸入的知悉時間（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)）：`check_task_ready` 與 `predict_task` 讀負載起點、負載歷史、觀測天氣時一律傳 `known_by=as_of`，預報天氣經 `resolve_weather(as_of=as_of)` 以同一時刻篩選，所以 `created_at` 晚於 `as_of` 的列在該次預測中不存在；serving 與回測走同一段程式。`load_training_data` 傳 `known_by=None`，目標與觀測天氣取最終值，晚補的小時也計入。在 `as_of` 當下執行時，所有已寫入的列都已知，行為與不篩相同。
 
 | 函式 | 行為 |
 | :--- | :--- |
@@ -115,7 +115,6 @@ Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件�
 | `train_task(task, runtime, *, as_of) -> Trained` | `load_training_data` 後交由 `fit_task` |
 | `fit_task(task, data) -> Trained` | 以已讀取且通過門檻的 `TrainingData` 交由任務類型訓練 |
 | `training_table(data)`／`training_data_from_table(task, table)` | 以目標序列與觀測天氣的時間軸聯集將 `TrainingData` 攤平序列化以便跨 run 保存（包含無負載但有觀測天氣的小時），並無損還原：`load` 只保留有 `load_mw` 的列、`weather` 只保留有任一氣象欄位值的列（完全沒有觀測天氣的小時仍為缺口而非 NaN 列），`validation_start` 由還原後的目標小時以相同切分規則重算 |
-| `monitor_task(task, runtime, metrics, *, as_of) -> MonitoringReport` | 未達門檻拋 `TaskNotReady`；以有界查詢讀取有效逐時觀測數與 `as_of` 以前最新目標列，交由輸出契約的 `assess_health` 依 `[health]` 判定（§5）；結果含 `health`、`metrics`、`target_hours`、`latest_target_time`、`latest_target_value` |
 | `check_task_ready(task, model, runtime, *, as_of) -> Ready \| InputsUnavailable` | 呼叫端須提供已載入的模型；只回兩態之一。負載起點、任務類型宣告的 `history_coverage` 與完整 168 小時天氣皆可用時回 `Ready`，帶預報運行狀態 `mode`（`ForecastMode`）；`OBSERVED` 任務只需 lookback 內有測站觀測，`mode` 固定 `normal`。上述任一項不可用（`TaskUnavailableError`）時回 `InputsUnavailable`，帶拒絕訊息 `reason`、不帶 `mode`。資料庫錯誤（`SQLAlchemyError`）與其他例外原樣拋出，由 `ServedTasks` 分類（[REST API §2](rest-api.md#2-就緒狀態檢查)） |
 | `prepare_inputs(task, model, runtime, *, as_of, horizon_hours) -> PreparedInputs`／`predict_prepared(model, prepared) -> PredictionOutcome` | `predict_task` 拆成的兩步：先讀取並通過預測輸入關卡（拋出與 `predict_task` 相同的例外），再預測。`PreparedInputs.inputs` 是宣告推出的 `ServingInputs`；宣告相同輸入的模型可共用一份，`predict_prepared` 遇到宣告其他輸入的模型拋 `ValueError`。評估閘門以此讓雙方在每個起點只讀一次輸入（§8） |
 | `predict_task(task, model, runtime, *, as_of, horizon_hours) -> PredictionOutcome` | 拋出 `MissingLoadHistoryError`、`StaleLoadAnchorError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError`、`ObservedInputsIncompleteError`（皆為 `TaskUnavailableError`，API 對應 HTTP 503）；資料庫錯誤（`SQLAlchemyError`）原樣拋出，不得轉為空資料而偽裝成資料缺口（API 同樣對應 503）；結果含負載起點 `load_anchor`、`mode`、預測、逐時天氣與其來源，後三者逐列對應 |
@@ -174,7 +173,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
 - `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
 - `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
-- `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`monitor_task`）目前以訓練時回報的驗證指標套用此規則。
+- `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`tasks/monitoring.py` 的 `monitor_serving`）以這條規則判定重播現役模型得到的分數，核心指標另以契約的 `core_metric` 為鍵放進 `metrics`；評估窗撐不起核心指標時不判定（[Dagster 排程](dagster-schedules.md) 的「監控報告」）。
 
 評分器的輸入：負載曲線與高負載預警的 `predictions` 為 `origin`（模擬的發布時刻）、`datetime`（目標小時）與契約欄位；`actual_load` 為 `datetime`、`load_mw`。目標小時沒有實際負載、或提前時數不在 1–168 小時的配對不計分。
 

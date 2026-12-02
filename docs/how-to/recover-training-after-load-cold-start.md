@@ -29,11 +29,11 @@
 | `forecast_track_record_schedule` | 每小時第 25 分鐘彙整預報實績；尚無已發布預報時照常成功，累積天數為 0 |
 | `forecast_view_export_schedule` | 每小時第 35 分鐘把最新已發布預報與預報實績匯出到 `data/published/`，有設定 S3 時再上傳；尚無已發布預報時輸出空狀態 |
 | `dynamic_horizon_forecast__training_schedule` | 台灣時間 00:00 訓練；門檻未達時略過 |
-| `dynamic_horizon_forecast__monitoring_schedule` | 每小時整點產生監控報告；門檻未達或尚無模型時略過 |
+| `dynamic_horizon_forecast__monitoring_schedule` | 每小時整點產生監控報告；尚無現役模型時報告不評估任何模型 |
 | `high_load_alert__training_schedule` | 台灣時間 00:30 訓練高負載預警模型；門檻（1344 小時）未達時略過 |
-| `high_load_alert__monitoring_schedule` | 每小時第 5 分鐘產生監控報告；門檻未達或尚無模型時略過 |
+| `high_load_alert__monitoring_schedule` | 每小時第 5 分鐘產生監控報告；尚無現役模型時報告不評估任何模型 |
 | `load_pattern_anomaly__training_schedule` | 台灣時間 01:00 訓練用電型態異常偵測模型；門檻未達時略過 |
-| `load_pattern_anomaly__monitoring_schedule` | 每小時整點產生監控報告；門檻未達或尚無模型時略過 |
+| `load_pattern_anomaly__monitoring_schedule` | 每小時整點產生監控報告；尚無現役模型時報告不評估任何模型 |
 
 任務的訓練與監控排程可以在冷啟動當天就開啟，不需等待累積完成。預報實績排程 `forecast_track_record_schedule` 與擷取排程一起開啟：發布開始前，每次彙整的 materialization metadata 皆為 `accumulated_days = 0`，這是預期結果；發布開始後逐日增加。匯出排程 `forecast_view_export_schedule` 同時開啟；它讀取最近一次彙整的結果，因此第一次匯出要等第一次彙整完成，排程本身已排在彙整之後。發布排程 `issued_forecast_schedule` 此時保持停用，待第 5 節首次訓練成功後才開啟。
 
@@ -109,11 +109,11 @@ Summary: 21 pass, 14 wait, 0 fail
 
 | 情境 | 可見位置 | 系統行為 | 處理方式 |
 | :--- | :--- | :--- | :--- |
-| 有效逐時觀測少於 `training.policies.min_training_hours` | 排程 tick 的 skip 訊息；smoke check `WAIT` | 訓練與監控略過；手動執行 `dynamic_horizon_forecast__training_job` 時 `dynamic_horizon_forecast__features` 以 `Insufficient hourly actual load` 失敗，metadata 附 `valid_hours`／`required_hours`，不產出模型 | 繼續累積，不要以 fixture 或其他口徑資料補足 |
+| 有效逐時觀測少於 `training.policies.min_training_hours` | 排程 tick 的 skip 訊息；smoke check `WAIT` | 訓練略過；監控照常產生不評估模型的報告；手動執行 `dynamic_horizon_forecast__training_job` 時 `dynamic_horizon_forecast__features` 以 `Insufficient hourly actual load` 失敗，metadata 附 `valid_hours`／`required_hours`，不產出模型 | 繼續累積，不要以 fixture 或其他口徑資料補足 |
 | `raw_taipower_load` 仍有 `source IS NULL` 舊列 | 同上，訊息含 `legacy rows` | 即使筆數足夠也拒絕訓練 | 依 [舊列清除指南](remove-legacy-d015046-load-rows.md) 處理 |
-| 門檻已達但尚無模型 | `dynamic_horizon_forecast__monitoring_schedule` 與 `issued_forecast_schedule` skip 訊息；smoke check `dynamic_horizon_forecast model` `WAIT`（`AWAITING_FIRST_TRAINING`）與 `tick issued_forecast_schedule` `WAIT` | 監控與發布略過 | 完成第 5 節的第一次訓練 |
+| 門檻已達但尚無模型 | `issued_forecast_schedule` skip 訊息；smoke check `dynamic_horizon_forecast model` `WAIT`（`AWAITING_FIRST_TRAINING`）與 `tick issued_forecast_schedule` `WAIT` | 發布略過 | 完成第 5 節的第一次訓練 |
 | 有訓練紀錄但模型目錄沒有模型（例如刪除了 `data/models/<task_id>/`，或目錄是手動複製、沒有生效紀錄指到它） | smoke check `<task_id> model` `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名模型目錄缺少模型）；`dynamic_horizon_forecast` 另有 `tick issued_forecast_schedule` `WAIT`，略過原因相同 | 訓練與監控照常；發布排程略過，缺漏的小時無法回補 | 手動執行一次 `<task_id>__training_job`，成功後重跑 smoke check 確認該行為 `PASS`，`<task_id> serving model` 也為 `PASS`（API 自行換上，不必重啟） |
-| 模型目錄有模型但沒有訓練紀錄（例如 `docker compose down -v` 刪除了 `dagster_home` volume，`data/models/` 仍在） | smoke check `<task_id> model` `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名訓練紀錄缺少 `<task_id>__model` materialization）與 `tick <task_id>__monitoring_schedule` `WAIT`，略過原因相同；排程的開啟狀態也隨 instance 一起消失，各 `schedule ...` 項目回報未開啟 | 訓練照常；監控略過；發布照常，已發布預報的 MLflow 附註留空 | 依第 2 節重新開啟排程（發布排程一併開啟），再手動執行一次 `<task_id>__training_job`，成功後重跑 smoke check 確認該行為 `PASS` |
+| 模型目錄有模型但沒有訓練紀錄（例如 `docker compose down -v` 刪除了 `dagster_home` volume，`data/models/` 仍在） | smoke check `<task_id> model` `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名訓練紀錄缺少 `<task_id>__model` materialization）；排程的開啟狀態也隨 instance 一起消失，各 `schedule ...` 項目回報未開啟 | 訓練、監控與發布照常，已發布預報的 MLflow 附註留空 | 依第 2 節重新開啟排程（發布排程一併開啟），再手動執行一次 `<task_id>__training_job`，成功後重跑 smoke check 確認該行為 `PASS` |
 | 最新推算小時落後超過 `stale_anchor_max_lag_hours` | smoke check `dynamic_horizon_forecast load freshness` `FAIL` | 累積停滯；`/ready` 與 `/predict` 同時回 HTTP 503 | 檢查 `taipower_supply_demand_snapshot_job` 與 `hourly_actual_load_job` 最近 run 是否失敗；停擺期間錯過的快照永久缺失 |
 | 擷取、預報實績、匯出或任務排程未開啟 | smoke check `schedule ...` `FAIL` | 該排程不會 tick；預報實績排程未開啟時，彙整停在最後一次執行的統計截至時刻；匯出排程未開啟時，`/published/` 停在最後一次匯出的內容 | 依第 2 節開啟；預報實績排程開啟後，下一個 tick 即計入期間的已發布預報 |
 | 匯出排程未註冊或 cron 不符 | smoke check `schedule forecast_view_export_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |

@@ -122,19 +122,6 @@ class ColdStart:
     def training(self) -> ScheduleDecision:
         return _gate_decision(self.readiness)
 
-    @property
-    def monitoring(self) -> ScheduleDecision:
-        """The gate and the training record count; monitoring reads the record's metrics, never the directory."""
-        if not self.training.runs:
-            return self.training
-        names = self.models.names
-        return _needs_model(
-            self.models,
-            self.models.recorded,
-            schedule=names.monitoring_schedule,
-            training=names.training_job,
-        )
-
 
 def _gate_decision(readiness: TrainingLoadReadiness) -> ScheduleDecision:
     """Only the gate counts: retraining is itself the remedy for a mismatch."""

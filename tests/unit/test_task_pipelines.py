@@ -128,6 +128,22 @@ def test_a_task_without_training_gets_no_features_model_or_training_schedule() -
     assert names.training_job not in {job.name for job in pipeline.jobs}
 
 
+def test_a_task_served_only_by_pins_still_gets_its_monitoring_asset_job_and_schedule() -> None:
+    """A task without [training] serves pinned models, and the serving model is monitored all the same."""
+    untrained = replace(deployed_tasks()[DYNAMIC_HORIZON_FORECAST], training=None)
+
+    (pipeline,) = build_task_pipelines({DYNAMIC_HORIZON_FORECAST: untrained})
+
+    names = pipeline.names
+    assert _asset_names(pipeline.assets) == {names.monitoring}
+    assert {job.name for job in pipeline.jobs} == {names.monitoring_job}
+    [monitoring] = pipeline.schedules
+    assert (monitoring.name, monitoring.cron_schedule) == (
+        names.monitoring_schedule,
+        untrained.schedule.monitoring,
+    )
+
+
 def test_ingestion_assets_are_shared_not_generated_per_task(
     tasks_with_extra: dict[str, TaskDefinition],
 ) -> None:

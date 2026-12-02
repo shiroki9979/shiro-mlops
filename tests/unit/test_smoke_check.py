@@ -163,7 +163,7 @@ def test_cold_start_reports_waiting_readiness_without_failing(
             f"{task_id} load freshness": CheckStatus.PASS,
             f"{task_id} model": CheckStatus.WAIT,
             f"tick {TaskPipelineNames(task_id).training_schedule}": CheckStatus.WAIT,
-            f"tick {TaskPipelineNames(task_id).monitoring_schedule}": CheckStatus.WAIT,
+            f"tick {TaskPipelineNames(task_id).monitoring_schedule}": CheckStatus.PASS,
         }.items()
     }
     accumulation = next(
@@ -246,12 +246,12 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert f"[FAIL] schedule {TRACK_RECORD_SCHEDULE}" in report
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     assert "[WAIT] dynamic_horizon_forecast desired state: nothing to serve" in report
-    # 每個任務：兩個 job 通過、累積／模型／兩個 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
+    # 每個任務：兩個 job 與監控 tick 通過、累積／模型／訓練 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
     # 發布排程停用與其 tick 各等待一項；擷取、預報實績與匯出排程未啟動。
     tasks = len(deployed_tasks())
     failed = ALWAYS_ON_SCHEDULES + 2 * tasks
-    waiting = 6 * tasks + ISSUED_WAITS
-    assert report.splitlines()[-1] == f"Summary: {2 * tasks} pass, {waiting} wait, {failed} fail"
+    waiting = 5 * tasks + ISSUED_WAITS
+    assert report.splitlines()[-1] == f"Summary: {3 * tasks} pass, {waiting} wait, {failed} fail"
     assert exit_code(results, require_ready=False) == 1
 
 
@@ -330,7 +330,7 @@ def test_full_run_scoped_to_one_task_reports_only_that_task(
     assert f"[FAIL] schedule {TRACK_RECORD_SCHEDULE}" in report
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     failed = ALWAYS_ON_SCHEDULES + 2
-    assert report.splitlines()[-1] == f"Summary: 2 pass, {6 + ISSUED_WAITS} wait, {failed} fail"
+    assert report.splitlines()[-1] == f"Summary: 3 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
 
 
 def test_unknown_task_is_a_usage_error_listing_deployed_tasks(
@@ -653,13 +653,15 @@ def test_unreadable_model_directory_fails_the_model_line_only(
 def test_failing_tick_closes_the_instance_it_opened(
     test_repo: TimeSeriesRepository,
     min_hours: int,
-    isolated_models_dir: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A tick that raises must not leave a closed instance current for later Definitions loads."""
-    lock = isolated_models_dir / f".{DYNAMIC_HORIZON_FORECAST}.lock"
-    isolated_models_dir.mkdir(parents=True)
-    lock.symlink_to(lock)
+
+    def unreadable(*_: object, **__: object) -> None:
+        raise OSError("serving state unreadable")
+
+    monkeypatch.setattr("shiro_mlops.pipelines.task_pipelines.load_serving_state", unreadable)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     (tmp_path / "instance").mkdir()
     with DagsterInstance.local_temp(tempdir=str(tmp_path / "instance")) as instance:

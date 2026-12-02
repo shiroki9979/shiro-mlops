@@ -70,6 +70,11 @@ class Settings(BaseSettings):
         return self.DATA_DIR / "handoffs"
 
     @property
+    def monitoring_dir(self) -> Path:
+        """Directory of the latest monitoring report of each task, ``<task_id>.json``, read by the API."""
+        return self.DATA_DIR / "monitoring"
+
+    @property
     def published_dir(self) -> Path:
         """Local directory of the Forecast View's published JSON, served under ``/published/``."""
         return self.DATA_DIR / "published"

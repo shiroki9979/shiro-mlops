@@ -48,6 +48,7 @@ from shiro_mlops.pipelines.assets import (
     raw_cwa_station_observation,
     raw_cwa_township_forecast,
 )
+from shiro_mlops.pipelines.serving_reconciler import platform_reconciler, reconcile_tasks
 from shiro_mlops.pipelines.task_pipelines import (
     TaskPipelineNames,
     build_task_pipeline,
@@ -58,6 +59,7 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.tasks.monitoring import read_published_report
 from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.servability import check_servability
 from tests.helpers import (
@@ -620,7 +622,7 @@ def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
     assert metadata["mlflow_model_version"] == MetadataValue.null()
 
 
-def test_training_then_monitoring_jobs_read_latest_persisted_actual_load(
+def test_monitoring_replays_the_activated_platform_model_and_publishes_its_report(
     test_repo: TimeSeriesRepository,
     trainable_load: pd.DataFrame,
     trainable_weather: CWAObservationBatch,
@@ -628,39 +630,75 @@ def test_training_then_monitoring_jobs_read_latest_persisted_actual_load(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Monitoring uses the latest persisted actual load and prior model without running ingestion assets."""
-    job_defs = _trainable_task_definitions(
-        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    """Train, let the reconciler activate the winner, then monitor three hours after its cutoff.
+
+    The replay window starts after the training cutoff, so monitoring this early scores
+    only the first few origins. The report names the serving model and is published where
+    the API reads it.
+    """
+    _trainable_task_definitions(test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch)
+    tick = (trainable_load["datetime"].max() + pd.Timedelta(hours=1)).to_pydatetime()
+    tags = scheduled_run_tags(
+        _task_schedule(NAMES.training_schedule),
+        tick.replace(tzinfo=TAIPEI),
+        dagster_instance,
+        resources={"time_series_repo": test_repo},
+    )
+    winner = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
+    reconcile_tasks(
+        platform_reconciler(test_repo.engine),
+        {DYNAMIC_HORIZON_FORECAST: deployed_tasks()[DYNAMIC_HORIZON_FORECAST]},
+        write=True,
+    )
+    stored = model_directory(
+        settings.models_dir, DYNAMIC_HORIZON_FORECAST, winner["model_sha256"].value
+    )
+    cutoff = Declaration.from_json(
+        (stored / DECLARATION_FILE).read_text(encoding="utf-8")
+    ).training_cutoff
+    monitoring_tick = cutoff + timedelta(hours=3, minutes=30)
+    monitoring_tags = scheduled_run_tags(
+        _task_schedule(NAMES.monitoring_schedule),
+        monitoring_tick.replace(tzinfo=TAIPEI),
+        dagster_instance,
+        resources={"time_series_repo": test_repo},
     )
 
-    with patch(
-        "shiro_mlops.pipelines.task_pipelines.log_training_run",
-        return_value=TrackedRun(run_id="run-1", model_version="1"),
-    ) as log_training_run:
-        training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
-            instance=dagster_instance
-        )
-    next_hour = trainable_load["datetime"].max() + pd.Timedelta(hours=1)
-    write_derived_load(test_repo.engine, derived_hourly_load(1, next_hour.to_pydatetime()))
-
-    def refuse_full_history(*_: object, **__: object) -> None:
-        raise AssertionError("Hourly monitoring must not read the full load history")
-
-    monkeypatch.setattr(test_repo.hourly_actual_load_store, "series", refuse_full_history)
-    monitoring = job_defs.resolve_job_def(NAMES.monitoring_job).execute_in_process(
-        instance=dagster_instance
+    monitoring = (
+        _task_job_definitions(test_repo, tmp_path)
+        .resolve_job_def(NAMES.monitoring_job)
+        .execute_in_process(instance=dagster_instance, tags=monitoring_tags)
     )
 
-    assert training.success
     assert monitoring.success
-    assert log_training_run.call_count == 1
-    model = training.output_for_node(NAMES.model)
-    assert (model["run_id"], model["model_version"]) == ("run-1", "1")
     report = monitoring.output_for_node(NAMES.monitoring)
-    assert report["task_id"] == DYNAMIC_HORIZON_FORECAST
-    assert report["latest_target_time"] == next_hour.isoformat()
-    assert report["target_hours"] == len(trainable_load) + 1
-    assert report["training_rows"] == len(trainable_load)
+    assert report == read_published_report(settings.monitoring_dir, DYNAMIC_HORIZON_FORECAST)
+    assert report["as_of"] == monitoring_tick.isoformat()
+    assert report["serving"]["sha256"] == winner["model_sha256"].value
+    assert report["serving"]["training_cutoff_age_hours"] == 3.5
+    [serving] = report["evaluations"]
+    assert (serving["target"], serving["sha256"]) == ("serving", winner["model_sha256"].value)
+    assert serving["origins"] == 3
+    assert serving["health_status"] in {"HEALTHY", "WARNING"}
+    assert report["desired"]["outcome"] == "in_effect"
+    assert report["track_record"]["pairs"] == 0
+
+
+def test_monitoring_before_any_activation_reports_on_the_records_alone(
+    test_repo: TimeSeriesRepository, dagster_instance, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+
+    monitoring = (
+        _task_job_definitions(test_repo, tmp_path)
+        .resolve_job_def(NAMES.monitoring_job)
+        .execute_in_process(instance=dagster_instance)
+    )
+
+    assert monitoring.success
+    report = monitoring.output_for_node(NAMES.monitoring)
+    assert (report["serving"], report["evaluations"], report["status"]) == (None, [], "HEALTHY")
+    assert report["desired"]["outcome"] == "nothing_to_serve"
 
 
 def _task_schedule(name: str) -> ScheduleDefinition:
@@ -706,12 +744,12 @@ def test_scheduled_training_reads_features_and_monitors_as_of_its_tick(
 
     assert training.success
     assert training.output_for_node(NAMES.features)["datetime"].max() == last_hour_at_tick
-    report = training.output_for_node(NAMES.monitoring)
-    assert report["latest_target_time"] == last_hour_at_tick.isoformat()
-    assert report["target_hours"] == len(trainable_load)
+    assert (
+        training.output_for_node(NAMES.monitoring)["as_of"] == tick.replace(tzinfo=None).isoformat()
+    )
 
 
-def test_scheduled_monitoring_reports_on_the_target_known_at_its_tick(
+def test_scheduled_monitoring_reports_as_of_its_tick(
     test_repo: TimeSeriesRepository,
     trainable_load: pd.DataFrame,
     trainable_weather: CWAObservationBatch,
@@ -740,8 +778,7 @@ def test_scheduled_monitoring_reports_on_the_target_known_at_its_tick(
 
     assert monitoring.success
     report = monitoring.output_for_node(NAMES.monitoring)
-    assert report["latest_target_time"] == last_hour_at_tick.isoformat()
-    assert report["target_hours"] == len(trainable_load)
+    assert report["as_of"] == tick.replace(tzinfo=None).isoformat()
 
 
 @pytest.mark.parametrize("reexecuted", [False, True], ids=["manual", "re-execution-of-tick-run"])
@@ -777,5 +814,3 @@ def test_training_without_a_scheduled_tick_reads_as_of_the_run_creation_time(
 
     assert training.success
     assert training.output_for_node(NAMES.features)["datetime"].max() == last_persisted_hour
-    report = training.output_for_node(NAMES.monitoring)
-    assert report["latest_target_time"] == last_persisted_hour.isoformat()

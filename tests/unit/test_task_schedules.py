@@ -70,8 +70,9 @@ def test_training_job_runs_features_model_monitoring_and_feast_export() -> None:
 def test_deployed_definitions_provide_the_store_that_readiness_schedules_query() -> None:
     Definitions.validate_loadable(defs)
 
-    for name in (NAMES.training_schedule, NAMES.monitoring_schedule):
-        assert defs.resolve_schedule_def(name).required_resource_keys == {"time_series_repo"}
+    assert defs.resolve_schedule_def(NAMES.training_schedule).required_resource_keys == {
+        "time_series_repo"
+    }
 
 
 def test_training_skips_with_accumulation_reason_during_cold_start(
@@ -157,73 +158,13 @@ def test_task_schedules_without_tick_time_request_an_untagged_undeduplicated_run
     assert SCHEDULED_TICK_TAG not in request.tags
 
 
-def test_monitoring_skips_until_a_model_has_been_trained(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
+def test_monitoring_runs_every_tick_without_a_model_or_accumulation(
+    test_repo: TimeSeriesRepository, dagster_instance
 ) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-
-    execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
-
-    assert execution.run_requests == []
-    assert NAMES.model in execution.skip_message
-
-
-def test_monitoring_skips_with_accumulation_reason_during_cold_start(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
-) -> None:
-    execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
-
-    assert execution.run_requests == []
-    assert "0 valid hourly observations" in execution.skip_message
-
-
-def test_monitoring_triggers_after_training_materialized_a_model(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
-) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    dagster_instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
-
+    """Monitoring reports on the platform records even before a model serves, so it never skips."""
     execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
 
     assert execution.skip_message is None
-    assert len(execution.run_requests) == 1
-
-
-def test_a_materialization_under_the_pre_factory_key_does_not_count(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
-) -> None:
-    """Materialization under the old asset key cannot unblock monitoring before the renamed model is trained."""
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    dagster_instance.report_runless_asset_event(AssetMaterialization("trained_forecaster_model"))
-
-    execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
-
-    assert execution.run_requests == []
-
-
-def test_monitoring_skips_as_a_mismatch_when_only_the_model_store_has_a_model(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
-) -> None:
-    """A rebuilt Dagster instance beside a kept data/models has no metrics for monitoring to read."""
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(model_store)
-
-    execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
-
-    assert execution.run_requests == []
-    assert "Training record and model directory disagree" in execution.skip_message
-    assert f"Run {NAMES.training_job} once" in execution.skip_message
-
-
-def test_monitoring_runs_when_only_the_training_record_has_a_model(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
-) -> None:
-    """Monitoring reads the recorded metrics, never the model directory."""
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    dagster_instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
-
-    execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
-
     assert len(execution.run_requests) == 1
 
 
