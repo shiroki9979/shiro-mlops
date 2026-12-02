@@ -88,6 +88,10 @@ export const MonitoringReportSchema = z.object({
   warnings: z.array(MonitoringWarningSchema),
   serving: ServingModelSchema.nullable(),
   evaluations: z.array(ModelEvaluationSchema),
+  unevaluated: z
+    .array(z.object({ target: z.enum(['serving', 'platform']), sha256: z.string(), reason: z.string() }))
+    .optional()
+    .default([]),
   desired: z.object({
     pinned_model: z.string().nullable(),
     outcome: z.string(),

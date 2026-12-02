@@ -425,12 +425,12 @@ def test_missing_health_threshold_names_the_health_field(tmp_path: Path) -> None
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
-def test_a_task_without_training_is_rejected_until_it_can_serve_a_pinned_model(
-    tmp_path: Path,
-) -> None:
-    """Its output contract validates [health], but nothing could ever serve it yet."""
+def test_a_task_without_training_loads_as_one_only_a_pin_can_serve(tmp_path: Path) -> None:
+    """Its output contract still validates [health]; the platform never trains it (ADR-0020 §2.5)."""
     text = _definition()
     path = _write(tmp_path, text[: text.index("[training]")])
 
-    with pytest.raises(TaskDefinitionError, match=r"training: .*pinned model"):
-        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+    task = load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+    assert task.training is None
+    assert task.health.model_dump()["max_mape"] == 10.0

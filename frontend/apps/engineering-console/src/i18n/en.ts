@@ -82,6 +82,7 @@ export const en: Messages = {
       target: { serving: 'Evaluated: serving model', platform: 'Evaluated: platform model' },
       metric: (name, value) => `${name} ${value === null ? '—' : value.toFixed(2)}`,
       inconclusive: 'Inconclusive',
+      unevaluated: (reason) => `not evaluated, cannot be loaded: ${reason}`,
       beatsServing: 'The platform model has beaten the pinned model',
       doesNotBeatServing: 'The platform model has not beaten the pinned model',
       desired: 'Desired state',

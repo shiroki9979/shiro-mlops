@@ -22,6 +22,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import re
 import shutil
 import uuid
 from collections.abc import Callable, Iterator
@@ -41,6 +42,8 @@ from shiro_mlops.data.activation_store import (
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.definition import TaskDefinition
+
+_SHA256_NAME = re.compile(r"[0-9a-f]{64}")
 
 
 def task_directory(root: Path, task_id: str) -> Path:
@@ -153,10 +156,31 @@ def save_model(root: Path, task_id: str, model: DeclaredModel) -> SavedModel:
     never sees a half-written directory: the move is one rename of a complete one.
     Storing a model does not make it serve; an activation does.
     """
+    return _store_staged(root, task_id, model.save)
+
+
+def store_directory(root: Path, task_id: str, source: Path) -> SavedModel:
+    """Copy an artifact directory to ``<root>/<task_id>/<sha256>/``, hashing the copy, as ``save_model`` does."""
+    return _store_staged(root, task_id, lambda staging: shutil.copytree(source, staging))
+
+
+def delete_model(root: Path, task_id: str, sha256: str) -> Path:
+    """Remove a stored directory under the task's exclusive lock; return where it was.
+
+    Records about it stay; callers decide whether it may go.
+    """
+    directory = model_directory(root, task_id, sha256)
+    with _exclusive_lock(root, task_id):
+        if directory.is_dir():
+            shutil.rmtree(directory)
+    return directory
+
+
+def _store_staged(root: Path, task_id: str, write: Callable[[Path], object]) -> SavedModel:
     root.mkdir(parents=True, exist_ok=True)
     staging = root / f".{task_id}.staging-{uuid.uuid4().hex}"
     try:
-        model.save(staging)
+        write(staging)
         sha256 = model_directory_sha256(staging)
         target = model_directory(root, task_id, sha256)
         with _exclusive_lock(root, task_id):
@@ -242,6 +266,30 @@ class ModelStore:
     def save(self, task_id: str, model: DeclaredModel) -> SavedModel:
         """Store a model beside the task's earlier ones; see ``save_model``."""
         return save_model(self.root, task_id, model)
+
+    def stored_sha256s(self, task_id: str) -> tuple[str, ...]:
+        """The SHA-256 names of the task's stored platform models, sorted."""
+        directory = task_directory(self.root, task_id)
+        if not directory.is_dir():
+            return ()
+        return tuple(
+            sorted(
+                path.name
+                for path in directory.iterdir()
+                if path.is_dir() and _SHA256_NAME.fullmatch(path.name)
+            )
+        )
+
+    def remove(self, task_id: str, sha256: str) -> None:
+        """Delete one stored platform model under the task's exclusive lock; its records stay.
+
+        Only the retention cleanup (``shiro_mlops.tasks.retention``) calls this, after
+        checking the model is neither serving, the platform model nor pinned.
+        """
+        with _exclusive_lock(self.root, task_id):
+            directory = model_directory(self.root, task_id, sha256)
+            if directory.is_dir():
+                shutil.rmtree(directory)
 
     def active_sha256(self, task_id: str) -> str | None:
         """The SHA-256 the task's newest activation names; ``None`` before its first."""

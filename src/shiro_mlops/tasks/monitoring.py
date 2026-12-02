@@ -43,7 +43,12 @@ from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import GATE_WINDOW, Contender, GateEvaluation, evaluate_gate
-from shiro_mlops.tasks.model_store import ModelStore, load_model_with_sha256
+from shiro_mlops.tasks.model_store import (
+    ModelNotStoredError,
+    ModelSha256MismatchError,
+    ModelStore,
+    load_model_with_sha256,
+)
 from shiro_mlops.tasks.output_contracts import (
     ORIGIN_COL,
     HealthAssessment,
@@ -125,6 +130,15 @@ class ModelEvaluation:
 
 
 @dataclass(frozen=True)
+class UnevaluatedModel:
+    """A model the report should have evaluated but could not load, e.g. a cleaned-up platform model."""
+
+    target: EvaluationTarget
+    sha256: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class ServingModel:
     """The serving model and how old it is.
 
@@ -189,6 +203,7 @@ class MonitoringReport:
     load: ApiLoad | None
     platform_days_without_win: int
     track_record: TrackRecordScore | None = None
+    unevaluated: tuple[UnevaluatedModel, ...] = ()
 
     def to_payload(self) -> dict[str, Any]:
         """The JSON object the monitoring asset publishes; times are Taiwan-local ISO strings."""
@@ -213,6 +228,10 @@ class MonitoringReport:
                 "standby_platform_changed": serving.standby_platform_changed,
             },
             "evaluations": [_evaluation_payload(e) for e in self.evaluations],
+            "unevaluated": [
+                {"target": u.target.value, "sha256": u.sha256, "reason": u.reason}
+                for u in self.unevaluated
+            ],
             "desired": {
                 "pinned_model": self.desired.pinned_model,
                 "outcome": self.desired.outcome,
@@ -314,24 +333,36 @@ def monitor_serving(
     ):
         warnings.append(MonitoringWarning(WarningSource.HEALTH, serving_evaluation.health.reason))
     evaluations = [serving_evaluation]
+    unevaluated: list[UnevaluatedModel] = []
     pinned = desired.pinned_model is not None and desired.pinned_model == activation.model_sha256
     if (
         desired.pinned_model is not None
         and platform_sha256 is not None
         and platform_sha256 != activation.model_sha256
     ):
-        platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
-        evaluations.append(
-            _evaluation(
-                task,
-                EvaluationTarget.PLATFORM,
-                Provenance.PLATFORM,
-                platform,
-                evaluate_gate(
-                    task, platform, serving, runtime, provenance=Provenance.PLATFORM, as_of=as_of
-                ),
+        try:
+            platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
+        except (ModelNotStoredError, ModelSha256MismatchError) as error:
+            unevaluated.append(
+                UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error))
             )
-        )
+        else:
+            evaluations.append(
+                _evaluation(
+                    task,
+                    EvaluationTarget.PLATFORM,
+                    Provenance.PLATFORM,
+                    platform,
+                    evaluate_gate(
+                        task,
+                        platform,
+                        serving,
+                        runtime,
+                        provenance=Provenance.PLATFORM,
+                        as_of=as_of,
+                    ),
+                )
+            )
     pinned_platform = pinned and provenance is Provenance.PLATFORM
     cutoff = serving.model.declaration.training_cutoff
     return _report(
@@ -355,6 +386,7 @@ def monitor_serving(
             else None,
         ),
         evaluations=tuple(evaluations),
+        unevaluated=tuple(unevaluated),
         load=api_load,
         track_record=None
         if records.track_record is None
@@ -371,6 +403,7 @@ def _report(
     *,
     serving: ServingModel | None = None,
     evaluations: tuple[ModelEvaluation, ...] = (),
+    unevaluated: tuple[UnevaluatedModel, ...] = (),
     load: ApiLoad | None = None,
     track_record: TrackRecordScore | None = None,
 ) -> MonitoringReport:
@@ -381,6 +414,7 @@ def _report(
         warnings=tuple(warnings),
         serving=serving,
         evaluations=evaluations,
+        unevaluated=unevaluated,
         desired=desired,
         load=load,
         platform_days_without_win=days_without_win,

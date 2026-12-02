@@ -160,6 +160,20 @@ FORECAST_VIEW_EXPORT_SCHEDULES: dict[str, ExpectedSchedule] = {
 }
 
 
+# SYNC(src/shiro_mlops/pipelines/platform_model_cleanup.py, docs/reference/dagster-schedules.md): 排程名稱、
+# job 與 cron 三處一起修改（文件第 13 項）
+PLATFORM_MODEL_CLEANUP_SCHEDULES: dict[str, ExpectedSchedule] = {
+    "platform_model_cleanup_schedule": ExpectedSchedule(
+        "platform_model_cleanup_job",
+        "50 3 * * *",
+        TAIWAN_TZ,
+        # WHY-NOT(status_when_stopped): 清理不依賴模型，沒有平台模型時什麼都不刪，
+        # 冷啟動時就與擷取排程一起開啟，所以停用是部署錯誤。
+        status_when_stopped=CheckStatus.FAIL,
+    ),
+}
+
+
 # WHY-NOT(_MODEL_STATUS): 兩邊都沒有模型的三個階段刻意不列出、回報 WAIT，首次訓練前本來就沒有模型，不算失敗。
 _MODEL_STATUS = {
     ColdStartStage.TRAINED: CheckStatus.PASS,
@@ -202,12 +216,13 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
 
 
 def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule]:
-    """Ingestion, issuing, track record and export schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
+    """Ingestion, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
     expected = {
         **EXPECTED_SCHEDULES,
         **ISSUED_FORECAST_SCHEDULES,
         **FORECAST_TRACK_RECORD_SCHEDULES,
         **FORECAST_VIEW_EXPORT_SCHEDULES,
+        **PLATFORM_MODEL_CLEANUP_SCHEDULES,
     }
     for task in (tasks or deployed_tasks()).values():
         names = TaskPipelineNames(task.task_id)

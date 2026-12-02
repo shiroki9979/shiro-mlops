@@ -32,7 +32,7 @@ from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.model_store import ModelNotStoredError, ModelStore
 from shiro_mlops.tasks.monitoring import (
     API_LOAD_TIMEOUT,
     EvaluationTarget,
@@ -126,6 +126,8 @@ class _Models:
         self._factors[sha256] = (factor, cutoff)
 
     def __call__(self, provenance: Provenance, sha256: str) -> DeclaredModel:
+        if sha256 not in self._factors:
+            raise ModelNotStoredError(f"No model {sha256} is stored")
         factor, cutoff = self._factors[sha256]
         golden = ARTIFACTS / "recursive_regression" / "format_v1" / DECLARATION_FILE
         declaration = Declaration.from_json(golden.read_text(encoding="utf-8")).model_copy(
@@ -358,6 +360,22 @@ def test_a_pinned_platform_model_reports_whether_the_standby_platform_model_chan
         EvaluationTarget.SERVING,
         EvaluationTarget.PLATFORM,
     ]
+
+
+def test_a_cleaned_up_platform_model_while_pinned_is_listed_as_not_evaluated(
+    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+) -> None:
+    """Retention can delete an old platform model; the report says so instead of failing."""
+    models.store(HANDOFF, 1.05)
+    _activate(records, PLATFORM, at=AS_OF - timedelta(days=3))
+    _activate(records, HANDOFF, provenance=Provenance.HANDOFF)
+
+    report = _monitor(runtime, records, models, pinned=HANDOFF)
+
+    assert [e.target for e in report.evaluations] == [EvaluationTarget.SERVING]
+    [missing] = report.unevaluated
+    assert (missing.target, missing.sha256) == (EvaluationTarget.PLATFORM, PLATFORM)
+    assert report.status is HealthStatus.HEALTHY
 
 
 # --- the four sources of WARNING --------------------------------------------------------------

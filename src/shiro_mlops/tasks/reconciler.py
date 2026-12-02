@@ -11,8 +11,16 @@ It compares a task's desired state (``serving/<task_id>.toml``, see
   ``DATA_DIR/handoffs`` and hash to its name, hold a ``passed`` verdict that still holds
   against the serving model (``tasks.gate.verdict_holds``), and pass the servability
   check. A pass reached against another opponent or scorer version is stale: the pin
-  waits for the re-evaluation (#482 triggers it) and the next reconciliation decides
+  waits for the re-evaluation (the ``handoff_evaluation`` sensor) and the next reconciliation decides
   by the new verdict.
+- A pinned SHA-256 that has served this task before is a rollback (ADR-0020 §2.5): of
+  whichever provenance its newest activation had, exempt from the gate but checked for
+  servability again, and written with basis ``rollback`` referring to that activation.
+  A rollback of a platform model makes it the platform model again
+  (``shiro_mlops.tasks.platform_model``). A platform model that never served cannot be
+  pinned: it is looked for among the hand-off packages and is not stored there.
+- A task without ``[training]`` has no platform model, so it must pin one; nothing
+  pinned is rejected as ``reconcile-pin-required``.
 
 Every activation it writes carries the commit of the newest worktree update record
 (``WorktreeUpdateStore.latest_commit()``), ``None`` before the first. A rejected desired
@@ -36,7 +44,7 @@ from shiro_mlops.tasks.model_store import ModelStore, model_directory, model_dir
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.platform_model import platform_model
 from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.tasks.serving_state import ServingState, pinned_only_problem
 
 
 class ReconcileRejection(StrEnum):
@@ -47,6 +55,7 @@ class ReconcileRejection(StrEnum):
     NOT_SERVABLE = "reconcile-not-servable"
     NO_PASSING_VERDICT = "reconcile-no-passing-verdict"
     STALE_VERDICT = "reconcile-stale-verdict"
+    PIN_REQUIRED = "reconcile-pin-required"
 
 
 class ReconcileOutcome(StrEnum):
@@ -158,6 +167,18 @@ class Reconciler:
     ) -> tuple[str | None, _Target | Reconciliation]:
         serving = self._models.activations.latest(task.task_id)
         serving_sha256 = None if serving is None else serving.model_sha256
+        if desired.pinned_model is None and task.training is None:
+            return serving_sha256, Reconciliation(
+                task.task_id,
+                ReconcileOutcome.REJECTED,
+                desired_sha256=None,
+                serving_sha256=serving_sha256,
+                detail=(
+                    f"{pinned_only_problem(task, desired)}; "
+                    f"{serving_sha256 or 'nothing'} keeps serving"
+                ),
+                rejection=ReconcileRejection.PIN_REQUIRED,
+            )
         if desired.pinned_model is None:
             return serving_sha256, self._platform_target(task, serving_sha256)
         return serving_sha256, self._pinned_target(task, desired.pinned_model, serving_sha256)
@@ -184,10 +205,23 @@ class Reconciler:
     def _pinned_target(
         self, task: TaskDefinition, pinned: str, serving_sha256: str | None
     ) -> _Target | Reconciliation:
-        # TODO(#483): a pin of a SHA-256 that served this task before is a rollback, exempt
-        # from the gate; until then every pin that is not serving needs a holding pass.
+        served = self._latest_activation_of(task, pinned)
+        if served is not None:
+            target = _Target(
+                pinned, served.activation.provenance, ActivationBasis.ROLLBACK, served.id
+            )
+            return self._verified(task, target, serving_sha256, needs_pass=False)
         target = _Target(pinned, Provenance.HANDOFF, ActivationBasis.GATE, None)
         return self._verified(task, target, serving_sha256, needs_pass=True)
+
+    def _latest_activation_of(self, task: TaskDefinition, sha256: str) -> RecordedActivation | None:
+        """The newest activation of ``sha256`` for the task: what a rollback to it refers to."""
+        served = [
+            recorded
+            for recorded in self._models.activations.history(task.task_id)
+            if recorded.model_sha256 == sha256
+        ]
+        return served[-1] if served else None
 
     def _verified(
         self,
@@ -219,10 +253,7 @@ class Reconciler:
             )
         directory = self._directory(task, target)
         if directory is None or not directory.is_dir():
-            return rejected(
-                ReconcileRejection.MODEL_NOT_STORED,
-                f"no {target.provenance.value} model {target.sha256} is stored for the task",
-            )
+            return rejected(ReconcileRejection.MODEL_NOT_STORED, self._not_stored(task, target))
         actual = model_directory_sha256(directory)
         if actual != target.sha256:
             return rejected(
@@ -238,6 +269,18 @@ class Reconciler:
         if not report.servable:
             return rejected(ReconcileRejection.NOT_SERVABLE, report.to_text().replace("\n", " "))
         return target
+
+    def _not_stored(self, task: TaskDefinition, target: _Target) -> str:
+        detail = f"no {target.provenance.value} model {target.sha256} is stored for the task"
+        if target.basis is ActivationBasis.ROLLBACK and target.provenance is Provenance.PLATFORM:
+            return f"{detail}; the platform model cleanup removed it after it stopped serving"
+        platform = model_directory(self._models.root, task.task_id, target.sha256)
+        if target.provenance is Provenance.HANDOFF and platform.is_dir():
+            return (
+                f"{detail}; it is a platform model that never served this task, so pinning "
+                "it is no rollback (unpin to serve the platform model)"
+            )
+        return detail
 
     def _directory(self, task: TaskDefinition, target: _Target) -> Path | None:
         if target.provenance is Provenance.HANDOFF and self._models.handoffs_root is None:

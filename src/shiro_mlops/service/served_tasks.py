@@ -31,7 +31,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shiro_mlops.data.activation_store import RecordedActivation
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import UnknownTaskError
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
@@ -76,9 +76,13 @@ ModelState = Loaded | Untrained | LoadFailed
 
 @dataclass(frozen=True)
 class ServedModel:
-    """One deployed task's type and the state of its model."""
+    """One deployed task's type and the state of its model.
 
-    task_type: str
+    ``task_type`` is the loaded model's declared one, else the ``[training]`` one; ``None``
+    for a task without ``[training]`` (only a pin serves it) while no model is loaded.
+    """
+
+    task_type: str | None
     state: ModelState
 
 
@@ -286,8 +290,9 @@ class ServedTasks:
 
     def served_models(self) -> dict[str, ServedModel]:
         return {
-            task_id: ServedModel(require_training(task).task_type, self._state(task_id))
+            task_id: ServedModel(_task_type(task, state), state)
             for task_id, task in self._tasks.items()
+            for state in (self._state(task_id),)
         }
 
     def readiness(self, task_id: str) -> ReadinessState:
@@ -347,6 +352,12 @@ class ServedTasks:
 
     def _state(self, task_id: str) -> ModelState:
         return self._models.get(self.task(task_id).task_id, Untrained())
+
+
+def _task_type(task: TaskDefinition, state: ModelState) -> str | None:
+    if isinstance(state, Loaded):
+        return state.model.declaration.task_type
+    return None if task.training is None else task.training.task_type
 
 
 def _classify(error: Exception, *, activity: str, task_id: str) -> InputsUnavailable | Failed:

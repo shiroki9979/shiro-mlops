@@ -138,7 +138,7 @@ make host-update ARGS="--to <sha>"
 
 ## 7. 止損：直接進 `main` 的 PR
 
-解除釘選、退回較早生效過的模型版本、下架一個 ML 任務，都可以不等 `dev` → `main` 的發布，直接開 PR 進 `main`（[GitHub rulesets §2.2](../reference/github-rulesets.md#22-止損的短路與合回-dev)）。期望狀態的欄位見 [ML 任務設定 §9](../reference/ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)。
+解除釘選、退回較早生效過的模型版本、下架一個 ML 任務，都可以不等 `dev` → `main` 的發布，直接開 PR 進 `main`（[GitHub rulesets §2.2](../reference/github-rulesets.md#22-止損的短路與合回-dev)）。期望狀態的欄位見 [ML 任務設定 §9](../reference/ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)；如何選退回的 SHA、確認止損生效與處理拒絕，見[如何退回、解除釘選與下架 ML 任務](roll-back-or-delist-ml-task.md)。
 
 1. 在連結工作樹從 `origin/main` 開分支：
 

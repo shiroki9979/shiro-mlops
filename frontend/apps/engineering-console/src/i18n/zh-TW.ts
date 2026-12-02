@@ -80,6 +80,7 @@ export const zhTW = {
       target: { serving: '評估對象：現役模型', platform: '評估對象：平台模型' },
       metric: (name: string, value: number | null) => `${name} ${value === null ? '—' : value.toFixed(2)}`,
       inconclusive: '待定',
+      unevaluated: (reason: string) => `無法載入，未評估：${reason}`,
       beatsServing: '平台模型已贏過釘選的模型',
       doesNotBeatServing: '平台模型尚未贏過釘選的模型',
       desired: '期望狀態',

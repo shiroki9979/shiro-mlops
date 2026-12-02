@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,13 +38,15 @@ from shiro_mlops.data.worktree_update_store import (
     WorktreeUpdateStore,
 )
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.pipelines.serving_reconciler import RECONCILER_SENSOR
+from shiro_mlops.pipelines.serving_reconciler import RECONCILER_SENSOR, platform_reconciler
 from shiro_mlops.pipelines.smoke_check import CheckStatus, Deployment, check_desired_states
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.platform_model import platform_model_sha256
-from shiro_mlops.tasks.reconciler import ReconcileRejection
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection
+from shiro_mlops.tasks.serving_state import ServingState
 from tests.helpers import fixture_clock
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
@@ -440,3 +444,263 @@ def test_an_invalid_pin_writes_no_activation_and_fails_the_smoke_check(
     assert _history(engine) == before
     assert check.status is CheckStatus.FAIL
     assert rejection.value in check.detail
+
+
+# --- Rollback (ADR-0020 §2.5) ------------------------------------------------------------
+
+
+def _hours_after(recorded: RecordedActivation) -> int:
+    """Hours from ``T0`` to just after an activation the reconciler stamped with the wall clock."""
+    return (recorded.activation.activated_at - T0) // timedelta(hours=1) + 1
+
+
+def _served_hand_off_then_replaced(
+    engine: Engine, repository: TimeSeriesRepository
+) -> tuple[str, int, str]:
+    """A hand-off that served, then lost to the platform model that replaced it.
+
+    Returns the hand-off, its activation id, and the platform model now serving.
+    """
+    a = _serving_platform_model(engine, 1)
+    handoff = _handoff(2)
+    _handoff_verdict(engine, handoff, a, Verdict.PASSED, hours=3)
+    _desire(TASK, pinned=handoff)
+    _tick(repository)
+    served = _history(engine)[-1]
+    assert served.model_sha256 == handoff
+    b = _platform_model(3)
+    _platform_win(engine, b, a, hours=5)
+    _desire(TASK, pinned=None)
+    _tick(repository)
+    _handoff_verdict(engine, handoff, b, Verdict.FAILED, hours=6)
+    assert _history(engine)[-1].model_sha256 == b
+    return handoff, served.id, b
+
+
+def test_pinning_a_hand_off_that_served_before_rolls_back_without_the_gate(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """Spec example: a SHA that served, though it lost to the serving model, rolls back."""
+    engine = test_repo.engine
+    handoff, served_id, _ = _served_hand_off_then_replaced(engine, test_repo)
+    verdicts_before = GateVerdictStore(engine).history(TASK)
+    _host_ran(engine, COMMIT)
+    _desire(TASK, pinned=handoff)
+
+    message = _tick(test_repo)
+
+    latest = _history(engine)[-1].activation
+    assert (
+        latest.model_sha256,
+        latest.provenance,
+        latest.basis,
+        latest.basis_record_id,
+        latest.platform_commit,
+    ) == (handoff, Provenance.HANDOFF, ActivationBasis.ROLLBACK, served_id, COMMIT)
+    assert "activated" in message
+    assert GateVerdictStore(engine).history(TASK) == verdicts_before
+    assert _desired_state_check(test_repo).status is CheckStatus.PASS
+
+
+def test_a_rollback_target_that_is_no_longer_servable_does_not_take_effect(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """It served under an earlier platform; the task's servability rules reject it now."""
+    engine = test_repo.engine
+    serving = _serving_platform_model(engine)
+    outdated = _not_servable(engine, serving)
+    ActivationStore(engine).append(
+        Activation(
+            task_id=TASK,
+            model_sha256=outdated,
+            provenance=Provenance.HANDOFF,
+            basis=ActivationBasis.GATE,
+            basis_record_id=GateVerdictStore(engine).for_candidate(TASK, outdated)[-1].id,
+            platform_commit=None,
+            activated_at=T0 + timedelta(hours=4),
+        )
+    )
+    _activate(engine, serving, GateVerdictStore(engine).history(TASK)[0].id, hours=5)
+    before = _history(engine)
+    _desire(TASK, pinned=outdated)
+
+    message = _tick(test_repo)
+
+    assert ReconcileRejection.NOT_SERVABLE.value in message
+    assert _history(engine) == before
+
+
+def test_a_platform_model_that_never_served_cannot_be_pinned(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """It won while a hand-off was pinned, so it only stood by; pinning it is no rollback."""
+    engine = test_repo.engine
+    platform = _serving_platform_model(engine, 1)
+    handoff = _handoff(2)
+    _handoff_verdict(engine, handoff, platform, Verdict.PASSED, hours=3)
+    _desire(TASK, pinned=handoff)
+    _tick(test_repo)
+    standby = _platform_model(3)
+    _platform_win(engine, standby, platform, hours=5)
+    before = _history(engine)
+    _desire(TASK, pinned=standby)
+
+    message = _tick(test_repo)
+
+    assert ReconcileRejection.MODEL_NOT_STORED.value in message
+    assert "never served" in message
+    assert _history(engine) == before
+
+
+def test_rolling_back_to_an_earlier_platform_model_makes_it_the_platform_model_again(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """Later training competes against the pinned one; a pass against the replaced one is void."""
+    engine = test_repo.engine
+    a = _serving_platform_model(engine, 1)
+    a_activation = _history(engine)[-1].id
+    b = _platform_model(3)
+    _activate(engine, b, _platform_win(engine, b, a, hours=3), hours=4)
+    _desire(TASK, pinned=a)
+
+    _tick(test_repo)
+    rollback = _history(engine)[-1]
+    voided = _platform_model(4)
+    _platform_win(engine, voided, b, hours=_hours_after(rollback))
+
+    assert (
+        rollback.model_sha256,
+        rollback.activation.provenance,
+        rollback.activation.basis,
+        rollback.activation.basis_record_id,
+    ) == (a, Provenance.PLATFORM, ActivationBasis.ROLLBACK, a_activation)
+    assert (
+        platform_model_sha256(
+            TASK, activations=ActivationStore(engine), verdicts=GateVerdictStore(engine)
+        )
+        == a
+    )
+
+
+def test_unpinning_after_a_platform_rollback_returns_to_the_current_platform_model_without_the_gate(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    engine = test_repo.engine
+    a = _serving_platform_model(engine, 1)
+    b = _platform_model(3)
+    _activate(engine, b, _platform_win(engine, b, a, hours=3), hours=4)
+    _desire(TASK, pinned=a)
+    _tick(test_repo)
+    c = _platform_model(4)
+    c_verdict = _platform_win(engine, c, a, hours=_hours_after(_history(engine)[-1]))
+    verdicts_before = GateVerdictStore(engine).history(TASK)
+    _desire(TASK, pinned=None)
+
+    _tick(test_repo)
+
+    latest = _history(engine)[-1].activation
+    assert (latest.model_sha256, latest.provenance, latest.basis, latest.basis_record_id) == (
+        c,
+        Provenance.PLATFORM,
+        ActivationBasis.GATE,
+        c_verdict,
+    )
+    assert GateVerdictStore(engine).history(TASK) == verdicts_before
+
+
+# --- ML tasks only a pin can serve --------------------------------------------------------
+
+
+def _pinned_only() -> TaskDefinition:
+    return replace(deployed_task(TASK), training=None)
+
+
+def test_a_task_without_training_and_without_a_pin_is_rejected(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """CI checks the rule; bypassing it leaves the serving model serving (spec example)."""
+    engine = test_repo.engine
+    serving = _serving_platform_model(engine)
+    before = _history(engine)
+
+    result = platform_reconciler(engine).reconcile(
+        _pinned_only(), ServingState(TASK, pinned_model=None, auto_train=False)
+    )
+
+    assert (result.outcome, result.rejection) == (
+        ReconcileOutcome.REJECTED,
+        ReconcileRejection.PIN_REQUIRED,
+    )
+    assert result.serving_sha256 == serving
+    assert _history(engine) == before
+
+
+def test_a_task_without_training_serves_its_pinned_hand_off_after_a_cold_start_pass(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    engine = test_repo.engine
+    handoff = _handoff(2)
+    verdict_id = _handoff_verdict(engine, handoff, None, Verdict.PASSED, hours=3)
+
+    result = platform_reconciler(engine).reconcile(
+        _pinned_only(), ServingState(TASK, pinned_model=handoff, auto_train=False)
+    )
+
+    assert result.outcome is ReconcileOutcome.ACTIVATED
+    assert result.activation is not None
+    assert (result.activation.model_sha256, result.activation.activation.basis_record_id) == (
+        handoff,
+        verdict_id,
+    )
+
+
+# --- Delisting and relisting ----------------------------------------------------------------
+
+
+@pytest.fixture
+def pinned_only_task_config(repo_root: Path) -> Iterator[Path]:
+    """The shipped task configs under the test's repo root, the tested task without ``[training]``."""
+    shipped = Path(__file__).parents[2] / "tasks"
+    shutil.copytree(shipped, repo_root / "tasks")
+    path = repo_root / "tasks" / f"{TASK}.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[: text.index("[training]")], encoding="utf-8")
+    deployed_tasks.cache_clear()
+    yield path
+    deployed_tasks.cache_clear()
+
+
+def test_a_relisted_task_keeps_its_activations_and_can_roll_back_to_a_model_that_served(
+    test_repo: TimeSeriesRepository, pinned_only_task_config: Path
+) -> None:
+    engine = test_repo.engine
+    first = _handoff(1)
+    _handoff_verdict(engine, first, None, Verdict.PASSED, hours=1)
+    _desire(TASK, pinned=first, auto_train=False)
+    _tick(test_repo)
+    second = _handoff(2)
+    _handoff_verdict(engine, second, first, Verdict.PASSED, hours=2)
+    _desire(TASK, pinned=second, auto_train=False)
+    _tick(test_repo)
+    listed = _history(engine)
+    config = pinned_only_task_config.read_text(encoding="utf-8")
+
+    pinned_only_task_config.unlink()
+    (settings.serving_dir / f"{TASK}.toml").unlink()
+    deployed_tasks.cache_clear()
+    delisted = _tick(test_repo)
+    pinned_only_task_config.write_text(config, encoding="utf-8")
+    _desire(TASK, pinned=first, auto_train=False)
+    deployed_tasks.cache_clear()
+    _tick(test_repo)
+
+    assert TASK not in delisted
+    assert [recorded.model_sha256 for recorded in listed] == [first, second]
+    assert _history(engine)[: len(listed)] == listed
+    latest = _history(engine)[-1].activation
+    assert (latest.model_sha256, latest.basis, latest.basis_record_id) == (
+        first,
+        ActivationBasis.ROLLBACK,
+        listed[0].id,
+    )
+    assert model_directory(settings.handoffs_dir, TASK, second).is_dir()

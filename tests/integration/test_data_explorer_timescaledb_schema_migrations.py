@@ -102,6 +102,9 @@ def test_timescaledb_records_every_shipped_migration_once(migrated_engine: Engin
         ("model_load", "UPDATE model_load SET reason = NULL"),
         ("model_load", "DELETE FROM model_load"),
         ("model_load", "TRUNCATE model_load"),
+        ("model_handoff", "UPDATE model_handoff SET source_revision_on_dev = TRUE"),
+        ("model_handoff", "DELETE FROM model_handoff"),
+        ("model_handoff", "TRUNCATE model_handoff"),
     ],
 )
 def test_timescaledb_keeps_platform_record_tables_append_only(

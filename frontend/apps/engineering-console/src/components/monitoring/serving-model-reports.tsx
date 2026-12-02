@@ -95,6 +95,11 @@ function ReportDetails({ report }: { report: MonitoringReport }) {
       {report.evaluations.map((evaluation) => (
         <EvaluationRow key={evaluation.target} evaluation={evaluation} />
       ))}
+      {report.unevaluated.map((missing) => (
+        <p key={missing.target} className="text-slate-400">
+          {text.target[missing.target]} {shortSha(missing.sha256)} · {text.unevaluated(missing.reason)}
+        </p>
+      ))}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         <dt className="text-slate-500">{text.desired}</dt>
         <dd>
