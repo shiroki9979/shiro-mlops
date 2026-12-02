@@ -26,7 +26,13 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
 from zoneinfo import ZoneInfo
 
-from dagster import AssetExecutionContext, Failure, RunRequest, ScheduleEvaluationContext
+from dagster import (
+    AssetExecutionContext,
+    Failure,
+    OpExecutionContext,
+    RunRequest,
+    ScheduleEvaluationContext,
+)
 from dagster_shared.check import CheckError
 
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
@@ -146,18 +152,20 @@ def _daemon_launched_this_tick(tags: Mapping[str, str]) -> bool:
 
 
 def run_as_of(
-    context: AssetExecutionContext,
+    context: AssetExecutionContext | OpExecutionContext,
     *,
     without_tick: WithoutTick,
     max_start_delay: timedelta | None = None,
 ) -> datetime:
-    """The as_of of the run this asset executes in: its tags and run record, never the clock.
+    """The as_of of the run this asset or op executes in: its tags and run record, never the clock.
 
     A refusal fails the run with a ``Failure`` that says why the run has no tick. A run
     started too late after its tick raises ``LateStartError`` instead, carrying the tick,
     so the asset can fail naming the tick as it names its other outcomes.
     """
     record = context.instance.get_run_record_by_id(context.run_id)
+    if record is None:
+        raise RuntimeError(f"Run {context.run_id} has no run record to resolve its as_of from")
     started_at = (
         None if record.start_time is None else datetime.fromtimestamp(record.start_time, UTC)
     )
