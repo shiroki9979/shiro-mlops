@@ -373,6 +373,34 @@ def _create_gate_verdict(connection: Connection) -> None:
     _reject_row_changes(connection, "gate_verdict")
 
 
+def _create_model_load(connection: Connection) -> None:
+    """Create the append-only log of the API's model load attempts (ADR-0020 §5, 2026-11-30 note).
+
+    One row per attempt to load the model an activation names, loaded or failed;
+    ``reason`` says why a failed attempt failed and is NULL exactly when it loaded.
+    A failure repeated with the same reason is not written again.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE model_load (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                activation_id BIGINT NOT NULL,
+                outcome VARCHAR(16) NOT NULL CHECK (outcome IN ('loaded', 'failed')),
+                reason TEXT,
+                attempted_at {time_type} NOT NULL,
+                CHECK ((outcome = 'loaded') = (reason IS NULL))
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX model_load_task_id_idx ON model_load (task_id, id)"))
+    _reject_row_changes(connection, "model_load")
+
+
 def _create_model_handoff(connection: Connection) -> None:
     """Create the append-only log of hand-off submissions (ADR-0020 §2.1, §2.4).
 
@@ -454,7 +482,8 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0008_create_activation", _create_activation),
     SchemaMigration("0009_create_servability_report", _create_servability_report),
     SchemaMigration("0010_create_gate_verdict", _create_gate_verdict),
-    SchemaMigration("0011_create_model_handoff", _create_model_handoff),
+    SchemaMigration("0011_create_model_load", _create_model_load),
+    SchemaMigration("0012_create_model_handoff", _create_model_handoff),
 )
 
 

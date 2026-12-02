@@ -166,7 +166,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 `check_servability`、規則代碼、成品檔案白名單與大小上限、信任邊界的兩道測試，以及 `load_model_with_sha256` 先比對雜湊再解析，已實作，見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。尚未落地的部分：
 
-- **呼叫端**：平台訓練的結果與交付包的正式檢查已接上（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)，交付包以交付紀錄的祖先檢查判 `servability-source-revision-not-on-dev`）。`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）、退回的目標，以及 API 啟動與熱替換時的現役模型，由各自的實作票接上；只有平台的結果算數。
+- **呼叫端**：平台訓練的結果與交付包的正式檢查已接上（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)，交付包以交付紀錄的祖先檢查判 `servability-source-revision-not-on-dev`）；API 啟動與熱替換時的檢查已落地，見 [REST API §2](rest-api.md#2-就緒狀態檢查)。`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）與退回的目標，由各自的實作票接上；只有平台的結果算數。
 
 ### 6.5 評估閘門
 
@@ -196,15 +196,11 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.8 平台紀錄
 
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update`、生效紀錄 `activation`、可服務檢查報告 `servability_report`、閘門判定 `gate_verdict` 與交付紀錄 `model_handoff` 已落地，見[資料契約 §3.5–§3.9](data-contracts.md#35-工作樹更新紀錄-worktree_update)；平台模型的推導見 [ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)。下表其餘一張的表名與欄位為提議。
-
-| 資料表 | 一列代表 | 主要欄位 |
-| :--- | :--- | :--- |
-| `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`），已全部落地：工作樹更新紀錄 `worktree_update`、生效紀錄 `activation`、可服務檢查報告 `servability_report`、閘門判定 `gate_verdict`、載入紀錄 `model_load` 與交付紀錄 `model_handoff`，見[資料契約 §3.5–§3.10](data-contracts.md#35-工作樹更新紀錄-worktree_update)；平台模型的推導見 [ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)。
 
 ### 6.9 核對與生效
 
-reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選交付包的生效條件、解除釘選、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分：
+reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選交付包的生效條件、解除釘選、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)；API 的輪詢與熱替換、啟動時的可服務檢查、回應的 `model_sha256`、就緒檢查的 `desired_sha` 與 `serving_sha`，以及 smoke check 比對 `serving_sha` 與最新一筆生效紀錄，見 [REST API §2](rest-api.md#2-就緒狀態檢查) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分：
 
 | 期望 | 生效條件 |
 | :--- | :--- |
@@ -215,12 +211,6 @@ reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選
 | `reconcile-pin-required` | 只能靠釘選上線的 ML 任務沒有 `pinned_model` |
 
 `reconcile-model-not-stored` 也涵蓋已被清理的平台模型。
-
-對外介面：
-
-- API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
-- `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。
-- `make smoke-check` 比對 API 回報的 `serving_sha` 與最新一筆 `activation`。期望未生效時判 FAIL 已落地（`{task_id} desired state`）；主機端檢查見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)。
 
 ### 6.10 監控
 
@@ -242,5 +232,5 @@ reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選
 | §6.3 成品與宣告、三份清單、§6.4 的呼叫端、§6.5 的評分器、§6.7 的任務設定 | [ml-tasks.md](ml-tasks.md) |
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |
-| §6.9 的回應欄位與就緒檢查、回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
+| 回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
 | 止損與合回的步驟（已落地：[GitHub rulesets §2.2](github-rulesets.md#22-止損的短路與合回-dev)、[issue-tracker.md](../agents/issue-tracker.md#branches)、[如何更新地端主機的部署 §7](../how-to/update-host-deployment.md#7-止損直接進-main-的-pr)；預報檢視的跨版相容見[資料契約 §6.3](data-contracts.md#63-跨版相容)） | [github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |

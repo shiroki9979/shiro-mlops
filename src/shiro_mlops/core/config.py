@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     # API Serving
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
+    MODEL_POLL_INTERVAL_SECONDS: float = 30.0
+    # WHY-NOT(API_BASE_URL): not 127.0.0.1; the smoke check runs in the Dagster container and
+    # reaches the API by its compose service name.
+    API_BASE_URL: str = "http://api:8000"
     DATA_EXPLORER_ENABLED: bool = False
 
     # TimescaleDB / Operational Time-Series Store

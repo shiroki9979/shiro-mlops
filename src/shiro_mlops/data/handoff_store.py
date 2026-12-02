@@ -4,7 +4,7 @@ A row names the ML task, the SHA-256 of the package as copied into the hand-off 
 the research provenance it declares (source revision and data freeze) and whether the
 source revision was an ancestor of the development branch when it was submitted. The
 table is append-only and the database rejects UPDATE and DELETE (migration
-``0011_create_model_handoff``), so this store only appends and reads.
+``0012_create_model_handoff``), so this store only appends and reads.
 """
 
 from __future__ import annotations

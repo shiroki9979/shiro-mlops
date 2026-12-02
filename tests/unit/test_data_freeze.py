@@ -329,6 +329,7 @@ def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(
         "gate_verdict",
         "legacy_cwa_weather",
         "model_handoff",
+        "model_load",
         "raw_cwa_observation_batch",
         "raw_taipower_supply_demand_snapshot",
         "raw_taipower_unit_generation_batch",

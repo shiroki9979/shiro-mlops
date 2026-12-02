@@ -1,7 +1,7 @@
 # 如何在全地端運行完整 MLOps 容器化環境
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 具備 Docker 與 MLOps 基本概念的工程師可依本指南，在全地端執行拓撲中透過 Docker Compose 一鍵啟動並驗證完整的 MLOps Stack：Nginx 前端預覽、FastAPI、TimescaleDB、Redis (Feast Online Store)、MLflow Tracking Server 與 Dagster。首次擷取仍需連線至台電與 CWA 外部資料來源。Nginx 提供 Docker 建置後的靜態前端，不提供熱重載；雲端前端部署不在此流程內。本指南不從零教 Python，也不推導時序演算法的數學細節。
 
@@ -85,7 +85,7 @@ make backend-smoke-ci
 2. 先 materialize `raw_cwa_station_observation`，確認三個預設測站觀測已寫入 TimescaleDB。
 3. materialize `raw_cwa_township_forecast`，確認三日與一週預報版本已寫入 TimescaleDB。
 4. 執行 `make smoke-check ARGS="--require-ready --task dynamic_horizon_forecast"`，確認 `dynamic_horizon_forecast load accumulation` 為 `PASS` 後啟動 `dynamic_horizon_forecast__training_job`；訓練與推論只讀已入庫的 canonical tables，不會自行呼叫外部台電或 CWA API。累積不足時 `dynamic_horizon_forecast__features` 會明確失敗且不產出模型。
-5. 訓練完成後執行 `docker compose -f docker/docker-compose.yml restart api`，讓 API 載入新產生的任務模型目錄 `data/models/dynamic_horizon_forecast/`（LightGBM 原生文字格式與 JSON metadata）。既有的 `data/model.joblib` 已失效且不再載入，首次重新訓練前 `/ready` 維持 `not_ready`。
+5. 訓練完成後不必重啟 API：結果通過評估閘門時，reconciler 在 30 秒內寫入生效紀錄，API 在下一次輪詢（每 30 秒）做可服務檢查後換上 `data/models/dynamic_horizon_forecast/<sha256>/`。執行 `curl -s http://localhost:8000/tasks/dynamic_horizon_forecast/ready`，確認 `serving_sha` 與 `desired_sha` 相同；或執行 `make smoke-check ARGS="--task dynamic_horizon_forecast"`，確認 `dynamic_horizon_forecast serving model` 為 `PASS`。為 `FAIL` 時訊息附上載入失敗的原因（[資料契約 §3.9](../reference/data-contracts.md#39-載入紀錄-model_load)），舊的模型繼續服務。既有的 `data/model.joblib` 已失效且不再載入，首次重新訓練前 `/ready` 維持 `not_ready`。
 6. 執行 `curl -i http://localhost:8000/ready`，確認回傳 HTTP 200 及 `normal` 或 `degraded` mode。
 7. 至 `http://localhost:5001` 的 experiment `dynamic_horizon_forecast` 檢視最新模型參數與評估指標；Model Registry 的 `dynamic_horizon_forecast` 每次訓練新增一個 version。該次 run 的 Artifacts 分頁應列出 `model/` 下的模型檔；模型檔經 MLflow server 寫入 `mlflow_artifacts` volume。以舊版映像建立的 experiment 仍記著容器內的本機路徑，其後續 run 的模型檔不會出現在這裡，需要時在 MLflow UI 刪除該 experiment 後重新訓練。
 
