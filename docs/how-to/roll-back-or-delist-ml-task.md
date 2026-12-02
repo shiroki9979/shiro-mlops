@@ -10,7 +10,7 @@
 ## 1. 前置需求
 
 - 主機的主要 checkout 已轉為部署專用，以 `make host-update` 更新（[如何更新地端主機的部署](update-host-deployment.md)）。
-- 修改期望狀態檔 `serving/<task_id>.toml` 與任務設定 `tasks/<task_id>.toml` 的 PR 在連結工作樹裡準備。
+- 修改期望狀態檔 `serving/<task_id>.toml` 與任務設定 `tasks/<task_id>.toml` 的 PR 在連結工作樹裡準備。止損的 PR 可以不等 `dev` → `main` 的發布直接進 `main`，開 PR、更新主機與合回 `dev` 的步驟見[如何更新地端主機的部署 §7](update-host-deployment.md#7-止損直接進-main-的-pr)；本指南說明每種止損要改什麼，以及怎麼確認它生效。
 
 ---
 
@@ -78,7 +78,7 @@
 ## 5. 下架只能靠釘選上線的 ML 任務
 
 1. 在同一個 PR 刪除 `tasks/<task_id>.toml` 與 `serving/<task_id>.toml`。
-2. 合併後在主機執行 `make host-update`。這是完整更新：重啟 API、重新載入 Dagster，之後不再提供這個任務。
+2. 合併後在主機執行 `make host-update`。這是完整更新：重啟 API、重新載入 Dagster，之後不再提供這個任務；必須立刻生效時見[如何更新地端主機的部署](update-host-deployment.md)的 `--force`。
 3. 生效紀錄、判定與報告都保留，存放的交付包與平台模型也不刪。
 
 以同一個 `task_id` 重新上架時，加回兩份檔案，`serving/<task_id>.toml` 釘選要上線的版本；生效過的 SHA 以退回的規則生效（第 3 節），新的交付包仍要通過閘門。重新上架後、新的期望狀態生效之前，現役模型仍是下架前最後生效的那一份。
