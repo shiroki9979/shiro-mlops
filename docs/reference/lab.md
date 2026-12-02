@@ -78,7 +78,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 
 - **起點**：`origins` 須為每小時第 15 分的整分時刻，否則拋 `ValueError`；正規化後不得重複，重複時拋 `ValueError`：重複的起點會在每項指標重複計入，`predictions` 卻只保留一筆。
 - **訓練**：每個起點訓練一次，負載與觀測天氣截斷為 `datetime <= 負載起點`，取 `data` 的最終值（ADR-0018 §2.1），`validation_start = 負載起點 + 1h`（驗證集為空）。
-- **預報**：標準模式以訓練好的模型呼叫 `predict_task(task, model, runtime, as_of=T, horizon_hours=從負載起點到最後一個目標小時的時數)`，serving 的知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以同一套 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
+- **預報**：標準模式以 `platform_artifact` 宣告訓練好的模型，呼叫 `predict_task(task, model, runtime, as_of=T, horizon_hours=從負載起點到最後一個目標小時的時數)`，serving 依宣告讀取輸入，serving 的知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以同一套 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
 - **目標**：實際負載取 `data` 的最終值，事後推算的小時同樣有效。
 - **起點有效性**：依序檢查，任一不合格拋 `OriginRejectedError`（`ValueError` 子類別，`check` 屬性為條件名稱）並指出起點與條件；預測輸入關卡與 runner 的拒絕以 `raise ... from error` 包裝，原例外保留於 `__cause__`：
   1. `forecast storage`（只限標準模式）：T 之前已有氣象署預報版本入庫（`CWAWeatherStore.first_forecast_known_at()`）。標準模式可用的起點因此限於預報開始入庫之後。
@@ -105,7 +105,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 
 | 介面 | 行為 |
 | :--- | :--- |
-| `screen_origins(task, data, horizon_hours, *, runtime, mode=BacktestMode.STANDARD, min_history_hours=None)` | 以上述起點有效性條件逐一檢查凍結資料內每個發布時刻（第一個負載小時起，到最後一個目標小時仍有負載為止，每小時第 15 分），回傳 `OriginScreening`：`eligible` 為 `rolling_origin_backtest` 會接受的全部起點，`rejected` 為其餘起點的 `RejectedOrigin(origin, check, reason)`，`check` 為第一個不合格的條件。標準模式以不訓練的替身模型走完 `predict_task` 的讀取與關卡 |
+| `screen_origins(task, data, horizon_hours, *, runtime, mode=BacktestMode.STANDARD, min_history_hours=None)` | 以上述起點有效性條件逐一檢查凍結資料內每個發布時刻（第一個負載小時起，到最後一個目標小時仍有負載為止，每小時第 15 分），回傳 `OriginScreening`：`eligible` 為 `rolling_origin_backtest` 會接受的全部起點，`rejected` 為其餘起點的 `RejectedOrigin(origin, check, reason)`，`check` 為第一個不合格的條件。標準模式以不預測的替身模型走完 `predict_task` 的讀取與關卡；替身的宣告取自對整份訓練資料訓練一次的模型 |
 | `eligible_origins(task, data, horizon_hours, *, runtime, mode=..., min_history_hours=None)` | `screen_origins(...).eligible` |
 | `origin_runs(origins)` | 將排序後的起點分組為相隔一小時的連續區間 `(first, last)` |
 | `split_search_and_eval_origins(eligible, *, horizon_hours, eval_calendar_days, hour_step)` | 只取小時為 `hour_step` 倍數的起點；最後 `eval_calendar_days` 個日曆日為評估起點，搜尋起點為 `<= 第一個評估起點 - horizon_hours` 者，並以 `verify_non_overlapping_target_windows` 驗證；沒有可用的評估或搜尋起點，或 `hour_step` 不在 1–24、`eval_calendar_days`、`horizon_hours` 小於 1 時拋 `ValueError` |

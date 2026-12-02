@@ -24,6 +24,7 @@ from shiro_mlops.data.hourly_actual_load import ONE_HOUR, is_stale_load_anchor
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.features.transformers import merge_weather_features
 from shiro_mlops.models.evaluator import evaluate_forecast
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, training_cutoff
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
@@ -35,7 +36,6 @@ from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
     InputRequirements,
     PredictionData,
-    TaskModel,
     TrainingData,
     WeatherInput,
 )
@@ -385,10 +385,23 @@ class _BacktestContext:
     horizon_hours: int
     min_history_hours: int
     requirements: InputRequirements
+    data: TrainingData
 
     @property
     def weather_fields(self) -> list[str]:
         return list(require_training(self.task).weather.fields)
+
+    @cached_property
+    def inputs_only(self) -> DeclaredModel:
+        """A stand-in that reads the inputs a fitted model of this task declares, without predicting.
+
+        Serving reads what a model's declaration names, and the declaration depends only
+        on the task's recipe, so one fit on the whole training data declares it for every
+        origin the checks run on.
+        """
+        model = fit_task(self.task, self.data).model
+        declared = platform_artifact(self.task, model, self.data, as_of=training_cutoff(self.data))
+        return DeclaredModel(_InputsOnly(), declared.declaration)
 
     @cached_property
     def first_forecast_known_at(self) -> pd.Timestamp | None:
@@ -448,6 +461,7 @@ def _build_context(
         horizon_hours=horizon_hours,
         min_history_hours=min_history_hours,
         requirements=requirements,
+        data=data,
     )
 
 
@@ -488,7 +502,7 @@ def _collect_origin_forecasts(
 
 def _evaluate_single_origin(context: _BacktestContext, origin: pd.Timestamp) -> _OriginForecast:
     admitted = _check_origin(context, origin)
-    model = _fit_origin(context, admitted)
+    model = _fit_origin(context, origin, admitted)
     if admitted.prediction_data is None:
         predictions = _serve(context, model, origin, admitted.anchor, admitted.targets).predictions
     else:
@@ -532,7 +546,7 @@ def _check_origin(context: _BacktestContext, origin: pd.Timestamp) -> _AdmittedO
     prediction_data: PredictionData | None = None
     forecast_mode: ForecastMode | None = None
     if context.mode is BacktestMode.STANDARD:
-        forecast_mode = _serve(context, _InputsOnly(), origin, anchor, targets).mode
+        forecast_mode = _serve(context, context.inputs_only, origin, anchor, targets).mode
     else:
         prediction_data = _admit_weather_known_inputs(context, origin, anchor, targets)
     horizon_load = _slice_and_validate_horizon_load(
@@ -633,7 +647,7 @@ def _slice_and_validate_horizon_load(
 
 def _serve(
     context: _BacktestContext,
-    model: TaskModel,
+    model: DeclaredModel,
     origin: pd.Timestamp,
     anchor: pd.Timestamp,
     targets: pd.DatetimeIndex,
@@ -699,8 +713,14 @@ def _input_rejection(origin: pd.Timestamp, error: TaskUnavailableError) -> Origi
     )
 
 
-def _fit_origin(context: _BacktestContext, admitted: _AdmittedOrigin) -> TaskModel:
-    """Train on load and observed weather through the anchor; targets keep their final values."""
+def _fit_origin(
+    context: _BacktestContext, origin: pd.Timestamp, admitted: _AdmittedOrigin
+) -> DeclaredModel:
+    """Train on load and observed weather through the anchor; targets keep their final values.
+
+    The model is declared as platform training at the origin would declare it, so serving
+    reads the inputs its recipe names.
+    """
     anchor = admitted.anchor
     train_weather = context.weather[context.weather[DATETIME_COL] <= anchor].reset_index(drop=True)
     truncated_data = TrainingData(
@@ -708,7 +728,8 @@ def _fit_origin(context: _BacktestContext, admitted: _AdmittedOrigin) -> TaskMod
         weather=train_weather,
         validation_start=anchor + ONE_HOUR,
     )
-    return fit_task(context.task, truncated_data).model
+    model = fit_task(context.task, truncated_data).model
+    return platform_artifact(context.task, model, truncated_data, as_of=origin.to_pydatetime())
 
 
 def _compute_horizon_mape(

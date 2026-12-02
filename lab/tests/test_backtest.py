@@ -30,6 +30,7 @@ from lab.tests.sources import (
 )
 from pydantic import BaseModel
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.prediction_inputs import (
@@ -111,17 +112,15 @@ def test_lead_times_count_from_the_origin_when_the_load_anchor_lags_it(
     report = rolling_origin_backtest(fast_task, data, [ORIGIN_1], HORIZON_HOURS, runtime=runtime)
 
     anchor = pd.Timestamp("2026-09-19 11:00")
-    trained = fit_task(
-        fast_task,
-        TrainingData(
-            load=data.load[data.load["datetime"] <= anchor].reset_index(drop=True),
-            weather=data.weather[data.weather["datetime"] <= anchor].reset_index(drop=True),
-            validation_start=anchor + pd.Timedelta(hours=1),
-        ),
+    through_anchor = TrainingData(
+        load=data.load[data.load["datetime"] <= anchor].reset_index(drop=True),
+        weather=data.weather[data.weather["datetime"] <= anchor].reset_index(drop=True),
+        validation_start=anchor + pd.Timedelta(hours=1),
     )
+    trained = fit_task(fast_task, through_anchor)
     served = predict_task(
         fast_task,
-        trained.model,
+        platform_artifact(fast_task, trained.model, through_anchor, as_of=anchor),
         runtime,
         as_of=ORIGIN_1.to_pydatetime(),
         horizon_hours=HORIZON_HOURS + 1,
