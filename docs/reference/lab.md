@@ -7,8 +7,6 @@
 
 > 依 [ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)。程式位於 `lab/`，相依方向固定為 `lab` → `shiro_mlops`；操作步驟見 [如何執行一次 lab 研究](../how-to/run-lab-study.md)。
 
-§1–§5 描述現行行為。§6 是 M11 的契約草案，尚未實作。
-
 ## 1. 凍結資料（`src/shiro_mlops/freeze.py`）
 
 依 [ADR-0018 §2.2–§2.3](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)。凍結資料是同一凍結時刻、與正式 schema 相同的唯讀 SQLite 檔，經平台的 repository 與 runner 讀取，研究與 serving 共用同一套查詢。
@@ -164,41 +162,3 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 不進版控的路徑（凍結檔、`*.ipynb`）以 code span 引用，不用 Markdown 連結。
 
 `lab/2026-11-08-dhf-hyperparameter-search/` 與 `lab/2026-11-17-dhf-weather-calendar/` 兩份報告使用已移除的訓練表快照，保留為歷史紀錄，不依本節改寫。
-
-## 6. M11 契約草案（尚未實作）
-
-本節是 M11 的目標契約，依 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)、[ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。現行行為仍以 §1–§5 與 [ML 任務 reference](ml-tasks.md) 為準。
-
-- **名稱與數值是草案**：標「提議」的指令、檔名、鍵名、資料表、欄位、規則代碼與大小上限可以在實作票調整。其餘內容是已定案的契約；ADR 的決策與 [ADR-0020 §5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#5-notes) 的英文命名結論不變。
-- **落地**：每張實作票在同一個 PR 把它實作的部分搬到 §6.11 所列的 reference，並從本節刪除；本節清空時 M11 的契約即全部落地。
-
-### 6.6 交付、存放與保留
-
-交付指令 `python -m shiro_mlops.handoff`（`submit`、`status`、`serving`、`delete`、`delete-freeze`）、交付包的評估 sensor 與 run、凍結檔的存在與雜湊檢查、凍結檔的刪除，以及交付包「待定或生效過的保留、其餘只能以 `delete` 刪除」已實作，見 [ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy) 與 [Dagster 排程](dagster-schedules.md)。兩種成品的路徑規則、平台模型的內容定址存放與既有模型接軌已落地，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)；平台模型的保留（目前的平台模型、現役模型與釘選的那一份不刪，不再服務滿 30 天或從未服務而被取代的由每日的 job 清理）已落地，見 [ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分：
-
-- **判定與報告全部保留**：它們是資料庫的 append-only 列，不清理。
-- **冷啟動任務的第一次閘門**：接軌時仍是舊格式的任務沒有平台模型，第一次以新格式訓練的結果和 naive 基準比。
-- **新相依**：新任務類型的套件進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊改變時由主機更新指令重建映像。API 與 Dagster 的相依在 M11 不拆開，因為兩邊都要載入同一批成品。
-
-### 6.7 任務設定與期望狀態
-
-任務設定 `tasks/<task_id>.toml`（含 `[gate]`、選填的 `[training]`）見 [ML 任務 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)；期望狀態檔 `serving/<task_id>.toml` 的 schema、熱生效、`auto_train`、一對一與只能靠釘選上線的任務的離線測試見 [ML 任務 §9.1](ml-tasks.md#91-期望狀態檔servingtask_idtoml)。本節已全部落地。
-
-### 6.8 平台紀錄
-
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`），已全部落地：工作樹更新紀錄 `worktree_update`、生效紀錄 `activation`、可服務檢查報告 `servability_report`、閘門判定 `gate_verdict`、載入紀錄 `model_load` 與交付紀錄 `model_handoff`，見[資料契約 §3.5–§3.10](data-contracts.md#35-工作樹更新紀錄-worktree_update)；平台模型的推導見 [ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)。
-
-### 6.9 核對與生效
-
-reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選、釘選交付包與退回的生效條件、解除釘選、只能靠釘選上線的任務、下架、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)；API 的輪詢與熱替換、啟動時的可服務檢查、回應的 `model_sha256`、就緒檢查的 `desired_sha` 與 `serving_sha`，以及 smoke check 比對 `serving_sha` 與最新一筆生效紀錄，見 [REST API §2](rest-api.md#2-就緒狀態檢查) 與 [Dagster 排程](dagster-schedules.md)。本節已全部落地。
-
-### 6.11 落地位置
-
-| 草案 | 落地的文件 |
-| :--- | :--- |
-| §6.3–§6.6 中 `lab/` 呼叫的介面（已落地：§1、§2.1） | 本文件 §1–§5 改寫 |
-| §6.3 成品與宣告、三份清單、§6.4 的呼叫端、§6.5 的評分器、§6.7 的任務設定 | [ml-tasks.md](ml-tasks.md) |
-| §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
-| §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |
-| 回應裡固定形狀的 `inputs` 物件 | [rest-api.md](rest-api.md) |
-| 止損與合回的步驟（已落地：[GitHub rulesets §2.2](github-rulesets.md#22-止損的短路與合回-dev)、[issue-tracker.md](../agents/issue-tracker.md#branches)、[如何更新地端主機的部署 §7](../how-to/update-host-deployment.md#7-止損直接進-main-的-pr)；預報檢視的跨版相容見[資料契約 §6.3](data-contracts.md#63-跨版相容)） | [github-rulesets.md](github-rulesets.md)、[issue-tracker.md](../agents/issue-tracker.md) |

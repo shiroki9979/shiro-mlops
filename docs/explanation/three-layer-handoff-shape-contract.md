@@ -1,20 +1,20 @@
 # 模型交付包的三層形狀契約
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-12-02
 > - Related: [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)、[GitHub #279](https://github.com/shiroki9979/shiro-mlops/issues/279)、[GitHub #275](https://github.com/shiroki9979/shiro-mlops/issues/275)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
 
-本文說明 M11 為模型交付包的輸入輸出形狀訂下的相容性設計：為什麼把形狀拆成三層、各層的邊界在哪裡、哪些變更需要修改 `src/`。這是 M11 的**目標設計，尚未實作**；決策記錄在 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)，契約草案見[研究空間契約 §6](../reference/lab.md#6-m11-契約草案尚未實作)，現行契約仍以 [ML 任務 reference](../reference/ml-tasks.md) 為準。用語依 [GLOSSARY](../../GLOSSARY.md)「6. ML 任務」。
+本文說明 M11 為模型交付包的輸入輸出形狀訂下的相容性設計：為什麼把形狀拆成三層、各層的邊界在哪裡、哪些變更需要修改 `src/`。這套設計已在 M11 實作；決策記錄在 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)，現行契約以 [ML 任務 reference](../reference/ml-tasks.md) 為準。用語依 [GLOSSARY](../../GLOSSARY.md)「6. ML 任務」。
 
 ## 1. 要解決的問題
 
 研究者會頻繁交付輸入輸出形狀不同的模型交付包。M11 的成本目標是：新增 ML 任務時若沿用已註冊的任務類型，`src/` 不必改；新增任務類型時，只需要一次有邊界、審過就不必再動的平台端變更。
 
-現行程式把形狀分散在三個地方，而且彼此牽連：
+M11 之前的程式把形狀分散在三個地方，而且彼此牽連：
 
 - 任務設定 TOML 的 `[params]` 與 `[weather]` 同時決定訓練配方與 serving 的輸入需求。
 - 任務類型的程式裡有會隨研究改變的常數，例如 `direct_classification` 的 `ALERT_PROBABILITY` 與 `MAX_LEAD_HOURS`。
-- API 回應型別由任務類型的 `prediction_item` 決定；`WeatherEchoingItem` 會依任務的天氣欄位動態長出欄位，所以研究者改了天氣輸入，回應 schema 也跟著變。
+- API 回應型別由任務類型的 `prediction_item` 決定（M11 已移除）；`WeatherEchoingItem`（M11 已移除）會依任務的天氣欄位動態長出欄位，所以研究者改了天氣輸入，回應 schema 也跟著變。
 
 結果是：任一層的小改動都可能牽動下游，或必須改 `src/`。
 
@@ -77,7 +77,7 @@
 
 - 輸出契約是 `src/` 裡的具名 schema。現有三個：負載曲線（`predicted_load_mw`）、高負載預警（`is_high_load`、`probability`、`threshold_mw`）與異常旗標（`anomaly_score`、`is_anomaly`、`threshold`）。
 - 任務設定指名 ML 任務的輸出契約；交付包的宣告指名自己產出的契約；可服務檢查時兩者必須相同。ML 任務綁的是輸出契約，不是某個任務類型。
-- 任務類型宣告自己能產出哪些契約，取代現行的 `prediction_item`。API 的回應型別由輸出契約建立。
+- 任務類型宣告自己能產出哪些契約，取代 M11 之前的 `prediction_item`。API 的回應型別由輸出契約建立。
 - **輸出契約包含 ML 任務承諾的時程範圍**。交付包宣告自己支援的最大時程，比承諾的範圍短就在可服務檢查時拒絕；否則原本合法的請求（例如 `horizon_hours=100`）會在釘選後失敗。
 - 天氣回聲移出契約的固定欄位，改成固定形狀的 `inputs` 物件（欄位 → 代表點 → 值與來源，併入現行的 `weather_sources`）。
 
@@ -147,5 +147,5 @@
 
 - 成品的格式、宣告的內容、可服務檢查與任務設定的位置：[ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。
 - 成品怎麼成為現役模型（評估閘門、釘選、退回、保留份數）：[ADR-0020](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。
-- 宣告的欄位與可服務檢查的規則代碼草案：[研究空間契約 §6](../reference/lab.md#6-m11-契約草案尚未實作)。
+- 宣告的欄位與可服務檢查的規則代碼：[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查tasksservabilitypy)。
 - 訓練是否改用預報天氣、全新資料來源的擷取，不在 M11 範圍內。

@@ -321,7 +321,7 @@
 原文：*Beware that if you join data from a table at training and serving time, the data in the table may change.*
 
 - **要點**：訓練到 serving 之間，join 進來的特徵值可能已被更新，同一筆樣本的預測因此不同。最簡單的解法是在 serving 時記錄特徵（Rule 29）；表變動緩慢時，也可以每小時或每天保存一份表的副本，但無法完全解決。
-- **對照（部分落實）**：這正是 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)（已定案，尚未實作）要處理的問題：現行的 point-in-time 參數只篩資料時間、不篩本系統何時取得資料，以過去的 T 回溯，會看到 T 之後才入庫的資料。ADR-0018 以知悉時間（`created_at <= T`）篩選預測輸入，並以凍結資料取代訓練表快照。在它實作之前，滾動起點回測的起點只在「資料時間不晚於起點」的意義上是 point-in-time。
+- **對照（已落實）**：[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 處理的正是這個問題：預測輸入以知悉時間（`created_at <= T`）篩選，serving 與標準回測走同一段程式，以過去的 T 回溯時看不到 T 之後才入庫的資料；研究讀凍結資料，不再讀訓練表快照。訓練與監控讀最終值（[ML 任務設定 §3](../reference/ml-tasks.md#3-runnertasksrunnerpy)）。已知的殘餘：測站觀測以後到的值覆寫先前的空值時 `created_at` 不變（ADR-0018 §3）。
 
 #### Rule 32：盡可能在訓練與 serving 管線之間共用程式
 
@@ -432,7 +432,6 @@
 | 14 | 沒有偏差（平均誤差）與機率校準的檢查 | 無 |
 | 24 | 沒有量測新舊模型的預報差異 | ADR-0013 延後依模型版本的分析 |
 | 29 | 已發布預報不保存當時的輸入 | [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 延後 |
-| 31 | point-in-time 只篩資料時間，不篩知悉時間 | ADR-0018（已定案，尚未實作） |
 | 37 | 標準回測與預報實績尚未自動並列比較 | 無 |
 
 ## 6. 出處與授權
