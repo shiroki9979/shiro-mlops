@@ -33,6 +33,7 @@ from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
     canonical_observation_batch,
+    declared_for,
     derived_hourly_load,
     hourly_load_with_weather,
     override_task_policies,
@@ -469,7 +470,9 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
     other = replace(tasks[DYNAMIC_HORIZON_FORECAST], task_id="other_forecast")
     monkeypatch.setitem(tasks, other.task_id, other)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    saved = save_model(settings.models_dir, other.task_id, fitted_task_model)
+    saved = save_model(
+        settings.models_dir, other.task_id, declared_for(fitted_task_model, other.task_id)
+    )
     corrupt = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST)
     corrupt.mkdir(parents=True)
     (corrupt / "metadata.json").write_text("not json", encoding="utf-8")

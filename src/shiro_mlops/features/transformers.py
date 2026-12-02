@@ -19,6 +19,8 @@ from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 
 MAX_WEATHER_AGE = timedelta(hours=2)
 DAY_OFF_COL = "is_day_off"
+CALENDAR_COLUMNS = ("hour", "dayofweek", "month", "is_weekend", "hour_sin", "hour_cos")
+"""Columns ``create_calendar_features`` adds besides ``DAY_OFF_COL``."""
 
 
 @cache

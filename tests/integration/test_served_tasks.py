@@ -32,6 +32,7 @@ from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
 from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     canonical_observation_batch,
+    declared_for,
     hourly_load_with_weather,
     task_runtime,
     write_derived_load,
@@ -111,7 +112,7 @@ def test_a_model_that_fails_to_load_leaves_only_its_own_task_unserved(
     """A load failure must not pass for "not trained yet" (#204) nor stop other tasks loading."""
     broken = deployed_task(DYNAMIC_HORIZON_FORECAST)
     other = replace(broken, task_id="other_forecast")
-    saved = save_model(tmp_path, other.task_id, fitted_task_model)
+    saved = save_model(tmp_path, other.task_id, declared_for(fitted_task_model, other.task_id))
     hand_copied = model_directory(tmp_path, broken.task_id)
     hand_copied.mkdir(parents=True)
     (hand_copied / "metadata.json").write_text("{}", encoding="utf-8")
@@ -136,12 +137,12 @@ def test_a_model_that_fails_to_load_leaves_only_its_own_task_unserved(
     assert loaded.sha256 == saved.sha256
 
 
-def test_a_model_trained_with_another_feature_recipe_is_not_served(
+def test_a_model_is_served_by_its_declaration_when_training_params_changed(
     tmp_path: Path, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
-    """Editing the lags in the task definition must not serve the old model with new inputs."""
+    """Editing the lags in ``[training.params]`` no longer refuses the model (ADR-0019 §2.5)."""
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    save_model(tmp_path, shipped.task_id, fitted_task_model)
+    saved = save_model(tmp_path, shipped.task_id, fitted_task_model)
     edited = replace_training(
         shipped, params=require_training(shipped).params.model_copy(update={"lags": [1]})
     )
@@ -153,12 +154,11 @@ def test_a_model_trained_with_another_feature_recipe_is_not_served(
         clock=lambda: FRESH_AS_OF,
     )
 
-    state = served.readiness(edited.task_id)
-    assert isinstance(state, LoadFailed)
-    assert state.reason.startswith("Model failed to load: ModelRecipeMismatchError: ")
-    assert "lags" in state.reason
-    with pytest.raises(ServingUnavailableError, match="lags"):
-        served.predict(edited.task_id, horizon_hours=3)
+    state = served.served_models()[edited.task_id].state
+    assert isinstance(state, Loaded)
+    assert state.sha256 == saved.sha256
+    assert served.readiness(edited.task_id) == Ready(ForecastMode.DEGRADED)
+    assert len(served.predict(edited.task_id, horizon_hours=3).predictions) == 3
 
 
 def _fresh_forecast_release() -> CWAForecastRelease:

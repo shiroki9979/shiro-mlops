@@ -256,7 +256,7 @@ def test_loading_another_task_types_model_fails(tmp_path: Path) -> None:
     split = pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
     recursive.train(params, TrainingData(load, weather, split)).model.save(tmp_path / "m")
 
-    with pytest.raises(ValueError, match="recursive_regression"):
+    with pytest.raises(FileNotFoundError, match="metadata.json"):
         task_type.load(tmp_path / "m", PARAMS, WEATHER_FIELDS)
 
 

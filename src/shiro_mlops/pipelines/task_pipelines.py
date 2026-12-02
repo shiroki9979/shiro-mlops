@@ -11,6 +11,7 @@ talk to the runner; task types never see Dagster
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -42,7 +43,8 @@ from shiro_mlops.pipelines.schedules import CWA_OBSERVATION_ASSET, HOURLY_ACTUAL
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.tracking import log_training_run
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
-from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
+from shiro_mlops.tasks.artifact import platform_artifact
+from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition, require_training
 from shiro_mlops.tasks.model_store import save_model
 from shiro_mlops.tasks.runner import (
     MonitoringReport,
@@ -54,6 +56,8 @@ from shiro_mlops.tasks.runner import (
     training_data_from_table,
     training_table,
 )
+from shiro_mlops.tasks.types import DECLARED_TASK_TYPES
+from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 
 TIME_SERIES_REPO = "time_series_repo"
 # 目標序列來源對應其推算資產，僅供 lineage；訓練只讀該資產寫入的資料表。
@@ -170,9 +174,13 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
         ins={"features": AssetIn(key=AssetKey(names.features))},
     )
     def model(context: AssetExecutionContext, features: pd.DataFrame) -> Output[dict[str, Any]]:
-        trained = fit_task(task, training_data_from_table(task, features))
+        data = training_data_from_table(task, features)
+        trained = fit_task(task, data)
         metrics = {name: float(value) for name, value in trained.metrics.items()}
-        saved = save_model(settings.models_dir, task.task_id, trained.model)
+        as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+        saved = save_model(
+            settings.models_dir, task.task_id, _installable(task, trained.model, data, as_of)
+        )
         run_id, model_version = _track(context, task, metrics, saved.directory)
         return Output(
             value=dict(
@@ -196,6 +204,18 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
             },
         )
 
+    return model
+
+
+def _installable(
+    task: TaskDefinition, model: TaskModel, data: TrainingData, as_of: datetime
+) -> TaskModel:
+    """A platform-provenance artifact (ADR-0019 §2.1).
+
+    TODO(#476): task types that do not write the artifact format yet save their model alone.
+    """
+    if require_training(task).task_type in DECLARED_TASK_TYPES:
+        return platform_artifact(task, model, data, as_of=as_of)
     return model
 
 
