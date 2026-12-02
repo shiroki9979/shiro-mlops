@@ -63,10 +63,10 @@ make compose-up
 2. materialize `raw_cwa_station_observation`。
 3. materialize `raw_cwa_township_forecast`。
 4. 確認已有足夠且時間重疊的 CWA 觀測歷史後，啟動 `dynamic_horizon_forecast__training_job`；此工作會讀取已入庫的台電逐時負載、訓練模型並產生任務模型目錄 `data/models/dynamic_horizon_forecast/`。若因無可用訓練列而失敗，保留 503 狀態並繼續由排程累積正式觀測資料。
-5. 訓練完成後，重新啟動 API 以載入模型：
+5. 訓練完成後等候約一分鐘，不必重新啟動 API：reconciler 讓勝出的模型生效後，API 在下一次輪詢自行載入。確認 `serving_sha` 已出現：
 
    ```bash
-   docker compose -f docker/docker-compose.yml restart api
+   curl -s http://localhost:8000/tasks/dynamic_horizon_forecast/ready
    ```
 
 6. 確認服務已可提供預測：

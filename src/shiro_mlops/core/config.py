@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     # API Serving
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
+    # How often the API reads the newest activations and swaps in a model that changed.
+    MODEL_POLL_INTERVAL_SECONDS: float = 30.0
+    # Where the smoke check in the Dagster container reaches the API (the compose service).
+    API_BASE_URL: str = "http://api:8000"
     DATA_EXPLORER_ENABLED: bool = False
 
     # TimescaleDB / Operational Time-Series Store

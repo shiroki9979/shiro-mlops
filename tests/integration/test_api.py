@@ -1,5 +1,6 @@
 """Integration tests for FastAPI endpoints."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -17,10 +18,17 @@ from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, HourlyLoadObservation
+from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import app, create_app
-from shiro_mlops.service.served_tasks import MODEL_NOT_LOADED_REASON, Loaded, ServedTasks
-from shiro_mlops.tasks.artifact import platform_artifact
+from shiro_mlops.service.served_tasks import (
+    MODEL_NOT_LOADED_REASON,
+    Loaded,
+    LoadFailed,
+    ServedTasks,
+    StartupLoadError,
+)
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import ModelStore
@@ -340,6 +348,7 @@ def test_task_predict_matches_the_predict_alias(
     assert task["mode"] == alias["mode"]
     assert len(task["predictions"]) == 12
     assert task["predictions"] == alias["predictions"]
+    assert task["model_sha256"] == alias["model_sha256"] == SERVED_SHA256
 
 
 def test_task_endpoints_answer_404_for_an_unknown_task() -> None:
@@ -479,7 +488,6 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
     models = ModelStore(settings.models_dir, ActivationStore(test_repo.engine))
     saved = models.save(other.task_id, declared_for(fitted_task_model, other.task_id))
     activate(models, other.task_id, saved.sha256)
-    install_model_double(models, DYNAMIC_HORIZON_FORECAST)
 
     with TestClient(create_app(repository=test_repo)) as client:
         health = client.get("/health").json()
@@ -497,43 +505,140 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
         "model_sha256": saved.sha256,
         "reason": None,
     }
-    failed = health["tasks"][DYNAMIC_HORIZON_FORECAST]
-    assert failed["model_sha256"] is None
-    assert failed["reason"].startswith("Model failed to load: ")
+    assert health["tasks"][DYNAMIC_HORIZON_FORECAST]["model_sha256"] is None
     assert health["tasks"][HIGH_LOAD_ALERT]["reason"] == MODEL_NOT_LOADED_REASON
 
 
-def test_a_model_that_fails_to_load_is_reported_apart_from_an_untrained_one(
-    test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
-) -> None:
+def test_a_model_that_fails_to_load_is_reported_apart_from_an_untrained_one() -> None:
     """A load failure must not pass for "not trained yet" (#204); its cause is the reason."""
-    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    install_model_double(
-        ModelStore(settings.models_dir, ActivationStore(test_repo.engine)),
-        DYNAMIC_HORIZON_FORECAST,
+    failed = "Model failed to load: OperationalError: connection refused"
+    served = ServedTasks(
+        deployed_tasks(),
+        {DYNAMIC_HORIZON_FORECAST: LoadFailed(failed)},
+        runtime=_fake_runtime(),
+        clock=lambda: FRESH_REQUEST_TIME,
     )
-    failed = "Model failed to load: UndeclaredModelError: "
+    client = TestClient(create_app(served_tasks=served))
 
-    with TestClient(create_app(repository=test_repo)) as client:
-        ready = client.get("/ready")
-        task_ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
-        predict = client.post("/predict", json={"horizon_hours": 1})
-        task_predict = client.post(
-            f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
-        )
-        untrained_ready = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
-        untrained_predict = client.post(
-            f"/tasks/{HIGH_LOAD_ALERT}/predict", json={"horizon_hours": 1}
-        )
+    ready = client.get("/ready")
+    task_ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+    predict = client.post("/predict", json={"horizon_hours": 1})
+    task_predict = client.post(
+        f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
+    )
+    untrained_ready = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
+    untrained_predict = client.post(f"/tasks/{HIGH_LOAD_ALERT}/predict", json={"horizon_hours": 1})
 
     assert {r.status_code for r in (ready, task_ready, predict, task_predict)} == {503}
-    assert ready.json()["reason"].startswith(failed)
-    assert task_ready.json()["reason"] == ready.json()["reason"]
+    assert ready.json()["reason"] == failed
+    assert task_ready.json() == ready.json()
     assert ready.json()["model_loaded"] is False
-    assert predict.json()["detail"] == task_predict.json()["detail"] == ready.json()["reason"]
+    assert predict.json()["detail"] == task_predict.json()["detail"] == failed
     assert untrained_ready.status_code == untrained_predict.status_code == 503
     assert untrained_ready.json()["reason"] == MODEL_NOT_LOADED_REASON
     assert untrained_predict.json()["detail"] == MODEL_NOT_LOADED_REASON
+
+
+def test_startup_fails_when_the_activated_model_is_not_servable(
+    test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    """No other model serves instead; the failed attempt is recorded (ADR-0020 §2.4)."""
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+    broken = install_model_double(
+        ModelStore(settings.models_dir, ActivationStore(test_repo.engine)),
+        DYNAMIC_HORIZON_FORECAST,
+    )
+
+    with (
+        pytest.raises(StartupLoadError, match=broken.sha256),
+        TestClient(create_app(repository=test_repo)),
+    ):
+        pass
+
+    latest = ModelLoadStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST)
+    assert latest is not None
+    assert (latest.load.model_sha256, latest.load.outcome) == (broken.sha256, LoadOutcome.FAILED)
+
+
+def _serve_now(repository: TimeSeriesRepository, root: Path, monkeypatch) -> ModelStore:
+    """Fresh load and observations at the API's clock, ``root`` as DATA_DIR and repo root."""
+    last_hour = datetime(2026, 9, 20, 23, 0)
+    monkeypatch.setattr(
+        "shiro_mlops.service.api.taiwan_now",
+        lambda: pd.Timestamp(last_hour) + pd.Timedelta(minutes=30),
+    )
+    load, weather = hourly_load_with_weather(24 * 21, last_hour)
+    write_derived_load(repository.engine, load)
+    repository.cwa_weather_store.upsert_cwa_observation_batch(
+        canonical_observation_batch(weather.assign(location="Taipei"))
+    )
+    deployed_tasks()
+    (root / "serving").mkdir(parents=True)
+    for task_id in deployed_tasks():
+        (root / "serving" / f"{task_id}.toml").write_text("auto_train = true\n", "utf-8")
+    monkeypatch.setattr(settings, "REPO_ROOT", root)
+    monkeypatch.setattr(settings, "DATA_DIR", root / "data")
+    return ModelStore(settings.models_dir, ActivationStore(repository.engine))
+
+
+def test_ready_reports_a_desired_model_that_does_not_serve_and_stays_ready(
+    fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    """A pin of a SHA-256 that is not stored is rejected; the serving model keeps serving."""
+    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    serving = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(models, DYNAMIC_HORIZON_FORECAST, serving)
+    missing = "f" * 64
+    (settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(
+        f'pinned_model = "{missing}"\nauto_train = true\n', "utf-8"
+    )
+
+    with TestClient(create_app(repository=test_repo)) as client:
+        ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+        untrained = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
+
+    assert ready.status_code == 200, ready.json()
+    assert (ready.json()["desired_sha"], ready.json()["serving_sha"]) == (missing, serving)
+    assert untrained.status_code == 503
+    assert (untrained.json()["desired_sha"], untrained.json()["serving_sha"]) == (None, None)
+
+
+def test_a_new_activation_serves_after_the_next_poll_without_a_restart(
+    fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    monkeypatch.setattr(settings, "MODEL_POLL_INTERVAL_SECONDS", 0.05)
+    old = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(models, DYNAMIC_HORIZON_FORECAST, old)
+    new = models.save(DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)).sha256
+    path = f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict"
+
+    with TestClient(create_app(repository=test_repo)) as client:
+        before = client.post(path, json={"horizon_hours": 1}).json()["model_sha256"]
+        activate(models, DYNAMIC_HORIZON_FORECAST, new)
+        deadline = time.monotonic() + 30
+        while (
+            client.get("/health").json()["tasks"][DYNAMIC_HORIZON_FORECAST]["model_sha256"] != new
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        after = client.post(path, json={"horizon_hours": 1}).json()["model_sha256"]
+
+    assert (before, after) == (old, new)
+    outcomes = [
+        (recorded.load.model_sha256, recorded.load.outcome)
+        for recorded in ModelLoadStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST)
+    ]
+    assert outcomes == [(old, LoadOutcome.LOADED), (new, LoadOutcome.LOADED)]
+
+
+def _another(model: TaskModel) -> TaskModel:
+    """``model`` with another platform commit: the same predictions, another SHA-256."""
+    assert isinstance(model, DeclaredModel)
+    provenance = model.declaration.provenance.model_copy(update={"commit": "c" * 40})
+    return replace(
+        model, declaration=model.declaration.model_copy(update={"provenance": provenance})
+    )
 
 
 def test_startup_builds_one_composition_root_for_explorer_and_served_tasks(

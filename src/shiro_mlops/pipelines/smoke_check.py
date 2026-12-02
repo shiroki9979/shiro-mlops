@@ -1,4 +1,4 @@
-"""Container smoke check: image dependencies, schedule configuration, per-task readiness and desired state, and forecast issuing.
+"""Container smoke check: image dependencies, schedule configuration, per-task readiness, desired state and serving model, and forecast issuing.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -13,17 +13,23 @@ limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
 The image dependency check runs first; when the worktree locks other production
 dependencies than the image installed, it is the only check reported.
-The check only evaluates schedule functions; it never launches a run.
+The check only evaluates schedule functions; it never launches a run. It asks the
+API at ``API_BASE_URL`` which model each task serves and compares that with the
+newest activation.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
+from urllib.error import HTTPError
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 from dagster import DagsterInstance, Definitions, ScheduleDefinition, build_schedule_context
@@ -37,9 +43,10 @@ from shiro_mlops.core.image_dependencies import (
     ImageDependenciesMismatchError,
     verify_image_dependencies,
 )
-from shiro_mlops.data.activation_store import ActivationStore
+from shiro_mlops.data.activation_store import ActivationStore, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
+from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
@@ -68,6 +75,7 @@ FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
 
 
 IMAGE_DEPENDENCIES_CHECK = "image dependencies"
+API_TIMEOUT_SECONDS = 10.0
 
 
 class CheckStatus(StrEnum):
@@ -297,6 +305,79 @@ def check_desired_states(deployment: Deployment, tasks: Tasks | None = None) -> 
     ]
 
 
+TaskReadiness = Callable[[str], Mapping[str, Any]]
+"""The JSON body of the API's ``/tasks/{task_id}/ready``, whatever its status code."""
+
+
+def api_task_readiness(base_url: str) -> TaskReadiness:
+    """Read ``/tasks/{task_id}/ready`` from the API at ``base_url``; a 503 still has its body."""
+
+    def readiness(task_id: str) -> Mapping[str, Any]:
+        url = f"{base_url.rstrip('/')}/tasks/{task_id}/ready"
+        try:
+            with urlopen(url, timeout=API_TIMEOUT_SECONDS) as response:
+                body = response.read()
+        except HTTPError as error:
+            if error.code != 503:
+                raise
+            body = error.read()
+        parsed: Mapping[str, Any] = json.loads(body)
+        return parsed
+
+    return readiness
+
+
+def check_serving_models(
+    deployment: Deployment, tasks: Tasks | None = None, *, readiness: TaskReadiness
+) -> list[CheckResult]:
+    """Per task: whether the API serves the model the newest activation names.
+
+    The API reports ``serving_sha`` on its readiness check. An activation it has not
+    tried to load yet waits for its next poll; one whose load failed fails with the
+    reason from ``model_load``.
+    """
+    activations = ActivationStore(deployment.repository.engine)
+    loads = ModelLoadStore(deployment.repository.engine)
+    results = []
+    for task_id in sorted(tasks or deployed_tasks()):
+        name = f"{task_id} serving model"
+        try:
+            latest = activations.latest(task_id)
+            serving = readiness(task_id).get("serving_sha")
+            status, detail = _serving_model(latest, serving, loads)
+        except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+            status = CheckStatus.FAIL
+            detail = (
+                "Cannot compare the API's serving model with the newest activation: "
+                f"{_summarize(error)}"
+            )
+        results.append(CheckResult(name, status, detail))
+    return results
+
+
+def _serving_model(
+    latest: RecordedActivation | None, serving: str | None, loads: ModelLoadStore
+) -> tuple[CheckStatus, str]:
+    if latest is None:
+        if serving is None:
+            return CheckStatus.WAIT, "no activation yet, and the API serves no model"
+        return CheckStatus.FAIL, f"the API serves {serving}, but no activation names a model"
+    if serving == latest.model_sha256:
+        return CheckStatus.PASS, f"the API serves {serving}, as activation {latest.id} names"
+    behind = (
+        f"the API serves {serving or 'no model'}; activation {latest.id} names "
+        f"{latest.model_sha256}, which"
+    )
+    attempts = [
+        recorded.load
+        for recorded in loads.history(latest.activation.task_id)
+        if recorded.load.activation_id == latest.id
+    ]
+    if not attempts:
+        return CheckStatus.WAIT, f"{behind} the API has not tried to load yet"
+    return CheckStatus.FAIL, f"{behind} failed to load: {attempts[-1].reason}"
+
+
 def check_issued_forecast_ticks(deployment: Deployment) -> list[CheckResult]:
     """What the next issuing tick does, for example skipping until the first trained model."""
     return [_check_tick(deployment, name) for name in ISSUED_FORECAST_SCHEDULES]
@@ -366,7 +447,14 @@ def main(argv: list[str] | None = None) -> int:
     now = taiwan_now().to_pydatetime()
     with DagsterInstance.get() as instance:
         deployment = Deployment(defs, TimeSeriesRepository(auto_init=False), instance, now)
-        results = [image, *run_smoke_check(deployment, task_id=args.task)]
+        tasks = None if args.task is None else {args.task: deployed_task(args.task)}
+        results = [
+            image,
+            *run_smoke_check(deployment, task_id=args.task),
+            *check_serving_models(
+                deployment, tasks, readiness=api_task_readiness(settings.API_BASE_URL)
+            ),
+        ]
     print(format_report(results))
     return exit_code(results, require_ready=args.require_ready)
 
