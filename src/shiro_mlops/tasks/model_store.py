@@ -70,6 +70,10 @@ class ArtifactTaskMismatchError(ValueError):
     """The artifact in a task's model directory declares another ML task."""
 
 
+class ModelSha256MismatchError(ValueError):
+    """The model directory's hash is not the one expected, so its files are not parsed."""
+
+
 class MissingModelLockError(RuntimeError):
     """A model directory has no lock file, so the model store never installed it."""
 
@@ -260,18 +264,27 @@ def has_installed_model(root: Path, task_id: str) -> bool:
         return False
 
 
-def load_model_with_sha256(root: Path, task: TaskDefinition) -> LoadedModel | None:
-    """Load the task's current model and hash its directory under one shared lock.
+def load_model_with_sha256(
+    root: Path, task: TaskDefinition, *, expected_sha256: str | None = None
+) -> LoadedModel | None:
+    """Hash the task's current model directory, then load it, under one shared lock.
 
     A swap waits for the lock, so the model and the hash always belong to the same
-    directory version. ``None`` when the task has never been trained; raises
-    ``MissingModelLockError`` for a model directory the store did not install.
+    directory version. The hash comes first: when it is not ``expected_sha256``,
+    ``ModelSha256MismatchError`` is raised before any file is parsed. ``None`` when
+    the task has never been trained; raises ``MissingModelLockError`` for a model
+    directory the store did not install.
     """
     with _installed_directory(root, task.task_id) as directory:
         if directory is None:
             return None
-        model = _read_model(directory, task)
-        return LoadedModel(model=model, sha256=model_directory_sha256(directory))
+        sha256 = model_directory_sha256(directory)
+        if expected_sha256 is not None and sha256 != expected_sha256:
+            raise ModelSha256MismatchError(
+                f"Model in {directory} hashes to {sha256}, not the expected {expected_sha256}; "
+                "it is not servable"
+            )
+        return LoadedModel(model=_read_model(directory, task), sha256=sha256)
 
 
 def load_model(root: Path, task: TaskDefinition) -> TaskModel | None:

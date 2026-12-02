@@ -20,6 +20,7 @@ from shiro_mlops.tasks import model_store
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import (
     MissingModelLockError,
+    ModelSha256MismatchError,
     has_installed_model,
     load_model,
     load_model_with_sha256,
@@ -287,6 +288,35 @@ def test_loading_returns_the_model_with_the_hash_of_its_directory(
     assert loaded is not None
     assert loaded.model.version == "v1"
     assert loaded.sha256 == _hash_of_saved(tmp_path, "v1")
+
+
+def test_loading_with_the_expected_hash_returns_the_model(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_model(root, "sample_task", _RecordingModel("v1"))
+    _stub_recording_task_type(monkeypatch)
+
+    loaded = load_model_with_sha256(
+        root, _RECORDING_TASK, expected_sha256=_hash_of_saved(tmp_path, "v1")
+    )
+
+    assert loaded is not None
+    assert loaded.model.version == "v1"
+
+
+def test_a_directory_hash_other_than_expected_is_refused_before_any_file_is_parsed(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_model(root, "sample_task", _RecordingModel("v2"))
+    parsed: list[str] = []
+    _stub_recording_task_type(monkeypatch, on_load=lambda: parsed.append("parsed"))
+
+    with pytest.raises(ModelSha256MismatchError, match="not servable"):
+        load_model_with_sha256(
+            root, _RECORDING_TASK, expected_sha256=_hash_of_saved(tmp_path, "v1")
+        )
+
+    assert parsed == []
 
 
 def test_untrained_task_loads_no_model_and_no_hash(root: Path) -> None:

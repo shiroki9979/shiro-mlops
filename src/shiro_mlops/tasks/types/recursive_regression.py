@@ -183,6 +183,7 @@ class RecursiveRegression:
     output_contracts: ClassVar[frozenset[str]] = frozenset({LOAD_CURVE.name})
     feature_kinds: ClassVar[frozenset[str]] = FEATURE_KINDS
     task_type_params_model: ClassVar[type[BaseModel]] = RecursiveRegressionTaskTypeParams
+    artifact_files: ClassVar[frozenset[str]] = frozenset({MODEL_FILE})
 
     def requirements(self, params: RecursiveRegressionParams) -> InputRequirements:
         return _requirements(params.lookback_hours)

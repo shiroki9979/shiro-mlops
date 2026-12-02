@@ -182,11 +182,14 @@ class DeclaredTaskType(TaskType[P], Protocol[P]):
 
     ``feature_kinds`` names the kinds of the feature vocabulary
     (``features/vocabulary.py``) it can interpret; ``task_type_params_model`` is the
-    schema of the declaration's ``task_type_params``. Its inference is decided by the
+    schema of the declaration's ``task_type_params``; ``artifact_files`` names the
+    native files its artifacts may hold beside ``declaration.json``, and the
+    servability check rejects any other file. Its inference is decided by the
     declaration alone, never by ``[training]``.
     """
 
     feature_kinds: ClassVar[frozenset[str]]
+    artifact_files: ClassVar[frozenset[str]]
     task_type_params_model: ClassVar[type[BaseModel]]
 
     def serving_requirements(self, declaration: Declaration) -> InputRequirements:
