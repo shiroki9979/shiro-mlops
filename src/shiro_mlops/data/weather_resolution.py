@@ -276,7 +276,7 @@ class _ObservationFallback:
             work = pd.DataFrame({"observed_at": pd.Series(dtype="datetime64[ns]")})
         self._frame = work
         self._observed_at = pd.DatetimeIndex(work["observed_at"].map(_as_timestamp))
-        # WHY-NOT(DatetimeIndex): 每個 (欄位, 月, 時) 只算一次氣候平均；月、時與日序號先算好，免得每次重算 DatetimeIndex 屬性。
+        # WHY-NOT(_month): 每個 (欄位, 月, 時) 只算一次氣候平均；月、時與日序號先算好，免得每次重算 DatetimeIndex 屬性。
         self._month = self._observed_at.month.to_numpy()
         self._hour = self._observed_at.hour.to_numpy()
         self._day = self._observed_at.normalize().to_numpy(dtype="datetime64[ns]")
