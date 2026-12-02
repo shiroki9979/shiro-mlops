@@ -15,7 +15,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import cached_property
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -37,6 +36,7 @@ from shiro_mlops.data.weather_resolution import (
     resolve_weather,
 )
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
+from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition, WeatherSpec, require_training
 from shiro_mlops.tasks.output_contracts import HealthAssessment, get_output_contract
 
@@ -226,7 +226,7 @@ def training_data_from_table(task: TaskDefinition, table: pd.DataFrame) -> Train
     ``validation_start`` is recomputed from the restored target hours with the same
     shared split, matching the value ``load_training_data`` derived.
     """
-    fields = list(_weather(task).fields)
+    fields = list(require_training(task).weather.fields)
     load = (
         table[TARGET_COLUMNS]
         .dropna(subset=[LOAD_MW_COL])
@@ -257,19 +257,19 @@ def load_observed_weather(
 
     An hour that any reference point did not observe has no weighted value (ADR-0012).
     """
-    points = _observed_points(task, runtime, start=start, end=end)
-    return weighted_observations(points, _weather(task).fields)
+    weather = require_training(task).weather
+    points = _observed_points(weather, runtime, start=start, end=end)
+    return weighted_observations(points, weather.fields)
 
 
 def _observed_points(
-    task: TaskDefinition,
+    weather: WeatherSpec,
     runtime: TaskRuntime,
     *,
     start: datetime | None,
     end: datetime | None,
 ) -> list[PointWeather]:
-    """Each reference point's own observations of the task's weather fields."""
-    weather = _weather(task)
+    """Each reference point's own observations of the weather fields."""
     points = []
     for point in weather.reference_points:
         observed = runtime.cwa_weather.fetch_weather_range(
@@ -313,7 +313,7 @@ def check_task_ready(
     task: TaskDefinition, model: TaskModel, runtime: TaskRuntime, *, as_of: datetime
 ) -> Ready | InputsUnavailable:
     """Whether a fresh load anchor and full-horizon weather are available to the model."""
-    request = _readiness_request(task, runtime, as_of)
+    request = _readiness_request(task, _inputs_of(task, model), runtime, as_of)
     try:
         data, weather = _prepare_prediction(request)
         weather = request.weather_path.probe(model, data, weather)
@@ -340,7 +340,7 @@ def predict_task(
     ``ObservedInputsIncompleteError`` (all ``TaskUnavailableError``) instead of
     degrading where no substitute exists.
     """
-    request = _ServingRequest(task, runtime, as_of, horizon_hours)
+    request = _ServingRequest(task, _inputs_of(task, model), runtime, as_of, horizon_hours)
     data, weather = _prepare_prediction(request)
     predictions = model.predict(data)
     weather = request.weather_path.align(predictions, weather)
@@ -349,23 +349,24 @@ def predict_task(
         load_anchor=data.anchor,
         mode=weather.mode,
         predictions=predictions,
-        weather=weather.dataframe[[DATETIME_COL, *_weather(task).fields]],
+        weather=weather.dataframe[[DATETIME_COL, *request.inputs.weather.fields]],
         inputs=weather.inputs,
     )
 
 
 @dataclass(frozen=True)
 class _ServingRequest:
-    """One point-in-time prediction: the task, its stores, the request time, and the horizon."""
+    """One point-in-time prediction: the task, the model's inputs, the stores, the time, the horizon."""
 
     task: TaskDefinition
+    inputs: ServingInputs
     runtime: TaskRuntime
     as_of: datetime
     horizon_hours: int | None
 
-    @cached_property
+    @property
     def requirements(self) -> InputRequirements:
-        return _requirements_of(self.task)
+        return self.inputs.requirements
 
     @property
     def weather_path(self) -> _WeatherPath:
@@ -386,9 +387,19 @@ class _WeatherPath:
     probe: Callable[[TaskModel, PredictionData, WeightedWeather], WeightedWeather]
 
 
-def _requirements_of(task: TaskDefinition) -> InputRequirements:
+def _inputs_of(task: TaskDefinition, model: TaskModel) -> ServingInputs:
+    """A declared model's inputs come from its declaration alone (ADR-0019 §2.5).
+
+    TODO(#476): a model without a declaration still reads ``[training]``, until every
+    task type writes the artifact format.
+    """
+    if isinstance(model, DeclaredModel):
+        return serving_inputs(model)
     training = require_training(task)
-    return get_task_type(training.task_type).requirements(training.params)
+    return ServingInputs(
+        requirements=get_task_type(training.task_type).requirements(training.params),
+        weather=training.weather,
+    )
 
 
 def _weather_path(requirements: InputRequirements) -> _WeatherPath:
@@ -396,11 +407,11 @@ def _weather_path(requirements: InputRequirements) -> _WeatherPath:
 
 
 def _readiness_request(
-    task: TaskDefinition, runtime: TaskRuntime, as_of: datetime
+    task: TaskDefinition, inputs: ServingInputs, runtime: TaskRuntime, as_of: datetime
 ) -> _ServingRequest:
     """Readiness proves the horizon its weather path requires, so that horizon sets the request."""
-    horizon_hours = _weather_path(_requirements_of(task)).readiness_horizon_hours
-    return _ServingRequest(task, runtime, as_of, horizon_hours)
+    horizon_hours = _weather_path(inputs.requirements).readiness_horizon_hours
+    return _ServingRequest(task, inputs, runtime, as_of, horizon_hours)
 
 
 def _prepare_prediction(request: _ServingRequest) -> tuple[PredictionData, WeightedWeather]:
@@ -416,7 +427,7 @@ def _prepare_prediction(request: _ServingRequest) -> tuple[PredictionData, Weigh
         anchor=anchor,
         load=history,
         weather=weather.dataframe,
-        weather_fields=_weather(task).fields,
+        weather_fields=request.inputs.weather.fields,
         horizon_hours=request.horizon_hours,
         subject=task.subject,
     )
@@ -447,7 +458,7 @@ def _resolve_future_weather(
     """
     if request.horizon_hours is None:
         raise ValueError("Forecast-weather prediction needs an explicit horizon_hours")
-    fields = _weather(request.task).fields
+    fields = request.inputs.weather.fields
     try:
         resolutions = [
             PointResolution(
@@ -462,7 +473,7 @@ def _resolve_future_weather(
                     fields=fields,
                 ),
             )
-            for point in _weather(request.task).reference_points
+            for point in request.inputs.weather.reference_points
         ]
     except WeatherCoverageError as error:
         raise WeatherUnavailableError(str(error)) from error
@@ -477,9 +488,8 @@ def _observed_weather_until(
     Observations are already known at the anchor, so no forecast release or
     fallback applies; each row's source records when it was observed.
     """
-    task = request.task
-    weather = _weather(task)
-    points = _observed_points(task, request.runtime, start=start, end=anchor)
+    weather = request.inputs.weather
+    points = _observed_points(weather, request.runtime, start=start, end=anchor)
     observed = weighted_observations(points, weather.fields)
     observed = observed.dropna(subset=list(weather.fields), how="all")
     if observed.empty:
@@ -570,11 +580,6 @@ def _observation_inputs(
 
 
 # --- Shared I/O ----------------------------------------------------------------------------
-
-
-def _weather(task: TaskDefinition) -> WeatherSpec:
-    """Training and serving read the weather ``[training]`` declares."""
-    return require_training(task).weather
 
 
 def _latest_target(

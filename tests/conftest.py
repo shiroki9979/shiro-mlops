@@ -17,6 +17,7 @@ from shiro_mlops.core.database import SQLITE_DEFAULT_SCHEMA, ensure_timescale_hy
 from shiro_mlops.core.storage_time import register_sqlite_datetime_adapter
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.types import get_task_type
@@ -165,18 +166,17 @@ def populated_repo(
 
 @pytest.fixture
 def fitted_task_model(taipower_raw_df: pd.DataFrame, cwa_obs_df: pd.DataFrame) -> TaskModel:
-    """Train the deployed dynamic horizon task type directly on the fixture frames."""
+    """Train the deployed dynamic horizon task on the fixture frames, declared as platform training would."""
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     data = TrainingData(
         load=taipower_raw_df.assign(subject=task.subject),
         weather=cwa_obs_df[["datetime", *require_training(task).weather.fields]],
         validation_start=taipower_raw_df["datetime"].max() + pd.Timedelta(hours=1),
     )
-    return (
-        get_task_type(require_training(task).task_type)
-        .train(require_training(task).params, data)
-        .model
+    trained = get_task_type(require_training(task).task_type).train(
+        require_training(task).params, data
     )
+    return platform_artifact(task, trained.model, data, as_of=taipower_raw_df["datetime"].max())
 
 
 @pytest.fixture

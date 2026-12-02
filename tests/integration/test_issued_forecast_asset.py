@@ -339,13 +339,28 @@ def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
     assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
 
 
-def test_a_model_trained_with_another_feature_recipe_issues_nothing(
+def test_a_model_saved_before_the_artifact_format_issues_nothing(
+    repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
+) -> None:
+    """An issued forecast is kept for good; a model without a declaration has unknown inputs."""
+    (trained.directory / "declaration.json").rename(trained.directory / "metadata.json")
+
+    result = _issue(repo, dagster_instance)
+
+    assert not result.success
+    description = _failure_description(result)
+    assert "declaration.json" in description
+    assert "retrain" in description
+    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+
+
+def test_a_model_issues_by_its_declaration_when_training_params_changed(
     repo: TimeSeriesRepository,
     dagster_instance,
     trained: SavedModel,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An issued forecast is kept for good; one made with mismatched inputs could never be fixed."""
+    """Editing ``[training.params]`` trains the next model; the installed one keeps its recipe."""
     tasks = deployed_tasks()
     shipped = tasks[DYNAMIC_HORIZON_FORECAST]
     monkeypatch.setitem(
@@ -359,8 +374,5 @@ def test_a_model_trained_with_another_feature_recipe_issues_nothing(
 
     result = _issue(repo, dagster_instance)
 
-    assert not result.success
-    description = _failure_description(result)
-    assert "lags" in description
-    assert "retrain" in description
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert result.success
+    assert repo.issued_forecast_store.fetch(ISSUED_AT) is not None

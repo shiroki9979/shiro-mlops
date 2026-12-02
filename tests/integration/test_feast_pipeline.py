@@ -1,5 +1,6 @@
 """Integration tests for Feast Parquet export, offline feature retrieval, and full pipeline."""
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -371,7 +372,10 @@ def test_full_dagster_mlops_pipeline_materialization(
 
     assert res.success
     model_dir = tmp_path / "models" / "dynamic_horizon_forecast"
-    assert sorted(path.name for path in model_dir.iterdir()) == ["metadata.json", "model.txt"]
+    assert sorted(path.name for path in model_dir.iterdir()) == ["declaration.json", "model.txt"]
+    declaration = json.loads((model_dir / "declaration.json").read_text(encoding="utf-8"))
+    assert declaration["provenance"]["origin"] == "platform"
+    assert declaration["training_cutoff"] == taipower_raw_df["datetime"].max().isoformat()
     assert not (tmp_path / "model.joblib").exists()
     assert (tmp_path / "taipower_features.parquet").exists()
     assert (tmp_path / "weather_features.parquet").exists()

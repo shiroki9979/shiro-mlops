@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 ---
 
@@ -132,23 +132,11 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.3 成品與宣告
 
-成品是一個目錄：一份宣告檔（提議：`declaration.json`，取代現行的 `metadata.json`）加上任務類型的原生模型檔。成品的身分是模型目錄的 SHA-256（現行 `model_directory_sha256` 的定義）。
+成品格式、宣告的七節、寫入與讀取函式、`handoff` 出處遇未提交變更即拒絕寫出，以及三份清單已實作，見 [ML 任務設定 §6](ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)。尚未落地的部分：
 
-| 節 | 內容（鍵名為提議） | 規則 |
-| :--- | :--- | :--- |
-| 1. 身分 | `format_version`、`task_id`、`output_contract`、`task_type` | 成品綁定具體的 ML 任務，不能用於另一個輸出契約相同的任務 |
-| 2. 特徵配方 | `features`：特徵種類與參數的清單 | 只能引用任務類型能解譯的種類；估計器超參數不在配方裡 |
-| 3. 輸入 | `inputs`：序列、天氣欄位、氣象代表點與權重、天氣模式（`forecast`／`observed`） | 只能引用輸入目錄的項目 |
-| 4. 任務類型參數 | `task_type_params` | schema 由任務類型定義；只放模型的操作點，例如預警機率門檻、異常門檻分位數 |
-| 5. 最大時程 | `max_horizon_hours` | 不得短於輸出契約承諾的範圍 |
-| 6. 訓練截止 | `training_cutoff` | 由寫入函式取訓練資料的最後一個目標小時，不由呼叫端傳入 |
-| 7. 出處 | `provenance.origin`：出處種類，`platform` 或 `handoff` | 見下 |
-
-- **研究出處**（`origin = "handoff"`）：凍結資料的 SHA-256 與凍結時刻、`source_revision`（commit SHA）、研究主題目錄 `lab/<YYYY-MM-DD>-<topic>/`。訓練截止不得晚於凍結時刻。
-- **平台出處**（`origin = "platform"`）：訓練的 `as_of` 與平台程式的 commit。commit 取自最新一筆工作樹更新紀錄（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update) 的 `WorktreeUpdateStore.latest_commit()`），因為程式改由工作樹執行，映像不再代表程式版本。
-- **不宣告的項目**：lookback 與 `history_coverage` 由任務類型從配方推出。高負載門檻的定義屬於輸出契約，宣告不能改。
-- **寫入函式**：格式的寫入與讀取都在 `src/`。工作樹有未提交的變更時，寫入函式拒絕寫出 `handoff` 出處的成品。只能靠釘選上線的任務類型，訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式。
-- **三份清單**：特徵詞彙、輸入目錄、輸出契約各是 `src/` 的具名清單，內容與「只增不改」的規則見[三層形狀契約說明](../explanation/three-layer-handoff-shape-contract.md)。
+- **平台出處的 commit**：取自最新一筆工作樹更新紀錄（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update) 的 `WorktreeUpdateStore.latest_commit()`），因為程式改由工作樹執行，映像不再代表程式版本；目前寫出 `null`。
+- **訓練截止不得晚於凍結時刻**：由可服務檢查判定（§6.4 的 `servability-training-cutoff-after-freeze`）。
+- **只能靠釘選上線的任務類型**：訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式 `write_handoff_artifact`。
 
 ### 6.4 可服務檢查
 

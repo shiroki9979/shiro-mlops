@@ -1,5 +1,6 @@
 """集中共用測試資料，避免測試模組互相依賴私有 builder。"""
 
+import dataclasses
 import json
 import math
 from dataclasses import replace
@@ -55,10 +56,12 @@ from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import SavedModel, model_directory, save_model
-from shiro_mlops.tasks.runner import TaskRuntime, train_task
+from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
+from shiro_mlops.tasks.types.base import TaskModel
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
@@ -237,6 +240,14 @@ class _ModelFilesDouble:
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True)
         (directory / "model.txt").write_text("trained", encoding="utf-8")
+
+
+def declared_for(model: TaskModel, task_id: str) -> TaskModel:
+    """``model``, a ``DeclaredModel``, declared for the copy of its task named ``task_id``."""
+    assert isinstance(model, DeclaredModel)
+    return dataclasses.replace(
+        model, declaration=model.declaration.model_copy(update={"task_id": task_id})
+    )
 
 
 def install_model_double(root: Path, task_id: str = DYNAMIC_HORIZON_FORECAST) -> None:
@@ -548,8 +559,12 @@ def train_and_install_forecast_model(
         ),
         policies=training.policies.model_copy(update={"min_training_hours": min_training_hours}),
     )
-    model = train_task(task, task_runtime(repository), as_of=as_of).model
-    return save_model(models_root, DYNAMIC_HORIZON_FORECAST, model)
+    runtime = task_runtime(repository)
+    data = load_training_data(task, runtime, as_of=as_of)
+    model = fit_task(task, data).model
+    return save_model(
+        models_root, DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of)
+    )
 
 
 def upstream_http_500(url: str = "https://example.invalid/source") -> httpx.HTTPStatusError:

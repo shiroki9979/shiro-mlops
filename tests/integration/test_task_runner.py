@@ -11,6 +11,7 @@ from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind, WeatherValueSource
 from shiro_mlops.tasks import runner
+from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import (
     TaskDefinition,
     WeightedReferencePoint,
@@ -873,3 +874,47 @@ def _record_load_reads(
 
     monkeypatch.setattr(store, "series", record)
     return reads
+
+
+# --- a declared model's inputs come from its declaration (ADR-0019 §2.5) ---------------------
+
+
+def test_a_declared_model_reads_the_weather_its_declaration_names_not_training_weather(
+    task: TaskDefinition, runtime: TaskRuntime, model: TaskModel
+) -> None:
+    """Reference points and weights belong to the model; ``task`` itself names only Taipei."""
+    for name in OFFSETS:
+        _observe(runtime, name)
+    runtime.cwa_weather.upsert_cwa_forecast_releases([_release_for(*GEOCODES)])
+    data = load_training_data(task, runtime, as_of=FRESH_AS_OF)
+    declared = platform_artifact(_weighted(task), model, data, as_of=FRESH_AS_OF)
+
+    outcome = predict_task(task, declared, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS)
+
+    assert check_task_ready(task, declared, runtime, as_of=FRESH_AS_OF) == Ready(
+        ForecastMode.DEGRADED
+    )
+    assert outcome.weather["temperature"].tolist() == pytest.approx([30.0 + WEIGHTED_OFFSET] * 6)
+    assert set(outcome.inputs[0]["temperature"]) == {"Taipei", "Taichung", "Kaohsiung"}
+
+
+def test_a_declared_model_needs_the_history_its_recipe_reads_not_the_training_params(
+    task_trainable_with_one_gap: TaskDefinition, test_repo: TimeSeriesRepository
+) -> None:
+    """Shortening ``[training.params]`` lags must not shorten the lookback a served model reads."""
+    runtime = _runtime_missing_load_hour(test_repo, ANCHOR - pd.Timedelta(hours=100))
+    data = load_training_data(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF)
+    declared = platform_artifact(
+        task_trainable_with_one_gap,
+        fit_task(task_trainable_with_one_gap, data).model,
+        data,
+        as_of=FRESH_AS_OF,
+    )
+    training = require_training(task_trainable_with_one_gap)
+    shortened = replace_training(
+        task_trainable_with_one_gap,
+        params=training.params.model_copy(update={"lags": [1], "rolling_windows": [1]}),
+    )
+
+    with pytest.raises(InsufficientLoadHistoryError):
+        predict_task(shortened, declared, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS)
