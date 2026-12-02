@@ -15,6 +15,7 @@ from check_conventions import (
     find_banned_terms,
     find_host_python_in_makefile,
     find_host_python_in_workflow,
+    find_lab_artifact_writes,
     find_lab_data_access,
     find_last_updated,
     find_unlinked_debt_markers,
@@ -1327,3 +1328,34 @@ def test_lab_code_is_checked_for_data_access_but_its_tests_and_src_are_not() -> 
     assert not is_lab_data_access_source("lab/tests/test_backtest.py")
     assert not is_lab_data_access_source("src/shiro_mlops/freeze.py")
     assert not is_lab_data_access_source("lab/pyproject.toml")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from shiro_mlops.tasks.declaration import Declaration\n",
+        "import shiro_mlops.tasks.declaration\n",
+        "trained.model.save(directory)\n",
+        "save_model(root, task.task_id, declared)\n",
+        "from shiro_mlops.tasks.model_store import store_directory\n",
+        "(directory / 'declaration.json').write_text(text)\n",
+        "path = directory / artifact.DECLARATION_FILE\n",
+    ],
+)
+def test_lab_writing_an_artifact_other_than_through_the_src_writers_is_flagged(
+    source: str,
+) -> None:
+    assert [hit.line for hit in find_lab_artifact_writes(source)] == [1]
+
+
+def test_lab_writing_an_artifact_through_write_handoff_artifact_is_allowed() -> None:
+    source = (
+        "from shiro_mlops.tasks.artifact import platform_artifact, write_handoff_artifact\n"
+        "declared = write_handoff_artifact(directory, model, task=task)\n"
+        "in_memory = platform_artifact(task, model, data, as_of=origin)\n"
+        "class _Stub:\n"
+        "    def save(self, directory):\n"
+        "        raise NotImplementedError\n"
+    )
+
+    assert find_lab_artifact_writes(source) == []

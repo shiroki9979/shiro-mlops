@@ -3,7 +3,7 @@
 > - Created: 2026-11-09
 > - Last Updated: 2026-12-02
 
-在 `lab/` 研究工作區探索特徵配方、天氣與超參數的工程師與研究者，可依本指南對指定 ML 任務走完從凍結資料、執行滾動起點回測、比較候選參數，到撰寫符合團隊重現規範的研究報告（`README.md`）並回寫 TOML 的完整流程。凍結資料與知悉時間的取捨理由見 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)，同庫單向相依見 [ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)，領域名詞定義見 [GLOSSARY.md](../../GLOSSARY.md)，介面與欄位的完整規則見[研究空間介面與報告契約](../reference/lab.md)，本指南不重複說明。
+在 `lab/` 研究工作區探索特徵配方、天氣與超參數的工程師與研究者，可依本指南對指定 ML 任務走完從凍結資料、執行滾動起點回測、比較候選參數，到撰寫符合團隊重現規範的研究報告（`README.md`）並回寫 TOML，或交付研究訓練的模型的完整流程。凍結資料與知悉時間的取捨理由見 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)，同庫單向相依見 [ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)，領域名詞定義見 [GLOSSARY.md](../../GLOSSARY.md)，介面與欄位的完整規則見[研究空間介面與報告契約](../reference/lab.md)，本指南不重複說明。
 
 ---
 
@@ -185,3 +185,51 @@ is_adopted = candidate_eval.beats(baseline_eval)
 4. 依 [研究空間 §5](../reference/lab.md#5-研究報告labyyyy-mm-dd-topicreadmemd) 的固定段落與重現紀錄欄位撰寫 `README.md`，Git revision 填第 3 步的 commit SHA，凍結資料填凍結檔路徑、`frozen_at` 與 `sha256`。
 5. 引用凍結檔或 `*.ipynb` 等不進版控的路徑時使用 code span，不用 Markdown 連結，否則 CI 死連結檢查會失敗。
 6. 若結論為採用，在同一個 PR 更新任務設定 TOML 的 `[training.params]`（或 `[training.weather]`），並在參數旁加註解連回報告。
+
+---
+
+## 6. 交付一份模型交付包
+
+研究的結論是「以研究訓練的模型取代現役模型」時，把模型寫成交付包交給主機，通過平台的可服務檢查與評估閘門後，再以 PR 釘選。介面與規則見[研究空間 §2.1](../reference/lab.md#21-交付包labhandoffpy)，主機端的指令見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
+
+1. **凍結**：依第 2 節凍結資料，記下凍結檔路徑與 SHA-256。主機要以同一份凍結檔核對交付包，被交付包引用的凍結檔不得刪除。
+2. **訓練**：研究腳本與研究主題目錄全部 commit 後，在該 commit 上訓練並寫出交付包。交付包目錄放在版控之外（例如工作樹的 `data/lab/outbox/<topic>/`，`data/` 不進版控）：
+
+   ```python
+   from pathlib import Path
+
+   from lab.handoff import precheck, preview_gate, stored_contender, train_handoff
+   from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+
+   freeze = Path("<凍結檔>")
+   package = Path("data/lab/outbox/2026-12-02-recipe-study")
+   task = deployed_task(DYNAMIC_HORIZON_FORECAST)  # 研究的配方以 replace_training／with_weather 換上
+   train_handoff(task, freeze, package, study_directory="lab/2026-12-02-recipe-study")
+   ```
+
+   - 工作樹有未提交變更時拋 `UncommittedChangesError`，不寫任何檔案：先 commit。
+   - 預設保留凍結資料最後 14 天不擬合，交付後閘門當下就能判定。要用到凍結時刻為止的全部資料，傳 `hold_out_gate_window=False`，閘門要等交付後累積 14 天的新負載才判得出來。把所選寫進研究報告。
+
+3. **預檢**：`print(precheck(package, task).to_text())`。不可服務時依規則代碼修正後重新訓練；預檢不判 `servability-source-revision-not-on-dev`，那一條要等研究主題合併進 `dev` 後由主機判。
+4. **預覽閘門**：在凍結資料上以平台的評分器和對手比，預覽不算判定：
+
+   ```python
+   serving = stored_contender(task, "<現役模型的 SHA-256>")
+   preview = preview_gate(task, package, freeze, opponent=serving)
+   print(preview.verdict, preview.reason)
+   print(preview.candidate.score.core_metric, preview.opponent.score.core_metric)
+   ```
+
+   - 現役模型的 SHA-256 在主機上查：`uv run python -m shiro_mlops.handoff serving dynamic_horizon_forecast`。和 naive 基準比時省略 `opponent`；和另一份已提交的交付包比時傳它的 SHA-256（`handoff status` 查得），還沒提交的傳 `package_contender(<目錄>)`。
+   - `stored_contender` 從主 checkout 的 `DATA_DIR` 唯讀載入，須在主機的工作樹執行。
+
+5. **合併研究主題的 PR**：研究報告寫明交付包、預檢與預覽的結果，PR 進 `dev`，以 merge commit 合併（不用 squash 或 rebase），訓練用的 commit 才會是 `dev` 的祖先。
+6. **提交**：合併後在主機執行：
+
+   ```bash
+   uv run python -m shiro_mlops.handoff submit data/lab/outbox/2026-12-02-recipe-study
+   ```
+
+   指令印出存放位置與交付包的 SHA-256。印出 `source revision is not on origin/dev` 時，正式的可服務檢查會拒絕它：確認第 5 步的合併方式後重新訓練與提交。
+7. **查看判定**：`uv run python -m shiro_mlops.handoff status <sha256>`。可服務檢查與閘門在 Dagster 的評估 run 執行，判定出來前 `awaiting_verdict` 為 `true`；`inconclusive` 每天重評一次。
+8. **開釘選的 PR**：判定為 `passed` 後，開 PR 進 `dev`，在 `serving/<task_id>.toml` 加上 `pinned_model = "<sha256>"`，PR 內文貼上 `status` 的報告。發布到 `main` 並更新主機後，reconciler 核對通過才生效。

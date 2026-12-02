@@ -115,6 +115,22 @@ CLI：`uv run --package lab python -m lab.origins <task_id> --freeze <凍結檔>
 
 `candidate.beats(baseline)`：起點清單、視界與回測模式相同時，`overall_mape` 嚴格較低即為贏；任一不同時拋 `ValueError`。研究報告的回測結果以標準模式為準；「氣象已知」模式的數字是觀測天氣下的條件式數字，不代表正式 serving 誤差，也不是其上界或下界，只作診斷。
 
+## 2.1 交付包（`lab/handoff.py`）
+
+依 [ADR-0019 §2.2、§2.7](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020 §2.1](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。研究在凍結資料上訓練、寫出交付包，交付前自己先做預檢與預覽閘門；交付包的提交、正式檢查與閘門見 [ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
+
+| 介面 | 行為 |
+| :--- | :--- |
+| `train_handoff(task, freeze, directory, *, study_directory, hold_out_gate_window=True, checkout=None) -> DeclaredModel` | 以 `open_freeze(freeze)` 與清單的 `frozen_at` 呼叫 `load_training_data`，以 `fit_task` 訓練 `task` 的配方，再以 `write_handoff_artifact` 寫進 `directory`。代表點與權重取自 `task` 的 `[training.weather]`（`with_weather` 或 `replace_training` 換過的配方照樣適用）。研究出處記下清單的 `sha256` 與 `frozen_at`、`checkout`（預設為目前目錄的工作樹）的 `HEAD`，以及 `study_directory`（`lab/<YYYY-MM-DD>-<topic>`）。工作樹有未提交變更時拋 `UncommittedChangesError`，不寫任何檔案 |
+| `precheck(directory, task) -> ServabilityReport` | `check_servability`（[ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)），不判 `servability-source-revision-not-on-dev`：研究主題的 PR 合併前，`source_revision` 本來就不在 `dev` 上。預檢通過不代表正式檢查通過；只有平台的結果算數 |
+| `preview_gate(task, candidate, freeze, *, opponent=None) -> GateEvaluation` | 以凍結資料的 runtime、`as_of = frozen_at`，對 `candidate` 目錄的交付包執行平台的 `evaluate_gate`（[ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)），以交付包的規則判定：嚴格較好才通過，不套用 `[gate] tolerance`。`opponent=None` 為輸出契約的 naive 基準。不寫任何紀錄；預覽不算判定 |
+| `stored_contender(task, sha256, *, roots=None) -> Contender` | 主機存放的模型：依序在 `roots`（預設 `host_model_roots()`：主 checkout 的 `DATA_DIR/models` 與 `DATA_DIR/handoffs`）找 `<root>/<task_id>/<sha256>/`，以 `load_model_with_sha256` 先比對雜湊再唯讀載入，不複製；都沒有時拋 `ModelNotStoredError`。現役模型的 SHA-256 以 `python -m shiro_mlops.handoff serving <task_id>` 查出，已提交的交付包以 `handoff status` 查出 |
+| `package_contender(directory) -> Contender` | 尚未提交的另一份交付包，以目錄的 SHA-256 命名 |
+
+- **保留評估窗**：`hold_out_gate_window=True`（預設）與平台訓練相同，最後 `VALIDATION_WINDOW`（14 天）的負載不參與擬合，訓練截止為最後一個負載小時往前 14 天；交付後評估窗內已有實際負載，閘門當下就能判定。`False` 時擬合到最後一個負載小時，閘門要等凍結之後累積 14 天的新負載。研究報告須寫明所選。
+- **預覽與正式閘門相同**：同一份資料、同一組對手下，預覽與平台閘門算出相同的核心指標。正式閘門的 `as_of` 是評估 run 的時刻、對手是當時的現役模型，所以兩者的評估窗與結果可以不同。
+- **邊界**：`lab/`（`lab/tests/` 除外）只能經 `src/` 的寫入函式（`write_handoff_artifact`）產生成品，不得 import `shiro_mlops.tasks.declaration`、使用 `declaration.json` 或 `DECLARATION_FILE`、呼叫 `save_model`、`store_directory` 或任何 `.save(...)` 方法；由 `scripts/check_conventions.py lab-artifact-writes` 在 CI 檢查。
+
 ## 3. 搜尋起點與評估起點
 
 - 超參數搜尋的 objective 只在搜尋起點上計算整體 MAPE；是否採用只比較基線與最佳候選在評估起點上的 `BacktestReport`。
@@ -156,23 +172,11 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 - **名稱與數值是草案**：標「提議」的指令、檔名、鍵名、資料表、欄位、規則代碼與大小上限可以在實作票調整。其餘內容是已定案的契約；ADR 的決策與 [ADR-0020 §5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#5-notes) 的英文命名結論不變。
 - **落地**：每張實作票在同一個 PR 把它實作的部分搬到 §6.11 所列的 reference，並從本節刪除；本節清空時 M11 的契約即全部落地。
 
-### 6.3 成品與宣告
-
-成品格式、宣告的七節、寫入與讀取函式、`handoff` 出處遇未提交變更即拒絕寫出，以及三份清單已實作，見 [ML 任務設定 §6](ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)。尚未落地的部分：
-
-- **只能靠釘選上線的任務類型**：訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式 `write_handoff_artifact`。
-
 ### 6.4 可服務檢查
 
 `check_servability`、規則代碼、成品檔案白名單與大小上限、信任邊界的兩道測試，以及 `load_model_with_sha256` 先比對雜湊再解析，已實作，見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。尚未落地的部分：
 
-- **呼叫端**：平台訓練的結果與交付包的正式檢查已接上（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)，交付包以交付紀錄的祖先檢查判 `servability-source-revision-not-on-dev`）；API 啟動與熱替換時的檢查已落地，見 [REST API §2](rest-api.md#2-就緒狀態檢查)。`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）與退回的目標，由各自的實作票接上；只有平台的結果算數。
-
-### 6.5 評估閘門
-
-評估窗、勝出規則、判定的鍵與沿用、平台模型的推導、平台訓練走可服務檢查與閘門的流程，以及交付包的對手與重評已實作，見 [ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy) 與 [§10.2](ml-tasks.md#102-評估handoffevaluator)。尚未落地的部分：
-
-- **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `python -m shiro_mlops.handoff serving <task_id>` 查出，不複製、也不讓 `lab/` 讀資料庫。
+- **呼叫端**：平台訓練的結果與交付包的正式檢查已接上（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)，交付包以交付紀錄的祖先檢查判 `servability-source-revision-not-on-dev`）；API 啟動與熱替換時的檢查已落地，見 [REST API §2](rest-api.md#2-就緒狀態檢查)；`lab/` 交付前的預檢見 §2.1。退回的目標由其實作票接上；只有平台的結果算數。
 
 ### 6.6 交付、存放與保留
 
@@ -228,7 +232,7 @@ reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選
 
 | 草案 | 落地的文件 |
 | :--- | :--- |
-| §6.3–§6.6 中 `lab/` 呼叫的介面 | 本文件 §1–§5 改寫 |
+| §6.3–§6.6 中 `lab/` 呼叫的介面（已落地：§1、§2.1） | 本文件 §1–§5 改寫 |
 | §6.3 成品與宣告、三份清單、§6.4 的呼叫端、§6.5 的評分器、§6.7 的任務設定 | [ml-tasks.md](ml-tasks.md) |
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |

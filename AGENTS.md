@@ -64,7 +64,7 @@ uv run mypy
 for study in lab/*/study.py; do [ -e "$study" ] || continue; uv run mypy "$study"; done
 
 # Repository convention & Markdown checks (also run in CI)
-uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync terms debt-markers comment-refs lab-data-access doc-dates doc-metadata comment-kinds blob-limits --base origin/dev
+uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync terms debt-markers comment-refs lab-data-access lab-artifact-writes doc-dates doc-metadata comment-kinds blob-limits --base origin/dev
 npx markdownlint-cli2 "**/*.md"
 
 # Local API dev server

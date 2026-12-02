@@ -64,16 +64,17 @@ def build_source(
     *,
     changed_after: pd.Timestamp | None = None,
     missing_load_hour: pd.Timestamp | None = None,
+    hours: int = HOURS,
 ) -> TaskRuntime:
     """Write load, observations and forecast versions with the knowledge times the platform gives them.
 
     ``changed_after`` multiplies every load hour and raises every forecast temperature
     that becomes known after it, leaving what was known by then untouched.
-    ``missing_load_hour`` is never derived.
+    ``missing_load_hour`` is never derived. ``hours`` load hours end at ``LAST_HOUR``.
     """
     engine = create_engine(f"sqlite:///{path}")
     ensure_timescale_hypertables(engine)
-    load, weather = hourly_load_with_weather(HOURS, LAST_HOUR)
+    load, weather = hourly_load_with_weather(hours, LAST_HOUR)
     for hour, load_mw in zip(load["datetime"], load["load_mw"], strict=True):
         if hour == missing_load_hour:
             continue
