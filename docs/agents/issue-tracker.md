@@ -1,7 +1,7 @@
 # Issue tracker: GitHub
 
 > - Created: 2026-08-25
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
@@ -44,7 +44,9 @@ File issues only into the user's own repo. Never file into `mattpocock/skills` (
 `dev` is the GitHub default branch and the integration branch; `main` holds releases.
 
 - **PR base**: feature and fix PRs use base `dev`: `gh pr create --base dev`. This repo's flow takes precedence over tooling that names `main` as the PR branch.
-- **Releases**: only `dev` is merged into `main`, through a `dev` → `main` release PR. The `Branch Flow` workflow (`.github/workflows/branch-flow.yml`) fails any PR into `main` whose head is not `dev`.
+- **Releases**: `dev` is merged into `main` through a `dev` → `main` release PR. The `Branch Flow` workflow (`.github/workflows/branch-flow.yml`, rule in `scripts/check_branch_flow.py`) fails any other PR into `main`, except a stop-loss PR.
+- **Stop-loss shortcut**: a PR from another branch may go straight into `main` when every change is under `serving/` (unpin, roll back) or only deletes `tasks/<task_id>.toml` together with its `serving/` file (retire a task). Adding or modifying anything in `tasks/`, or any other file, is not a stop-loss and goes through `dev`. Branch it from `origin/main` ([ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新); steps in [update the host deployment](../how-to/update-host-deployment.md#7-止損直接進-main-的-pr)).
+- **Merge `main` back into `dev`**: after a stop-loss PR or a release PR merges, open a PR with head `main` and base `dev` (`gh pr create --base dev --head main`). `protect-main` requires a release PR's head to contain the latest `main` commit, so the next release cannot merge until this back-merge lands ([GitHub rulesets §2.2](../reference/github-rulesets.md#22-止損的短路與合回-dev)).
 - **Closing keywords**: `Closes #n` auto-closes the issue only when the PR merges into `dev`; a PR merged into `main` leaves the issue open and forces a back-merge of `main` into `dev`.
 - **Worktrees**: develop in a linked worktree (`git worktree add <path> -b <branch> dev`), never in the main checkout: on the host it is the deployment, kept on `main` and moved only by `make host-update` ([update the host deployment](../how-to/update-host-deployment.md)). Once the PR is merged, remove its git worktree (`git worktree remove <path>`) and delete the local branch.
 

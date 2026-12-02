@@ -427,3 +427,12 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
 - 還沒有已發布預報時為 `{"cutoff": "<統計截至時刻>", "accumulated_days": 0, "metrics": null}`。
 - `forecast_track_record` 從未 materialize 過時（全新環境）同為此空狀態，`cutoff` 取匯出 run 建立時刻的整點（同一 run 內的重試不變），即該時刻彙整在首次發布前會得到的結果。
 - 窗內配對數與提前 24 配對數不輸出（只在 §5.1 的 materialization metadata）。
+
+### 6.3 跨版相容
+
+網站（CloudFront）與 JSON（地端匯出後上傳）的生效時刻不同：發布後網站可能先換新版、JSON 仍是上一版匯出端寫的，止損時主機也可能退回較早的發布（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。每一版預報檢視都必須讀得懂上一版匯出端產生的 JSON。
+
+- **新欄位在引入的那一版必須是選填**：前端 schema 要讀的新欄位，在第一次加入匯出的那一版以 `.optional()`（或 `.nullable().optional()`）宣告，網站在欄位缺席時照常顯示。要改成必填，等下一次發布、`main` 上的 fixture 已帶有這個欄位之後。
+- **不刪除、不改型別**：匯出端不移除前端仍在讀的欄位，也不改變既有欄位的型別或意義；需要時新增欄位，舊欄位依上一條的節奏退場。前端 schema 會略去未知欄位，匯出端先加欄位不影響已部署的網站。
+- **fixture 隨匯出端更新**：§6 的 fixtures 與匯出結果一致，因此 `main` 上的 fixture 代表上一版匯出端的輸出。
+- **CI 驗證**：進入 `main` 的 PR，`frontend` job 取出 PR base（`main`）上的 `tests/fixtures/published/`，以 PR 的前端 schema 解析（`frontend/apps/forecast-view/tests/unit/published-compat.test.ts`，以環境變數 `PREVIOUS_PUBLISHED_DIR` 指定目錄）；任一份被拒即失敗。檔名與 schema 的對照在 `src/schemas/published-compat.ts`，網站已不讀的檔案不檢查。其他 PR 以同一個測試檢查自己分支的 fixtures。
