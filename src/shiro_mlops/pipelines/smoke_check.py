@@ -516,16 +516,19 @@ def _check_load_consumer(defs: Definitions, job_name: str, load_reader: str) -> 
 
 
 def _load_consumer_jobs(tasks: Tasks | None = None) -> dict[str, str]:
-    """Which asset of each task job reads the raw_taipower_load table."""
+    """Which asset of each task job reads the raw_taipower_load table; a task without ``[training]`` has no training job."""
     jobs: dict[str, str] = {}
-    for task_id in tasks or deployed_tasks():
+    for task_id, task in (tasks or deployed_tasks()).items():
         names = TaskPipelineNames(task_id)
-        jobs[names.training_job] = names.features
+        if task.training is not None:
+            jobs[names.training_job] = names.features
         jobs[names.monitoring_job] = names.monitoring
     return jobs
 
 
 def _check_task_readiness(deployment: Deployment, task: TaskDefinition) -> list[CheckResult]:
+    if task.training is None:
+        return _check_pinned_only_readiness(deployment, task)
     names = TaskPipelineNames(task.task_id)
     accumulation, freshness = _readiness_check_names(task)
     model_check = f"{task.task_id} model"
@@ -534,11 +537,7 @@ def _check_task_readiness(deployment: Deployment, task: TaskDefinition) -> list[
     try:
         readiness = check_training_readiness(task, runtime)
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
-        detail = f"Cannot read raw_taipower_load: {_summarize(error)}"
-        return [
-            CheckResult(name, CheckStatus.FAIL, detail)
-            for name in (accumulation, freshness, model_check, *(f"tick {tick}" for tick in ticks))
-        ]
+        return _unreadable_load(error, (accumulation, freshness, model_check), ticks)
     return [
         CheckResult(
             accumulation,
@@ -549,6 +548,30 @@ def _check_task_readiness(deployment: Deployment, task: TaskDefinition) -> list[
         _check_model(deployment, task, readiness, model_check),
         *(_check_tick(deployment, tick) for tick in ticks),
     ]
+
+
+def _check_pinned_only_readiness(deployment: Deployment, task: TaskDefinition) -> list[CheckResult]:
+    """A task without ``[training]`` has no accumulation minimum, cold-start stage or training schedule."""
+    _, freshness = _readiness_check_names(task)
+    tick = TaskPipelineNames(task.task_id).monitoring_schedule
+    load = TaskRuntime.from_composition_root(deployment.repository).hourly_actual_load
+    try:
+        latest_hour = load.accumulation(subject=task.subject).latest_hour
+    except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+        return _unreadable_load(error, (freshness,), (tick,))
+    return [
+        _check_load_freshness(task, latest_hour, deployment.now),
+        _check_tick(deployment, tick),
+    ]
+
+
+def _unreadable_load(
+    error: Exception, checks: tuple[str, ...], ticks: tuple[str, ...]
+) -> list[CheckResult]:
+    """Fail every check and tick of a task whose load cannot be read."""
+    detail = f"Cannot read raw_taipower_load: {_summarize(error)}"
+    names = (*checks, *(f"tick {tick}" for tick in ticks))
+    return [CheckResult(name, CheckStatus.FAIL, detail) for name in names]
 
 
 def _check_model(

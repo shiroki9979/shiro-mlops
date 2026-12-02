@@ -1,6 +1,7 @@
 """Offline tests for the container smoke check of schedules and downstream readiness."""
 
 import gc
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -680,3 +681,31 @@ def test_failing_tick_closes_the_instance_it_opened(
     gc.collect()
 
     assert _scoped_definitions().resolve_asset_graph() is not None
+
+
+def test_a_task_without_training_checks_only_load_freshness_and_its_monitoring(
+    test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    """A pinned-only task has no accumulation minimum, cold-start stage or training job (#483)."""
+    task = replace(deployed_task(DYNAMIC_HORIZON_FORECAST), training=None)
+    scope = {DYNAMIC_HORIZON_FORECAST: task}
+    pipelines = build_task_pipelines(scope)
+    pinned_only = Definitions(
+        assets=all_assets,
+        jobs=[job for pipeline in pipelines for job in pipeline.jobs],
+        schedules=[schedule for pipeline in pipelines for schedule in pipeline.schedules],
+        resources=defs.resources,
+    )
+    write_derived_load(test_repo.engine, derived_hourly_load(10, datetime(2026, 9, 26, 23, 0)))
+    names = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+
+    readiness = check_downstream_readiness(
+        Deployment(pinned_only, test_repo, dagster_instance, NOW), scope
+    )
+    boundaries = check_load_consumer_boundaries(pinned_only, scope)
+
+    assert _statuses(readiness) == {
+        f"{DYNAMIC_HORIZON_FORECAST} load freshness": CheckStatus.PASS,
+        f"tick {names.monitoring_schedule}": CheckStatus.PASS,
+    }
+    assert _statuses(boundaries) == {f"job {names.monitoring_job}": CheckStatus.PASS}
