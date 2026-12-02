@@ -30,6 +30,7 @@ from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.data.activation_store import Activation, ActivationBasis, Provenance
 from shiro_mlops.data.cwa_client import (
     DEFAULT_CWA_LOCATIONS,
     CWAForecastRelease,
@@ -60,7 +61,7 @@ from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.declaration import DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import SavedModel, model_directory, save_model
+from shiro_mlops.tasks.model_store import ModelStore, SavedModel
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -280,14 +281,33 @@ def declared_for(model: TaskModel, task_id: str) -> TaskModel:
     )
 
 
-def install_model_double(root: Path, task_id: str = DYNAMIC_HORIZON_FORECAST) -> None:
-    """Install a model directory through the model store, as training would, without training."""
-    save_model(root, task_id, _ModelFilesDouble())
+def activate(models: ModelStore, task_id: str, sha256: str) -> None:
+    """Make ``sha256`` the task's serving model, as platform training does until the gate exists."""
+    models.activations.append(
+        Activation(
+            task_id=task_id,
+            model_sha256=sha256,
+            provenance=Provenance.PLATFORM,
+            basis=ActivationBasis.GRANDFATHERED,
+            basis_record_id=None,
+            platform_commit=None,
+            activated_at=fixture_clock(),
+        )
+    )
 
 
-def hand_copied_model_double(root: Path, task_id: str = DYNAMIC_HORIZON_FORECAST) -> None:
-    """Write a model directory the model store did not install."""
-    _ModelFilesDouble().save(model_directory(root, task_id))
+def install_model_double(models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:
+    """Store and activate a model, as training would, without training."""
+    saved = models.save(task_id, _ModelFilesDouble())
+    activate(models, task_id, saved.sha256)
+    return saved
+
+
+def unactivated_model_double(
+    models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST
+) -> SavedModel:
+    """Store a model directory that no activation names."""
+    return models.save(task_id, _ModelFilesDouble())
 
 
 def write_derived_load(
@@ -568,7 +588,7 @@ def task_runtime(repository: TimeSeriesRepository) -> TaskRuntime:
 
 def train_and_install_forecast_model(
     repository: TimeSeriesRepository,
-    models_root: Path,
+    models: ModelStore,
     *,
     as_of: datetime,
     min_training_hours: int,
@@ -592,9 +612,9 @@ def train_and_install_forecast_model(
     runtime = task_runtime(repository)
     data = load_training_data(task, runtime, as_of=as_of)
     model = fit_task(task, data).model
-    return save_model(
-        models_root, DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of)
-    )
+    saved = models.save(DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of))
+    activate(models, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    return saved
 
 
 def upstream_http_500(url: str = "https://example.invalid/source") -> httpx.HTTPStatusError:

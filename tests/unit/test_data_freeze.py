@@ -298,6 +298,7 @@ def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(
         "schema_migration": len(MIGRATIONS),
     }
     assert manifest.excluded_tables == (
+        "activation",
         "legacy_cwa_weather",
         "raw_cwa_observation_batch",
         "raw_taipower_supply_demand_snapshot",

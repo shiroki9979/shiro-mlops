@@ -37,6 +37,7 @@ RECORDED_IDS = [
     "0005_add_cwa_township_forecast_location_name",
     "0006_move_unit_generation_payload_to_batch",
     "0007_create_worktree_update",
+    "0008_create_activation",
 ]
 
 

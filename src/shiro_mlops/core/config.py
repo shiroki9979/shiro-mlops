@@ -56,8 +56,13 @@ class Settings(BaseSettings):
 
     @property
     def models_dir(self) -> Path:
-        """Root of the per-task model directories (ADR-0010)."""
+        """Root of the platform models, ``<task_id>/<sha256>/`` under it (ADR-0020 §2.6)."""
         return self.DATA_DIR / "models"
+
+    @property
+    def handoffs_dir(self) -> Path:
+        """Root of the handoff packages, laid out as the platform models are (ADR-0020 §2.6)."""
+        return self.DATA_DIR / "handoffs"
 
     @property
     def published_dir(self) -> Path:

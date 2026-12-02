@@ -1,7 +1,6 @@
 """Contract tests for generated task schedules: readiness from the task definition's policies."""
 
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -13,6 +12,7 @@ from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_
 from shiro_mlops.pipelines.schedules import CWA_INGESTION_ASSETS, TAIPOWER_REALTIME_SNAPSHOT_ASSETS
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from tests.helpers import (
     derived_hourly_load,
     install_model_double,
@@ -175,12 +175,12 @@ def test_a_materialization_under_the_pre_factory_key_does_not_count(
     assert execution.run_requests == []
 
 
-def test_monitoring_skips_as_a_mismatch_when_only_the_model_directory_has_a_model(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+def test_monitoring_skips_as_a_mismatch_when_only_the_model_store_has_a_model(
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     """A rebuilt Dagster instance beside a kept data/models has no metrics for monitoring to read."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
 
     execution = _tick(NAMES.monitoring_schedule, test_repo, dagster_instance)
 
@@ -202,11 +202,11 @@ def test_monitoring_runs_when_only_the_training_record_has_a_model(
 
 
 def test_training_runs_whatever_the_model_state_once_accumulation_is_met(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     """Retraining is the remedy for a mismatch, so the training schedule never waits on it."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
 
     execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
 
@@ -226,7 +226,7 @@ def test_training_reads_only_the_accumulation_gate(
     """An unreadable training record or model directory cannot break the training tick."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
     monkeypatch.setattr(dagster_instance, "get_latest_materialization_event", _unreadable)
-    monkeypatch.setattr("shiro_mlops.pipelines.cold_start.has_installed_model", _unreadable)
+    monkeypatch.setattr(ModelStore, "has_active_model", _unreadable)
 
     execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
 

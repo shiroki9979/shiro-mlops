@@ -212,13 +212,15 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | 交付包 | `DATA_DIR/handoffs/<task_id>/<sha256>/` | 曾經生效過的永久保留，連同它引用的凍結資料；待定的保留；其餘只能以 `delete` 刪除 |
 | 平台模型 | `DATA_DIR/models/<task_id>/<sha256>/` | 目前的平台模型與被釘選的那一份不刪；曾經是現役模型的，不再服務滿 30 天後自動清理；從未服務過的，被取代時立即刪除 |
 
+兩種成品的路徑規則、平台模型的內容定址存放與既有模型接軌已落地，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)；上表的保留與下列其餘細節仍是草案。
+
 存放的細節：
 
 - **凍結資料不搬運**：凍結檔留在主機的 `DATA_DIR/lab/freezes/`。`submit` 確認被引用的凍結檔在那裡而且 SHA-256 相符，否則拒絕。前提是凍結 CLI 一律寫進主機的 `DATA_DIR`，而不是連結工作樹自己的 `data/`；連結工作樹在 PR 合併後會被移除。
 - **凍結資料的刪除**：提供明確的刪除指令，被任何保留中的交付包引用的凍結檔拒絕刪除。
 - **判定與報告全部保留**：它們是資料庫的 append-only 列，不清理。
 - **平台模型的清理**：每日一次的 Dagster job 依生效紀錄執行，刪除前確認該 SHA 不是目前的平台模型、現役模型或期望狀態指到的 SHA。
-- **既有模型目錄的搬遷**：既有模型接軌時，在模型存放的 exclusive lock 內把 `DATA_DIR/models/<task_id>/` 搬成 `models/<task_id>/<sha256>/`。接軌只登記已是新成品格式的模型；仍是舊格式的任務視為冷啟動，第一次以新格式訓練的結果和 naive 基準比。
+- **冷啟動任務的第一次閘門**：接軌時仍是舊格式的任務沒有平台模型，第一次以新格式訓練的結果和 naive 基準比。
 - **新相依**：新任務類型的套件進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊改變時由主機更新指令重建映像。API 與 Dagster 的相依在 M11 不拆開，因為兩邊都要載入同一批成品。
 
 ### 6.7 任務設定與期望狀態
@@ -241,19 +243,17 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.8 平台紀錄
 
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update` 已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)；下表其餘五張的表名與欄位為提議。
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update` 與生效紀錄 `activation` 已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)與 [§3.6](data-contracts.md#36-生效紀錄-activation)；下表其餘四張的表名與欄位為提議。
 
 | 資料表 | 一列代表 | 主要欄位 |
 | :--- | :--- | :--- |
 | `model_handoff`（交付紀錄） | 一次 `submit` | `task_id`、`model_sha256`、`source_revision`、祖先檢查的結果、交付時間 |
 | `servability_report` | 一次可服務檢查 | `task_id`、`model_sha256`、出處種類、是否通過、違規清單（JSON）、平台 commit、檢查時間 |
 | `gate_verdict` | 一次閘門評估 | `task_id`、候選 SHA、對手 SHA（比 naive 基準時為空）、判定值、評分器版本、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點、容忍幅度、評估時間 |
-| `activation`（生效紀錄） | 現役模型的一次更替 | `task_id`、`model_sha256`、出處種類、依據、依據所引用的紀錄、平台 commit、生效時間 |
 | `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
 
-- **依據**有三個值：`gate`（引用一筆 `passed` 的判定）、`rollback`（引用該 SHA 先前的生效紀錄）、`grandfathered`（既有模型接軌，沒有判定）。解除釘選時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
+- **解除釘選**時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
 - **平台模型是哪一份**：取下列三種事件中最近的一筆：平台訓練結果的 `passed` 判定（對手仍是當時的平台模型）、出處種類為 `platform` 的 `rollback` 生效、`grandfathered`。
-- **平台 commit** 取自 `WorktreeUpdateStore.latest_commit()`。已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
 
 ### 6.9 核對與生效
 
@@ -279,7 +279,6 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 對外介面：
 
 - API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
-- `issued_forecast` 讀同一筆 `activation`，不再直接讀模型目錄。
 - `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。
 - `make smoke-check` 在期望未生效時判 FAIL。主機端檢查已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)。
 

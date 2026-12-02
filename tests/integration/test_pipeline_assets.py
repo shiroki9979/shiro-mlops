@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from dagster import (
     AssetKey,
+    DagsterInstance,
     Definitions,
     Failure,
     MetadataValue,
@@ -22,6 +23,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
+from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.cwa_weather_store import (
     CWAWeatherStore,
@@ -42,9 +44,9 @@ from shiro_mlops.pipelines.task_pipelines import (
     build_task_pipelines,
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
-from shiro_mlops.tasks.definition import load_task_definitions
+from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory_sha256
+from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from tests.helpers import (
     REEXECUTION,
     FixtureCWASource,
@@ -330,6 +332,11 @@ def _trainable_task_definitions(
     override_task_policies(monkeypatch, min_training_hours=len(taipower_raw_df))
     write_derived_load(test_repo.engine, taipower_raw_df)
     test_repo.cwa_weather_store.upsert_cwa_observation_batch(cwa_observation_batch)
+    return _task_job_definitions(test_repo, tmp_path)
+
+
+def _task_job_definitions(test_repo: TimeSeriesRepository, tmp_path) -> Definitions:
+    """Task jobs built from the deployed task definitions as they stand now."""
     pipelines = build_task_pipelines(deployed_tasks())
     return Definitions(
         assets=[
@@ -373,9 +380,64 @@ def test_model_materialization_records_the_saved_model_hash_and_mlflow_version(
 
     assert training.success
     metadata = _latest_model_metadata(dagster_instance)
-    installed = model_directory_sha256(settings.models_dir / DYNAMIC_HORIZON_FORECAST)
-    assert metadata["model_sha256"] == MetadataValue.text(installed)
+    activated = ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST)
+    assert activated is not None
+    assert metadata["model_sha256"] == MetadataValue.text(activated.model_sha256)
     assert metadata["mlflow_model_version"] == MetadataValue.text("7")
+
+
+def _train_with_n_estimators(
+    test_repo: TimeSeriesRepository, tmp_path, monkeypatch: pytest.MonkeyPatch, n_estimators: int
+) -> str:
+    """Run the training job with a model size of ``n_estimators``; return the stored model's hash."""
+    tasks = deployed_tasks()
+    task = tasks[DYNAMIC_HORIZON_FORECAST]
+    params = require_training(task).params
+    monkeypatch.setitem(
+        tasks,
+        DYNAMIC_HORIZON_FORECAST,
+        replace_training(
+            task,
+            params=params.model_copy(
+                update={"model": params.model.model_copy(update={"n_estimators": n_estimators})}
+            ),
+        ),
+    )
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
+        result = (
+            _task_job_definitions(test_repo, tmp_path)
+            .resolve_job_def(NAMES.training_job)
+            .execute_in_process(instance=DagsterInstance.ephemeral())
+        )
+    assert result.success
+    (materialization,) = result.asset_materializations_for_node(NAMES.model)
+    return materialization.metadata["model_sha256"].value
+
+
+def test_each_training_stores_its_model_beside_the_earlier_one_and_activates_it(
+    test_repo: TimeSeriesRepository,
+    taipower_raw_df: pd.DataFrame,
+    cwa_observation_batch: CWAObservationBatch,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until the gate exists, platform training activates its model as ``grandfathered`` (#478)."""
+    _trainable_task_definitions(
+        test_repo, taipower_raw_df, cwa_observation_batch, tmp_path, monkeypatch
+    )
+
+    first = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 5)
+    second = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 6)
+
+    assert first != second
+    history = ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST)
+    assert [row.model_sha256 for row in history] == [first, second]
+    assert {(row.activation.provenance, row.activation.basis) for row in history} == {
+        (Provenance.PLATFORM, ActivationBasis.GRANDFATHERED)
+    }
+    for sha256 in (first, second):
+        stored = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST, sha256)
+        assert model_directory_sha256(stored) == sha256
 
 
 def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
@@ -401,8 +463,9 @@ def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
     assert training.success
     assert training.output_for_node(NAMES.model)["run_id"] == "local_run"
     metadata = _latest_model_metadata(dagster_instance)
-    installed = model_directory_sha256(settings.models_dir / DYNAMIC_HORIZON_FORECAST)
-    assert metadata["model_sha256"] == MetadataValue.text(installed)
+    activated = ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST)
+    assert activated is not None
+    assert metadata["model_sha256"] == MetadataValue.text(activated.model_sha256)
     assert metadata["mlflow_model_version"] == MetadataValue.null()
 
 

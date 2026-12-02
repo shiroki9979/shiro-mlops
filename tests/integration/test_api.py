@@ -14,6 +14,7 @@ from sqlalchemy.exc import OperationalError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, HourlyLoadObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -22,7 +23,7 @@ from shiro_mlops.service.served_tasks import MODEL_NOT_LOADED_REASON, Loaded, Se
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory, save_model
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.runner import (
     MissingLoadHistoryError,
     StaleLoadAnchorError,
@@ -32,10 +33,12 @@ from shiro_mlops.tasks.runner import (
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
+    activate,
     canonical_observation_batch,
     declared_for,
     derived_hourly_load,
     hourly_load_with_weather,
+    install_model_double,
     override_task_policies,
     rfc3339,
     task_runtime,
@@ -473,12 +476,10 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
     other = replace(tasks[DYNAMIC_HORIZON_FORECAST], task_id="other_forecast")
     monkeypatch.setitem(tasks, other.task_id, other)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    saved = save_model(
-        settings.models_dir, other.task_id, declared_for(fitted_task_model, other.task_id)
-    )
-    corrupt = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST)
-    corrupt.mkdir(parents=True)
-    (corrupt / "metadata.json").write_text("not json", encoding="utf-8")
+    models = ModelStore(settings.models_dir, ActivationStore(test_repo.engine))
+    saved = models.save(other.task_id, declared_for(fitted_task_model, other.task_id))
+    activate(models, other.task_id, saved.sha256)
+    install_model_double(models, DYNAMIC_HORIZON_FORECAST)
 
     with TestClient(create_app(repository=test_repo)) as client:
         health = client.get("/health").json()
@@ -507,10 +508,11 @@ def test_a_model_that_fails_to_load_is_reported_apart_from_an_untrained_one(
 ) -> None:
     """A load failure must not pass for "not trained yet" (#204); its cause is the reason."""
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    hand_copied = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST)
-    hand_copied.mkdir(parents=True)
-    (hand_copied / "metadata.json").write_text("{}", encoding="utf-8")
-    failed = "Model failed to load: MissingModelLockError: "
+    install_model_double(
+        ModelStore(settings.models_dir, ActivationStore(test_repo.engine)),
+        DYNAMIC_HORIZON_FORECAST,
+    )
+    failed = "Model failed to load: UndeclaredModelError: "
 
     with TestClient(create_app(repository=test_repo)) as client:
         ready = client.get("/ready")
@@ -549,7 +551,12 @@ def test_startup_builds_one_composition_root_for_explorer_and_served_tasks(
     monkeypatch.setattr("shiro_mlops.data.repository.get_timescale_engine", open_engine)
     monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", True)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    save_model(settings.models_dir, DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    models = ModelStore(settings.models_dir, ActivationStore(sqlite_engine))
+    activate(
+        models,
+        DYNAMIC_HORIZON_FORECAST,
+        models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256,
+    )
 
     with TestClient(create_app()) as client:
         status = client.get("/data/status").json()

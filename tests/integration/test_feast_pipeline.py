@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.features.definitions import (
@@ -371,7 +372,9 @@ def test_full_dagster_mlops_pipeline_materialization(
         )
 
     assert res.success
-    model_dir = tmp_path / "models" / "dynamic_horizon_forecast"
+    active = ActivationStore(sqlite_engine).latest(DYNAMIC_HORIZON_FORECAST)
+    assert active is not None
+    model_dir = tmp_path / "models" / "dynamic_horizon_forecast" / active.model_sha256
     assert sorted(path.name for path in model_dir.iterdir()) == ["declaration.json", "model.txt"]
     declaration = json.loads((model_dir / "declaration.json").read_text(encoding="utf-8"))
     assert declaration["provenance"]["origin"] == "platform"

@@ -1,7 +1,7 @@
 # 如何在逐時負載冷啟動後恢復訓練與監控排程
 
 > - Created: 2026-09-26
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 負責地端 Docker Compose Stack 的操作人員可依本指南，從空的 `raw_taipower_load` 開始累積全台逐時實際負載並確認累積進度，在門檻達成後讓 `dynamic_horizon_forecast__training_job` 與 `dynamic_horizon_forecast__monitoring_job` 恢復運作。首次訓練成功後開啟 `issued_forecast_schedule` 每小時發布預報；`forecast_track_record_schedule` 每小時彙整預報實績，`forecast_view_export_schedule` 每小時匯出預報檢視的公開 JSON，這兩個排程從冷啟動當天就開啟。推算規則與 28 日門檻的設計理由見 [ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)，排程與失敗政策契約見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。
 
@@ -99,9 +99,9 @@ Summary: 21 pass, 14 wait, 0 fail
 
    各任務門檻不同（`high_load_alert` 需 1344 小時），不帶 `--task` 時，尚在累積的其他任務會以 `WAIT` 讓結束碼維持 `1`。`dynamic_horizon_forecast load accumulation` 與 `tick dynamic_horizon_forecast__training_schedule` 應轉為 `PASS`，`dynamic_horizon_forecast model` 轉為 `AWAITING_FIRST_TRAINING` 但仍為 `WAIT`，此時 `tick dynamic_horizon_forecast__monitoring_schedule` 與 `tick issued_forecast_schedule` 仍為 `WAIT`（原因為尚無 `dynamic_horizon_forecast__model` materialization），`schedule issued_forecast_schedule` 也仍為 `WAIT`（尚未開啟），因此結束碼仍為 `1`。
 2. 依 [全地端環境指南第 4 節](run-full-local-stack.md#4-準備資料並訓練模型) 手動啟動已達門檻任務的 `<task_id>__training_job`（`dynamic_horizon_forecast` 與 `load_pattern_anomaly` 需 672 小時，`high_load_alert` 需 1344 小時），不需等待排程自然觸發。smoke check 逐一列出每個已部署任務的項目，各任務的 `tick ...__monitoring_schedule` 都要有該任務的模型才會轉為 `PASS`。
-3. `dynamic_horizon_forecast__training_job` 成功後重跑同一指令，預期 `dynamic_horizon_forecast model` 轉為 `PASS`（`TRAINED`），`tick dynamic_horizon_forecast__monitoring_schedule` 與 `tick issued_forecast_schedule` 轉為 `PASS`（`would request a run`），只剩 `schedule issued_forecast_schedule` 為 `WAIT`，結束碼仍為 `1`。下一個整點起 `dynamic_horizon_forecast__monitoring_job` 會自動觸發。若在 job 仍在執行時重跑，`dynamic_horizon_forecast model` 可能短暫為 `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名訓練紀錄缺少 `dynamic_horizon_forecast__model` materialization）：訓練先安裝模型目錄、最後才寫入 materialization。這不需處理，等 job 結束後再重跑同一指令即可。
+3. `dynamic_horizon_forecast__training_job` 成功後重跑同一指令，預期 `dynamic_horizon_forecast model` 轉為 `PASS`（`TRAINED`），`tick dynamic_horizon_forecast__monitoring_schedule` 與 `tick issued_forecast_schedule` 轉為 `PASS`（`would request a run`），只剩 `schedule issued_forecast_schedule` 為 `WAIT`，結束碼仍為 `1`。下一個整點起 `dynamic_horizon_forecast__monitoring_job` 會自動觸發。若在 job 仍在執行時重跑，`dynamic_horizon_forecast model` 可能短暫為 `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名訓練紀錄缺少 `dynamic_horizon_forecast__model` materialization）：訓練先存入模型並寫生效紀錄、最後才寫入 materialization。這不需處理，等 job 結束後再重跑同一指令即可。
 4. 在 **Automation** 頁面開啟 `issued_forecast_schedule`，再重跑同一指令，預期所有項目皆為 `PASS` 且結束碼為 `0`。之後每小時第 15 分鐘由 `issued_forecast_job` 寫入一份已發布預報；未開啟的每一小時都不會留下已發布預報，事後也無法回補，因此首次訓練成功後應立即開啟。發布排程只發布 `dynamic_horizon_forecast`，其他任務達門檻並完成首次訓練後，以各自的 `--task <task_id>` 驗收，全部就緒時不帶 `--task` 的 `--require-ready` 才會回傳 `0`。
-5. 執行 `docker compose -f docker/docker-compose.yml restart api` 載入 `data/models/<task_id>/` 的新模型，再以 `curl -i http://localhost:8000/ready` 與 `curl -i http://localhost:8000/tasks/load_pattern_anomaly/ready` 確認回傳 HTTP 200。既有的 `data/model.joblib` 已失效且不再載入（ADR-0010），因此第一次訓練完成前 `/ready` 一律為 `not_ready`。
+5. 執行 `docker compose -f docker/docker-compose.yml restart api` 載入最新一筆生效紀錄指到的 `data/models/<task_id>/<sha256>/`，再以 `curl -i http://localhost:8000/ready` 與 `curl -i http://localhost:8000/tasks/load_pattern_anomaly/ready` 確認回傳 HTTP 200。既有的 `data/model.joblib` 已失效且不再載入（ADR-0010），因此第一次訓練完成前 `/ready` 一律為 `not_ready`。
 
 ---
 
@@ -112,7 +112,7 @@ Summary: 21 pass, 14 wait, 0 fail
 | 有效逐時觀測少於 `training.policies.min_training_hours` | 排程 tick 的 skip 訊息；smoke check `WAIT` | 訓練與監控略過；手動執行 `dynamic_horizon_forecast__training_job` 時 `dynamic_horizon_forecast__features` 以 `Insufficient hourly actual load` 失敗，metadata 附 `valid_hours`／`required_hours`，不產出模型 | 繼續累積，不要以 fixture 或其他口徑資料補足 |
 | `raw_taipower_load` 仍有 `source IS NULL` 舊列 | 同上，訊息含 `legacy rows` | 即使筆數足夠也拒絕訓練 | 依 [舊列清除指南](remove-legacy-d015046-load-rows.md) 處理 |
 | 門檻已達但尚無模型 | `dynamic_horizon_forecast__monitoring_schedule` 與 `issued_forecast_schedule` skip 訊息；smoke check `dynamic_horizon_forecast model` `WAIT`（`AWAITING_FIRST_TRAINING`）與 `tick issued_forecast_schedule` `WAIT` | 監控與發布略過 | 完成第 5 節的第一次訓練 |
-| 有訓練紀錄但模型目錄沒有模型（例如刪除了 `data/models/<task_id>/`，或目錄是手動複製、不是由訓練安裝） | smoke check `<task_id> model` `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名模型目錄缺少模型）；`dynamic_horizon_forecast` 另有 `tick issued_forecast_schedule` `WAIT`，略過原因相同 | 訓練與監控照常；發布排程略過，缺漏的小時無法回補 | 手動執行一次 `<task_id>__training_job`，成功後重跑 smoke check 確認該行為 `PASS`，再依第 5 節步驟 5 重啟 api |
+| 有訓練紀錄但模型目錄沒有模型（例如刪除了 `data/models/<task_id>/`，或目錄是手動複製、沒有生效紀錄指到它） | smoke check `<task_id> model` `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名模型目錄缺少模型）；`dynamic_horizon_forecast` 另有 `tick issued_forecast_schedule` `WAIT`，略過原因相同 | 訓練與監控照常；發布排程略過，缺漏的小時無法回補 | 手動執行一次 `<task_id>__training_job`，成功後重跑 smoke check 確認該行為 `PASS`，再依第 5 節步驟 5 重啟 api |
 | 模型目錄有模型但沒有訓練紀錄（例如 `docker compose down -v` 刪除了 `dagster_home` volume，`data/models/` 仍在） | smoke check `<task_id> model` `FAIL`（`RECORD_DIRECTORY_MISMATCH`，訊息點名訓練紀錄缺少 `<task_id>__model` materialization）與 `tick <task_id>__monitoring_schedule` `WAIT`，略過原因相同；排程的開啟狀態也隨 instance 一起消失，各 `schedule ...` 項目回報未開啟 | 訓練照常；監控略過；發布照常，已發布預報的 MLflow 附註留空 | 依第 2 節重新開啟排程（發布排程一併開啟），再手動執行一次 `<task_id>__training_job`，成功後重跑 smoke check 確認該行為 `PASS` |
 | 最新推算小時落後超過 `stale_anchor_max_lag_hours` | smoke check `dynamic_horizon_forecast load freshness` `FAIL` | 累積停滯；`/ready` 與 `/predict` 同時回 HTTP 503 | 檢查 `taipower_supply_demand_snapshot_job` 與 `hourly_actual_load_job` 最近 run 是否失敗；停擺期間錯過的快照永久缺失 |
 | 擷取、預報實績、匯出或任務排程未開啟 | smoke check `schedule ...` `FAIL` | 該排程不會 tick；預報實績排程未開啟時，彙整停在最後一次執行的統計截至時刻；匯出排程未開啟時，`/published/` 停在最後一次匯出的內容 | 依第 2 節開啟；預報實績排程開啟後，下一個 tick 即計入期間的已發布預報 |

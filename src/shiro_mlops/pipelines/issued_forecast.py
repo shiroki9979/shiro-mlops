@@ -37,7 +37,6 @@ from dagster import (
     schedule,
 )
 
-from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.pipelines.execution_origin import (
     LateStartError,
@@ -60,7 +59,11 @@ from shiro_mlops.pipelines.schedules import (
     CWA_OBSERVATION_ASSET,
     HOURLY_ACTUAL_LOAD_ASSET,
 )
-from shiro_mlops.pipelines.task_pipelines import MODEL_SHA256_METADATA, TIME_SERIES_REPO
+from shiro_mlops.pipelines.task_pipelines import (
+    MODEL_SHA256_METADATA,
+    TIME_SERIES_REPO,
+    platform_model_store,
+)
 from shiro_mlops.tasks.runner import TaskRuntime
 
 ISSUED_FORECAST_ASSET = "issued_forecast"
@@ -102,7 +105,7 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
         store=repository.issued_forecast_store,
         runtime=TaskRuntime.from_composition_root(repository),
         instance=context.instance,
-        models_root=settings.models_dir,
+        models=platform_model_store(repository.engine),
     )
     match outcome:
         case Issued(forecast=forecast):
@@ -158,12 +161,12 @@ issued_forecast_job = define_asset_job(
     cron_schedule="15 * * * *",
     execution_timezone=TAIWAN_TZ,
     description="Issue the dynamic horizon forecast at fifteen minutes past each hour",
+    required_resource_keys={TIME_SERIES_REPO},
 )
 def issued_forecast_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-    """Each tick is its own issue time; only an installed model in the model directory issues."""
-    return issuing_decision(context.instance, models_root=settings.models_dir).run_or_skip(
-        _issue_request(context)
-    )
+    """Each tick is its own issue time; only the model the newest activation names issues."""
+    models = platform_model_store(getattr(context.resources, TIME_SERIES_REPO).engine)
+    return issuing_decision(context.instance, models=models).run_or_skip(_issue_request(context))
 
 
 def _issue_request(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:

@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 ---
 
@@ -151,7 +151,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `issued_at` (TIMESTAMPTZ, NOT NULL)：發布時刻，即排程 tick 時刻與預報的 `as_of`，不取整點（例如 `10:15`）。
      - `load_anchor` (TIMESTAMPTZ, NOT NULL)：負載起點，即遞迴預報起算的最新實際負載小時。
      - `status` (VARCHAR(16), NOT NULL)：預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）`normal`／`degraded`，由預報當時各天氣數值的來源推導（§3.3）。資料庫不設 CHECK 約束；`IssuedForecast` 建構時以 `ForecastMode` 驗證，寫入與讀出遇到其他值皆拒絕（`ValueError`）。
-     - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），不依賴 MLflow。
+     - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊，也就是當時最新一筆生效紀錄（§3.6）的 `model_sha256`（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），不依賴 MLflow。
      - `mlflow_model_version` (VARCHAR(64))：MLflow 版本附註，可為 `NULL`；只作參考，模型版本以 `model_sha256` 為準。發布時從 Dagster instance 讀 `dynamic_horizon_forecast__model` 最新一次 materialization 的 metadata（[Dagster 排程](dagster-schedules.md)）：只有其 `model_sha256` 等於本次實際載入模型的雜湊時，才填入其 `mlflow_model_version`；雜湊不符（例如訓練恰在載入模型後完成）、缺少 metadata 或 MLflow 版本為空時為 `NULL`（寧缺勿錯）。不另呼叫 MLflow，附註的有無不影響是否發布。
      - **Constraint**: `PRIMARY KEY (issued_at)`；只新增、沒有更新路徑。同一發布時刻已存在時以 `ON CONFLICT (issued_at) DO NOTHING` 略過，header 與步數皆不改動。
      - 永久保留，不設定資料保留政策。
@@ -199,7 +199,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - `applied_at` (TIMESTAMPTZ, NOT NULL DEFAULT NOW())：套用時刻。
   - **Constraint**: `PRIMARY KEY (id)`。
 - **查詢**：`SELECT * FROM schema_migration ORDER BY id` 即資料庫已套用的遷移。程式不提供讀取函式。
-- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
+- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5、§3.6）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
 - **套用**：`ensure_timescale_hypertables` 是唯一入口，由 API 啟動與每個建立 repository 的 Dagster run 執行。它先執行基線，再依序套用紀錄表裡沒有的遷移；全新與既有資料庫走同一條路。全部已記錄時，遷移只做一次查詢；基線不取任何表的鎖，不必等正在讀取的交易。
 - **已發布的遷移**：
 
@@ -212,6 +212,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0005_add_cwa_township_forecast_location_name` | `raw_cwa_township_forecast` 補上 `location_name`（原為基線裡的 `ADD COLUMN IF NOT EXISTS`）；SQLite 不執行 |
 | `0006_move_unit_generation_payload_to_batch` | 機組快照的完整回應移入 `raw_taipower_unit_generation_batch`，每個 `observed_at` 一筆，再移除 `raw_taipower_unit_generation_snapshot.raw_payload`（§3 第 8 項） |
 | `0007_create_worktree_update` | 建立 append-only 的 `worktree_update` 與拒絕修改、刪除的 trigger（§3.5） |
+| `0008_create_activation` | 建立 append-only 的 `activation` 與拒絕修改、刪除的 trigger（§3.6） |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
@@ -243,6 +244,27 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `host uncommitted changes` | `git status --porcelain` 非空（含未追蹤的檔案） | — |
 | `host recorded commit` | HEAD 不等於 `latest_commit()`，或還沒有任何紀錄 | — |
 | `host behind release` | — | HEAD 落後最近一次 fetch 的 `origin/main`，或沒有 `origin/main` |
+
+### 3.6 生效紀錄 `activation`
+
+ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的一列指出現役模型，API 啟動時載入它，已發布預報也用它（[ADR-0020 §2.4](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#24-期望狀態在-repo平台紀錄在資料庫)）。模型存放以這一列的 `model_sha256` 找到模型目錄（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0008_create_activation` 建立（§3.4）。
+  - `id`（TimescaleDB 為 `BIGINT GENERATED ALWAYS AS IDENTITY`，SQLite 為 `INTEGER`，NOT NULL）：寫入順序；`rollback` 以它引用先前的生效紀錄。
+  - `task_id` (VARCHAR(128), NOT NULL)：ML 任務。
+  - `model_sha256` (CHAR(64), NOT NULL)：生效的模型目錄雜湊，64 字元小寫十六進位（`Activation` 建構時驗證）。
+  - `provenance` (VARCHAR(16), NOT NULL)：出處種類，`platform`（平台訓練）或 `handoff`（模型交付包）。
+  - `basis` (VARCHAR(16), NOT NULL)：依據，`gate`（通過的閘門判定）、`rollback`（退回）或 `grandfathered`（沒有判定）。
+  - `basis_record_id` (BIGINT)：依據所引用的紀錄：`gate` 為閘門判定的 `id`，`rollback` 為同一 SHA 先前那一筆 `activation` 的 `id`，`grandfathered` 為 `NULL`。
+  - `platform_commit` (VARCHAR(64))：生效時主機執行的 commit，取自 `WorktreeUpdateStore.latest_commit()`（§3.5）；由 reconciler 寫入之前一律為 `NULL`。
+  - `activated_at` (TIMESTAMPTZ, NOT NULL)：生效時刻，經 `to_storage_time` 寫入。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance` 與 `basis` 的值，以及「`basis` 為 `grandfathered` 恰好在 `basis_record_id` 為 `NULL` 時」；索引 `(task_id, id)`。`grandfathered` 只用於 `platform`，由 `Activation` 建構時檢查。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `activation is append-only`。永久保留，不受模型清理影響。
+- **讀寫**：`shiro_mlops.data.activation_store.ActivationStore`。`append(Activation)` 回傳帶 `id` 的 `RecordedActivation`；`latest(task_id)` 回傳該任務 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。帶時鐘的寫入入口是 `ModelStore.record_activation`。
+- **目前的寫入者**：
+  - 既有模型接軌：模型存放的 `ModelStore.adopt_existing`，寫 `platform`、`grandfathered`（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
+  - 平台訓練：`{task_id}__model` 存入模型後寫一筆 `platform`、`grandfathered`，平台訓練的結果因此直接上線（[Dagster 排程](dagster-schedules.md)）。這是評估閘門與 reconciler 上線前的過渡做法：閘門上線後改引用判定（`gate`），reconciler 上線後改由它寫入並填 `platform_commit`。
+- **已發布預報的平台版本**：已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
 
 ## 4. Feast 特徵庫視圖 (Feature View Schema)
 

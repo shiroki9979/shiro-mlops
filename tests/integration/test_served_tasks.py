@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -27,14 +26,17 @@ from shiro_mlops.service.served_tasks import (
 )
 from shiro_mlops.tasks.definition import replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskError, deployed_task
-from shiro_mlops.tasks.model_store import model_directory, save_model
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
 from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
+    activate,
     canonical_observation_batch,
     declared_for,
     hourly_load_with_weather,
+    install_model_double,
     task_runtime,
+    unactivated_model_double,
     write_derived_load,
 )
 
@@ -54,10 +56,10 @@ def serving_repo(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
     return test_repo
 
 
-def _load(root: Path, repository: TimeSeriesRepository) -> ServedTasks:
+def _load(models: ModelStore, repository: TimeSeriesRepository) -> ServedTasks:
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     return ServedTasks.load(
-        {task.task_id: task}, root, runtime=task_runtime(repository), clock=lambda: FRESH_AS_OF
+        {task.task_id: task}, models, runtime=task_runtime(repository), clock=lambda: FRESH_AS_OF
     )
 
 
@@ -89,10 +91,25 @@ def test_a_loaded_model_is_ready_and_predicts_the_requested_horizon(
     )
 
 
-def test_an_untrained_task_is_not_ready_and_refuses_to_predict(
-    tmp_path: Path, serving_repo: TimeSeriesRepository
+def test_startup_loads_the_model_the_newest_activation_names(
+    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
-    served = _load(tmp_path, serving_repo)
+    """Another stored model, even one saved later, does not serve without an activation (#478)."""
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    active = model_store.save(task.task_id, fitted_task_model)
+    activate(model_store, task.task_id, active.sha256)
+    unactivated_model_double(model_store, task.task_id)
+
+    state = _load(model_store, serving_repo).served_models()[task.task_id].state
+
+    assert isinstance(state, Loaded)
+    assert state.sha256 == active.sha256 == model_store.active_sha256(task.task_id)
+
+
+def test_an_untrained_task_is_not_ready_and_refuses_to_predict(
+    model_store: ModelStore, serving_repo: TimeSeriesRepository
+) -> None:
+    served = _load(model_store, serving_repo)
 
     readiness = served.readiness(DYNAMIC_HORIZON_FORECAST)
     with pytest.raises(ServingUnavailableError, match=UNTRAINED_REASON):
@@ -107,24 +124,23 @@ def test_an_untrained_task_is_not_ready_and_refuses_to_predict(
 
 
 def test_a_model_that_fails_to_load_leaves_only_its_own_task_unserved(
-    tmp_path: Path, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
+    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
     """A load failure must not pass for "not trained yet" (#204) nor stop other tasks loading."""
     broken = deployed_task(DYNAMIC_HORIZON_FORECAST)
     other = replace(broken, task_id="other_forecast")
-    saved = save_model(tmp_path, other.task_id, declared_for(fitted_task_model, other.task_id))
-    hand_copied = model_directory(tmp_path, broken.task_id)
-    hand_copied.mkdir(parents=True)
-    (hand_copied / "metadata.json").write_text("{}", encoding="utf-8")
+    saved = model_store.save(other.task_id, declared_for(fitted_task_model, other.task_id))
+    activate(model_store, other.task_id, saved.sha256)
+    install_model_double(model_store, broken.task_id)
 
     served = ServedTasks.load(
         {broken.task_id: broken, other.task_id: other},
-        tmp_path,
+        model_store,
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,
     )
 
-    failed = "Model failed to load: MissingModelLockError: "
+    failed = "Model failed to load: UndeclaredModelError: "
     models = served.served_models()
     load_failure = models[broken.task_id].state
     assert isinstance(load_failure, LoadFailed)
@@ -138,18 +154,19 @@ def test_a_model_that_fails_to_load_leaves_only_its_own_task_unserved(
 
 
 def test_a_model_is_served_by_its_declaration_when_training_params_changed(
-    tmp_path: Path, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
+    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
     """Editing the lags in ``[training.params]`` no longer refuses the model (ADR-0019 §2.5)."""
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    saved = save_model(tmp_path, shipped.task_id, fitted_task_model)
+    saved = model_store.save(shipped.task_id, fitted_task_model)
+    activate(model_store, shipped.task_id, saved.sha256)
     edited = replace_training(
         shipped, params=require_training(shipped).params.model_copy(update={"lags": [1]})
     )
 
     served = ServedTasks.load(
         {edited.task_id: edited},
-        tmp_path,
+        model_store,
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,
     )
@@ -274,9 +291,9 @@ def test_unexpected_errors_fail_with_their_traceback_logged(
 
 
 def test_an_unknown_task_is_not_mistaken_for_an_untrained_one(
-    tmp_path: Path, test_repo: TimeSeriesRepository
+    model_store: ModelStore, test_repo: TimeSeriesRepository
 ) -> None:
-    served = _load(tmp_path, test_repo)
+    served = _load(model_store, test_repo)
 
     assert served.task(DYNAMIC_HORIZON_FORECAST).task_id == DYNAMIC_HORIZON_FORECAST
     for call in (

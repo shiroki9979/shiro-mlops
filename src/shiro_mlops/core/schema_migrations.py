@@ -258,6 +258,43 @@ def _create_worktree_update(connection: Connection) -> None:
     _reject_row_changes(connection, "worktree_update")
 
 
+def _create_activation(connection: Connection) -> None:
+    """Create the append-only log of serving model changes (ADR-0020 §2.4).
+
+    One row each time a task's serving model changes. ``basis_record_id`` names the row
+    the basis refers to: a ``gate`` verdict or, for a ``rollback``, the earlier
+    activation; ``grandfathered`` refers to none. The value sets are checked here, not
+    only in Python, because the reconciler and the API read rows other processes wrote.
+    """
+    if connection.dialect.name == "sqlite":
+        id_column = "id INTEGER NOT NULL PRIMARY KEY"
+        time_type = "TIMESTAMP"
+    else:
+        id_column = "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+        time_type = "TIMESTAMPTZ"
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE activation (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                provenance VARCHAR(16) NOT NULL
+                    CHECK (provenance IN ('platform', 'handoff')),
+                basis VARCHAR(16) NOT NULL
+                    CHECK (basis IN ('gate', 'rollback', 'grandfathered')),
+                basis_record_id BIGINT,
+                platform_commit VARCHAR(64),
+                activated_at {time_type} NOT NULL,
+                CHECK ((basis = 'grandfathered') = (basis_record_id IS NULL))
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX activation_task_id_idx ON activation (task_id, id)"))
+    _reject_row_changes(connection, "activation")
+
+
 def _reject_row_changes(connection: Connection, table: str) -> None:
     """Make ``table`` append-only: the database itself rejects UPDATE, DELETE and TRUNCATE."""
     message = f"{table} is append-only"
@@ -299,6 +336,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
         "0006_move_unit_generation_payload_to_batch", _move_unit_generation_payload_to_batch
     ),
     SchemaMigration("0007_create_worktree_update", _create_worktree_update),
+    SchemaMigration("0008_create_activation", _create_activation),
 )
 
 

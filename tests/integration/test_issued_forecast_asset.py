@@ -6,12 +6,14 @@ Here: which runs issue, and how each issuing outcome becomes a materialization o
 
 import shutil
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 from dagster import AssetMaterialization, Definitions, MetadataValue, build_schedule_context
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.issued_forecast import (
@@ -29,7 +31,7 @@ from shiro_mlops.pipelines.task_pipelines import (
 )
 from shiro_mlops.tasks.definition import replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import SavedModel, model_directory
+from shiro_mlops.tasks.model_store import ModelStore, SavedModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
@@ -64,11 +66,8 @@ def repo(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
 
 
 @pytest.fixture
-def trained(
-    repo: TimeSeriesRepository, dagster_instance, tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> SavedModel:
-    """A trained model on disk and the materialization that recorded it in MLflow."""
-    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+def trained(repo: TimeSeriesRepository, dagster_instance, isolated_models_dir: Path) -> SavedModel:
+    """A trained, activated model on disk and the materialization that recorded it in MLflow."""
     saved = _train_and_save(repo, n_estimators=20)
     _report_model_materialization(
         dagster_instance,
@@ -84,11 +83,15 @@ def _report_model_materialization(instance, metadata: dict) -> None:
 def _train_and_save(repo: TimeSeriesRepository, *, n_estimators: int) -> SavedModel:
     return train_and_install_forecast_model(
         repo,
-        settings.models_dir,
+        _models(repo),
         as_of=ISSUED_AT,
         min_training_hours=HOURS,
         n_estimators=n_estimators,
     )
+
+
+def _models(repo: TimeSeriesRepository) -> ModelStore:
+    return ModelStore(settings.models_dir, ActivationStore(repo.engine))
 
 
 def _job(repo: TimeSeriesRepository):
@@ -112,7 +115,9 @@ def _issue(
     The run records it started ``started_after`` the tick, or has no start time with None.
     """
     execution = issued_forecast_schedule.evaluate_tick(
-        build_schedule_context(instance=instance, scheduled_execution_time=tick)
+        build_schedule_context(
+            instance=instance, scheduled_execution_time=tick, resources={"time_series_repo": repo}
+        )
     )
     [request] = execution.run_requests
     with pytest.MonkeyPatch.context() as patch:
@@ -301,7 +306,10 @@ def test_run_launched_from_the_schedule_tick_preview_issues_nothing(
     result = _job(repo).execute_in_process(
         instance=dagster_instance,
         tags=tick_preview_launch_tags(
-            issued_forecast_schedule, preview_tick, instance=dagster_instance
+            issued_forecast_schedule,
+            preview_tick,
+            instance=dagster_instance,
+            resources={"time_series_repo": repo},
         ),
         raise_on_error=False,
     )
@@ -318,10 +326,14 @@ def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     execution = issued_forecast_schedule.evaluate_tick(
-        build_schedule_context(instance=dagster_instance, scheduled_execution_time=TICK)
+        build_schedule_context(
+            instance=dagster_instance,
+            scheduled_execution_time=TICK,
+            resources={"time_series_repo": repo},
+        )
     )
     [request] = execution.run_requests
-    shutil.rmtree(model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST))
+    shutil.rmtree(trained.directory)
     runs_start_at(monkeypatch, dagster_instance, TICK + ON_TIME)
 
     result = _job(repo).execute_in_process(
@@ -339,18 +351,18 @@ def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
     assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
 
 
-def test_a_model_saved_before_the_artifact_format_issues_nothing(
+def test_an_activated_model_whose_files_changed_issues_nothing(
     repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
 ) -> None:
-    """An issued forecast is kept for good; a model without a declaration has unknown inputs."""
+    """An issued forecast is kept for good; files that no longer hash to their name are not servable."""
     (trained.directory / "declaration.json").rename(trained.directory / "metadata.json")
 
     result = _issue(repo, dagster_instance)
 
     assert not result.success
     description = _failure_description(result)
-    assert "declaration.json" in description
-    assert "retrain" in description
+    assert trained.sha256 in description
+    assert "not servable" in description
     assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
 
 

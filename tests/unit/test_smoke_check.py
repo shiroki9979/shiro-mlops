@@ -36,12 +36,13 @@ from shiro_mlops.pipelines.smoke_check import (
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from tests.conftest import TEST_MIN_LOAD_HOURS
 from tests.helpers import (
     derived_hourly_load,
-    hand_copied_model_double,
     install_model_double,
     override_task_policies,
+    unactivated_model_double,
     write_derived_load,
 )
 
@@ -174,13 +175,13 @@ def test_cold_start_reports_waiting_readiness_without_failing(
 
 
 def test_recovered_stack_reports_both_ticks_triggering(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     write_derived_load(
         test_repo.engine, derived_hourly_load(min_hours, datetime(2026, 9, 26, 23, 0))
     )
     for task_id in deployed_tasks():
-        install_model_double(isolated_models_dir, task_id)
+        install_model_double(model_store, task_id)
         dagster_instance.report_runless_asset_event(
             AssetMaterialization(TaskPipelineNames(task_id).model)
         )
@@ -267,7 +268,7 @@ def test_task_scope_is_ready_while_another_task_still_accumulates(
     test_repo: TimeSeriesRepository,
     dagster_instance,
     monkeypatch: pytest.MonkeyPatch,
-    isolated_models_dir: Path,
+    model_store: ModelStore,
 ) -> None:
     """M6 acceptance: one task ready must not be blocked by another task's higher threshold."""
     override_task_policies(
@@ -276,7 +277,7 @@ def test_task_scope_is_ready_while_another_task_still_accumulates(
     write_derived_load(
         test_repo.engine, derived_hourly_load(TEST_MIN_LOAD_HOURS, datetime(2026, 9, 26, 23, 0))
     )
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -416,9 +417,9 @@ def test_issued_forecast_tick_waits_for_the_first_model_without_launching_a_run(
 
 
 def test_issued_forecast_tick_would_issue_once_a_model_exists_without_launching_a_run(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -552,13 +553,13 @@ def test_record_without_model_directory_fails_without_require_ready(
 
 
 def test_model_directory_without_record_fails_and_keeps_load_lines_unchanged(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     """dagster_home volume removed but data/models kept: the model line names the missing record."""
     deployment = _ready_deployment(test_repo, dagster_instance)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     before = {result.name: result for result in check_downstream_readiness(deployment, scope)}
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
 
     results = {result.name: result for result in check_downstream_readiness(deployment, scope)}
 
@@ -574,12 +575,12 @@ def test_model_directory_without_record_fails_and_keeps_load_lines_unchanged(
     assert exit_code(results.values(), require_ready=False) == 1
 
 
-def test_hand_copied_model_directory_with_record_fails(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+def test_a_stored_model_no_activation_names_with_record_fails(
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
-    """A directory the model store did not install counts as no model, as loading it would fail."""
+    """Only the newest activation names the serving model; other stored files count as none."""
     deployment = _ready_deployment(test_repo, dagster_instance)
-    hand_copied_model_double(isolated_models_dir)
+    unactivated_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -592,13 +593,13 @@ def test_hand_copied_model_directory_with_record_fails(
 
 
 def test_trained_task_model_line_passes_and_waits_before_first_training(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     deployment = _ready_deployment(test_repo, dagster_instance)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
 
     untrained = _model_line(check_downstream_readiness(deployment, scope))
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -612,11 +613,11 @@ def test_trained_task_model_line_passes_and_waits_before_first_training(
 
 
 def test_task_scope_reports_only_the_scoped_task_model_line(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     other_tasks = set(deployed_tasks()) - {DYNAMIC_HORIZON_FORECAST}
     for task_id in other_tasks:
-        install_model_double(isolated_models_dir, task_id)
+        install_model_double(model_store, task_id)
 
     results = run_smoke_check(
         Deployment(defs, test_repo, dagster_instance, NOW), task_id=DYNAMIC_HORIZON_FORECAST

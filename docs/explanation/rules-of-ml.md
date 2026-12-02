@@ -145,7 +145,7 @@
 原文：*Detect problems before exporting models.*
 
 - **要點**：匯出到 serving 的模型出問題，就是使用者看得到的問題。匯出前做健全性檢查，例如確認保留資料上的表現合理；對資料仍有疑慮就不要匯出。未匯出模型的問題寄信即可，面對使用者的模型出問題可能要呼叫值班。
-- **對照（缺口）**：`{task_id}__model` 訓練完成後即以 `save_model` 原子交換進模型目錄（[task_pipelines.py](../../src/shiro_mlops/pipelines/task_pipelines.py)），已發布預報每個 tick 重新載入模型，下一次發布就使用它；健康判定在之後的 `{task_id}__monitoring` 執行，`WARNING` 只回報、不阻擋安裝（[Dagster 排程](../reference/dagster-schedules.md)）。已有的防線是：輸入配方不符時拒絕載入，高負載預警的訓練標籤只有單一類別時拒絕訓練。
+- **對照（缺口）**：`{task_id}__model` 訓練完成後即存入模型存放並寫一筆生效紀錄（[task_pipelines.py](../../src/shiro_mlops/pipelines/task_pipelines.py)），已發布預報每個 tick 重新載入最新一筆生效紀錄指到的模型，下一次發布就使用它；健康判定在之後的 `{task_id}__monitoring` 執行，`WARNING` 只回報、不阻擋安裝（[Dagster 排程](../reference/dagster-schedules.md)）。已有的防線是：輸入配方不符時拒絕載入，高負載預警的訓練標籤只有單一類別時拒絕訓練。
 
   補這個缺口時要與 [ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 區分。該 ADR 決定健康檢查為 `WARNING` 時照常發布，理由是暫停發布會讓預報實績避開表現差的期間。安裝關卡處理的是另一件事：新訓練的模型未通過檢查時，保留前一版繼續當現役模型，發布本身不中斷。
 

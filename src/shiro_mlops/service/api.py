@@ -18,6 +18,7 @@ from shiro_mlops.core.constants import DATETIME_COL, DEFAULT_HORIZON_HOURS, MAX_
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
@@ -39,6 +40,7 @@ from shiro_mlops.tasks.deployed import (
     deployed_task,
     deployed_tasks,
 )
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
 from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
@@ -389,7 +391,7 @@ def create_app(
         app.state.repository = root
         app.state.served_tasks = served_tasks or ServedTasks.load(
             deployed_tasks(),
-            settings.models_dir,
+            ModelStore(settings.models_dir, ActivationStore(root.engine)),
             runtime=TaskRuntime.from_composition_root(root),
             clock=taiwan_now,
         )

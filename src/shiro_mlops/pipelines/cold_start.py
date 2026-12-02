@@ -1,13 +1,13 @@
 """Cold-start stage of one ML task and what each of its schedules does about it (#288).
 
-Three facts decide it: the minimum-accumulation gate, whether the model directory
-holds a model the model store installed, and whether the training record (the
-``{task_id}__model`` materialization) exists. Schedules take their decision and
+Three facts decide it: the minimum-accumulation gate, whether the model store holds
+the model the task's newest activation names (the "model directory" side), and
+whether the training record (the ``{task_id}__model`` materialization) exists. Schedules take their decision and
 skip reason from here instead of probing those facts themselves, so the stage
 names in docs/reference/dagster-schedules.md hold for every schedule.
 
-Only presence counts: no model is loaded and no hash compared. Training installs
-the directory before it records the materialization, so comparing hashes would
+Only presence counts: no model is loaded and no hash compared. Training stores and
+activates the model before it records the materialization, so comparing hashes would
 call every training run's gap between the two a mismatch.
 """
 
@@ -22,7 +22,7 @@ from dagster import AssetKey, DagsterInstance, RunRequest, SkipReason
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import AccumulationOutcome, TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.model_store import has_installed_model, model_directory
+from shiro_mlops.tasks.model_store import ModelStore, task_directory
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 
@@ -60,7 +60,9 @@ class ScheduleDecision:
 
 @dataclass(frozen=True)
 class ModelPresence:
-    """Whether the training record and the model directory each hold a model of one task.
+    """Whether the training record and the model store each hold a model of one task.
+
+    ``installed`` means the newest activation names a directory the store holds.
 
     Read without the accumulation gate, so a decision that only needs one side's
     model never queries the load store.
@@ -111,7 +113,7 @@ class ColdStart:
             case ColdStartStage.TRAINED:
                 return (
                     f"Trained: {names.model} has a materialization and "
-                    f"{self.models.directory} holds the installed model."
+                    f"{self.models.directory} holds the activated model."
                 )
             case ColdStartStage.RECORD_DIRECTORY_MISMATCH:
                 return _describe_mismatch(self.models)
@@ -147,15 +149,15 @@ def read_training_decision(task: TaskDefinition, *, runtime: TaskRuntime) -> Sch
 
 
 def read_model_presence(
-    task_id: str, *, instance: DagsterInstance, models_root: Path
+    task_id: str, *, instance: DagsterInstance, models: ModelStore
 ) -> ModelPresence:
-    """Probe the training record and the model directory; loads no model."""
+    """Probe the training record and the activated model's directory; loads no model."""
     names = TaskPipelineNames(task_id)
     return ModelPresence(
         names=names,
-        directory=model_directory(models_root, task_id),
+        directory=task_directory(models.root, task_id),
         recorded=instance.get_latest_materialization_event(AssetKey(names.model)) is not None,
-        installed=has_installed_model(models_root, task_id),
+        installed=models.has_active_model(task_id),
     )
 
 
@@ -164,11 +166,11 @@ def read_cold_start(
     *,
     runtime: TaskRuntime,
     instance: DagsterInstance,
-    models_root: Path,
+    models: ModelStore,
 ) -> ColdStart:
     """Read all three facts for one task; the gate is summarized, never the full load history."""
     return ColdStart(
-        models=read_model_presence(task.task_id, instance=instance, models_root=models_root),
+        models=read_model_presence(task.task_id, instance=instance, models=models),
         readiness=check_training_readiness(task, runtime),
     )
 
@@ -191,12 +193,12 @@ def _describe_mismatch(models: ModelPresence) -> str:
     if models.recorded:
         missing = (
             f"the model directory {models.directory} holds no model installed by the model "
-            f"store, while {models.names.model} has a materialization"
+            f"store under the newest activation, while {models.names.model} has a materialization"
         )
     else:
         missing = (
             f"the training record has no {models.names.model} materialization, while "
-            f"{models.directory} holds a model"
+            f"{models.directory} holds the activated model"
         )
     return (
         f"Training record and model directory disagree: {missing}. "

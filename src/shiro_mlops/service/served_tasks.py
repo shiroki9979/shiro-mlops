@@ -1,7 +1,7 @@
 """The deployed tasks as this API process serves them: model state, readiness and prediction.
 
-Each task's model is loaded once into its state, keeping the sha256 of the directory
-version it was read from. ``served_models`` hands callers that state itself, not flags derived from it.
+Each task's model is loaded once into its state: the model the task's newest activation
+names, with that sha256. ``served_models`` hands callers that state itself, not flags derived from it.
 Without a model, the state's ``reason`` is the only source of the text that model
 state, readiness and prediction report. Readiness is the closed ``ReadinessState``
 union, handed to callers as it is, never as flags. ``_classify`` decides what an error
@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import ClassVar, Self, assert_never
 
 import pandas as pd
@@ -28,7 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.deployed import UnknownTaskError
-from shiro_mlops.tasks.model_store import load_model_with_sha256
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
@@ -112,14 +111,14 @@ class ServedTasks:
     def load(
         cls,
         tasks: Mapping[str, TaskDefinition],
-        model_root: Path,
+        models: ModelStore,
         *,
         runtime: TaskRuntime,
         clock: Callable[[], pd.Timestamp],
     ) -> Self:
-        """Load each task's model with its sha256; a failed load leaves only that task unserved."""
-        models = {task_id: _load_state(model_root, task) for task_id, task in tasks.items()}
-        return cls(tasks, models, runtime=runtime, clock=clock)
+        """Load each task's activated model with its sha256; a failed load leaves only that task unserved."""
+        states = {task_id: _load_state(models, task) for task_id, task in tasks.items()}
+        return cls(tasks, states, runtime=runtime, clock=clock)
 
     def task(self, task_id: str) -> TaskDefinition:
         """One served task definition; unknown ids fail loudly."""
@@ -198,12 +197,12 @@ def _classify(error: Exception, *, activity: str, task_id: str) -> InputsUnavail
             return Failed(str(error))
 
 
-def _load_state(root: Path, task: TaskDefinition) -> ModelState:
-    """A broken model leaves only its own task unserved; the other tasks still load."""
+def _load_state(models: ModelStore, task: TaskDefinition) -> ModelState:
+    """A broken model or unreadable activation leaves only its own task unserved."""
     try:
-        loaded = load_model_with_sha256(root, task)
+        loaded = models.load_active(task)
     except Exception as error:
-        logger.exception("Could not load the %s model from %s.", task.task_id, root)
+        logger.exception("Could not load the %s model from %s.", task.task_id, models.root)
         return LoadFailed(f"Model failed to load: {type(error).__name__}: {error}")
     if loaded is None:
         return Untrained()

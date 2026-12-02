@@ -85,20 +85,23 @@ def test_timescaledb_records_every_shipped_migration_once(migrated_engine: Engin
 
 
 @pytest.mark.parametrize(
-    "statement",
+    ("table", "statement"),
     [
-        "UPDATE worktree_update SET detail = ''",
-        "DELETE FROM worktree_update",
-        "TRUNCATE worktree_update",
+        ("worktree_update", "UPDATE worktree_update SET detail = ''"),
+        ("worktree_update", "DELETE FROM worktree_update"),
+        ("worktree_update", "TRUNCATE worktree_update"),
+        ("activation", "UPDATE activation SET platform_commit = ''"),
+        ("activation", "DELETE FROM activation"),
+        ("activation", "TRUNCATE activation"),
     ],
 )
-def test_timescaledb_keeps_the_worktree_update_log_append_only(
-    migrated_engine: Engine, statement: str
+def test_timescaledb_keeps_platform_record_tables_append_only(
+    migrated_engine: Engine, table: str, statement: str
 ) -> None:
     """Statement-level triggers reject the change even when no row matches."""
     ensure_timescale_hypertables(migrated_engine)
 
-    with pytest.raises(DatabaseError, match="worktree_update is append-only"):
+    with pytest.raises(DatabaseError, match=f"{table} is append-only"):
         with migrated_engine.begin() as connection:
             connection.execute(text(statement))
 

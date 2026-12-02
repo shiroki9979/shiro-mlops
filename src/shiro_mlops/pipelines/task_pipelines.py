@@ -33,9 +33,11 @@ from dagster import (
     define_asset_job,
     schedule,
 )
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
 from shiro_mlops.pipelines.cold_start import read_cold_start, read_training_decision
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.schedules import CWA_OBSERVATION_ASSET, HOURLY_ACTUAL_LOAD_ASSET
@@ -44,7 +46,8 @@ from shiro_mlops.pipelines.tracking import log_training_run
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
-from shiro_mlops.tasks.model_store import save_model
+from shiro_mlops.tasks.deployed import deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.runner import (
     MonitoringReport,
     TaskNotReady,
@@ -167,19 +170,20 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
     @asset(
         name=names.model,
         group_name=names.task_id,
-        description="Train through the runner, save the native model, and track it in MLflow",
+        description=(
+            "Train through the runner, store and activate the native model, and track it in MLflow"
+        ),
         ins={"features": AssetIn(key=AssetKey(names.features))},
+        required_resource_keys={TIME_SERIES_REPO},
     )
     def model(context: AssetExecutionContext, features: pd.DataFrame) -> Output[dict[str, Any]]:
         data = training_data_from_table(task, features)
         trained = fit_task(task, data)
         metrics = {name: float(value) for name, value in trained.metrics.items()}
         as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
-        saved = save_model(
-            settings.models_dir,
-            task.task_id,
-            platform_artifact(task, trained.model, data, as_of=as_of),
-        )
+        models = platform_model_store(getattr(context.resources, TIME_SERIES_REPO).engine)
+        saved = models.save(task.task_id, platform_artifact(task, trained.model, data, as_of=as_of))
+        _activate_trained_model(models, task.task_id, saved.sha256)
         run_id, model_version = _track(context, task, metrics, saved.directory)
         return Output(
             value=dict(
@@ -204,6 +208,32 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
         )
 
     return model
+
+
+def platform_model_store(engine: Engine) -> ModelStore:
+    """The model store on ``DATA_DIR/models``, after adopting models of the earlier layout.
+
+    Every Dagster reader and writer of models opens the store here, so the first one
+    after the upgrade adopts each deployed task's model (``ModelStore.adopt_existing``);
+    later calls find nothing to adopt. The API mounts the models read-only and never
+    adopts.
+    """
+    models = ModelStore(settings.models_dir, ActivationStore(engine))
+    for task_id in sorted(deployed_tasks()):
+        models.adopt_existing(task_id)
+    return models
+
+
+def _activate_trained_model(models: ModelStore, task_id: str, sha256: str) -> None:
+    """Make the platform training result the serving model.
+
+    TODO(#479): refer to the gate verdict once the gate exists; until then nothing
+    decides, so the basis is ``grandfathered``. TODO(#481): the reconciler writes
+    activations instead.
+    """
+    models.record_activation(
+        task_id, sha256, provenance=Provenance.PLATFORM, basis=ActivationBasis.GRANDFATHERED
+    )
 
 
 @dataclass(frozen=True)
@@ -325,11 +355,12 @@ def _monitoring_schedule(
         required_resource_keys={TIME_SERIES_REPO},
     )
     def monitoring_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
+        repository = getattr(context.resources, TIME_SERIES_REPO)
         cold_start = read_cold_start(
             task,
-            runtime=_runtime(context),
+            runtime=TaskRuntime.from_composition_root(repository),
             instance=context.instance,
-            models_root=settings.models_dir,
+            models=platform_model_store(repository.engine),
         )
         return cold_start.monitoring.run_or_skip(tick_run_request(context))
 

@@ -15,11 +15,13 @@ from shiro_mlops.core import database
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import SQLITE_DEFAULT_SCHEMA, ensure_timescale_hypertables
 from shiro_mlops.core.storage_time import register_sqlite_datetime_adapter
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
@@ -117,6 +119,12 @@ def isolated_models_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     """Point DATA_DIR at a temporary directory and return its (not yet created) model root."""
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
     return settings.models_dir
+
+
+@pytest.fixture
+def model_store(isolated_models_dir: Path, sqlite_engine: Engine) -> ModelStore:
+    """The model store on the isolated model root, reading activations from the test database."""
+    return ModelStore(isolated_models_dir, ActivationStore(sqlite_engine), clock=fixture_clock)
 
 
 @pytest.fixture

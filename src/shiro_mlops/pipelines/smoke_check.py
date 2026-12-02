@@ -37,6 +37,7 @@ from shiro_mlops.core.image_dependencies import (
     ImageDependenciesMismatchError,
     verify_image_dependencies,
 )
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
@@ -49,6 +50,7 @@ from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
@@ -404,7 +406,9 @@ def _check_model(
     """The cold-start stage the schedules read: a record/directory mismatch fails without --require-ready."""
     try:
         models = read_model_presence(
-            task.task_id, instance=deployment.instance, models_root=settings.models_dir
+            task.task_id,
+            instance=deployment.instance,
+            models=ModelStore(settings.models_dir, ActivationStore(deployment.repository.engine)),
         )
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return CheckResult(

@@ -23,7 +23,11 @@ from shiro_mlops.tasks.artifact import (
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, HandoffProvenance, PlatformProvenance
 from shiro_mlops.tasks.definition import replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import load_model_with_sha256, save_model
+from shiro_mlops.tasks.model_store import (
+    load_model_with_sha256,
+    model_directory_sha256,
+    save_model,
+)
 from shiro_mlops.tasks.runner import fit_task
 from shiro_mlops.tasks.types.base import PredictionData, TrainingData
 from tests.helpers import hourly_load_with_weather
@@ -157,7 +161,7 @@ def test_serving_follows_the_model_declaration_when_training_params_changed(
 ) -> None:
     """Editing ``[training.params]`` no longer refuses the model (ModelRecipeMismatchError)."""
     task = _task()
-    save_model(
+    saved = save_model(
         tmp_path,
         task.task_id,
         platform_artifact(task, trained_model, _training_data(), as_of=TRAINED_AS_OF),
@@ -169,9 +173,8 @@ def test_serving_follows_the_model_declaration_when_training_params_changed(
         weather=replace(training.weather, fields=("temperature",)),
     )
 
-    loaded = load_model_with_sha256(tmp_path, edited)
+    loaded = load_model_with_sha256(tmp_path, edited, saved.sha256)
 
-    assert loaded is not None
     assert isinstance(loaded.model, DeclaredModel)
     inputs = serving_inputs(loaded.model)
     assert inputs.requirements.lookback_hours == 168
@@ -182,29 +185,30 @@ def test_a_model_directory_without_a_declaration_is_refused_until_retrained(
     trained_model, tmp_path: Path
 ) -> None:
     """A model saved before the artifact format holds only ``metadata.json`` and ``model.txt``."""
-    directory = tmp_path / DYNAMIC_HORIZON_FORECAST
-    save_model(
+    saved = save_model(
         tmp_path,
         DYNAMIC_HORIZON_FORECAST,
         platform_artifact(_task(), trained_model, _training_data(), as_of=TRAINED_AS_OF),
     )
-    (directory / DECLARATION_FILE).rename(directory / "metadata.json")
+    (saved.directory / DECLARATION_FILE).rename(saved.directory / "metadata.json")
+    sha256 = model_directory_sha256(saved.directory)
+    saved.directory.rename(saved.directory.with_name(sha256))
 
     with pytest.raises(ValueError, match=f"no {DECLARATION_FILE}.*retrain"):
-        load_model_with_sha256(tmp_path, _task())
+        load_model_with_sha256(tmp_path, _task(), sha256)
 
 
 def test_a_model_declared_for_another_task_is_refused(trained_model, tmp_path: Path) -> None:
     task = _task()
     other = replace(task, task_id="other_forecast")
-    save_model(
+    saved = save_model(
         tmp_path,
         task.task_id,
         platform_artifact(other, trained_model, _training_data(), as_of=TRAINED_AS_OF),
     )
 
     with pytest.raises(ValueError, match="other_forecast"):
-        load_model_with_sha256(tmp_path, task)
+        load_model_with_sha256(tmp_path, task, saved.sha256)
 
 
 # --- the golden artifact of format version 1 ------------------------------------------------
