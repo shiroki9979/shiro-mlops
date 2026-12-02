@@ -29,6 +29,10 @@ from shiro_mlops.pipelines.issued_forecast import (
     issued_forecast_job,
     issued_forecast_schedule,
 )
+from shiro_mlops.pipelines.platform_model_cleanup import (
+    platform_model_cleanup_job,
+    platform_model_cleanup_schedule,
+)
 from shiro_mlops.pipelines.schedules import (
     cwa_forecast_job,
     cwa_forecast_schedule,
@@ -115,6 +119,7 @@ defs = Definitions(
         issued_forecast_schedule,
         forecast_track_record_schedule,
         forecast_view_export_schedule,
+        platform_model_cleanup_schedule,
     ],
     sensors=[serving_reconciler, handoff_evaluation],
     jobs=[
@@ -127,6 +132,7 @@ defs = Definitions(
         forecast_track_record_job,
         forecast_view_export_job,
         handoff_evaluation_job,
+        platform_model_cleanup_job,
     ],
     resources={
         "io_manager": io_manager,

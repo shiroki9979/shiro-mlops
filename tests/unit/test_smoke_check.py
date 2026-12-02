@@ -23,6 +23,7 @@ from shiro_mlops.pipelines.smoke_check import (
     FORECAST_TRACK_RECORD_SCHEDULES,
     FORECAST_VIEW_EXPORT_SCHEDULES,
     ISSUED_FORECAST_SCHEDULES,
+    PLATFORM_MODEL_CLEANUP_SCHEDULES,
     CheckStatus,
     Deployment,
     check_downstream_readiness,
@@ -55,11 +56,12 @@ ISSUED_SCHEDULE = "issued_forecast_schedule"
 ISSUED_WAITS = 2
 TRACK_RECORD_SCHEDULE = "forecast_track_record_schedule"
 EXPORT_SCHEDULE = "forecast_view_export_schedule"
-# 擷取、預報實績與匯出排程停用時皆為 FAIL；冷啟動時一起開啟。
+# 擷取、預報實績、匯出與平台模型清理排程停用時皆為 FAIL；冷啟動時一起開啟。
 ALWAYS_ON_SCHEDULES = (
     len(EXPECTED_SCHEDULES)
     + len(FORECAST_TRACK_RECORD_SCHEDULES)
     + len(FORECAST_VIEW_EXPORT_SCHEDULES)
+    + len(PLATFORM_MODEL_CLEANUP_SCHEDULES)
 )
 ALL_SCHEDULES = frozenset(schedule.name for schedule in defs.schedules)
 
@@ -306,6 +308,7 @@ def test_task_scope_keeps_ingestion_schedules_and_drops_other_tasks() -> None:
         *(f"schedule {name}" for name in ISSUED_FORECAST_SCHEDULES),
         *(f"schedule {name}" for name in FORECAST_TRACK_RECORD_SCHEDULES),
         *(f"schedule {name}" for name in FORECAST_VIEW_EXPORT_SCHEDULES),
+        *(f"schedule {name}" for name in PLATFORM_MODEL_CLEANUP_SCHEDULES),
         f"schedule {names.training_schedule}",
         f"schedule {names.monitoring_schedule}",
     ]

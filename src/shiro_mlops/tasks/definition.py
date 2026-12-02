@@ -277,13 +277,11 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         contract = get_output_contract(spec.output_contract)
     except UnknownOutputContractError as error:
         raise TaskDefinitionError(path, f"output_contract: {error}") from error
-    if spec.training is None:
-        raise TaskDefinitionError(
-            path,
-            "training: required while a task can serve only a model the platform trained; "
-            "a task without [training] needs a pinned model, which cannot be declared yet",
-        )
-    training = _training_spec(path, spec.training, contract.name, catalog)
+    training = (
+        None
+        if spec.training is None
+        else _training_spec(path, spec.training, contract.name, catalog)
+    )
     return TaskDefinition(
         task_id=spec.task_id,
         subject=spec.subject,

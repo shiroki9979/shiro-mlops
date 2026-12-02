@@ -1,16 +1,18 @@
 """Desired-state files ``serving/<task_id>.toml``: schema and one-to-one with ``tasks/`` (spec seam 4)."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.tasks.deployed import deployed_tasks
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.serving_state import (
     ServingState,
     ServingStateError,
     load_serving_state,
     load_serving_states,
+    pinned_only_problem,
 )
 
 SHA = "0123456789abcdef" * 4
@@ -31,6 +33,43 @@ def test_every_shipped_desired_state_file_follows_the_schema() -> None:
 def test_shipped_task_configs_and_desired_state_files_name_the_same_ml_tasks() -> None:
     """Either side having an extra or missing ML task fails here (ADR-0020 §2.4)."""
     assert set(load_serving_states(settings.serving_dir)) == set(deployed_tasks())
+
+
+def test_every_shipped_task_without_training_is_pinned_and_never_trained_on_schedule() -> None:
+    """A task the platform does not train has no platform model to fall back on (ADR-0020 §2.5)."""
+    states = load_serving_states(settings.serving_dir)
+
+    problems = {
+        task_id: pinned_only_problem(task, states[task_id])
+        for task_id, task in deployed_tasks().items()
+    }
+
+    assert problems == dict.fromkeys(deployed_tasks())
+
+
+@pytest.mark.parametrize(
+    ("trained", "pinned", "auto_train", "problem"),
+    [
+        (False, None, False, "pinned_model"),
+        (False, SHA, True, "auto_train"),
+        (False, None, True, "pinned_model"),
+        (False, SHA, False, None),
+        (True, None, True, None),
+    ],
+    ids=["pin-only-unpinned", "pin-only-auto-train", "pin-only-neither", "pin-only-ok", "trained"],
+)
+def test_a_task_without_training_needs_a_pin_and_no_scheduled_training(
+    trained: bool, pinned: str | None, auto_train: bool, problem: str | None
+) -> None:
+    shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    task = shipped if trained else replace(shipped, training=None)
+
+    found = pinned_only_problem(task, ServingState(task.task_id, pinned, auto_train))
+
+    if problem is None:
+        assert found is None
+    else:
+        assert found is not None and problem in found
 
 
 def test_a_desired_state_reads_the_pin_and_the_auto_train_switch(tmp_path: Path) -> None:
