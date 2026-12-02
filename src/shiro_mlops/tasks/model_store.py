@@ -156,10 +156,31 @@ def save_model(root: Path, task_id: str, model: DeclaredModel) -> SavedModel:
     never sees a half-written directory: the move is one rename of a complete one.
     Storing a model does not make it serve; an activation does.
     """
+    return _store_staged(root, task_id, model.save)
+
+
+def store_directory(root: Path, task_id: str, source: Path) -> SavedModel:
+    """Copy an artifact directory to ``<root>/<task_id>/<sha256>/``, hashing the copy, as ``save_model`` does."""
+    return _store_staged(root, task_id, lambda staging: shutil.copytree(source, staging))
+
+
+def delete_model(root: Path, task_id: str, sha256: str) -> Path:
+    """Remove a stored directory under the task's exclusive lock; return where it was.
+
+    Records about it stay; callers decide whether it may go.
+    """
+    directory = model_directory(root, task_id, sha256)
+    with _exclusive_lock(root, task_id):
+        if directory.is_dir():
+            shutil.rmtree(directory)
+    return directory
+
+
+def _store_staged(root: Path, task_id: str, write: Callable[[Path], object]) -> SavedModel:
     root.mkdir(parents=True, exist_ok=True)
     staging = root / f".{task_id}.staging-{uuid.uuid4().hex}"
     try:
-        model.save(staging)
+        write(staging)
         sha256 = model_directory_sha256(staging)
         target = model_directory(root, task_id, sha256)
         with _exclusive_lock(root, task_id):

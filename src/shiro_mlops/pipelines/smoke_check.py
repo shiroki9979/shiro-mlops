@@ -161,7 +161,7 @@ FORECAST_VIEW_EXPORT_SCHEDULES: dict[str, ExpectedSchedule] = {
 
 
 # SYNC(src/shiro_mlops/pipelines/platform_model_cleanup.py, docs/reference/dagster-schedules.md): 排程名稱、
-# job 與 cron 三處一起修改（文件第 12 項）
+# job 與 cron 三處一起修改（文件第 13 項）
 PLATFORM_MODEL_CLEANUP_SCHEDULES: dict[str, ExpectedSchedule] = {
     "platform_model_cleanup_schedule": ExpectedSchedule(
         "platform_model_cleanup_job",

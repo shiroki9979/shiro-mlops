@@ -27,7 +27,7 @@ from shiro_mlops.tasks.retention import clean_platform_models
 from shiro_mlops.tasks.serving_state import load_serving_state
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與
-# cron 由 smoke_check.PLATFORM_MODEL_CLEANUP_SCHEDULES 重述，連同文件第 12 項一起修改
+# cron 由 smoke_check.PLATFORM_MODEL_CLEANUP_SCHEDULES 重述，連同文件第 13 項一起修改
 PLATFORM_MODEL_CLEANUP_JOB = "platform_model_cleanup_job"
 PLATFORM_MODEL_CLEANUP_SCHEDULE = "platform_model_cleanup_schedule"
 

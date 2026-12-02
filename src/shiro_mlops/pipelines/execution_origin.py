@@ -164,8 +164,7 @@ def run_as_of(
     so the asset can fail naming the tick as it names its other outcomes.
     """
     record = context.instance.get_run_record_by_id(context.run_id)
-    if record is None:
-        raise RuntimeError(f"Run {context.run_id} has no run record to resolve its as_of from")
+    assert record is not None, "a run in progress has a run record"
     started_at = (
         None if record.start_time is None else datetime.fromtimestamp(record.start_time, UTC)
     )
@@ -208,6 +207,11 @@ def scheduled_tick(context: ScheduleEvaluationContext) -> datetime | None:
     except CheckError:
         return None
     return _to_taiwan_local(tick)
+
+
+def sensor_evaluation_time() -> datetime:
+    """Now, in naive Taiwan-local time, for a sensor: a sensor evaluation has no tick."""
+    return _to_taiwan_local(datetime.now(UTC))
 
 
 def _to_taiwan_local(moment: datetime) -> datetime:

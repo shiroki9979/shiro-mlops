@@ -401,6 +401,36 @@ def _create_model_load(connection: Connection) -> None:
     _reject_row_changes(connection, "model_load")
 
 
+def _create_model_handoff(connection: Connection) -> None:
+    """Create the append-only log of hand-off submissions (ADR-0020 §2.1, §2.4).
+
+    One row per ``submit`` of a hand-off package: the SHA-256 of the copy in the
+    hand-off store, the declared source revision and data freeze, and whether the
+    source revision was an ancestor of the development branch at submission. Every
+    submission is kept.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE model_handoff (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                source_revision VARCHAR(64) NOT NULL,
+                freeze_sha256 CHAR(64) NOT NULL,
+                source_revision_on_dev BOOLEAN NOT NULL,
+                submitted_at {time_type} NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text("CREATE INDEX model_handoff_model_idx ON model_handoff (model_sha256, id)")
+    )
+    _reject_row_changes(connection, "model_handoff")
+
+
 def _record_columns(connection: Connection) -> tuple[str, str]:
     """The id column and timestamp type of a platform record table on this dialect."""
     if connection.dialect.name == "sqlite":
@@ -453,6 +483,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0009_create_servability_report", _create_servability_report),
     SchemaMigration("0010_create_gate_verdict", _create_gate_verdict),
     SchemaMigration("0011_create_model_load", _create_model_load),
+    SchemaMigration("0012_create_model_handoff", _create_model_handoff),
 )
 
 

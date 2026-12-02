@@ -166,38 +166,18 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 `check_servability`、規則代碼、成品檔案白名單與大小上限、信任邊界的兩道測試，以及 `load_model_with_sha256` 先比對雜湊再解析，已實作，見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。尚未落地的部分：
 
-- **呼叫端**：`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）、交付包的正式檢查與報告資料表，由各自的實作票接上；只有平台的結果算數。平台訓練的結果與退回的目標（[ML 任務設定 §8.4、§9.2](ml-tasks.md#92-核對規則)），以及 API 啟動與熱替換時的檢查（[REST API §2](rest-api.md#2-就緒狀態檢查)）已落地。
-- **`servability-source-revision-not-on-dev`**：規則已在，由呼叫端傳入 `source_revision_on_dev`；交付 CLI 的票以交付紀錄的祖先檢查接上。
+- **呼叫端**：平台訓練的結果、交付包的正式檢查（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)，交付包以交付紀錄的祖先檢查判 `servability-source-revision-not-on-dev`）與退回的目標（[ML 任務設定 §9.2](ml-tasks.md#92-核對規則)）已接上；API 啟動與熱替換時的檢查已落地，見 [REST API §2](rest-api.md#2-就緒狀態檢查)。`lab/` 交付前的預檢（不判 `servability-source-revision-not-on-dev`）由它的實作票接上；只有平台的結果算數。
 
 ### 6.5 評估閘門
 
-評估窗、勝出規則、判定的鍵與沿用、平台模型的推導，以及平台訓練走可服務檢查與閘門的流程已實作，見 [ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)。尚未落地的部分：
+評估窗、勝出規則、判定的鍵與沿用、平台模型的推導、平台訓練走可服務檢查與閘門的流程，以及交付包的對手與重評已實作，見 [ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy) 與 [§10.2](ml-tasks.md#102-評估handoffevaluator)。尚未落地的部分：
 
-- **交付包的對手與重評**：交付包比目前的現役模型；`inconclusive` 由每日排程重評，對手是重評當下要取代的對象，第一次有足夠資料的評估即為終局；釘選要生效時 `passed` 已過時（`verdict_holds` 為假）的，對目前的現役模型重評一次，仍須嚴格優於，落敗即終局。規則（`judge` 的嚴格優於、`gate_candidate` 的沿用）已在，由交付評估的票接上。
-- **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `handoff status` 查出，不複製、也不讓 `lab/` 讀資料庫。
+- **lab 預覽**：`lab/` 可以用 `open_freeze` 的 runtime 在凍結資料上執行同一個評分器，對手由研究者指定；預覽不算判定。對手成品以 `src/` 的唯讀載入函式依 SHA 從平台存放區取得，SHA 由 `python -m shiro_mlops.handoff serving <task_id>` 查出，不複製、也不讓 `lab/` 讀資料庫。
 
 ### 6.6 交付、存放與保留
 
-主機上的 CLI（提議：`uv run python -m shiro_mlops.handoff <子命令>`）：
+交付指令 `python -m shiro_mlops.handoff`（`submit`、`status`、`serving`、`delete`、`delete-freeze`）、交付包的評估 sensor 與 run、凍結檔的存在與雜湊檢查、凍結檔的刪除，以及交付包「待定或生效過的保留、其餘只能以 `delete` 刪除」已實作，見 [ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy) 與 [Dagster 排程](dagster-schedules.md)。兩種成品的路徑規則、平台模型的內容定址存放與既有模型接軌已落地，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)；平台模型的保留（目前的平台模型、現役模型與釘選的那一份不刪，不再服務滿 30 天或從未服務而被取代的由每日的 job 清理）已落地，見 [ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分：
 
-| 子命令 | 行為 |
-| :--- | :--- |
-| `submit <dir>` | fetch 後檢查宣告的 `source_revision` 是 `origin/dev` 的祖先；把成品複製進存放區並重新雜湊；寫一筆交付紀錄，記下祖先檢查的結果。可服務檢查與閘門不在這個指令裡執行 |
-| `status <sha>` | 印出人看的報告並輸出 JSON：可服務檢查的違規、閘門判定、雙方核心指標、評估窗、naive 基準、雙方被拒的起點、已待定的天數、是否曾經生效，以及這個 ML 任務目前可以退回的 SHA。研究者把報告貼進釘選的 PR |
-| `delete <sha>` | 只刪除從未生效、而且不是待定的交付包；其餘情況拒絕 |
-
-評估由 Dagster sensor 撿起尚未評估的交付，在它啟動的 run 裡先做可服務檢查、再跑閘門；期望狀態指到、但 `passed` 判定已過時的交付包，也由它重評；API 不解析沒有生效紀錄的成品。run 的逾時靠 run monitoring（[GitHub #426](https://github.com/shiroki9979/shiro-mlops/issues/426)）。
-
-| 成品 | 位置 | 保留 |
-| :--- | :--- | :--- |
-| 交付包 | `DATA_DIR/handoffs/<task_id>/<sha256>/` | 曾經生效過的永久保留，連同它引用的凍結資料；待定的保留；其餘只能以 `delete` 刪除 |
-
-兩種成品的路徑規則、平台模型的內容定址存放與既有模型接軌已落地，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)；平台模型的保留與每日的清理 job 已落地，見 [ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy) 與 [Dagster 排程](dagster-schedules.md)。上表交付包的保留與下列其餘細節仍是草案。
-
-存放的細節：
-
-- **凍結資料不搬運**：凍結檔留在主機的 `DATA_DIR/lab/freezes/`。`submit` 確認被引用的凍結檔在那裡而且 SHA-256 相符，否則拒絕。前提是凍結 CLI 一律寫進主機的 `DATA_DIR`，而不是連結工作樹自己的 `data/`；連結工作樹在 PR 合併後會被移除。
-- **凍結資料的刪除**：提供明確的刪除指令，被任何保留中的交付包引用的凍結檔拒絕刪除。
 - **判定與報告全部保留**：它們是資料庫的 append-only 列，不清理。
 - **冷啟動任務的第一次閘門**：接軌時仍是舊格式的任務沒有平台模型，第一次以新格式訓練的結果和 naive 基準比。
 - **新相依**：新任務類型的套件進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊改變時由主機更新指令重建映像。API 與 Dagster 的相依在 M11 不拆開，因為兩邊都要載入同一批成品。
@@ -208,11 +188,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.8 平台紀錄
 
-六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`）。工作樹更新紀錄 `worktree_update`、生效紀錄 `activation`、可服務檢查報告 `servability_report`、閘門判定 `gate_verdict` 與載入紀錄 `model_load` 已落地，見[資料契約 §3.5–§3.9](data-contracts.md#35-工作樹更新紀錄-worktree_update)；平台模型的推導見 [ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)。下表其餘一張的表名與欄位為提議。
-
-| 資料表 | 一列代表 | 主要欄位 |
-| :--- | :--- | :--- |
-| `model_handoff`（交付紀錄） | 一次 `submit` | `task_id`、`model_sha256`、`source_revision`、祖先檢查的結果、交付時間 |
+六張 append-only 資料表，依 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md) 以 migration 加入，連同拒絕修改與刪除的 trigger（`src/shiro_mlops/core/schema_migrations.py` 的 `_reject_row_changes`），已全部落地：工作樹更新紀錄 `worktree_update`、生效紀錄 `activation`、可服務檢查報告 `servability_report`、閘門判定 `gate_verdict`、載入紀錄 `model_load` 與交付紀錄 `model_handoff`，見[資料契約 §3.5–§3.10](data-contracts.md#35-工作樹更新紀錄-worktree_update)；平台模型的推導見 [ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)。
 
 ### 6.9 核對與生效
 

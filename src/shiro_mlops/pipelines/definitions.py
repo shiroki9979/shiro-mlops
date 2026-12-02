@@ -23,6 +23,7 @@ from shiro_mlops.pipelines.forecast_view_export import (
     forecast_view_export_job,
     forecast_view_export_schedule,
 )
+from shiro_mlops.pipelines.handoff_evaluation import handoff_evaluation, handoff_evaluation_job
 from shiro_mlops.pipelines.issued_forecast import (
     issued_forecast,
     issued_forecast_job,
@@ -120,7 +121,7 @@ defs = Definitions(
         forecast_view_export_schedule,
         platform_model_cleanup_schedule,
     ],
-    sensors=[serving_reconciler],
+    sensors=[serving_reconciler, handoff_evaluation],
     jobs=[
         *(job for pipeline in task_pipelines for job in pipeline.jobs),
         taipower_supply_demand_snapshot_job,
@@ -130,6 +131,7 @@ defs = Definitions(
         issued_forecast_job,
         forecast_track_record_job,
         forecast_view_export_job,
+        handoff_evaluation_job,
         platform_model_cleanup_job,
     ],
     resources={

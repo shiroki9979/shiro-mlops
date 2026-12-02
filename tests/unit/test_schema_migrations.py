@@ -41,6 +41,7 @@ RECORDED_IDS = [
     "0009_create_servability_report",
     "0010_create_gate_verdict",
     "0011_create_model_load",
+    "0012_create_model_handoff",
 ]
 
 
