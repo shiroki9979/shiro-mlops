@@ -216,7 +216,7 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
 
 
 def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule]:
-    """Ingestion, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus the two schedules of each checked task the platform trains."""
+    """Ingestion, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
     expected = {
         **EXPECTED_SCHEDULES,
         **ISSUED_FORECAST_SCHEDULES,
@@ -225,12 +225,11 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
         **PLATFORM_MODEL_CLEANUP_SCHEDULES,
     }
     for task in (tasks or deployed_tasks()).values():
-        if task.training is None:
-            continue
         names = TaskPipelineNames(task.task_id)
-        expected[names.training_schedule] = ExpectedSchedule(
-            names.training_job, task.training.schedule, TAIWAN_TZ
-        )
+        if task.training is not None:
+            expected[names.training_schedule] = ExpectedSchedule(
+                names.training_job, task.training.schedule, TAIWAN_TZ
+            )
         expected[names.monitoring_schedule] = ExpectedSchedule(
             names.monitoring_job, task.schedule.monitoring, TAIWAN_TZ
         )

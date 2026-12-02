@@ -46,6 +46,7 @@ from shiro_mlops.tasks.deployed import (
     deployed_tasks,
 )
 from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.monitoring import read_published_report
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.reconciler import Reconciler
 from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
@@ -246,6 +247,113 @@ def _response_model(task: TaskDefinition) -> type[TaskPredictionEnvelope]:
     )
 
 
+class MonitoringWarningBody(BaseModel):
+    source: Literal["health", "no_platform_win", "desired_not_in_effect", "not_loaded"] = Field(
+        description="Which of the four warning sources fired"
+    )
+    detail: str
+
+
+class ServingModelBody(BaseModel):
+    sha256: str
+    provenance: Literal["platform", "handoff"]
+    activation_id: int
+    activated_at: str
+    training_cutoff: str
+    training_cutoff_age_hours: float = Field(
+        description="Hours from the serving model's training cutoff to the report's as_of"
+    )
+    pinned: bool = Field(description="Whether the desired state pins the serving model")
+    pinned_platform: bool = Field(description="Whether the pinned model has platform provenance")
+    standby_platform_sha256: str | None = Field(
+        description="The platform model standing by while a platform model is pinned; else null"
+    )
+    standby_platform_changed: bool | None = Field(
+        description="Whether the standby platform model is no longer the pinned one; null unless pinned_platform"
+    )
+
+
+class ModelEvaluationBody(BaseModel):
+    target: Literal["serving", "platform"] = Field(description="Which model this evaluation is of")
+    sha256: str
+    provenance: Literal["platform", "handoff"]
+    training_cutoff: str
+    core_metric: str
+    core_metric_value: float | None = Field(description="null when the window cannot support it")
+    health_status: Literal["HEALTHY", "WARNING"] | None = Field(
+        description="The output contract's health rule with the task's [health]; null when inconclusive"
+    )
+    health_reason: str
+    window_start: str | None
+    window_end: str | None
+    origins: int
+    beats_serving: bool | None = Field(
+        description="For the platform model while pinned: whether it beats the serving model; else null"
+    )
+
+
+class UnevaluatedModelBody(BaseModel):
+    target: Literal["serving", "platform"]
+    sha256: str
+    reason: str = Field(description="Why the model could not be loaded, e.g. it was cleaned up")
+
+
+class DesiredStateBody(BaseModel):
+    pinned_model: str | None
+    outcome: str = Field(description="The reconciler's planned outcome")
+    desired_sha256: str | None
+    rejection: str | None = Field(
+        description="The reconciler's rejection code; null unless rejected"
+    )
+    detail: str
+
+
+class ApiLoadBody(BaseModel):
+    activation_id: int
+    loaded: bool = Field(description="Whether the API recorded a successful load of the activation")
+    deadline: str = Field(description="When a missing load starts to warn")
+    latest_failure: str | None
+
+
+class TrackRecordBody(BaseModel):
+    sha256: str
+    core_metric: str
+    core_metric_value: float | None
+    pairs: int
+    window_start: str
+    window_end: str
+
+
+class MonitoringReportBody(BaseModel):
+    task_id: str
+    as_of: str
+    status: Literal["HEALTHY", "WARNING"]
+    warnings: list[MonitoringWarningBody]
+    serving: ServingModelBody | None = Field(description="null before the first activation")
+    evaluations: list[ModelEvaluationBody]
+    unevaluated: list[UnevaluatedModelBody] = Field(
+        default_factory=list, description="Models the report could not load and did not evaluate"
+    )
+    desired: DesiredStateBody
+    load: ApiLoadBody | None
+    platform_days_without_win: int
+    track_record: TrackRecordBody | None = Field(
+        description="The serving model's core metric on the forecasts it issued; null for tasks that issue none"
+    )
+
+
+class TaskMonitoring(BaseModel):
+    task_id: str
+    report: MonitoringReportBody | None = Field(
+        description="The latest report {task_id}__monitoring published; null before its first run or when unreadable"
+    )
+    error: str | None = Field(description="Why a published report could not be read; else null")
+
+
+class MonitoringResponse(BaseModel):
+    tasks: list[TaskMonitoring]
+
+
 # 僅供 OpenAPI 描述；各任務的回應模型建構時即已驗證，端點不再以聯集重驗。
 TaskPredictionResponse = reduce(
     operator.or_, (_response_model(task) for _, task in sorted(deployed_tasks().items()))
@@ -318,6 +426,23 @@ def predict_for_task(
         model_sha256=served_prediction.model_sha256,
         predictions=_prediction_rows(outcome),
     )
+
+
+@routes.get("/monitoring", response_model=MonitoringResponse)
+def monitoring_reports(served: Served) -> MonitoringResponse:
+    """The latest monitoring report of each task, as the Dagster monitoring asset published it."""
+    return MonitoringResponse(
+        tasks=[_task_monitoring(task_id) for task_id in sorted(served.served_models())]
+    )
+
+
+def _task_monitoring(task_id: str) -> TaskMonitoring:
+    try:
+        payload = read_published_report(settings.monitoring_dir, task_id)
+        report = None if payload is None else MonitoringReportBody.model_validate(payload)
+    except (OSError, ValueError) as error:
+        return TaskMonitoring(task_id=task_id, report=None, error=str(error))
+    return TaskMonitoring(task_id=task_id, report=report, error=None)
 
 
 def _model_health(model: ServedModel) -> TaskModelHealth:

@@ -1,7 +1,7 @@
 # 如何將全台負載的預測對象遷移為 nationwide
 
 > - Created: 2026-09-27
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-02
 
 負責升級既有 TimescaleDB volume 的操作人員可依本指南，把 `raw_taipower_load` 的 `location` 欄改名為 `subject`，並將既有 `Taipei` 列遷移為 `nationwide`，過程中不遺失無法回補的全台逐時實際負載。預測對象與氣象代表點分離的設計理由見 [ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)，欄位契約見 [資料契約 §3](../reference/data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)，本指南不重複說明。
 
@@ -89,7 +89,7 @@ COMMIT;
    預期只有 `nationwide` 一列，筆數等於第 3 節的筆數。
 4. 在 Dagster UI 手動 materialize `raw_taipower_load` 一次，確認 run 成功，且重跑上一步查詢時仍只有 `nationwide`。
 5. 重新啟用 `hourly_actual_load_schedule`，並開啟新版的 `dynamic_horizon_forecast__training_schedule` 與 `dynamic_horizon_forecast__monitoring_schedule`。新版以資產工廠產生每個任務的資產與排程，舊的 `daily_training_schedule` 與 `hourly_drift_schedule` 已不存在，新排程預設為停用。
-6. 手動啟動一次 `dynamic_horizon_forecast__training_job`。Dagster 不會把舊資產 `trained_forecaster_model` 的 materialization 轉給新資產 `dynamic_horizon_forecast__model`，第一次訓練成功前監控排程會略過。
+6. 手動啟動一次 `dynamic_horizon_forecast__training_job`。Dagster 不會把舊資產 `trained_forecaster_model` 的 materialization 轉給新資產 `dynamic_horizon_forecast__model`，第一次訓練成功前發布排程會略過。
 
 ---
 

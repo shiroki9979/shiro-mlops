@@ -39,7 +39,6 @@ from shiro_mlops.data.weather_resolution import (
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
 from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition, WeatherSpec, require_training
-from shiro_mlops.tasks.output_contracts import HealthAssessment, get_output_contract
 
 # WHY-NOT(InsufficientLoadHistoryError): 看似未用的匯入是重新匯出；例外定義於預測輸入關卡，
 # runner 本身不引用它；只有 runner 的兩支整合測試由此匯入，保留這條既有匯入路徑。
@@ -147,18 +146,6 @@ class PredictionOutcome:
     predictions: pd.DataFrame
     weather: pd.DataFrame
     inputs: tuple[HourInputs, ...]
-
-
-@dataclass(frozen=True)
-class MonitoringReport:
-    """The output contract's health verdict on training metrics beside the newest persisted target."""
-
-    task_id: str
-    health: HealthAssessment
-    metrics: Mapping[str, float]
-    target_hours: int
-    latest_target_time: pd.Timestamp
-    latest_target_value: float
 
 
 # --- Training ------------------------------------------------------------------------------
@@ -284,32 +271,6 @@ def _observed_points(
         observed = with_datetime_column(observed)[[DATETIME_COL, *weather.fields]]
         points.append(PointWeather(point.location.alias, point.weight, observed))
     return points
-
-
-# --- Monitoring ----------------------------------------------------------------------------
-
-
-def monitor_task(
-    task: TaskDefinition, runtime: TaskRuntime, metrics: Mapping[str, float], *, as_of: datetime
-) -> MonitoringReport:
-    """Judge training metrics with the output contract's health rule and the task's thresholds.
-
-    Reads only the accumulation summary and the newest target row, never the full
-    history, because monitoring runs hourly. Raises ``TaskNotReady`` while the
-    minimum accumulation is unmet.
-    """
-    readiness = check_training_readiness(task, runtime, as_of=as_of)
-    if not readiness.ready:
-        raise TaskNotReady(readiness)
-    newest = _latest_target(task, runtime.hourly_actual_load, as_of, known_by=None)
-    return MonitoringReport(
-        task_id=task.task_id,
-        health=get_output_contract(task.output_contract).assess_health(task.health, metrics),
-        metrics=dict(metrics),
-        target_hours=readiness.valid_hours,
-        latest_target_time=pd.Timestamp(newest.hour),
-        latest_target_value=newest.load_mw,
-    )
 
 
 # --- Serving -------------------------------------------------------------------------------

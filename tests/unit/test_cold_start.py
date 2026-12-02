@@ -73,13 +73,9 @@ def test_minimum_accumulation_without_a_model_awaits_the_first_training(
     assert cold_start.stage is ColdStartStage.AWAITING_FIRST_TRAINING
     assert NAMES.training_job in cold_start.reason
     assert cold_start.training.runs
-    assert cold_start.monitoring.skip_reason == (
-        f"No {NAMES.model} materialization yet; {NAMES.monitoring_schedule} waits for "
-        f"the first successful {NAMES.training_job} run."
-    )
 
 
-def test_a_model_on_both_sides_is_trained_and_monitored(
+def test_a_model_on_both_sides_is_trained(
     test_repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, min_hours: int
 ) -> None:
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
@@ -90,10 +86,9 @@ def test_a_model_on_both_sides_is_trained_and_monitored(
 
     assert cold_start.stage is ColdStartStage.TRAINED
     assert cold_start.training.runs
-    assert cold_start.monitoring.runs
 
 
-def test_a_record_without_an_installed_model_is_a_mismatch_that_still_monitors(
+def test_a_record_without_an_installed_model_is_a_mismatch_that_still_trains(
     test_repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, min_hours: int
 ) -> None:
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
@@ -105,10 +100,9 @@ def test_a_record_without_an_installed_model_is_a_mismatch_that_still_monitors(
     assert f"the model directory {model_store.root / DYNAMIC_HORIZON_FORECAST}" in cold_start.reason
     assert f"Run {NAMES.training_job} once" in cold_start.reason
     assert cold_start.training.runs
-    assert cold_start.monitoring.runs
 
 
-def test_an_installed_model_without_a_record_is_a_mismatch_that_skips_monitoring(
+def test_an_installed_model_without_a_record_is_a_mismatch_that_still_trains(
     test_repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, min_hours: int
 ) -> None:
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
@@ -120,7 +114,6 @@ def test_an_installed_model_without_a_record_is_a_mismatch_that_skips_monitoring
     assert f"the training record has no {NAMES.model} materialization" in cold_start.reason
     assert f"Run {NAMES.training_job} once" in cold_start.reason
     assert cold_start.training.runs
-    assert cold_start.monitoring.skip_reason == cold_start.reason
 
 
 def test_a_stored_model_no_activation_names_does_not_count_as_a_model(
@@ -137,10 +130,10 @@ def test_a_stored_model_no_activation_names_does_not_count_as_a_model(
     assert "holds no model installed by the model store" in cold_start.reason
 
 
-def test_a_trained_task_whose_gate_closes_again_stays_trained_but_skips_training_and_monitoring(
+def test_a_trained_task_whose_gate_closes_again_stays_trained_but_skips_training(
     test_repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, min_hours: int
 ) -> None:
-    """Raising min_training_hours after training: both schedules skip for the accumulation reason."""
+    """Raising min_training_hours after training: training skips for the accumulation reason."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours - 1, LAST_HOUR))
     install_model_double(model_store)
     _record(dagster_instance)
@@ -149,7 +142,6 @@ def test_a_trained_task_whose_gate_closes_again_stays_trained_but_skips_training
 
     assert cold_start.stage is ColdStartStage.TRAINED
     assert "23 valid hourly observations" in cold_start.training.skip_reason
-    assert cold_start.monitoring.skip_reason == cold_start.training.skip_reason
 
 
 def test_stage_is_read_without_loading_the_model(

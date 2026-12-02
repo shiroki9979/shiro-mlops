@@ -2,8 +2,10 @@
 
 Each task definition with a ``[training]`` table yields ``{task_id}__features`` ->
 ``{task_id}__model`` -> ``{task_id}__monitoring``, a training job and a monitoring
-job, and their schedules in Asia/Taipei time. A task without ``[training]`` yields
-none of them: monitoring reads the metrics the model asset recorded. Ingestion assets stay source-centric and shared,
+job, and their schedules in Asia/Taipei time. A task without ``[training]`` serves
+only pinned models and yields the monitoring asset, job and schedule alone: monitoring
+replays the serving model and reads the platform records, never the training result.
+Ingestion assets stay source-centric and shared,
 so no task ever triggers an external API or reads snapshot tables. Assets only
 talk to the runner; task types never see Dagster
 (tests/unit/test_task_type_import_boundary.py).
@@ -40,15 +42,17 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.data.activation_store import ActivationStore, Provenance
+from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.gate_verdict_store import (
     GateVerdict,
     GateVerdictStore,
     RecordedGateVerdict,
     Verdict,
 )
+from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
-from shiro_mlops.pipelines.cold_start import read_cold_start, read_training_decision
+from shiro_mlops.pipelines.cold_start import read_training_decision
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.schedules import CWA_OBSERVATION_ASSET, HOURLY_ACTUAL_LOAD_ASSET
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
@@ -56,21 +60,20 @@ from shiro_mlops.pipelines.tracking import log_training_run
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
-from shiro_mlops.tasks.deployed import deployed_tasks
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import Contender, gate_candidate
 from shiro_mlops.tasks.model_store import (
     ModelStore,
     load_model_with_sha256,
     model_directory_sha256,
 )
+from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.runner import (
-    MonitoringReport,
     TaskNotReady,
     TaskRuntime,
     fit_task,
     load_training_data,
-    monitor_task,
     training_data_from_table,
     training_table,
 )
@@ -108,19 +111,24 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
     """Generate one task's assets, jobs, and schedules from its validated definition."""
     names = TaskPipelineNames(task_id)
     task = tasks[task_id]
+    monitoring_job = define_asset_job(
+        name=names.monitoring_job,
+        selection=AssetSelection.assets(names.monitoring),
+        description=f"Replay the model {task_id} serves and report on it and the platform records",
+    )
     if task.training is None:
-        return TaskPipeline(names=names, assets=(), jobs=(), schedules=())
+        return TaskPipeline(
+            names=names,
+            assets=(_monitoring_asset(names, task),),
+            jobs=(monitoring_job,),
+            schedules=(_monitoring_schedule(names, monitoring_job, task),),
+        )
 
     # downstream() 讓只掛在特定任務的資產（如 Feast 匯出）隨該任務訓練，不需另列。
     training_job = define_asset_job(
         name=names.training_job,
         selection=AssetSelection.assets(names.features).downstream(),
-        description=f"Read {task_id} training data, train, and report its health",
-    )
-    monitoring_job = define_asset_job(
-        name=names.monitoring_job,
-        selection=AssetSelection.assets(names.monitoring),
-        description=f"Judge the latest {task_id} model against the newest persisted target",
+        description=f"Read {task_id} training data, train, and report on the serving model",
     )
     return TaskPipeline(
         names=names,
@@ -400,44 +408,49 @@ def _text_metadata(entry: MetadataValue | None) -> str | None:
 
 
 def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefinition:
+    deps = [AssetKey(TARGET_SOURCE_ASSETS[task.target])]
+    if task.training is not None:
+        deps.append(AssetKey(names.model))
+
     @asset(
         name=names.monitoring,
         group_name=names.task_id,
-        description="Judge the latest model's metrics with the output contract's health rule",
+        description=(
+            "Replay the serving model with the output contract's scorer and health rule, evaluate "
+            "the platform model while pinned, and publish the report for the API"
+        ),
         required_resource_keys={TIME_SERIES_REPO},
-        ins={"model": AssetIn(key=AssetKey(names.model))},
-        deps=[AssetKey(TARGET_SOURCE_ASSETS[task.target])],
+        deps=deps,
     )
-    def monitoring(context: AssetExecutionContext, model: dict[str, Any]) -> dict[str, Any]:
-        """Hourly report: bounded reads only, so the full history is never re-read."""
-        try:
-            report = monitor_task(
-                task,
-                _runtime(context),
-                model["metrics"],
-                as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
-            )
-        except TaskNotReady as error:
-            raise _not_ready_failure(error.readiness) from error
-        context.log.info(
-            "%s health: %s (%s)", names.task_id, report.health.status, report.health.reason
+    def monitoring(context: AssetExecutionContext) -> dict[str, Any]:
+        engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        report = monitor_serving(
+            task,
+            _runtime(context),
+            load_serving_state(settings.serving_dir, task.task_id),
+            _platform_records(engine, task),
+            as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
         )
-        return _report_payload(report, training_rows=model["training_rows"])
+        for warning in report.warnings:
+            context.log.warning("%s %s: %s", names.task_id, warning.source, warning.detail)
+        payload = report.to_payload()
+        publish_report(settings.monitoring_dir, payload)
+        return payload
 
     return monitoring
 
 
-def _report_payload(report: MonitoringReport, *, training_rows: int) -> dict[str, Any]:
-    return {
-        "task_id": report.task_id,
-        "status": report.health.status.value,
-        "health_reason": report.health.reason,
-        "metrics": dict(report.metrics),
-        "training_rows": training_rows,
-        "target_hours": report.target_hours,
-        "latest_target_time": report.latest_target_time.isoformat(),
-        "latest_target_value": report.latest_target_value,
-    }
+def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
+    # SYNC(src/shiro_mlops/pipelines/issuing.py): ISSUED_FORECAST_TASK is the only task that
+    # issues forecasts; issuing imports this module, so its constant cannot be imported here.
+    issues_forecasts = task.task_id == DYNAMIC_HORIZON_FORECAST
+    return PlatformRecords(
+        models=platform_model_store(engine),
+        verdicts=GateVerdictStore(engine),
+        loads=ModelLoadStore(engine),
+        worktree_updates=WorktreeUpdateStore(engine),
+        track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
+    )
 
 
 def _track(
@@ -511,18 +524,13 @@ def _monitoring_schedule(
         job=job,
         cron_schedule=task.schedule.monitoring,
         execution_timezone=TAIWAN_TZ,
-        description=f"Report {names.task_id} health once a trained model exists",
-        required_resource_keys={TIME_SERIES_REPO},
+        description=(
+            f"Report on the model {names.task_id} serves and on its platform records; "
+            "before the first activation the report evaluates nothing"
+        ),
     )
-    def monitoring_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-        repository = getattr(context.resources, TIME_SERIES_REPO)
-        cold_start = read_cold_start(
-            task,
-            runtime=TaskRuntime.from_composition_root(repository),
-            instance=context.instance,
-            models=platform_model_store(repository.engine),
-        )
-        return cold_start.monitoring.run_or_skip(tick_run_request(context))
+    def monitoring_schedule(context: ScheduleEvaluationContext) -> RunRequest:
+        return tick_run_request(context)
 
     return monitoring_schedule
 

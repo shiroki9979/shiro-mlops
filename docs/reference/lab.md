@@ -192,18 +192,6 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選、釘選交付包與退回的生效條件、解除釘選、只能靠釘選上線的任務、下架、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)；API 的輪詢與熱替換、啟動時的可服務檢查、回應的 `model_sha256`、就緒檢查的 `desired_sha` 與 `serving_sha`，以及 smoke check 比對 `serving_sha` 與最新一筆生效紀錄，見 [REST API §2](rest-api.md#2-就緒狀態檢查) 與 [Dagster 排程](dagster-schedules.md)。本節已全部落地。
 
-### 6.10 監控
-
-- 釘選期間 `{task_id}__monitoring` 照常評估平台模型，報告標明評估對象。
-- 平台模型已贏過釘選的交付包時，報告明白顯示。
-- 平台訓練連續 3 天沒有勝出判 `WARNING`；期望未生效判 `WARNING`，附 reconciler 的拒絕理由。
-- 有 `activation` 而 API 逾時沒有成功載入（依 `model_load`）判 `WARNING`。
-- 釘選的是平台出處時，報告標明這一點、訓練截止距今多久，以及待命的平台模型是否已換了一份。
-- 健康判定規則由輸出契約定義（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)）；已實作，見 [ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)。
-- **現役模型本身的健康**：監控以輸出契約的評分器，在最近的評估窗上重播現役模型（與閘門相同的 `known_by` 規則），套用 `[health]` 判定。動態視界預報另以預報實績（已發布預報帶 `model_sha256`）計算現役模型的核心指標。
-- **新舊**：報告一律列出現役模型的訓練截止距今多久，不分出處種類。
-- **釘選本身不判 `WARNING`**：釘選是經過審查的決定，也不會到期；`WARNING` 只來自健康判定、連續未勝出、期望未生效與 API 未載入。
-
 ### 6.11 落地位置
 
 | 草案 | 落地的文件 |

@@ -21,7 +21,6 @@ from shiro_mlops.tasks.definition import (
     require_training,
 )
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
     InsufficientLoadHistoryError,
@@ -35,7 +34,6 @@ from shiro_mlops.tasks.runner import (
     check_task_ready,
     fit_task,
     load_training_data,
-    monitor_task,
     predict_task,
     train_task,
     training_data_from_table,
@@ -274,75 +272,6 @@ def test_training_table_round_trip_preserves_weather_on_load_missing_hours(
     assert restored_trained.model.booster.model_to_string() == (
         direct_trained.model.booster.model_to_string()
     )
-
-
-# --- Monitoring ----------------------------------------------------------------------------
-
-
-def test_monitoring_reports_latest_target_and_healthy_metrics(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    report = monitor_task(task, runtime, {"mape": 3.0, "rmse": 1.0}, as_of=FRESH_AS_OF)
-
-    assert report.task_id == task.task_id
-    assert report.health.status is HealthStatus.HEALTHY
-    assert report.target_hours == HOURS
-    assert report.latest_target_time == ANCHOR
-    expected_load, _ = hourly_load_with_weather(HOURS, LAST_HOUR)
-    assert report.latest_target_value == pytest.approx(expected_load["load_mw"].iloc[-1])
-
-
-def test_monitoring_warns_when_metrics_breach_the_configured_threshold(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    strict = replace(task, health=task.health.model_copy(update={"max_mape": 2.0}))
-
-    report = monitor_task(strict, runtime, {"mape": 3.0}, as_of=FRESH_AS_OF)
-
-    assert report.health.status is HealthStatus.WARNING
-    assert "max_mape=2.0" in report.health.reason
-
-
-def test_monitoring_below_minimum_accumulation_raises_task_not_ready(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    short_of_threshold = replace_training(
-        task,
-        policies=require_training(task).policies.model_copy(
-            update={"min_training_hours": HOURS + 1}
-        ),
-    )
-
-    with pytest.raises(TaskNotReady):
-        monitor_task(short_of_threshold, runtime, {"mape": 3.0}, as_of=FRESH_AS_OF)
-
-
-def test_monitoring_gate_counts_only_load_known_by_as_of(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    as_of = LAST_HOUR - pd.Timedelta(hours=1)
-
-    with pytest.raises(TaskNotReady) as error:
-        monitor_task(task, runtime, {"mape": 3.0}, as_of=as_of)
-
-    assert error.value.readiness.valid_hours == HOURS - 1
-
-
-def test_monitoring_report_counts_only_load_known_by_as_of(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    threshold = replace_training(
-        task,
-        policies=require_training(task).policies.model_copy(
-            update={"min_training_hours": HOURS - 1}
-        ),
-    )
-    as_of = LAST_HOUR - pd.Timedelta(hours=1)
-
-    report = monitor_task(threshold, runtime, {"mape": 3.0}, as_of=as_of)
-
-    assert report.target_hours == HOURS - 1
-    assert report.latest_target_time == as_of
 
 
 # --- Serving -------------------------------------------------------------------------------

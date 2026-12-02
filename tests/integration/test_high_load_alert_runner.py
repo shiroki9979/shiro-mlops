@@ -8,7 +8,6 @@ import pytest
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import deployed_task
-from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
     InsufficientLoadHistoryError,
@@ -16,7 +15,6 @@ from shiro_mlops.tasks.runner import (
     TaskNotReady,
     TaskRuntime,
     check_task_ready,
-    monitor_task,
     predict_task,
     train_task,
 )
@@ -143,15 +141,3 @@ def test_threshold_window_without_enough_load_history_is_unavailable(
     readiness = check_task_ready(task, model, runtime, as_of=FRESH_AS_OF)
     assert isinstance(readiness, InputsUnavailable)
     assert "672-hour window" in readiness.reason
-
-
-def test_monitoring_judges_metrics_with_the_configured_floors(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    healthy = monitor_task(
-        task, runtime, {"precision": 0.9, "recall": 0.9, "f1": 0.9}, as_of=FRESH_AS_OF
-    )
-    missing_f1 = monitor_task(task, runtime, {"precision": 0.9, "recall": 0.9}, as_of=FRESH_AS_OF)
-
-    assert healthy.health.status is HealthStatus.HEALTHY
-    assert missing_f1.health.status is HealthStatus.WARNING

@@ -362,12 +362,7 @@ def test_full_dagster_mlops_pipeline_materialization(
     assert (tmp_path / "weather_features.parquet").exists()
 
     report = res.output_for_node(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).monitoring)
-    assert report["status"] in {"HEALTHY", "WARNING"}
-    assert "max_mape=10.0" in report["health_reason"]
-    assert report["training_rows"] == len(load)
-    assert report["target_hours"] == len(load)
-    assert report["latest_target_time"] == "2026-08-21T23:00:00"
-    assert report["latest_target_value"] == load["load_mw"].iloc[-1]
+    assert (report["serving"], report["status"]) == (None, "HEALTHY")
 
 
 def test_feast_feature_view_sources_default_to_data_dir(tmp_path, monkeypatch):

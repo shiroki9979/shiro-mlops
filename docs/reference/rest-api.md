@@ -351,3 +351,23 @@ Data Explorer 圖表使用的有界序列查詢。與 list endpoints 相同，�
   ]
 }
 ```
+
+## 6. 監控報告
+
+- **路徑**：`GET /monitoring`。工程主控台的監控頁讀它。
+- **來源**：每個任務的 `{task_id}__monitoring` 資產最近一次寫到 `DATA_DIR/monitoring/{task_id}.json` 的報告（[Dagster 排程](dagster-schedules.md) 的「監控報告」）；API 只讀這個檔案，不重算、不讀資料庫。
+- **回應 Body**：`tasks` 依 `task_id` 排序，每個已部署任務一筆：`task_id`、`report`（報告；監控還沒跑過，或檔案讀不到、不符合下列形狀時為 `null`）、`error`（檔案讀不到或形狀不符的原因，其餘為 `null`）。單一任務的檔案壞掉不影響其他任務，仍回 HTTP 200。
+- **`report` 的欄位**（時間皆為台灣本地時間 ISO 字串，SHA 皆為 64 字元小寫十六進位）：
+
+  | 欄位 | 內容 |
+  | :--- | :--- |
+  | `task_id`、`as_of` | 任務與報告的 as_of（監控 run 的 as_of） |
+  | `status` | `HEALTHY` 或 `WARNING`；`warnings` 非空時即為 `WARNING` |
+  | `warnings[]` | `source`（`health`、`no_platform_win`、`desired_not_in_effect`、`not_loaded` 四者之一）與 `detail` |
+  | `serving` | 現役模型；沒有生效紀錄時為 `null`。`sha256`、`provenance`（`platform`／`handoff`）、`activation_id`、`activated_at`、`training_cutoff`、`training_cutoff_age_hours`（訓練截止距 `as_of` 的時數）、`pinned`、`pinned_platform`、`standby_platform_sha256`、`standby_platform_changed`（後兩者只在 `pinned_platform` 為 `true` 時有值） |
+  | `evaluations[]` | 每個評估對象一筆：`target`（`serving` 或 `platform`）、`sha256`、`provenance`、`training_cutoff`、`core_metric`、`core_metric_value`、`health_status`（`HEALTHY`／`WARNING`；評估窗撐不起核心指標時為 `null`）、`health_reason`、`window_start`、`window_end`、`origins`、`beats_serving`（只有平台模型那一筆有值：是否已贏過現役模型，待定為 `null`） |
+  | `unevaluated[]` | 該評估卻載入不到的模型（例如平台模型已被清理，[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）：`target`、`sha256`、`reason`；不影響 `status` |
+  | `desired` | reconciler 的計畫：`pinned_model`、`outcome`、`desired_sha256`、`rejection`（拒絕理由的代碼，未拒絕為 `null`）、`detail` |
+  | `load` | API 是否載入最新一筆生效紀錄：`activation_id`、`loaded`、`deadline`（逾時期限）、`latest_failure`；沒有生效紀錄時為 `null` |
+  | `platform_days_without_win` | 平台訓練最近一次勝出之後，有判定而沒有勝出的台灣日期數 |
+  | `track_record` | 動態視界預報的預報實績：`sha256`、`core_metric`、`core_metric_value`、`pairs`、`window_start`、`window_end`；其他任務為 `null` |

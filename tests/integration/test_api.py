@@ -32,6 +32,7 @@ from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.monitoring import publish_report
 from shiro_mlops.tasks.runner import (
     MissingLoadHistoryError,
     StaleLoadAnchorError,
@@ -1002,3 +1003,88 @@ def test_openapi_describes_mode_as_the_forecast_mode_enum() -> None:
     ready_mode = schemas["ReadyResponse"]["properties"]["mode"]
     assert ready_mode["anyOf"] == [{"$ref": forecast_mode}, {"type": "null"}]
     assert "mode" not in schemas["ReadyResponse"].get("required", [])
+
+
+def _published_report(task_id: str) -> dict:
+    return {
+        "task_id": task_id,
+        "as_of": "2026-11-30T23:30:00",
+        "status": "WARNING",
+        "warnings": [{"source": "not_loaded", "detail": "latest failure: boom"}],
+        "serving": {
+            "sha256": "b" * 64,
+            "provenance": "handoff",
+            "activation_id": 2,
+            "activated_at": "2026-11-29T23:30:00",
+            "training_cutoff": "2026-11-15T23:30:00",
+            "training_cutoff_age_hours": 360.0,
+            "pinned": True,
+            "pinned_platform": False,
+            "standby_platform_sha256": None,
+            "standby_platform_changed": None,
+        },
+        "evaluations": [
+            {
+                "target": "serving",
+                "sha256": "b" * 64,
+                "provenance": "handoff",
+                "training_cutoff": "2026-11-15T23:30:00",
+                "core_metric": "mape",
+                "core_metric_value": 5.0,
+                "health_status": "HEALTHY",
+                "health_reason": "mape=5 < max_mape=10.0",
+                "window_start": "2026-11-17T00:15:00",
+                "window_end": "2026-11-30T22:15:00",
+                "origins": 311,
+                "beats_serving": None,
+            }
+        ],
+        "desired": {
+            "pinned_model": "b" * 64,
+            "outcome": "in_effect",
+            "desired_sha256": "b" * 64,
+            "rejection": None,
+            "detail": "serves as desired",
+        },
+        "load": {
+            "activation_id": 2,
+            "loaded": False,
+            "deadline": "2026-11-29T23:40:00",
+            "latest_failure": "boom",
+        },
+        "platform_days_without_win": 0,
+        "track_record": None,
+    }
+
+
+def test_monitoring_lists_each_tasks_published_report_and_null_before_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    publish_report(settings.monitoring_dir, _published_report(DYNAMIC_HORIZON_FORECAST))
+    client = _client({}, _fake_runtime())
+
+    response = client.get("/monitoring")
+
+    assert response.status_code == 200
+    reports = {entry["task_id"]: entry for entry in response.json()["tasks"]}
+    assert set(reports) == set(deployed_tasks())
+    published = reports[DYNAMIC_HORIZON_FORECAST]["report"]
+    assert published["serving"]["pinned"] is True
+    assert published["evaluations"][0]["target"] == "serving"
+    assert published["warnings"] == [{"source": "not_loaded", "detail": "latest failure: boom"}]
+    assert reports[HIGH_LOAD_ALERT] == {"task_id": HIGH_LOAD_ALERT, "report": None, "error": None}
+
+
+def test_an_unreadable_published_report_is_reported_per_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    settings.monitoring_dir.mkdir(parents=True)
+    (settings.monitoring_dir / f"{DYNAMIC_HORIZON_FORECAST}.json").write_text("{}", "utf-8")
+
+    entries = _client({}, _fake_runtime()).get("/monitoring").json()["tasks"]
+
+    [broken] = [entry for entry in entries if entry["task_id"] == DYNAMIC_HORIZON_FORECAST]
+    assert broken["report"] is None
+    assert "task_id" in broken["error"]
