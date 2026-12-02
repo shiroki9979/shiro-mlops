@@ -1,7 +1,7 @@
 # 如何更新地端主機的部署
 
 > - Created: 2026-12-01
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 平台維護者可依本指南把主機的主要 checkout 轉為部署專用，之後以 `make host-update` 把它移到發布分支 `main` 的最新 commit，或退回較早的發布。決策與理由見 [ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)；每次執行寫入的紀錄見 [資料契約 §3.5](../reference/data-contracts.md#35-工作樹更新紀錄-worktree_update)。啟動整個 Stack 的步驟見 [如何在全地端運行完整 MLOps 容器化環境](run-full-local-stack.md)。
 
@@ -133,3 +133,45 @@ make host-update ARGS="--to <sha>"
 | `host release branch` | 主要 checkout 不在 `main` | `git checkout main`，再執行 `make host-update` |
 | `host uncommitted changes` | 主要 checkout 有未提交或未追蹤的檔案 | 把變更移到連結工作樹後還原主要 checkout |
 | `host recorded commit` | HEAD 不是最新一筆更新紀錄的 commit，或還沒有任何紀錄 | 工作樹在更新指令以外被移動過。HEAD 在 `origin/main` 上時執行 `make host-update` 重新記錄；主機上另有 commit 時更新指令會中止，先把那些 commit 移到連結工作樹的分支，再把 `main` 指回 `origin/main` 上的 commit |
+
+---
+
+## 7. 止損：直接進 `main` 的 PR
+
+解除釘選、退回較早生效過的模型版本、下架一個 ML 任務，都可以不等 `dev` → `main` 的發布，直接開 PR 進 `main`（[GitHub rulesets §2.2](../reference/github-rulesets.md#22-止損的短路與合回-dev)）。期望狀態的欄位見 [ML 任務設定 §9](../reference/ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)。
+
+1. 在連結工作樹從 `origin/main` 開分支：
+
+   ```bash
+   git fetch origin main
+   git worktree add ../shiro-mlops-stop-loss -b stop-loss/<task_id> origin/main
+   ```
+
+2. 只做下列其中一種變更：
+   - **解除釘選**：刪除 `serving/<task_id>.toml` 的 `pinned_model` 一行。
+   - **退回**：把 `pinned_model` 改成較早生效過的模型版本 SHA-256。
+   - **下架**：刪除 `tasks/<task_id>.toml` 與 `serving/<task_id>.toml`。
+
+   同一個 PR 夾帶其他檔案，或新增、修改 `tasks/` 的檔案，`pr-base-branch` 會擋下；這類變更改走 `dev`。
+
+3. 推送分支並開 PR 進 `main`，必要檢查通過後以 merge 合併：
+
+   ```bash
+   gh pr create --base main --title "<止損說明>" --body "<原因>"
+   ```
+
+4. 在主機的主要 checkout 更新。只改了 `serving/` 時不停服務：
+
+   ```bash
+   make host-update
+   ```
+
+   下架會刪除任務設定，屬於完整更新；必須立刻生效時加上 `ARGS="--force"`（見第 3 節）。
+
+5. 合回 `dev`：開一個 head 為 `main`、base 為 `dev` 的 PR 並合併。沒有合回之前，下一個 `dev` → `main` 的 release PR 無法合併。
+
+   ```bash
+   gh pr create --base dev --head main --title "chore: 合回 main 的止損變更"
+   ```
+
+6. 移除止損用的工作樹：`git worktree remove ../shiro-mlops-stop-loss`。
