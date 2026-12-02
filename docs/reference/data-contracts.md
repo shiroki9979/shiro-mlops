@@ -199,7 +199,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - `applied_at` (TIMESTAMPTZ, NOT NULL DEFAULT NOW())：套用時刻。
   - **Constraint**: `PRIMARY KEY (id)`。
 - **查詢**：`SELECT * FROM schema_migration ORDER BY id` 即資料庫已套用的遷移。程式不提供讀取函式。
-- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5–§3.8）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
+- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5–§3.9）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
 - **套用**：`ensure_timescale_hypertables` 是唯一入口，由 API 啟動與每個建立 repository 的 Dagster run 執行。它先執行基線，再依序套用紀錄表裡沒有的遷移；全新與既有資料庫走同一條路。全部已記錄時，遷移只做一次查詢；基線不取任何表的鎖，不必等正在讀取的交易。
 - **已發布的遷移**：
 
@@ -215,6 +215,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0008_create_activation` | 建立 append-only 的 `activation` 與拒絕修改、刪除的 trigger（§3.6） |
 | `0009_create_servability_report` | 建立 append-only 的 `servability_report` 與拒絕修改、刪除的 trigger（§3.7） |
 | `0010_create_gate_verdict` | 建立 append-only 的 `gate_verdict` 與拒絕修改、刪除的 trigger（§3.8） |
+| `0011_create_model_handoff` | 建立 append-only 的 `model_handoff` 與拒絕修改、刪除的 trigger（§3.9） |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
@@ -284,7 +285,7 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
   - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance`；索引 `(task_id, model_sha256, id)`。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `servability_report is append-only`。全部保留。
 - **讀寫**：`shiro_mlops.data.servability_report_store.ServabilityReportStore`。`append(ServabilityCheck)` 回傳帶 `id` 的 `RecordedServabilityCheck`；`for_model(task_id, model_sha256)` 依 `id` 由舊到新回傳一份成品的全部檢查。
-- **目前的寫入者**：平台訓練的 `{task_id}__model`，在進閘門之前（[Dagster 排程](dagster-schedules.md)）。交付包、退回與 API 載入的檢查由各自的票接上。
+- **目前的寫入者**：平台訓練的 `{task_id}__model`，在進閘門之前；交付包的評估 run（`handoff_evaluation_job`），每次交付之後檢查一次（[Dagster 排程](dagster-schedules.md)）。退回與 API 載入的檢查由各自的票接上。
 
 ### 3.8 閘門判定 `gate_verdict`
 
@@ -306,7 +307,24 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
   - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `candidate_provenance` 與 `verdict`；索引 `(task_id, candidate_sha256, id)`。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `gate_verdict is append-only`。全部保留：`inconclusive` 重評時另寫一列，不改舊列。
 - **讀寫**：`shiro_mlops.data.gate_verdict_store.GateVerdictStore`。`append(GateVerdict)` 回傳帶 `id` 的 `RecordedGateVerdict`；`get(id)`；`for_candidate(task_id, candidate_sha256)` 與 `history(task_id)` 依 `id` 由舊到新回傳。判定值為 `Verdict`（StrEnum）。
-- **目前的寫入者**：平台訓練的 `{task_id}__model`，經 `shiro_mlops.tasks.gate.gate_candidate`（[Dagster 排程](dagster-schedules.md)）。交付包的評估與重評由 #482 接上。
+- **寫入者**：平台訓練的 `{task_id}__model` 與交付包的評估 run（`handoff_evaluation_job`），都經 `shiro_mlops.tasks.gate.gate_candidate`（[Dagster 排程](dagster-schedules.md)）。交付包的判定 `candidate_provenance` 為 `handoff`，對手是評估當下的現役模型。
+
+### 3.9 交付紀錄 `model_handoff`
+
+研究者每執行一次 `submit`（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)）寫一列（[ADR-0020 §2.1](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#21-交付的是成品不是配方)）。相同位元組重新交付也寫一列。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0011_create_model_handoff` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序。
+  - `task_id` (VARCHAR(128), NOT NULL)：宣告的 ML 任務。
+  - `model_sha256` (CHAR(64), NOT NULL)：複製進 `DATA_DIR/handoffs/<task_id>/` 之後重新雜湊的目錄雜湊。
+  - `source_revision` (VARCHAR(64), NOT NULL)：宣告的研究出處 commit。
+  - `freeze_sha256` (CHAR(64), NOT NULL)：宣告的凍結檔 SHA-256；`submit` 已確認主機上的凍結檔與它相符。
+  - `source_revision_on_dev` (BOOLEAN, NOT NULL)：fetch 之後 `source_revision` 是否為 `origin/dev` 的祖先。為假時正式的可服務檢查判 `servability-source-revision-not-on-dev`。
+  - `submitted_at` (TIMESTAMPTZ, NOT NULL)：交付時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；索引 `(model_sha256, id)`。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `model_handoff is append-only`。全部保留：`delete` 只刪成品，紀錄留著。
+- **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
+- **寫入者**：只有 `python -m shiro_mlops.handoff submit`。
 
 ## 4. Feast 特徵庫視圖 (Feature View Schema)
 

@@ -131,3 +131,8 @@
     - **smoke check**：`{task_id} desired state` 以 `Reconciler.plan` 做同樣的判定但不寫入：已生效為 `PASS`；被拒為 `FAIL`，訊息含 `reconcile-` 代碼與理由；驗證通過、等待下一次 tick 寫入，或沒有釘選也還沒有平台模型時為 `WAIT`；讀不到紀錄時為 `FAIL`。
     - 第一次有結果勝出的訓練 run 結束到下一次 tick 之間還沒有生效紀錄，冷啟動階段（第 1 項）短暫為「紀錄與目錄不一致」。
     - API 仍只在啟動時載入最新一筆生效紀錄，新的生效紀錄要重啟 API 才服務；已發布預報每次 run 都讀最新一筆。
+12. **交付包的評估（`handoff_evaluation` sensor 與 `handoff_evaluation_job`，`pipelines/handoff_evaluation.py`）**：
+    - **觸發**：sensor，`minimum_interval_seconds = 60`，預設開啟，需要 `time_series_repo`。每次 tick 對每個已部署的 ML 任務重讀 `serving/<task_id>.toml`，以 `HandoffEvaluator.due` 找出到期的評估：尚未檢查的交付、每日一次重評的 `inconclusive`、被釘選但 `passed` 已過時的交付包（規則見 [ML 任務設定 §10.2](ml-tasks.md#102-評估handoffevaluator)）。每項一個 `RunRequest`，`run_key` 為 `DueEvaluation.run_key`，同一次評估只啟動一次；tags `shiro/handoff_task_id`、`shiro/handoff_sha256`、`shiro/handoff_reason`。沒有到期的評估時以 `SkipReason` 結束。sensor 本身不解析交付包。
+    - **job**：`handoff_evaluation_job` 只有一個 op `evaluate_handoff`，run config 為 `task_id`、`model_sha256`、`reason`（`EvaluationReason` 的值）。op 以 `HandoffEvaluator.evaluate` 在 run 當下（`as_of` 為現在）做可服務檢查並寫入 `servability_report`、再以 `gate_candidate` 對現役模型評估並寫入 `gate_verdict`（[資料契約 §3.7–§3.9](data-contracts.md#37-可服務檢查報告-servability_report)）；報告與判定寫進 run 的 log。不可服務或閘門落敗都不算 run 失敗。
+    - **逾時**：靠 Dagster 的 run monitoring（[GitHub #426](https://github.com/shiroki9979/shiro-mlops/issues/426)），解析器卡住時由它結束 run；本 job 不另設逾時。
+    - 判定寫入後，下一次 reconciler tick（第 11 項）依它決定釘選是否生效。

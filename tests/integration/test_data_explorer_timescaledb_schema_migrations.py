@@ -99,6 +99,9 @@ def test_timescaledb_records_every_shipped_migration_once(migrated_engine: Engin
         ("gate_verdict", "UPDATE gate_verdict SET verdict = 'passed'"),
         ("gate_verdict", "DELETE FROM gate_verdict"),
         ("gate_verdict", "TRUNCATE gate_verdict"),
+        ("model_handoff", "UPDATE model_handoff SET source_revision_on_dev = TRUE"),
+        ("model_handoff", "DELETE FROM model_handoff"),
+        ("model_handoff", "TRUNCATE model_handoff"),
     ],
 )
 def test_timescaledb_keeps_platform_record_tables_append_only(
