@@ -1,0 +1,76 @@
+{
+  "format_version": 1,
+  "task_id": "dynamic_horizon_forecast",
+  "output_contract": "load_curve",
+  "task_type": "recursive_regression",
+  "features": [
+    {
+      "kind": "calendar",
+      "params": {}
+    },
+    {
+      "kind": "day_off",
+      "params": {}
+    },
+    {
+      "kind": "weather",
+      "params": {
+        "fields": [
+          "temperature",
+          "relative_humidity"
+        ]
+      }
+    },
+    {
+      "kind": "load_lag",
+      "params": {
+        "hours": [
+          1,
+          2,
+          24,
+          48,
+          168
+        ]
+      }
+    },
+    {
+      "kind": "load_rolling",
+      "params": {
+        "windows": [
+          6,
+          24
+        ]
+      }
+    }
+  ],
+  "inputs": {
+    "series": {
+      "name": "hourly_actual_load",
+      "subject": "nationwide"
+    },
+    "weather": {
+      "mode": "forecast",
+      "fields": [
+        "temperature",
+        "relative_humidity"
+      ],
+      "reference_points": [
+        {
+          "alias": "Taipei",
+          "weight": 1.0
+        }
+      ]
+    },
+    "calendars": [
+      "taiwan_holidays"
+    ]
+  },
+  "task_type_params": {},
+  "max_horizon_hours": 168,
+  "training_cutoff": "2026-09-20T23:00:00",
+  "provenance": {
+    "origin": "platform",
+    "as_of": "2026-09-21T00:05:00",
+    "commit": null
+  }
+}
