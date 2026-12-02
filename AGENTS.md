@@ -15,14 +15,14 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
   - [ml-tasks.md](docs/reference/ml-tasks.md): task config schema, task types, runner, model store.
   - [frontend-locale.md](docs/reference/frontend-locale.md): frontend locale and formatting.
-  - [lab.md](docs/reference/lab.md): `lab/` snapshot, backtest and report contracts; §6 is the M11 contract draft (designed, not yet implemented).
+  - [lab.md](docs/reference/lab.md): `lab/` data freeze, backtest and report contracts; §6 is the M11 contract draft (designed, not yet implemented).
   - [forecast-view-hosting.md](docs/reference/forecast-view-hosting.md): S3 + CloudFront hosting of the Forecast View.
   - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the two Terraform layers, S3 remote state and locking, and the GitHub OIDC roles' trust and permissions.
   - [github-rulesets.md](docs/reference/github-rulesets.md): GitHub Rulesets for branches and release tags, required status checks, bypass actors; the exported JSON lives in `.github/rulesets/`.
   - [github-repository-settings.md](docs/reference/github-repository-settings.md): GitHub settings outside the rulesets: visibility, fork PR approval for Actions, security features, maintainer email privacy.
   - [markdown-metadata.md](docs/reference/markdown-metadata.md): the Markdown header contract every doc follows: H1 on line 1, the `> - Key: value` metadata block, allowed keys, `Status` values and the `doc-metadata` rule codes. Read it before creating a doc or editing a header.
 - **Architecture Decisions**: Consult [docs/adr/](docs/adr/) for rationale behind hybrid topology, Feast storage, LightGBM recursive forecaster, Dagster SDA, TimescaleDB, `uv`, CWA ingestion isolation, derived hourly actual load, ML task decoupling (task config + task types), native model persistence, the frozen baseline DDL with recorded schema migrations ([ADR-0017](docs/adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)): a change to an existing table is a migration, not a DDL edit, the co-located `lab/` research workspace ([ADR-0011](docs/adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)), the M11 research-to-platform contract, designed but not yet implemented ([ADR-0018](docs/adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md), [ADR-0019](docs/adr/0019-serve-models-by-declaration-with-platform-owned-inference.md), [ADR-0020](docs/adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)): read them before changing task config, task types, model persistence or how a model goes live, the static, precomputed Forecast View as the only cloud surface ([ADR-0015](docs/adr/0015-publish-forecast-view-as-static-precomputed-output.md), superseding ADR-0001), and the public repository ([ADR-0016](docs/adr/0016-make-repository-public.md)): read it before changing workflows, since Actions logs are public, fork PRs must be assumed, and self-hosted runners and push rulesets are out.
-- **Research Workspace (`lab/`)**: `lab/` is a `uv` workspace member that depends unidirectionally on `shiro_mlops` (`src/` must NEVER import `lab`). Use it to freeze point-in-time training table snapshots, run rolling-origin backtests (滾動起點回測), and record hyperparameter studies under `lab/<YYYY-MM-DD>-<topic>/`.
+- **Research Workspace (`lab/`)**: `lab/` is a `uv` workspace member that depends unidirectionally on `shiro_mlops` (`src/` must NEVER import `lab`). Use it to read data freezes (`open_freeze`, ADR-0018), run rolling-origin backtests (滾動起點回測), and record hyperparameter studies under `lab/<YYYY-MM-DD>-<topic>/`.
 - **Rules of ML**: [docs/explanation/rules-of-ml.md](docs/explanation/rules-of-ml.md) maps Google's 43 rules onto this repo, with the known gaps. Read it before changing features, training objectives, evaluation or adoption criteria, monitoring, or the training/serving data path.
 - **Roadmap & Work Tickets**: [docs/ROADMAP.md](docs/ROADMAP.md) indexes milestones (goals, acceptance criteria, priority). Work tickets, their Definition of Done and status live in GitHub issues; operational acceptance has its own `ops-acceptance` issues. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 - **Code Review Standards**: When reviewing a change, apply [CODING_STANDARDS.md](CODING_STANDARDS.md) for repo-specific judgement rules; mechanical rules run in CI.
@@ -51,8 +51,8 @@ uv run --package lab pytest lab/tests -v
 # Freeze the stored data for lab research into the main checkout's data/lab/freezes/ (read it with open_freeze)
 uv run python -m shiro_mlops.freeze
 
-# Freeze an immutable training table snapshot for lab research
-uv run --package lab python -m lab.snapshot dynamic_horizon_forecast --as-of 2026-11-08T22:00:00
+# List the standard backtest origins a freeze offers
+uv run --package lab python -m lab.origins dynamic_horizon_forecast --freeze <freeze>.sqlite
 
 # Lint & formatting checks
 uv run ruff check .
@@ -61,7 +61,7 @@ uv run ruff format --check .
 # Type check src/, lab/ and scripts/ (settings in pyproject.toml [tool.mypy]; needs lab's dependencies,
 # so sync with `uv sync --all-packages --all-extras`). Lab studies are checked one at a time.
 uv run mypy
-for study in lab/*/study.py; do uv run mypy "$study"; done
+for study in lab/*/study.py; do [ -e "$study" ] || continue; uv run mypy "$study"; done
 
 # Repository convention & Markdown checks (also run in CI)
 uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync terms debt-markers comment-refs lab-data-access doc-dates doc-metadata comment-kinds blob-limits --base origin/dev

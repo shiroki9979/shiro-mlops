@@ -475,6 +475,16 @@ class CWAWeatherStore:
             frame = _read_forecast_rows(conn, filters)
         return _forecast_rows_in_taiwan_time(frame)
 
+    def first_forecast_known_at(self) -> datetime | None:
+        """The knowledge time of the first stored forecast version; ``None`` before any.
+
+        Before it no point in time knows a forecast, so a standard backtest starts there.
+        """
+        with self._engine.connect() as conn:
+            first = conn.execute(text("SELECT MIN(created_at) FROM raw_cwa_forecast_release"))
+            value = first.scalar_one_or_none()
+        return None if value is None else from_storage_time(value, column="created_at")
+
     def fetch_weather_range(
         self,
         *,

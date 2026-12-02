@@ -1,7 +1,7 @@
 # `dynamic_horizon_forecast` 加權天氣與放假日採用研究
 
 > [!NOTE]
-> **狀態：尚未執行。** 研究腳本已備妥，待正式資料的有效評估起點涵蓋至少 7 個日曆日後執行（[GitHub #98](https://github.com/shiroki9979/shiro-mlops/issues/98)）。執行後依 [研究空間 §5](../../docs/reference/lab.md#5-研究報告labyyyy-mm-dd-topicreadmemd) 的固定段落與重現紀錄欄位改寫本檔，下列各段的數字必須來自同一次執行。
+> **狀態：尚未執行。** 研究腳本已備妥，待正式資料的有效評估起點涵蓋至少 7 個日曆日後執行（[GitHub #98](https://github.com/shiroki9979/shiro-mlops/issues/98)）。執行後依 [研究空間 §5](../../docs/reference/lab.md#5-研究報告labyyyy-mm-dd-topicreadmemd) 的固定段落與重現紀錄欄位改寫本檔，下列各段的數字必須來自同一次執行。腳本所依賴的訓練表快照已於 #475 移除，本研究須改以凍結資料與標準回測重新進行；本檔保留為歷史紀錄。
 
 ---
 
@@ -47,7 +47,7 @@
 uv run --package lab python lab/2026-11-17-dhf-weather-calendar/study.py --as-of <as_of> --weights <w_taipei> <w_taichung> <w_kaohsiung> --output data/lab/dhf-weather-calendar-summary.json
 ```
 
-- **研究腳本**：[`study.py`](study.py)（Jupytext `percent` 格式）。
+- **研究腳本**：`study.py`（Jupytext `percent` 格式；訓練表快照於 #475 移除時一併刪除，最後版本見 `943d69e`）。
 - **預報視界**：`24` 小時；最低累積沿用 `policies.min_training_hours = 672`，不覆寫。
 - **起點**：取四個候選合格起點的交集，每 6 小時取一個整點；評估起點為最後 7 個日曆日，搜尋起點為更早且目標時段不重疊者。交集不足 7 個日曆日時，腳本改以一半的日曆日作為評估起點，並輸出 `adoption_eligible: false`。
 - **起點有效性**：由預測輸入關卡判定，與 serving 接受的起點相同（[研究空間 §2](../../docs/reference/lab.md#2-滾動起點回測labbacktestpy)）。

@@ -9,31 +9,7 @@
 
 §1–§5 描述現行行為。§6 是 M11 的契約草案，尚未實作。
 
-## 1. 快照（`lab/snapshot.py`）
-
-| 介面 | 行為 |
-| :--- | :--- |
-| `write_snapshot(task, runtime, as_of, *, variant=None, snapshots_dir) -> Path` | 以 `load_training_data` + `training_table` 凍結訓練表，並於 parquet 記錄 `task.weather` 的代表點、權重與欄位；目標檔已存在時拋 `FileExistsError` 且不改動原檔；`as_of` 晚於現在時拋 `ValueError`（快照不可重寫，以未來時刻命名的檔案內容只到當下）；先完整寫入同目錄的暫存檔再以 hard link 放到定位，寫入中斷不會在目標路徑留下殘缺檔，兩次同時凍結同一快照時後完成者拋 `FileExistsError`；`TaskNotReady` 原樣拋出 |
-| `read_snapshot(task, as_of, *, variant=None, snapshots_dir) -> TrainingData` | 讀回 parquet 後以 `training_data_from_table` 還原；快照記錄的天氣與 `task.weather` 不同時拋 `SnapshotWeatherMismatchError`；未記錄天氣的舊快照不檢查 |
-| `snapshot_path(task, as_of, *, variant=None, snapshots_dir) -> Path` | 無 `variant` 時回傳 `<snapshots_dir>/<task_id>/<as_of>.parquet`，有 `variant` 時回傳 `<snapshots_dir>/<task_id>/<variant>/<as_of>.parquet`；`variant` 限小寫英數與連字號，否則拋 `ValueError`；`as_of` 一律換算為 Asia/Taipei 無時區時間 |
-
-快照即訓練當下讀取的資料：任務設定 `training.policies.max_training_hours` 時，快照同樣只含訓練窗內的歷史，CLI 沒有移除上限的選項（凍結更長歷史的步驟見[如何執行一次 lab 研究](../how-to/run-lab-study.md#需要比訓練窗更長的歷史時)）。
-
-訓練表只保存加權天氣（[ADR-0012](../adr/0012-combine-weather-reference-points-into-weighted-weather.md)），代表點或權重不同的候選須各自凍結快照，以 `variant` 區分；放假日等 `[training.params]` 差異可共用同一份快照。
-
-`snapshots_dir` 預設 `data/lab/snapshots`（不進版控）。CLI：`uv run --package lab python -m lab.snapshot <task_id> --as-of <ISO> [--variant <name> --reference-points <alias>... --weights <w>...]`；`--reference-points` 取代任務設定的代表點並沿用其 `weather.fields`，驗證規則與任務設定相同（`build_weather_spec`），且必須搭配 `--variant`。
-
-## 1.1 代表點權重（`lab/regional_weights.py`）
-
-`regional_load_shares(snapshots, *, start, end) -> RegionalLoadShares` 以區域供需快照計算 `source_time` 落在 `[start, end)` 的北中南東用電占比，供 TICKET-303 推算氣象代表點權重。
-
-- **有效樣本**：與逐時實際負載推算相同（`complete_region_loads`）：四區齊全的 `source_time` 才計入，同一 `source_time` 多次擷取只算一次。期間內沒有有效樣本時拋 `ValueError`。
-- **占比**：各區在有效樣本的用電加總除以四區總和。
-- **權重**：`reference_point_weights(region_points=REGION_REFERENCE_POINTS, *, decimals=None)` 將北部、中部、南部對應臺北、臺中、高雄；東部占比依三點比例分配，等同三區占比重新正規化。指定 `decimals` 時逐一四捨五入，差額歸給最大權重，使總和恰為 1。
-
-CLI：`uv run --package lab python -m lab.regional_weights --start <ISO> --end <ISO> [--decimals 3]`，輸出期間、有效樣本數、四區占比、權重，以及可直接傳給 `lab.snapshot` 的 `--reference-points`／`--weights` 參數。
-
-## 1.2 凍結資料（`src/shiro_mlops/freeze.py`）
+## 1. 凍結資料（`src/shiro_mlops/freeze.py`）
 
 依 [ADR-0018 §2.2–§2.3](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)。凍結資料是同一凍結時刻、與正式 schema 相同的唯讀 SQLite 檔，經平台的 repository 與 runner 讀取，研究與 serving 共用同一套查詢。
 
@@ -69,19 +45,48 @@ CLI：`uv run --package lab python -m lab.regional_weights --start <ISO> --end <
 
 **讀取**：`open_freeze(path) -> TaskRuntime` 先依清單驗證檔案的 SHA-256，不符時拋 `FreezeChecksumError`；再以 SQLite `mode=ro` 開啟，回傳包著同一個 `TimeSeriesRepository` 的 `TaskRuntime`，寫入時拋錯。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
 
-**邊界**：`lab/`（`lab/tests/` 除外，它要建立被凍結的來源資料庫）只能經由 `open_freeze` 讀資料，不得 import 或建構 `TimeSeriesRepository`、建立 engine，或讀取資料庫連線設定；由 `scripts/check_conventions.py lab-data-access` 在 CI 檢查。`lab/snapshot.py` 與 `lab/regional_weights.py` 暫時豁免，於 §6.1 的取代完成時移除。
+**區域供需快照**：`open_freeze_regional_supply_demand(path) -> TaipowerRegionalSupplyDemandRepository` 以與 `open_freeze` 相同的驗證與唯讀方式開啟，供 §1.1 推算權重；ML 任務不讀區域供需快照，所以它不在 `TaskRuntime` 裡。
+
+**研究的讀法**：研究以 `open_freeze` 取得 runtime，再以 `load_training_data(task, runtime, as_of=訓練截止)` 取得訓練資料；訓練截止通常取清單的 `frozen_at`。訓練資料照平台規則：負載與觀測天氣取最終值，任務設定 `training.policies.max_training_hours` 時只含訓練窗內的歷史。研究需要更長的歷史時，以 `replace_training` 移除上限後再讀，報告須註明。
+
+**代表點與權重是讀取時的研究變數**：同一份凍結資料保存各代表點自己的觀測與預報，候選天氣以 `replace_training(task, weather=build_weather_spec(...))` 換掉任務的代表點與權重後再讀，不必另凍一份資料。`lab.origins` 的 `--reference-points`／`--weights` 走同一條路（`with_weather`），驗證規則與任務設定相同；三點加權只在各點同一整點皆有觀測時才有值，候選的訓練列數可能少於基線（`training_row_count`）。
+
+**邊界**：`lab/`（`lab/tests/` 除外，它要建立被凍結的來源資料庫）只能經由 `open_freeze` 與 `open_freeze_regional_supply_demand` 讀資料，不得 import 或建構 `TimeSeriesRepository`、建立 engine，或讀取資料庫連線設定；由 `scripts/check_conventions.py lab-data-access` 在 CI 檢查。
+
+## 1.1 代表點權重（`lab/regional_weights.py`）
+
+`regional_load_shares(snapshots, *, start, end) -> RegionalLoadShares` 以區域供需快照計算 `source_time` 落在 `[start, end)` 的北中南東用電占比，供 TICKET-303 推算氣象代表點權重。
+
+- **有效樣本**：與逐時實際負載推算相同（`complete_region_loads`）：四區齊全的 `source_time` 才計入，同一 `source_time` 多次擷取只算一次。期間內沒有有效樣本時拋 `ValueError`。
+- **占比**：各區在有效樣本的用電加總除以四區總和。
+- **權重**：`reference_point_weights(region_points=REGION_REFERENCE_POINTS, *, decimals=None)` 將北部、中部、南部對應臺北、臺中、高雄；東部占比依三點比例分配，等同三區占比重新正規化。指定 `decimals` 時逐一四捨五入，差額歸給最大權重，使總和恰為 1。
+
+CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> --start <ISO> --end <ISO> [--decimals 3]`，讀凍結資料的區域供需快照，輸出凍結檔、期間、有效樣本數、四區占比、權重，以及可直接傳給 `lab.origins` 的 `weather arguments: --reference-points ... --weights ...`。
 
 ## 2. 滾動起點回測（`lab/backtest.py`）
 
-`rolling_origin_backtest(task, data, origins, horizon_hours, *, min_history_hours=None) -> BacktestReport` 為純函式，不做 I/O。
+依 [ADR-0018 §2.3](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#23-讀取與一致性)。`rolling_origin_backtest(task, data, origins, horizon_hours, *, runtime, mode=BacktestMode.STANDARD, min_history_hours=None) -> BacktestReport`：`runtime` 為 `open_freeze` 的結果，`data` 為同一份凍結資料的 `load_training_data`（§1）。
 
-- **起點語意**：起點為最後一筆已知實際負載的整點，預報目標為 `origin + 1h .. origin + horizon_hours`（`target_hours(origin, horizon_hours)`）。`origins` 正規化後不得重複，重複時拋 `ValueError`：重複的起點會在每項指標重複計入，`predictions` 卻只保留一筆。
-- **訓練**：負載與氣象皆截斷為 `datetime <= origin`，`validation_start = origin + 1h`（驗證集為空）。
-- **預報**：`PredictionData` 由預測輸入關卡（`admit_prediction_inputs`，[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構，與 serving 相同：`anchor = origin`，`load_history` 只含 `(origin - lookback_hours, origin]` 的負載（含起點當小時）；`weather` 為目標時段的完整逐時軸，由回測以正式的觀測氣象對齊規則（2 小時內向後對齊）填入後交給關卡。
-- **起點有效性**：每個起點須同時滿足下列條件，任一不合格拋 `OriginRejectedError`（`ValueError` 子類別，`check` 屬性為條件名稱：`minimum history`、`lookback load completeness`、`horizon weather completeness`、`horizon load completeness`）並指出起點與條件；關卡的拒絕以 `raise ValueError(...) from error` 包裝，原例外保留於 `__cause__`；訊息含關卡的拒絕訊息，第 2 項另附 lookback 內第一個缺負載的小時（`first missing: ...`），第 3 項的天氣部分由關卡訊息指出第一個缺值的目標小時：
-  1. `datetime <= origin` 的有效負載小時數達 `min_history_hours`（預設取任務設定 `training.policies.min_training_hours`）。由回測判定。
-  2. 任務類型 `history_coverage` 要求的 lookback 負載完整；遞迴回歸即 `(origin - lookback_hours, origin]` 的逐時負載完整（含起點當小時）。由預測輸入關卡判定，回測與 serving 接受的起點一致。
-  3. 目標時段的實際負載有值（由回測判定），且對齊後觀測氣象的 `weather.fields` 皆有值（由預測輸入關卡判定）。
+| 項目 | 標準模式（`BacktestMode.STANDARD`） | 「氣象已知」模式（`BacktestMode.WEATHER_KNOWN`） |
+| :--- | :--- | :--- |
+| 起點 | 模擬的發布時刻 T，對齊已發布預報的排程（每小時第 15 分，`ISSUE_MINUTE`，[Dagster 排程第 6 項](dagster-schedules.md)） | 同左 |
+| 負載起點 | `known_by=T` 下最新已知的小時（知悉時間），落後 T 超過 `stale_anchor_max_lag_hours` 即拒絕，與 serving 相同 | 同左 |
+| lookback 負載 | `known_by=T` 下已知的小時 | 同左 |
+| 天氣 | 照 serving 規則：經 runner `predict_task` 以預報版本、預報版本回退與降級解析 | 目標時段的觀測天氣，以正式的觀測氣象對齊規則（2 小時內向後對齊）填入後交給預測輸入關卡 |
+| 提前時數 | 從 T 起算：提前 k 小時的目標為 `floor(T) + k`（`target_hours(T, horizon_hours)`），不足一小時算一小時，與預報實績相同 | 同左 |
+| 用途 | 研究報告的回測結果、評估閘門 | 只作診斷，報告須標明模式 |
+
+- **起點**：`origins` 須為每小時第 15 分的整分時刻，否則拋 `ValueError`；正規化後不得重複，重複時拋 `ValueError`：重複的起點會在每項指標重複計入，`predictions` 卻只保留一筆。
+- **訓練**：每個起點訓練一次，負載與觀測天氣截斷為 `datetime <= 負載起點`，取 `data` 的最終值（ADR-0018 §2.1），`validation_start = 負載起點 + 1h`（驗證集為空）。
+- **預報**：標準模式以訓練好的模型呼叫 `predict_task(task, model, runtime, as_of=T, horizon_hours=從負載起點到最後一個目標小時的時數)`，serving 的知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以同一套 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
+- **目標**：實際負載取 `data` 的最終值，事後推算的小時同樣有效。
+- **起點有效性**：依序檢查，任一不合格拋 `OriginRejectedError`（`ValueError` 子類別，`check` 屬性為條件名稱）並指出起點與條件；預測輸入關卡與 runner 的拒絕以 `raise ... from error` 包裝，原例外保留於 `__cause__`：
+  1. `forecast storage`（只限標準模式）：T 之前已有氣象署預報版本入庫（`CWAWeatherStore.first_forecast_known_at()`）。標準模式可用的起點因此限於預報開始入庫之後。
+  2. `load anchor`：`known_by=T` 下有負載小時，且未落後 T 超過 `stale_anchor_max_lag_hours`。
+  3. `minimum history`：`datetime <= 負載起點` 的有效負載小時數達 `min_history_hours`（預設取任務設定 `training.policies.min_training_hours`）。
+  4. `lookback load completeness`：任務類型 `history_coverage` 要求的 lookback 負載完整；訊息附 lookback 內第一個缺負載的小時（`first missing: ...`）。由預測輸入關卡判定。
+  5. `horizon weather completeness`：標準模式為 serving 的天氣解析連降級都無法補上的值；「氣象已知」模式為對齊後仍缺值的觀測天氣。由預測輸入關卡判定，訊息指出第一個缺值的目標小時。
+  6. `horizon load completeness`：目標小時的實際負載有值。由回測判定。
 
 `BacktestReport` 欄位：
 
@@ -89,24 +94,26 @@ CLI：`uv run --package lab python -m lab.regional_weights --start <ISO> --end <
 | :--- | :--- |
 | `overall_mape` | 所有起點、所有提前時數合併的 MAPE（`evaluate_forecast`） |
 | `mape_by_horizon` | 提前時數 `1..horizon_hours` 各自的 MAPE |
-| `predictions` | 每個起點的預報值序列（依提前時數排序） |
+| `predictions` | 每個起點的預報值序列（依提前時數排序，從 T 起算） |
 | `origins`、`horizon_hours` | 正規化後的起點清單與視界 |
 | `min_history_hours`、`min_history_overridden` | 實際使用的最低累積與是否由呼叫端覆寫 |
 | `params` | 所用任務參數 |
+| `backtest_mode` | 回測模式（`BacktestMode`） |
+| `forecast_modes` | 每個起點的預報運行狀態（`ForecastMode.NORMAL`／`DEGRADED`）；「氣象已知」模式不讀預報，一律為 `None` |
 
 起點盤點（不訓練模型）：
 
 | 介面 | 行為 |
 | :--- | :--- |
-| `screen_origins(task, data, horizon_hours, *, min_history_hours=None)` | 以上述三項起點有效性條件（含預測輸入關卡）逐一檢查快照內每個整點，回傳 `OriginScreening`：`eligible` 為 `rolling_origin_backtest` 會接受的全部起點，`rejected` 為其餘整點的 `RejectedOrigin(origin, check, reason)`，`check` 為第一個不合格的條件 |
-| `eligible_origins(task, data, horizon_hours, *, min_history_hours=None)` | `screen_origins(...).eligible` |
-| `origin_runs(origins)` | 將排序後的起點分組為連續整點區間 `(first, last)` |
-| `split_search_and_eval_origins(eligible, *, horizon_hours, eval_calendar_days, hour_step)` | 只取整點為 `hour_step` 倍數的起點；最後 `eval_calendar_days` 個日曆日為評估起點，搜尋起點為 `<= 第一個評估起點 - horizon_hours` 者，並以 `verify_non_overlapping_target_windows` 驗證；沒有可用的評估或搜尋起點，或 `hour_step` 不在 1–24、`eval_calendar_days`、`horizon_hours` 小於 1 時拋 `ValueError` |
-| `training_row_count(task, data, origin)` | 遞迴回歸任務在 `origin` 截斷後實際訓練的列數（缺任一 lag 或天氣的列已剔除），用於揭露加權天氣嚴格缺值的訓練列損失 |
+| `screen_origins(task, data, horizon_hours, *, runtime, mode=BacktestMode.STANDARD, min_history_hours=None)` | 以上述起點有效性條件逐一檢查凍結資料內每個發布時刻（第一個負載小時起，到最後一個目標小時仍有負載為止，每小時第 15 分），回傳 `OriginScreening`：`eligible` 為 `rolling_origin_backtest` 會接受的全部起點，`rejected` 為其餘起點的 `RejectedOrigin(origin, check, reason)`，`check` 為第一個不合格的條件。標準模式以不訓練的替身模型走完 `predict_task` 的讀取與關卡 |
+| `eligible_origins(task, data, horizon_hours, *, runtime, mode=..., min_history_hours=None)` | `screen_origins(...).eligible` |
+| `origin_runs(origins)` | 將排序後的起點分組為相隔一小時的連續區間 `(first, last)` |
+| `split_search_and_eval_origins(eligible, *, horizon_hours, eval_calendar_days, hour_step)` | 只取小時為 `hour_step` 倍數的起點；最後 `eval_calendar_days` 個日曆日為評估起點，搜尋起點為 `<= 第一個評估起點 - horizon_hours` 者，並以 `verify_non_overlapping_target_windows` 驗證；沒有可用的評估或搜尋起點，或 `hour_step` 不在 1–24、`eval_calendar_days`、`horizon_hours` 小於 1 時拋 `ValueError` |
+| `training_row_count(task, data, origin)` | 遞迴回歸任務以 `origin` 以前的歷史訓練的列數（缺任一 lag 或天氣的列已剔除），用於揭露加權天氣嚴格缺值的訓練列損失 |
 
-CLI：`uv run --package lab python -m lab.origins <task_id> --as-of <ISO> [--variant <name> --reference-points ... --weights ...] [--horizon-hours 24] [--eval-days 7] [--hour-step 6] [--explain]`，輸出合格起點數、日曆日數、連續區間、建議的搜尋／評估切分，以及評估起點是否涵蓋 `--eval-days` 個日曆日（`sufficient: yes|no`）。`--explain` 另將被拒絕的起點依連續整點與 `check` 分組，每組輸出 `rejected: <first> .. <last> (<n> h): <check>` 與該組最後一個起點的拒絕原因（`latest reason:`）。
+CLI：`uv run --package lab python -m lab.origins <task_id> --freeze <凍結檔> [--mode standard|weather_known] [--reference-points ... --weights ...] [--horizon-hours 24] [--eval-days 7] [--hour-step 6] [--explain]`，以清單的 `frozen_at` 為訓練截止讀取訓練資料，輸出凍結檔、訓練截止、回測模式、合格起點數、日曆日數、連續區間、建議的搜尋／評估切分，以及評估起點是否涵蓋 `--eval-days` 個日曆日（`sufficient: yes|no`）。`--explain` 另將被拒絕的起點依連續起點與 `check` 分組，每組輸出 `rejected: <first> .. <last> (<n> h): <check>` 與該組最後一個起點的拒絕原因（`latest reason:`）。
 
-`candidate.beats(baseline)`：起點清單與視界相同時，`overall_mape` 嚴格較低即為贏；起點或視界不同時拋 `ValueError`。回測使用觀測氣象，結果為「氣象已知」條件下的條件式數字，不代表正式 serving 誤差，也不是其上界或下界。
+`candidate.beats(baseline)`：起點清單、視界與回測模式相同時，`overall_mape` 嚴格較低即為贏；任一不同時拋 `ValueError`。研究報告的回測結果以標準模式為準；「氣象已知」模式的數字是觀測天氣下的條件式數字，不代表正式 serving 誤差，也不是其上界或下界，只作診斷。
 
 ## 3. 搜尋起點與評估起點
 
@@ -120,23 +127,27 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ## 5. 研究報告（`lab/<YYYY-MM-DD>-<topic>/README.md`）
 
-固定段落依序為：問題、快照、回測設定、基線、候選、結論、是否採用。回測設定段須含觀測氣象條件式聲明（§2）。採用時在任務設定 TOML 參數旁註解連回報告。
+固定段落依序為：問題、凍結資料、回測設定、基線、候選、結論、是否採用。回測設定段須寫明回測模式；以「氣象已知」模式得到的數字須標明只作診斷（§2）。採用時在任務設定 TOML 參數旁註解連回報告。
 
 重現紀錄欄位（不依賴 MLflow 可用）：
 
 | 欄位 | 內容 |
 | :--- | :--- |
 | Git revision | 產生報告數字的 commit SHA |
-| 快照 | `task_id`、`as_of`、code span 路徑、檔案 SHA-256 |
+| 凍結資料 | 凍結檔路徑（code span）、清單的 `frozen_at` 與 `sha256` |
+| 訓練截止 | 傳給 `load_training_data` 的 `as_of`；移除訓練窗上限時註明 |
+| 回測模式 | `standard` 或 `weather_known` |
 | 基線參數 | 任務設定 TOML 路徑與完整 `[training.params]` |
-| 候選參數 | 最佳候選完整參數 |
+| 候選參數 | 最佳候選完整參數，含與任務設定不同的代表點與權重 |
 | 起點 | 搜尋起點與評估起點完整清單 |
 | 視界 | `horizon_hours` |
 | 最低累積 | `min_history_hours`、是否覆寫與理由 |
 | 搜尋設定 | 搜尋空間、seed、trial 數 |
-| 分組誤差 | 搜尋與評估起點的 `1..horizon_hours` 各分組 MAPE |
+| 分組誤差 | 搜尋與評估起點的 `1..horizon_hours` 各分組 MAPE，以及降級起點數（`forecast_modes`） |
 
-不進版控的路徑（快照、`*.ipynb`）以 code span 引用，不用 Markdown 連結。
+不進版控的路徑（凍結檔、`*.ipynb`）以 code span 引用，不用 Markdown 連結。
+
+`lab/2026-11-08-dhf-hyperparameter-search/` 與 `lab/2026-11-17-dhf-weather-calendar/` 兩份報告使用已移除的訓練表快照，保留為歷史紀錄，不依本節改寫。
 
 ## 6. M11 契約草案（尚未實作）
 
@@ -144,26 +155,6 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 - **名稱與數值是草案**：標「提議」的指令、檔名、鍵名、資料表、欄位、規則代碼與大小上限可以在實作票調整。其餘內容是已定案的契約；ADR 的決策與 [ADR-0020 §5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#5-notes) 的英文命名結論不變。
 - **落地**：每張實作票在同一個 PR 把它實作的部分搬到 §6.11 所列的 reference，並從本節刪除；本節清空時 M11 的契約即全部落地。
-
-### 6.1 凍結資料與知悉時間
-
-凍結指令、清單、範圍與 `open_freeze` 已落地於 §1.2。
-
-- **取代 §1**：`write_snapshot`、`read_snapshot`、`snapshot_path`、`variant` 與 `lab.snapshot` CLI 移除；代表點與權重改為讀取時的研究變數，§1.1 的權重計算改讀凍結資料。
-
-### 6.2 標準回測
-
-取代 §2 的起點語意與「氣象已知」聲明。
-
-| 項目 | 標準模式 | 「氣象已知」模式 |
-| :--- | :--- | :--- |
-| 起點 | 模擬的發布時刻 T，對齊已發布預報的排程整點 | 同左 |
-| 負載起點 | `known_by=T` 下最新已知的小時 | 同左 |
-| 天氣 | 照 serving 規則：預報版本、預報版本回退、降級 | 觀測天氣 |
-| 提前時數 | 從 T 起算 | 同左 |
-| 用途 | 研究報告的回測結果、評估閘門 | 只作診斷，報告須標明模式 |
-
-`BacktestReport` 新增每個起點的預報運行狀態與回測模式。標準模式可用的起點限於氣象署預報開始入庫之後。研究報告（§5）的「快照」段與重現紀錄的「快照」欄改記凍結資料的 SHA-256 與訓練截止。
 
 ### 6.3 成品與宣告
 
@@ -223,7 +214,7 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.5 評估閘門
 
-評分器在 `src/`，每個輸出契約一個；閘門、標準回測（§6.2）與監控共用。各契約的核心指標、naive 基準與評分器版本已實作，見 [ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)。
+評分器在 `src/`，每個輸出契約一個；閘門、標準回測（§2）與監控共用。各契約的核心指標、naive 基準與評分器版本已實作，見 [ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)。
 
 - **對手**：平台訓練的結果比目前的平台模型；交付包比目前的現役模型；沒有對手時比 naive 基準。有對手時 naive 基準的分數仍列在報告裡，不參與判定。
 - **評估窗**：起點晚於雙方訓練截止中較晚者、目標小時已有實際值，只取最近 14 天；每個提前時數至少要有 7 天的配對，不足判 `inconclusive`。輸入以 `known_by=T` 照標準模式取用。
@@ -341,7 +332,7 @@ reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平
 
 | 草案 | 落地的文件 |
 | :--- | :--- |
-| §6.1、§6.2，以及 §6.3–§6.6 中 `lab/` 呼叫的介面 | 本文件 §1–§5 改寫 |
+| §6.3–§6.6 中 `lab/` 呼叫的介面 | 本文件 §1–§5 改寫 |
 | §6.3 成品與宣告、三份清單、§6.4、§6.5 的評分器、§6.7 的任務設定 | [ml-tasks.md](ml-tasks.md) |
 | §6.8 的資料表 | [data-contracts.md](data-contracts.md) |
 | §6.6 的 sensor、§6.9 的 reconciler、平台模型的清理、訓練與監控排程的變更 | [dagster-schedules.md](dagster-schedules.md) |

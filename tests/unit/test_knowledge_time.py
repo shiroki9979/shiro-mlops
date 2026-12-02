@@ -226,3 +226,19 @@ def test_overwriting_a_row_keeps_the_knowledge_time_of_its_first_write(
     write(sqlite_engine, AFTER_T, revised=True)
 
     assert _created_at(sqlite_engine, table) == [BEFORE_T]
+
+
+def test_the_first_forecast_known_at_is_the_earliest_write_of_any_forecast_version(
+    sqlite_engine: Engine,
+) -> None:
+    """Standard backtests start once the store holds a forecast version (ADR-0018 §3)."""
+    valid = datetime(2026, 8, 20, 12)
+    assert CWAWeatherStore(sqlite_engine).first_forecast_known_at() is None
+    _weather_store(sqlite_engine, AFTER_T).upsert_cwa_forecast_releases(
+        [forecast_release(datetime(2026, 8, 20, 6), (township_forecast(valid, 30.0),))]
+    )
+    _weather_store(sqlite_engine, BEFORE_T).upsert_cwa_forecast_releases(
+        [forecast_release(datetime(2026, 8, 20, 5), (township_forecast(valid, 20.0),))]
+    )
+
+    assert CWAWeatherStore(sqlite_engine).first_forecast_known_at() == BEFORE_T

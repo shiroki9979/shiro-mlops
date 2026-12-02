@@ -25,6 +25,7 @@ from shiro_mlops.freeze import (
     freeze_data,
     manifest_path,
     open_freeze,
+    open_freeze_regional_supply_demand,
     read_freeze_manifest,
 )
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
@@ -268,6 +269,32 @@ def test_only_regional_snapshots_keep_their_raw_payload(
         frozen,
         "SELECT DISTINCT raw_payload IS NULL FROM raw_taipower_regional_supply_demand_snapshot",
     ) == [(0,)]
+
+
+def test_regional_snapshots_read_from_a_freeze_equal_the_source_and_cannot_be_written(
+    source_with_every_dataset: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    """Regional weights (lab.regional_weights) read the regional snapshots of a freeze."""
+    frozen = freeze_data(
+        source_with_every_dataset.engine, tmp_path / "freezes", git_revision=GIT_REVISION
+    )
+    window = (datetime(2000, 1, 1), datetime(2100, 1, 1))
+    expected = source_with_every_dataset.regional_supply_demand_store.fetch_by_source_time(*window)
+
+    regional = open_freeze_regional_supply_demand(frozen)
+
+    assert expected
+    assert regional.fetch_by_source_time(*window) == expected
+    with pytest.raises(OperationalError, match="readonly"):
+        regional.upsert(regional_supply_demand_snapshots())
+
+
+def test_opening_regional_snapshots_of_a_tampered_freeze_raises(frozen: Path) -> None:
+    with frozen.open("ab") as file:
+        file.write(b"\0")
+
+    with pytest.raises(FreezeChecksumError, match="SHA-256"):
+        open_freeze_regional_supply_demand(frozen)
 
 
 def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(

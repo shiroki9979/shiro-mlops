@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -368,10 +368,10 @@
 | 原文的段 | 本專案的量測 | 現況 |
 | :--- | :--- | :--- |
 | 訓練與保留資料 | `{task_id}__model` 在驗證列上的指標，動態視界預報為單步 MAPE | 有，也是健康判定的依據 |
-| 保留與隔日資料 | 滾動起點回測依提前時數分組的 MAPE | 有，但以觀測天氣推論，是「氣象已知」條件下的數字（[研究空間 §2](../reference/lab.md#2-滾動起點回測labbacktestpy)） |
-| 隔日與即時資料 | 預報實績與同一時段、以 serving 規則重現的回測相比 | 缺：預報實績已在累積，但沒有以預報天氣重現 serving 的回測可比 |
+| 保留與隔日資料 | 滾動起點回測依提前時數分組的 MAPE | 有：標準模式以 serving 規則取輸入（[研究空間 §2](../reference/lab.md#2-滾動起點回測labbacktestpy)） |
+| 隔日與即時資料 | 預報實績與同一時段、以 serving 規則重現的回測相比 | 部分：標準回測可與預報實績逐小時對照，但兩者尚未自動並列 |
 
-因此目前分辨不出預報實績的誤差有多少來自氣象署預報本身、多少來自工程上的訓練與 serving 不一致。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 的標準回測（每個起點是模擬的發布時刻，天氣照 serving 規則解析，提前時數從發布時刻起算）補上第三段；在那之前，回測的步數與預報實績的提前時數不可直接比較（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）。
+[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 的標準回測（每個起點是模擬的發布時刻，天氣照 serving 規則解析，提前時數從發布時刻起算）讓回測的提前時數與預報實績（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）同義；同一時段兩者若有落差，來源只剩模型不同（回測在每個起點重新訓練）與工程上的不一致。以觀測天氣回測的「氣象已知」模式只作診斷：它與標準模式的差距，是氣象署預報誤差造成的部分。
 
 ### 4.8 Phase III：成長趨緩、精煉與複雜模型（Rule 38–43）
 
@@ -433,7 +433,7 @@
 | 24 | 沒有量測新舊模型的預報差異 | ADR-0013 延後依模型版本的分析 |
 | 29 | 已發布預報不保存當時的輸入 | [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 延後 |
 | 31 | point-in-time 只篩資料時間，不篩知悉時間 | ADR-0018（已定案，尚未實作） |
-| 37 | 回測只有「氣象已知」模式，無法與預報實績比較 | ADR-0018 的標準回測 |
+| 37 | 標準回測與預報實績尚未自動並列比較 | 無 |
 
 ## 6. 出處與授權
 

@@ -1,4 +1,4 @@
-"""Offline unit tests for lab.regional_weights (public seam: regional_load_shares, main CLI)."""
+"""Offline unit tests for lab.regional_weights (public seam: regional_load_shares, main CLI over a freeze)."""
 
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,6 +12,7 @@ from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
     TaipowerRegionalSupplyDemandSnapshot,
 )
+from shiro_mlops.freeze import freeze_data
 from sqlalchemy import create_engine
 
 START = datetime(2026, 10, 1)
@@ -92,20 +93,34 @@ def test_rounded_weights_still_sum_to_exactly_one() -> None:
     assert round(sum(weights.values()), 10) == 1.0
 
 
-def test_cli_reads_stored_snapshots_and_prints_snapshot_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_cli_reads_the_snapshots_of_a_freeze_and_prints_weather_arguments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     engine = create_engine(f"sqlite:///{tmp_path / 'weights.db'}")
     ensure_timescale_hypertables(engine)
-    repository = TimeSeriesRepository(engine=engine)
-    repository.regional_supply_demand_store.upsert(_sample(START, (500.0, 300.0, 150.0, 50.0)))
-    monkeypatch.setattr("lab.regional_weights.TimeSeriesRepository", lambda: repository)
+    TimeSeriesRepository(engine=engine).regional_supply_demand_store.upsert(
+        _sample(START, (500.0, 300.0, 150.0, 50.0))
+    )
+    freeze = freeze_data(engine, tmp_path / "freezes", git_revision="0" * 40)
 
     exit_code = weights_main(
-        ["--start", "2026-10-01T00:00:00", "--end", "2026-10-02T00:00:00", "--decimals", "3"]
+        [
+            "--freeze",
+            str(freeze),
+            "--start",
+            "2026-10-01T00:00:00",
+            "--end",
+            "2026-10-02T00:00:00",
+            "--decimals",
+            "3",
+        ]
     )
 
     output = capsys.readouterr().out
     assert exit_code == 0
+    assert f"freeze: {freeze}" in output
     assert "complete samples: 1" in output
-    assert "--reference-points Taipei Taichung Kaohsiung --weights 0.526 0.316 0.158" in output
+    assert (
+        "weather arguments: --reference-points Taipei Taichung Kaohsiung --weights 0.526 0.316 0.158"
+        in output
+    )

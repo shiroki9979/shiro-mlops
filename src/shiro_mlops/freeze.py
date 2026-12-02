@@ -30,6 +30,9 @@ from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.schema_migrations import MIGRATIONS, SCHEMA_MIGRATION_TABLE
 from shiro_mlops.core.storage_time import to_storage_time
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.taipower_regional_supply_demand_repository import (
+    TaipowerRegionalSupplyDemandRepository,
+)
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.tasks.runner import TaskRuntime
 
@@ -188,6 +191,24 @@ def open_freeze(freeze: Path) -> TaskRuntime:
     FreezeChecksumError
         The file's SHA-256 is not the one its manifest recorded.
     """
+    return TaskRuntime.from_composition_root(_open_verified(freeze))
+
+
+def open_freeze_regional_supply_demand(freeze: Path) -> TaipowerRegionalSupplyDemandRepository:
+    """The regional supply-demand snapshots of a freeze, opened as ``open_freeze`` opens it.
+
+    No ML task reads them, so they stay out of ``TaskRuntime``; research derives weather
+    reference-point weights from them (lab.regional_weights).
+
+    Raises
+    ------
+    FreezeChecksumError
+        The file's SHA-256 is not the one its manifest recorded.
+    """
+    return _open_verified(freeze).regional_supply_demand_store
+
+
+def _open_verified(freeze: Path) -> TimeSeriesRepository:
     expected = read_freeze_manifest(freeze).sha256
     actual = _sha256(freeze)
     if actual != expected:
@@ -195,7 +216,7 @@ def open_freeze(freeze: Path) -> TaskRuntime:
             f"{freeze} has SHA-256 {actual}, but its manifest records {expected}"
         )
     engine = get_timescale_engine(uri=_read_only_uri(freeze))
-    return TaskRuntime.from_composition_root(TimeSeriesRepository(engine=engine, auto_init=False))
+    return TimeSeriesRepository(engine=engine, auto_init=False)
 
 
 def _read_only_uri(freeze: Path) -> str:
