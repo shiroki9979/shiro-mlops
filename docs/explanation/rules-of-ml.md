@@ -113,7 +113,7 @@
 原文：*Test the infrastructure independently from the machine learning.*
 
 - **要點**：把學習的部分封裝起來，周圍的一切都要可測。具體是兩端：資料進入演算法（該有值的特徵欄有值、在隱私許可下人工檢視輸入、與他處處理的同一份資料比對統計）；模型離開訓練（訓練環境與 serving 環境中的同一模型給出相同分數）。serving 也要能載入並使用一個固定的模型。
-- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；載入時比對模型的輸入配方與任務設定，不一致即拒絕（`ModelRecipeMismatchError`）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
+- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；推論端的輸入只取自成品的宣告，載入時原生檔的特徵須恰為宣告配方推出的欄位，不一致即拒絕（[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
 
 #### Rule 6：複製管線時小心被丟掉的資料
 
@@ -163,7 +163,7 @@
 原文：*Give feature columns owners and documentation.*
 
 - **要點**：系統大、特徵欄多時，要知道誰建立或維護每個特徵欄；除了描述性的名稱，還要寫下特徵是什麼、從哪裡來、預期怎麼幫助模型。
-- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[training.params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的 `metadata.json` 記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
+- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[training.params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的宣告記錄特徵配方，原生模型檔記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
 
 ### 4.4 Phase I：第一個目標（Rule 12–15）
 

@@ -1,7 +1,8 @@
 """The feature vocabulary: kinds of feature a declaration's recipe may name (ADR-0019 §2.3).
 
-Each kind is computed by one function of ``features/transformers.py``, which research
-training and serving both call. A kind's parameters are its recipe, never estimator
+Each kind is computed by one function in ``src/``, which research training and serving
+both call: ``features/transformers.py`` for the target-hour kinds, the task type that
+interprets them for the anchor and window kinds. A kind's parameters are its recipe, never estimator
 hyperparameters. Each task type declares which kinds it can interpret. Names are
 contracts: once an artifact the platform stores names a kind, its meaning never
 changes; a corrected computation takes a new name (``load_rolling_v2``), the old name
@@ -38,6 +39,10 @@ class WeatherParams(_Params):
     fields: list[str] = Field(min_length=1)
 
 
+class LoadWindowParams(_Params):
+    hours: PositiveInt
+
+
 @dataclass(frozen=True)
 class FeatureKind:
     """One kind of the vocabulary: its name, parameter schema and meaning."""
@@ -66,8 +71,65 @@ LOAD_ROLLING = FeatureKind(
     "deviation (0 for one observation) of the observed load in [hour - w, hour)",
 )
 
+ANCHOR_LOAD = FeatureKind("anchor_load", NoParams, "anchor_load_mw: the load at the anchor hour")
+ANCHOR_LOAD_LAG = FeatureKind(
+    "anchor_load_lag",
+    LoadLagParams,
+    "load_mw_lag_<h>: the load exactly h hours before the anchor, else missing",
+)
+ANCHOR_LOAD_ROLLING = FeatureKind(
+    "anchor_load_rolling",
+    LoadRollingParams,
+    "load_mw_rolling_mean_<w> and load_mw_rolling_std_<w>: mean and sample standard "
+    "deviation (0 for one observation) of the observed load in (anchor - w, anchor]",
+)
+ANCHOR_HIGH_LOAD_THRESHOLD = FeatureKind(
+    "anchor_high_load_threshold",
+    NoParams,
+    "threshold_mw: the high_load_alert output contract's high-load threshold at the anchor",
+)
+LEAD_HOURS = FeatureKind("lead_hours", NoParams, "lead_hours: hours from the anchor to the target")
+LOAD_WINDOW = FeatureKind(
+    "load_window",
+    LoadWindowParams,
+    "load_mw_t-<k> for k = hours - 1 .. 0: the load at each hour of the window of that many "
+    "hours ending at the scored hour; a window missing any hour is not scored",
+)
+WEATHER_WINDOW = FeatureKind(
+    "weather_window",
+    WeatherParams,
+    "<field>_t-<k>: each observed weighted weather field at each hour of the load window, "
+    "carried forward at most 2 hours; a longer gap leaves the window unscored",
+)
+WEEKEND_WINDOW = FeatureKind(
+    "weekend_window", NoParams, "is_weekend_t-<k>: each hour of the load window is a weekend"
+)
+WINDOW_END_CYCLE = FeatureKind(
+    "window_end_cycle",
+    NoParams,
+    "hour_sin, hour_cos, dayofweek_sin and dayofweek_cos of the window's end hour",
+)
+
 FEATURE_KINDS: Mapping[str, FeatureKind] = MappingProxyType(
-    {kind.name: kind for kind in (CALENDAR, DAY_OFF, WEATHER, LOAD_LAG, LOAD_ROLLING)}
+    {
+        kind.name: kind
+        for kind in (
+            CALENDAR,
+            DAY_OFF,
+            WEATHER,
+            LOAD_LAG,
+            LOAD_ROLLING,
+            ANCHOR_LOAD,
+            ANCHOR_LOAD_LAG,
+            ANCHOR_LOAD_ROLLING,
+            ANCHOR_HIGH_LOAD_THRESHOLD,
+            LEAD_HOURS,
+            LOAD_WINDOW,
+            WEATHER_WINDOW,
+            WEEKEND_WINDOW,
+            WINDOW_END_CYCLE,
+        )
+    }
 )
 
 

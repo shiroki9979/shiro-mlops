@@ -2,10 +2,9 @@
 
 Only native, non-executable formats are written or read (ADR-0010). A directory
 holding ``declaration.json`` is an artifact (``tasks/artifact.py``) and loads as a
-``DeclaredModel``; a task type that writes artifacts refuses a directory without one,
-so a model saved before the format serves nothing until retrained. A legacy
-``model.joblib`` is never loaded; a task without a model directory is simply
-untrained until its next training run.
+``DeclaredModel``; a directory without one was saved before the format and serves
+nothing until retrained. A legacy ``model.joblib`` is never loaded; a task without a
+model directory is simply untrained until its next training run.
 """
 
 from __future__ import annotations
@@ -21,13 +20,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
-from shiro_mlops.tasks.artifact import read_artifact
+from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
-from shiro_mlops.tasks.types import DECLARED_TASK_TYPES, get_task_type
-from shiro_mlops.tasks.types.base import LegacyTaskType, TaskModel
+from shiro_mlops.tasks.definition import TaskDefinition
 
 _AT_FDCWD = -100
 _RENAME_EXCHANGE = 2
@@ -63,7 +59,7 @@ def model_directory_sha256(directory: Path) -> str:
 
 
 class UndeclaredModelError(ValueError):
-    """The task type writes artifacts, but the model directory has no ``declaration.json``."""
+    """The model directory has no ``declaration.json``: it predates the artifact format."""
 
 
 class ArtifactTaskMismatchError(ValueError):
@@ -210,11 +206,11 @@ class SavedModel:
 class LoadedModel:
     """A loaded model paired with the hash of the very directory version it was read from."""
 
-    model: TaskModel
+    model: DeclaredModel
     sha256: str
 
 
-def save_model(root: Path, task_id: str, model: TaskModel) -> SavedModel:
+def save_model(root: Path, task_id: str, model: DeclaredModel) -> SavedModel:
     """Write the model into staging, then install it under the task's exclusive lock.
 
     Readers never observe a half-written or missing model. On Linux the swap is
@@ -287,28 +283,23 @@ def load_model_with_sha256(
         return LoadedModel(model=_read_model(directory, task), sha256=sha256)
 
 
-def load_model(root: Path, task: TaskDefinition) -> TaskModel | None:
+def load_model(root: Path, task: TaskDefinition) -> DeclaredModel | None:
     """Load the task's current model, or ``None`` when it has never been trained."""
     loaded = load_model_with_sha256(root, task)
     return None if loaded is None else loaded.model
 
 
-def _read_model(directory: Path, task: TaskDefinition) -> TaskModel:
-    """An artifact loads by its declaration; only a legacy task type reads ``[training]``."""
-    if (directory / DECLARATION_FILE).is_file():
-        declared = read_artifact(directory)
-        if declared.declaration.task_id != task.task_id:
-            raise ArtifactTaskMismatchError(
-                f"Model in {directory} is declared for task "
-                f"{declared.declaration.task_id!r}, not {task.task_id!r}"
-            )
-        return declared
-    training = require_training(task)
-    if training.task_type in DECLARED_TASK_TYPES:
+def _read_model(directory: Path, task: TaskDefinition) -> DeclaredModel:
+    """An artifact loads by its declaration, which must name the task loading it."""
+    if not (directory / DECLARATION_FILE).is_file():
         raise UndeclaredModelError(
             f"Model in {directory} has no {DECLARATION_FILE}: it predates the artifact format; "
             "retrain the task to replace it"
         )
-    # TODO(#476): drop this path once every task type writes the artifact format.
-    legacy = cast(LegacyTaskType[Any], get_task_type(training.task_type))
-    return legacy.load(directory, training.params, training.weather.fields)
+    declared = read_artifact(directory)
+    if declared.declaration.task_id != task.task_id:
+        raise ArtifactTaskMismatchError(
+            f"Model in {directory} is declared for task "
+            f"{declared.declaration.task_id!r}, not {task.task_id!r}"
+        )
+    return declared

@@ -45,7 +45,9 @@ from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
+    redeclare_weather,
     task_runtime,
+    train_declared,
     write_derived_load,
 )
 
@@ -82,7 +84,7 @@ def runtime(test_repo: TimeSeriesRepository) -> TaskRuntime:
 
 @pytest.fixture
 def model(task: TaskDefinition, runtime: TaskRuntime) -> TaskModel:
-    return train_task(task, runtime, as_of=FRESH_AS_OF).model
+    return train_declared(task, runtime, as_of=FRESH_AS_OF)
 
 
 def test_runtime_from_the_composition_root_reads_the_roots_two_stores(
@@ -496,7 +498,7 @@ def test_missing_load_hour_in_the_lookback_refuses_prediction_and_readiness(
 ) -> None:
     """Missing actual load has no substitute, so the recursion never stands in 0 MW for a lag."""
     runtime = _runtime_missing_load_hour(test_repo, missing)
-    model = train_task(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF).model
+    model = train_declared(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF)
 
     with pytest.raises(
         InsufficientLoadHistoryError, match="167 nationwide load hours in the 168-hour"
@@ -521,7 +523,7 @@ def test_missing_load_hour_in_the_lookback_refuses_before_reading_weather(
 ) -> None:
     """A load shortfall is reported first, so a refused request costs no weather query."""
     runtime = _runtime_missing_load_hour(test_repo, ANCHOR - pd.Timedelta(hours=1))
-    model = train_task(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF).model
+    model = train_declared(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF)
     weather_reads: list[object] = []
     monkeypatch.setattr(
         runner, "resolve_weather", lambda *args, **kwargs: weather_reads.append(kwargs)
@@ -548,7 +550,7 @@ def test_missing_load_hour_before_the_lookback_still_predicts(
     task_trainable_with_one_gap: TaskDefinition, test_repo: TimeSeriesRepository
 ) -> None:
     runtime = _runtime_missing_load_hour(test_repo, ANCHOR - pd.Timedelta(hours=168))
-    model = train_task(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF).model
+    model = train_declared(task_trainable_with_one_gap, runtime, as_of=FRESH_AS_OF)
 
     outcome = predict_task(
         task_trainable_with_one_gap, model, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS
@@ -583,7 +585,7 @@ def anomaly_task() -> TaskDefinition:
 
 @pytest.fixture
 def anomaly_model(anomaly_task: TaskDefinition, runtime: TaskRuntime) -> TaskModel:
-    return train_task(anomaly_task, runtime, as_of=FRESH_AS_OF).model
+    return train_declared(anomaly_task, runtime, as_of=FRESH_AS_OF)
 
 
 def test_observed_prediction_scores_window_end_hours_up_to_the_anchor(
@@ -657,6 +659,8 @@ def test_observed_prediction_without_observations_is_unavailable(
             reference_points=(WeightedReferencePoint(settings.cwa_locations["Kaohsiung"], 1.0),),
         ),
     )
+
+    anomaly_model = redeclare_weather(anomaly_model, elsewhere)
 
     with pytest.raises(WeatherUnavailableError, match="No observed weather"):
         predict_task(elsewhere, anomaly_model, runtime, as_of=FRESH_AS_OF, horizon_hours=1)
@@ -796,6 +800,7 @@ def test_weighted_training_table_round_trip_is_lossless(
 def test_weighted_forecast_combines_every_point_and_reports_each_source(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel
 ) -> None:
+    model = redeclare_weather(model, _weighted(task))
     for name in OFFSETS:
         _observe(runtime, name)
     runtime.cwa_weather.upsert_cwa_forecast_releases([_release_for(*GEOCODES)])
@@ -817,6 +822,7 @@ def test_weighted_forecast_combines_every_point_and_reports_each_source(
 def test_one_stale_reference_point_degrades_the_whole_forecast(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel
 ) -> None:
+    model = redeclare_weather(model, _weighted(task))
     for name in OFFSETS:
         _observe(runtime, name)
     runtime.cwa_weather.upsert_cwa_forecast_releases([_release_for("Taipei", "Taichung")])
@@ -838,6 +844,7 @@ def test_reference_point_without_any_fallback_makes_the_forecast_unavailable(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel
 ) -> None:
     """No forecast and no observation at Kaohsiung: refuse rather than drop it and reweight."""
+    model = redeclare_weather(model, _weighted(task))
     _observe(runtime, "Taichung")
     runtime.cwa_weather.upsert_cwa_forecast_releases([_release_for("Taipei", "Taichung")])
 
@@ -856,6 +863,7 @@ def test_first_reference_point_without_coverage_in_order_is_the_one_named(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel
 ) -> None:
     """Taichung and Kaohsiung both lack coverage; the refusal names Taichung, listed first."""
+    model = redeclare_weather(model, _weighted(task))
     runtime.cwa_weather.upsert_cwa_forecast_releases([_release_for("Taipei")])
 
     with pytest.raises(WeatherUnavailableError, match=r"^Taichung: No weather coverage for "):
@@ -867,6 +875,7 @@ def test_first_reference_point_without_coverage_in_order_is_the_one_named(
 def test_observed_prediction_weights_every_point_and_reports_each_observation(
     anomaly_task: TaskDefinition, runtime: TaskRuntime, anomaly_model: TaskModel
 ) -> None:
+    anomaly_model = redeclare_weather(anomaly_model, _weighted(anomaly_task))
     for name in OFFSETS:
         _observe(runtime, name)
 
@@ -917,7 +926,7 @@ def test_a_declared_model_reads_the_weather_its_declaration_names_not_training_w
         _observe(runtime, name)
     runtime.cwa_weather.upsert_cwa_forecast_releases([_release_for(*GEOCODES)])
     data = load_training_data(task, runtime, as_of=FRESH_AS_OF)
-    declared = platform_artifact(_weighted(task), model, data, as_of=FRESH_AS_OF)
+    declared = platform_artifact(_weighted(task), model.model, data, as_of=FRESH_AS_OF)
 
     outcome = predict_task(task, declared, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS)
 

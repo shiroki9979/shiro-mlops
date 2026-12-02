@@ -25,6 +25,7 @@ from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
     task_runtime,
+    train_declared,
     write_derived_load,
 )
 
@@ -67,7 +68,7 @@ def runtime(test_repo: TimeSeriesRepository) -> TaskRuntime:
 
 @pytest.fixture
 def model(task: TaskDefinition, runtime: TaskRuntime) -> TaskModel:
-    return train_task(task, runtime, as_of=FRESH_AS_OF).model
+    return train_declared(task, runtime, as_of=FRESH_AS_OF)
 
 
 def test_shipped_minimum_accumulation_blocks_training(

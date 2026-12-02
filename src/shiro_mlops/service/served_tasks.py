@@ -25,6 +25,7 @@ from typing import ClassVar, Self, assert_never
 import pandas as pd
 from sqlalchemy.exc import SQLAlchemyError
 
+from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.deployed import UnknownTaskError
 from shiro_mlops.tasks.model_store import load_model_with_sha256
@@ -37,7 +38,6 @@ from shiro_mlops.tasks.runner import (
     check_task_ready,
     predict_task,
 )
-from shiro_mlops.tasks.types.base import TaskModel
 
 MODEL_NOT_LOADED_REASON = "Model is not loaded or trained yet."
 PERSISTENCE_UNAVAILABLE_REASON = "Persistence unavailable"
@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Loaded:
-    model: TaskModel
+    model: DeclaredModel
     sha256: str
 
 

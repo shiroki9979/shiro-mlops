@@ -9,11 +9,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
     HistoryCoverage,
-    ModelRecipeMismatchError,
     PredictionData,
     TrainingData,
     WeatherInput,
@@ -34,6 +36,7 @@ PARAMS = DirectClassificationParams.model_validate(
     {
         "lags": [1, 24, 168],
         "rolling_windows": [6, 24],
+        "alert_probability": 0.5,
         "model": {"n_estimators": 30, "learning_rate": 0.1, "num_leaves": 15},
     }
 )
@@ -234,15 +237,33 @@ def test_missing_weather_field_fails_instead_of_using_a_constant(trained) -> Non
         )
 
 
+def _save_declared(model, directory: Path, task_id: str = "high_load_alert") -> Path:
+    platform_artifact(deployed_task(task_id), model, _training_data(), as_of=LAST_HOUR).save(
+        directory
+    )
+    return directory
+
+
+def _edit_declaration(directory: Path, edit) -> Declaration:
+    path = directory / DECLARATION_FILE
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    edit(raw)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return Declaration.from_json(path.read_text(encoding="utf-8"))
+
+
+def _feature(raw: dict, kind: str) -> dict:
+    return next(feature for feature in raw["features"] if feature["kind"] == kind)
+
+
 def test_saved_model_reloads_with_identical_predictions(trained, tmp_path: Path) -> None:
     data = _prediction_data(_training_data().load)
 
-    trained.model.save(tmp_path / "model")
-    reloaded = task_type.load(tmp_path / "model", PARAMS, WEATHER_FIELDS)
+    reloaded = read_artifact(_save_declared(trained.model, tmp_path / "model"))
 
     pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
     assert sorted(path.name for path in (tmp_path / "model").iterdir()) == [
-        "metadata.json",
+        "declaration.json",
         "model.txt",
     ]
 
@@ -254,10 +275,12 @@ def test_loading_another_task_types_model_fails(tmp_path: Path) -> None:
         {"lags": [1], "rolling_windows": [6], "model": PARAMS.model.model_dump()}
     )
     split = pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
-    recursive.train(params, TrainingData(load, weather, split)).model.save(tmp_path / "m")
+    model = recursive.train(params, TrainingData(load, weather, split)).model
+    directory = _save_declared(model, tmp_path / "m", DYNAMIC_HORIZON_FORECAST)
+    declaration = Declaration.from_json((directory / DECLARATION_FILE).read_text("utf-8"))
 
-    with pytest.raises(FileNotFoundError, match="metadata.json"):
-        task_type.load(tmp_path / "m", PARAMS, WEATHER_FIELDS)
+    with pytest.raises(ValueError, match="cannot interpret feature kind 'load_lag'"):
+        task_type.load(directory, declaration)
 
 
 def test_validation_split_after_all_rows_reports_no_metrics_so_health_warns() -> None:
@@ -314,74 +337,62 @@ def test_day_off_recipe_describes_each_target_hour_by_its_own_date() -> None:
 
 
 @pytest.mark.parametrize(
-    ("changed", "named"),
+    "edit",
     [
-        ({"lags": [1]}, "lags"),
-        ({"rolling_windows": [6, 24, 48]}, "rolling_windows"),
-        ({"day_off": True}, "day_off"),
+        lambda raw: _feature(raw, "anchor_load_lag")["params"].update(hours=[1]),
+        lambda raw: _feature(raw, "anchor_load_rolling")["params"].update(windows=[6, 24, 48]),
+        lambda raw: raw["features"].append({"kind": "day_off", "params": {}}),
+        lambda raw: _feature(raw, "weather")["params"].update(fields=["relative_humidity"]),
     ],
 )
-def test_a_model_trained_with_another_recipe_is_refused_on_load(
-    trained, tmp_path: Path, changed: dict, named: str
+def test_a_declaration_whose_recipe_disagrees_with_the_model_file_is_refused(
+    trained, tmp_path: Path, edit
 ) -> None:
-    trained.model.save(tmp_path)
-    declared = DirectClassificationParams.model_validate({**PARAMS.model_dump(), **changed})
+    """Lookback follows the declared recipe: a recipe without lag 168 would read less history."""
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(directory, edit)
 
-    with pytest.raises(ModelRecipeMismatchError, match=f"{named}.*retrain"):
-        task_type.load(tmp_path, declared, WEATHER_FIELDS)
-
-
-def _rewrite_metadata(directory: Path, change) -> None:
-    path = directory / "metadata.json"
-    metadata = json.loads(path.read_text(encoding="utf-8"))
-    change(metadata)
-    path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(ValueError, match="recipe yields"):
+        task_type.load(directory, declaration)
 
 
-def test_a_model_labelled_with_another_threshold_than_the_contract_is_refused_on_load(
+def test_the_declared_alert_probability_decides_the_verdict_without_retraining(
     trained, tmp_path: Path
 ) -> None:
-    """A shorter threshold window used to reach the model as a 500; the contract now owns it."""
-    trained.model.save(tmp_path)
-    _rewrite_metadata(tmp_path, lambda m: m.update(threshold={"window_days": 7, "quantile": 0.9}))
-
-    with pytest.raises(ModelRecipeMismatchError, match="threshold.*retrain"):
-        task_type.load(tmp_path, PARAMS, WEATHER_FIELDS)
-
-
-def test_a_model_saved_with_the_threshold_among_its_params_still_serves(
-    trained, tmp_path: Path
-) -> None:
-    """Models saved before the threshold moved into the contract keep serving when it matches."""
     data = _prediction_data(_training_data().load)
-    trained.model.save(tmp_path)
-
-    def legacy(metadata: dict) -> None:
-        metadata["params"]["threshold"] = metadata.pop("threshold")
-
-    _rewrite_metadata(tmp_path, legacy)
-    reloaded = task_type.load(tmp_path, PARAMS, WEATHER_FIELDS)
-
-    pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
-
-
-def test_hyperparameters_and_field_order_do_not_stop_a_model_serving(
-    trained, tmp_path: Path
-) -> None:
-    trained.model.save(tmp_path)
-    declared = PARAMS.model_copy(
-        update={"model": PARAMS.model.model_copy(update={"num_leaves": 63})}
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(
+        directory, lambda raw: raw["task_type_params"].update(alert_probability=1e-9)
     )
 
-    reloaded = task_type.load(tmp_path, declared, tuple(reversed(WEATHER_FIELDS)))
+    predictions = task_type.load(directory, declaration).predict(data)
 
-    assert reloaded.params == PARAMS
+    assert trained.model.predict(data)["is_high_load"].tolist() != [True] * HORIZON_HOURS
+    assert predictions["is_high_load"].tolist() == [True] * HORIZON_HOURS
 
 
-def test_a_model_trained_on_other_weather_fields_is_refused_on_load(
+def test_a_declaration_without_an_alert_probability_is_refused(trained, tmp_path: Path) -> None:
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(directory, lambda raw: raw["task_type_params"].clear())
+
+    with pytest.raises(ValueError, match="alert_probability"):
+        task_type.load(directory, declaration)
+
+
+def test_list_order_in_the_declaration_does_not_stop_a_model_serving(
     trained, tmp_path: Path
 ) -> None:
-    trained.model.save(tmp_path)
+    data = _prediction_data(_training_data().load)
+    directory = _save_declared(trained.model, tmp_path / "artifact")
 
-    with pytest.raises(ModelRecipeMismatchError, match="weather_fields"):
-        task_type.load(tmp_path, PARAMS, ("relative_humidity",))
+    def reorder(raw: dict) -> None:
+        _feature(raw, "anchor_load_lag")["params"]["hours"].reverse()
+        _feature(raw, "weather")["params"]["fields"].reverse()
+        raw["inputs"]["weather"]["fields"].reverse()
+
+    declaration = _edit_declaration(directory, reorder)
+
+    reloaded = task_type.load(directory, declaration)
+
+    pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
+    assert task_type.serving_requirements(declaration) == task_type.requirements(PARAMS)

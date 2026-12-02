@@ -38,8 +38,8 @@ from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.prediction_inputs import admit_prediction_inputs
-from shiro_mlops.tasks.types import DECLARED_TASK_TYPES
-from shiro_mlops.tasks.types.base import DeclaredTaskType, InputRequirements, WeatherInput
+from shiro_mlops.tasks.types import TASK_TYPES
+from shiro_mlops.tasks.types.base import InputRequirements, TaskType, WeatherInput
 
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 """Total size of an artifact's files; a zip-based file (``.npz``) counts uncompressed."""
@@ -131,7 +131,7 @@ def check_servability(
     *,
     expected_sha256: str | None = None,
     source_revision_on_dev: Callable[[str], bool] | None = None,
-    task_types: Mapping[str, DeclaredTaskType[Any]] = DECLARED_TASK_TYPES,
+    task_types: Mapping[str, TaskType[Any]] = TASK_TYPES,
     max_total_bytes: int = MAX_TOTAL_BYTES,
 ) -> ServabilityReport:
     """Judge whether ``task`` can serve the artifact in ``directory``.
@@ -201,7 +201,7 @@ class _StaticCheck:
         self,
         directory: Path,
         task: TaskDefinition,
-        task_types: Mapping[str, DeclaredTaskType[Any]],
+        task_types: Mapping[str, TaskType[Any]],
         source_revision_on_dev: Callable[[str], bool] | None,
         max_total_bytes: int,
     ) -> None:
@@ -211,7 +211,7 @@ class _StaticCheck:
         self.source_revision_on_dev = source_revision_on_dev
         self.max_total_bytes = max_total_bytes
         self.declaration: Declaration | None = None
-        self.task_type: DeclaredTaskType[Any] | None = None
+        self.task_type: TaskType[Any] | None = None
         self.violations: list[Violation] = []
 
     def run(self) -> list[Violation]:
@@ -252,7 +252,7 @@ class _StaticCheck:
             self._flag(ServabilityRule.DECLARATION_SCHEMA, "", _describe(error))
         return None
 
-    def _registered_task_type(self, declaration: Declaration) -> DeclaredTaskType[Any] | None:
+    def _registered_task_type(self, declaration: Declaration) -> TaskType[Any] | None:
         task_type = self.task_types.get(declaration.task_type)
         if task_type is None:
             self._flag(
@@ -432,13 +432,11 @@ def _unpacked_size(path: Path) -> int:
         return size
 
 
-# --- trial inference -------------------------------------------------------------------------
-
 _SYNTHETIC_WEATHER_BASE = {"temperature": 28.0, "relative_humidity": 75.0}
 _SYNTHETIC_LOAD_MW = 30000.0
 
 
-def _trial_inference(declared: DeclaredModel, task_type: DeclaredTaskType[Any]) -> list[Violation]:
+def _trial_inference(declared: DeclaredModel, task_type: TaskType[Any]) -> list[Violation]:
     """Predict twice from synthesized inputs and judge the predictions by the output contract."""
     declaration = declared.declaration
     contract = get_output_contract(declaration.output_contract)
