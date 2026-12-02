@@ -102,6 +102,19 @@ def window_before(column: str, end: datetime, *, param: str | None = None) -> Wi
     )
 
 
+def known_by_condition(known_by: datetime | None, *, column: str = "created_at") -> WindowCondition:
+    """Select rows first written at or before the Taiwan-local ``known_by`` (知悉時間, ADR-0018).
+
+    ``None`` selects every row, for the reads that take final values, such as training targets.
+    The parameter is named ``known_by``.
+    """
+    if known_by is None:
+        return WindowCondition(sql="1=1", params={})
+    return WindowCondition(
+        sql=f"{column} <= :known_by", params={"known_by": to_storage_time(known_by)}
+    )
+
+
 def _param_name(column: str, param: str | None) -> str:
     return param or column.rsplit(".", 1)[-1]
 

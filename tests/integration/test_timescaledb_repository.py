@@ -100,12 +100,16 @@ def test_repository_preserves_taiwan_instant_across_timescaledb_storage_and_quer
         assert pd.Timestamp(stored_observed_at) == pd.Timestamp("2026-08-20T06:00:00Z")
 
         persisted_load = load_store.series(
-            start=datetime(2026, 8, 20, 14, 0), end=datetime(2026, 8, 20, 15, 0), subject=subject
+            start=datetime(2026, 8, 20, 14, 0),
+            end=datetime(2026, 8, 20, 15, 0),
+            subject=subject,
+            known_by=None,
         )
         persisted_weather = repository.cwa_weather_store.fetch_weather_range(
             start_time="2026-08-20T06:00:00Z",
             end_time="2026-08-20T06:00:00Z",
             reference_point=reference_point,
+            known_by=None,
         )
 
         assert len(persisted_load) == 1

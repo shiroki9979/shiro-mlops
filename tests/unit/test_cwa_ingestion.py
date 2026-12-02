@@ -541,7 +541,9 @@ def test_repository_persists_canonical_observation_batch(test_repo: TimeSeriesRe
 
     assert test_repo.cwa_weather_store.upsert_cwa_observation_batch(batch).rows == 1
 
-    observations = test_repo.cwa_weather_store.fetch_cwa_station_observations(station_id="466920")
+    observations = test_repo.cwa_weather_store.fetch_cwa_station_observations(
+        station_id="466920", known_by=None
+    )
 
     assert len(observations) == 1
     assert observations.iloc[0]["station_id"] == "466920"
@@ -812,7 +814,7 @@ def test_repository_persists_forecast_vintages_without_overwriting(
 
     assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([first]).rows == 1
     assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([corrected]).rows == 1
-    rows = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode="63000000")
+    rows = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode="63000000", known_by=None)
 
     assert len(rows) == 2
     assert set(rows["source_updated_at"].dt.hour) == {11}
@@ -914,6 +916,7 @@ def test_forecast_query_uses_previous_complete_release_when_latest_lacks_request
         geocode="63000050",
         issued_before="2026-08-20 12:00",
         source_updated_before="2026-08-20 12:00",
+        known_by=None,
     )
 
     assert list(rows["temperature_c"]) == [30.0]

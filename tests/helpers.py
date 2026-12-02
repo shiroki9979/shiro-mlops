@@ -65,6 +65,15 @@ from shiro_mlops.tasks.types.base import TaskModel
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
+# 測試資料視為在每個測試的 as_of 之前就已寫入，如同 serving 在 as_of 當下執行；
+# 要模擬晚到的列，另建一個帶較晚 clock 的 store 寫入。
+FIXTURE_WRITTEN_AT = datetime(2000, 1, 1)
+
+
+def fixture_clock() -> datetime:
+    """The write time of test fixture rows: before every ``as_of`` a test reads at."""
+    return FIXTURE_WRITTEN_AT
+
 
 # 人事行政總處公告的 2026 年辦公日曆中落在平日的 16 個放假日（含補假）；週末一律放假，
 # 2026 年起不再有週六補班。
@@ -264,12 +273,12 @@ def write_derived_load(
     engine: Engine, hourly_load: pd.DataFrame, *, subject: str = NATIONWIDE_SUBJECT
 ) -> None:
     """Seed derived hours from ``datetime`` and ``load_mw`` columns the way the schedule writes them."""
-    HourlyActualLoadStore(engine).write(hourly_load, subject=subject)
+    HourlyActualLoadStore(engine, clock=fixture_clock).write(hourly_load, subject=subject)
 
 
 def derived_load_series(engine: Engine, *, subject: str = NATIONWIDE_SUBJECT) -> pd.DataFrame:
     """Every derived hour stored for ``subject``, oldest first, in ``datetime`` and ``load_mw``."""
-    return HourlyActualLoadStore(engine).series(end=datetime.max, subject=subject)
+    return HourlyActualLoadStore(engine).series(end=datetime.max, known_by=None, subject=subject)
 
 
 # 0001 至 0004 早於紀錄表，各自檢視 schema 決定是否已套用，可在已遷移的資料庫上重跑（ADR-0017 §2.1）。

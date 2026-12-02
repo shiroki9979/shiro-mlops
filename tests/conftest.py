@@ -22,7 +22,12 @@ from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
-from tests.helpers import create_legacy_load_table, override_task_policies, write_derived_load
+from tests.helpers import (
+    create_legacy_load_table,
+    fixture_clock,
+    override_task_policies,
+    write_derived_load,
+)
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -148,7 +153,7 @@ def legacy_upgraded_engine(tmp_path: Path) -> Generator[Engine, None, None]:
 @pytest.fixture
 def test_repo(sqlite_engine: Engine) -> TimeSeriesRepository:
     """Create an empty TimeSeriesRepository backed by the test engine."""
-    return TimeSeriesRepository(engine=sqlite_engine)
+    return TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
 
 
 @pytest.fixture
@@ -158,7 +163,7 @@ def populated_repo(
     cwa_observation_batch: CWAObservationBatch,
 ) -> TimeSeriesRepository:
     """Create and populate TimeSeriesRepository with fixture data."""
-    repo = TimeSeriesRepository(engine=sqlite_engine)
+    repo = TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
     write_derived_load(repo.engine, taipower_raw_df)
     repo.cwa_weather_store.upsert_cwa_observation_batch(cwa_observation_batch)
     return repo

@@ -207,8 +207,10 @@ def _execute_without_retry_delay(job, repo: TimeSeriesRepository, source, instan
 
 def _persisted_cwa_state(repo: TimeSeriesRepository) -> tuple[pd.DataFrame, pd.DataFrame]:
     return (
-        repo.cwa_weather_store.fetch_cwa_station_observations(station_id=TAIPEI_STATION_ID),
-        repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE),
+        repo.cwa_weather_store.fetch_cwa_station_observations(
+            station_id=TAIPEI_STATION_ID, known_by=None
+        ),
+        repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE, known_by=None),
     )
 
 
@@ -238,7 +240,9 @@ def test_second_cwa_product_failure_keeps_forecast_versions_unchanged(
     dagster_instance,
 ) -> None:
     test_repo.cwa_weather_store.upsert_cwa_forecast_releases([_stale_forecast_release()])
-    before = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE)
+    before = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(
+        geocode=TAIPEI_GEOCODE, known_by=None
+    )
     source = FixtureCWASource(
         forecast_releases={
             "F-D0047-089": _forecast_release(FRESH_REQUEST_TIME, 32.0),
@@ -250,7 +254,8 @@ def test_second_cwa_product_failure_keeps_forecast_versions_unchanged(
 
     assert not result.success
     pd.testing.assert_frame_equal(
-        test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE), before
+        test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE, known_by=None),
+        before,
     )
 
 
