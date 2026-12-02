@@ -6,8 +6,8 @@ The newest row of a task names the model the API serves and issued forecasts use
 database rejects UPDATE and DELETE (migration ``0008_create_activation``), so this store
 only appends and reads.
 
-Until the reconciler exists, platform training writes the rows itself when its result
-passes the evaluation gate, with basis ``gate`` referring to that verdict.
+Rows are written by the reconciler (``shiro_mlops.tasks.reconciler``) once a desired
+model is verified, and once per task by the adoption of a model of the earlier layout.
 """
 
 from __future__ import annotations
@@ -54,8 +54,8 @@ class Activation:
 
     ``basis_record_id`` is the ``id`` of the record the basis refers to: a gate verdict
     for ``gate``, an earlier ``activation`` row for ``rollback``, ``None`` for
-    ``grandfathered``. ``platform_commit`` is the commit the host ran, ``None`` until
-    the reconciler fills it from ``WorktreeUpdateStore.latest_commit()``.
+    ``grandfathered``. ``platform_commit`` is the commit the host ran, from
+    ``WorktreeUpdateStore.latest_commit()``; ``None`` before the first worktree update.
     ``activated_at`` is Taiwan-local.
     """
 

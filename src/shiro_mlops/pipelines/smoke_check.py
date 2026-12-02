@@ -1,4 +1,4 @@
-"""Container smoke check: image dependencies, schedule configuration, per-task readiness, and forecast issuing.
+"""Container smoke check: image dependencies, schedule configuration, per-task readiness and desired state, and forecast issuing.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -38,19 +38,23 @@ from shiro_mlops.core.image_dependencies import (
     verify_image_dependencies,
 )
 from shiro_mlops.data.activation_store import ActivationStore
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
     HOURLY_ACTUAL_LOAD_ASSET,
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
+from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
@@ -184,6 +188,7 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
         *check_schedule_configuration(deployment.defs, running, tasks),
         *check_load_consumer_boundaries(deployment.defs, tasks),
         *check_downstream_readiness(deployment, tasks),
+        *check_desired_states(deployment, tasks),
         *check_issued_forecast_ticks(deployment),
     ]
 
@@ -242,6 +247,53 @@ def check_downstream_readiness(
         result
         for task in (tasks or deployed_tasks()).values()
         for result in _check_task_readiness(deployment, task)
+    ]
+
+
+# WHY-NOT(_DESIRED_STATUS): 期望未生效（被拒）判 FAIL；尚待 reconciler 下一次核對或尚無平台模型時判 WAIT。
+_DESIRED_STATUS = {
+    ReconcileOutcome.IN_EFFECT: CheckStatus.PASS,
+    ReconcileOutcome.ACTIVATED: CheckStatus.PASS,
+    ReconcileOutcome.PENDING: CheckStatus.WAIT,
+    ReconcileOutcome.NOTHING_TO_SERVE: CheckStatus.WAIT,
+    ReconcileOutcome.REJECTED: CheckStatus.FAIL,
+}
+
+
+def check_desired_states(deployment: Deployment, tasks: Tasks | None = None) -> list[CheckResult]:
+    """Per task: whether ``serving/<task_id>.toml`` is in effect, as the reconciler would decide now.
+
+    A rejected desired state fails with the reconciler's ``reconcile-`` code; nothing
+    is written.
+    """
+    checked = tasks or deployed_tasks()
+    try:
+        reconciler = Reconciler(
+            ModelStore(
+                settings.models_dir,
+                ActivationStore(deployment.repository.engine),
+                handoffs_root=settings.handoffs_dir,
+            ),
+            GateVerdictStore(deployment.repository.engine),
+            WorktreeUpdateStore(deployment.repository.engine),
+        )
+        results = reconcile_tasks(reconciler, checked, write=False)
+    except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+        return [
+            CheckResult(
+                f"{task_id} desired state",
+                CheckStatus.FAIL,
+                f"Cannot reconcile serving/{task_id}.toml: {_summarize(error)}",
+            )
+            for task_id in sorted(checked)
+        ]
+    return [
+        CheckResult(
+            f"{result.task_id} desired state",
+            _DESIRED_STATUS[result.outcome],
+            result.summary().removeprefix(f"{result.task_id}: "),
+        )
+        for result in results
     ]
 
 
@@ -408,7 +460,11 @@ def _check_model(
         models = read_model_presence(
             task.task_id,
             instance=deployment.instance,
-            models=ModelStore(settings.models_dir, ActivationStore(deployment.repository.engine)),
+            models=ModelStore(
+                settings.models_dir,
+                ActivationStore(deployment.repository.engine),
+                handoffs_root=settings.handoffs_dir,
+            ),
         )
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return CheckResult(

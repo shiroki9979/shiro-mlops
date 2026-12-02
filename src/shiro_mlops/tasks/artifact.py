@@ -116,19 +116,26 @@ def serving_inputs(declared: DeclaredModel) -> ServingInputs:
 
 
 def platform_artifact(
-    task: TaskDefinition, model: TaskModel, training_data: TrainingData, *, as_of: datetime
+    task: TaskDefinition,
+    model: TaskModel,
+    training_data: TrainingData,
+    *,
+    as_of: datetime,
+    commit: str | None = None,
 ) -> DeclaredModel:
     """Declare a model platform training fitted on ``training_data`` at ``as_of``.
 
     Reference points and weights come from ``[training.weather]``, the recipe the
-    platform trained with.
+    platform trained with. ``commit`` is the commit the host runs, from the newest
+    worktree update record; ``None`` before the first, and for models trained
+    outside the platform's runs (tests, lab backtests).
     """
     return _declare(
         task,
         model,
         training_data,
         reference_points=require_training(task).weather.reference_points,
-        provenance=PlatformProvenance(as_of=as_of),
+        provenance=PlatformProvenance(as_of=as_of, commit=commit),
     )
 
 

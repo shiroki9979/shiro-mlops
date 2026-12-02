@@ -14,6 +14,7 @@ platform model does not count.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
@@ -22,12 +23,26 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 _SETS_PLATFORM_MODEL = frozenset({ActivationBasis.ROLLBACK, ActivationBasis.GRANDFATHERED})
 
 
-def platform_model_sha256(
+@dataclass(frozen=True)
+class PlatformModel:
+    """The platform model and the record that made it one.
+
+    ``basis`` and ``basis_record_id`` are what an activation of it carries when nothing
+    is pinned (ADR-0020 §2.5, unpinning needs no gate): ``gate`` with the ``passed``
+    verdict's id, or the basis and record of the ``rollback`` or ``grandfathered``
+    activation it came from.
+    """
+
+    sha256: str
+    basis: ActivationBasis
+    basis_record_id: int | None
+
+
+def platform_model(
     task_id: str, *, activations: ActivationStore, verdicts: GateVerdictStore
-) -> str | None:
-    """The SHA-256 of the task's platform model; ``None`` before it has one (cold start)."""
-    # (時間, id, 是否為通過判定, 判定的對手, SHA-256)；生效紀錄無對手可比。
-    events: list[tuple[datetime, int, bool, str | None, str]] = []
+) -> PlatformModel | None:
+    """The task's platform model; ``None`` before it has one (cold start)."""
+    events: list[tuple[datetime, int, bool, str | None, PlatformModel]] = []
     for recorded in activations.history(task_id):
         activation = recorded.activation
         if (
@@ -35,7 +50,15 @@ def platform_model_sha256(
             and activation.basis in _SETS_PLATFORM_MODEL
         ):
             events.append(
-                (activation.activated_at, recorded.id, False, None, activation.model_sha256)
+                (
+                    activation.activated_at,
+                    recorded.id,
+                    False,
+                    None,
+                    PlatformModel(
+                        activation.model_sha256, activation.basis, activation.basis_record_id
+                    ),
+                )
             )
     for recorded_verdict in verdicts.history(task_id):
         verdict = recorded_verdict.verdict
@@ -49,11 +72,21 @@ def platform_model_sha256(
                     recorded_verdict.id,
                     True,
                     verdict.opponent_sha256,
-                    verdict.candidate_sha256,
+                    PlatformModel(
+                        verdict.candidate_sha256, ActivationBasis.GATE, recorded_verdict.id
+                    ),
                 )
             )
-    platform: str | None = None
-    for _, _, is_verdict, opponent, sha256 in sorted(events, key=lambda event: event[:2]):
-        if not is_verdict or opponent == platform:
-            platform = sha256
-    return platform
+    current: PlatformModel | None = None
+    for _, _, is_verdict, opponent, candidate in sorted(events, key=lambda event: event[:2]):
+        if not is_verdict or opponent == (None if current is None else current.sha256):
+            current = candidate
+    return current
+
+
+def platform_model_sha256(
+    task_id: str, *, activations: ActivationStore, verdicts: GateVerdictStore
+) -> str | None:
+    """The SHA-256 of the task's platform model; ``None`` before it has one (cold start)."""
+    found = platform_model(task_id, activations=activations, verdicts=verdicts)
+    return None if found is None else found.sha256

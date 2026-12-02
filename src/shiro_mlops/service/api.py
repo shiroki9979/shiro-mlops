@@ -391,7 +391,11 @@ def create_app(
         app.state.repository = root
         app.state.served_tasks = served_tasks or ServedTasks.load(
             deployed_tasks(),
-            ModelStore(settings.models_dir, ActivationStore(root.engine)),
+            ModelStore(
+                settings.models_dir,
+                ActivationStore(root.engine),
+                handoffs_root=settings.handoffs_dir,
+            ),
             runtime=TaskRuntime.from_composition_root(root),
             clock=taiwan_now,
         )

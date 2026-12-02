@@ -212,7 +212,10 @@ class ModelStore:
     """The stored platform models of every task and the serving model each activation names.
 
     ``activations`` is the authority on which model serves; this store only finds its
-    directory. ``clock`` stamps the activations adoption writes (Taiwan-local).
+    directory: under ``root`` for a platform model, under ``handoffs_root`` for a
+    hand-off package (``DATA_DIR/handoffs``), by the activation's provenance. A store
+    without ``handoffs_root`` cannot find an activated hand-off. ``clock`` stamps the
+    activations this store writes (Taiwan-local).
     """
 
     def __init__(
@@ -220,11 +223,21 @@ class ModelStore:
         root: Path,
         activations: ActivationStore,
         *,
+        handoffs_root: Path | None = None,
         clock: Callable[[], datetime] = taiwan_now,
     ) -> None:
         self.root = root
+        self.handoffs_root = handoffs_root
         self.activations = activations
         self._clock = clock
+
+    def root_for(self, provenance: Provenance) -> Path:
+        """Where models of this provenance are stored, ``<root>/<task_id>/<sha256>/`` under it."""
+        if provenance is Provenance.PLATFORM:
+            return self.root
+        if self.handoffs_root is None:
+            raise ModelNotStoredError("This model store has no hand-off root")
+        return self.handoffs_root
 
     def save(self, task_id: str, model: DeclaredModel) -> SavedModel:
         """Store a model beside the task's earlier ones; see ``save_model``."""
@@ -238,19 +251,30 @@ class ModelStore:
     def has_active_model(self, task_id: str) -> bool:
         """Whether the newest activation names a directory that is stored; loads nothing."""
         with _shared_lock(self.root, task_id):
-            sha256 = self.active_sha256(task_id)
-            return sha256 is not None and model_directory(self.root, task_id, sha256).is_dir()
+            latest = self.activations.latest(task_id)
+            if latest is None:
+                return False
+            try:
+                root = self.root_for(latest.activation.provenance)
+            except ModelNotStoredError:
+                return False
+            return model_directory(root, task_id, latest.model_sha256).is_dir()
 
     def load_active(self, task: TaskDefinition) -> LoadedModel | None:
         """Load the model the task's newest activation names; ``None`` before its first.
 
-        The activation is read under the same shared lock as the files, so an adoption
-        in progress is waited for. Raises as ``load_model_with_sha256`` does when the
-        named directory is missing or does not hash to its name.
+        The activation is read under the same shared lock as the platform models, so an
+        adoption in progress is waited for. Raises as ``load_model_with_sha256`` does
+        when the named directory is missing or does not hash to its name.
         """
         with _shared_lock(self.root, task.task_id):
-            sha256 = self.active_sha256(task.task_id)
-            return None if sha256 is None else _load(self.root, task, sha256)
+            latest = self.activations.latest(task.task_id)
+            if latest is None:
+                return None
+            provenance = latest.activation.provenance
+            if provenance is Provenance.PLATFORM:
+                return _load(self.root, task, latest.model_sha256)
+        return load_model_with_sha256(self.root_for(provenance), task, latest.model_sha256)
 
     def record_activation(
         self,
@@ -264,8 +288,8 @@ class ModelStore:
     ) -> RecordedActivation:
         """Append an activation stamped with this store's clock; the next load serves ``sha256``.
 
-        Does not check that ``sha256`` is stored: callers that make a model serve check
-        that first (the reconciler, #481).
+        Does not check that ``sha256`` is stored: the reconciler
+        (``shiro_mlops.tasks.reconciler``), which makes models serve, checks that first.
         """
         return self.activations.append(
             Activation(

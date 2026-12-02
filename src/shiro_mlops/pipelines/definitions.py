@@ -38,6 +38,7 @@ from shiro_mlops.pipelines.schedules import (
     taipower_supply_demand_snapshot_job,
     taipower_supply_demand_snapshot_schedule,
 )
+from shiro_mlops.pipelines.serving_reconciler import serving_reconciler
 from shiro_mlops.pipelines.task_pipelines import build_task_pipelines
 from shiro_mlops.tasks.deployed import deployed_tasks
 
@@ -114,6 +115,7 @@ defs = Definitions(
         forecast_track_record_schedule,
         forecast_view_export_schedule,
     ],
+    sensors=[serving_reconciler],
     jobs=[
         *(job for pipeline in task_pipelines for job in pipeline.jobs),
         taipower_supply_demand_snapshot_job,

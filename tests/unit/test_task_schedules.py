@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from dagster import AssetMaterialization, Definitions, build_schedule_context
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_TICK_TAG
@@ -94,6 +95,31 @@ def test_training_triggers_once_accumulation_is_sufficient(
 
     assert execution.skip_message is None
     assert [request.run_key for request in execution.run_requests] == ["2026-09-27T00:00:00"]
+
+
+def test_training_skips_while_the_desired_state_turns_auto_train_off(
+    test_repo: TimeSeriesRepository,
+    dagster_instance,
+    min_hours: int,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``auto_train = false`` is read on every tick, with no restart (ADR-0020 §2.2)."""
+    deployed_tasks()
+    serving = tmp_path / "repo" / "serving"
+    serving.mkdir(parents=True)
+    (serving / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text("auto_train = false\n", "utf-8")
+    monkeypatch.setattr(settings, "REPO_ROOT", serving.parent)
+    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
+
+    off = _tick(NAMES.training_schedule, test_repo, dagster_instance)
+    (serving / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text("auto_train = true\n", "utf-8")
+    on = _tick(NAMES.training_schedule, test_repo, dagster_instance)
+
+    assert off.run_requests == []
+    assert "auto_train = false" in off.skip_message
+    assert f"manual {NAMES.training_job} run still trains" in off.skip_message
+    assert len(on.run_requests) == 1
 
 
 @pytest.mark.parametrize("schedule_name", [NAMES.training_schedule, NAMES.monitoring_schedule])

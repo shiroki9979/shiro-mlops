@@ -23,7 +23,7 @@
 | `schedule.monitoring` | cron string | 監控排程（`Asia/Taipei`，[Dagster 排程](dagster-schedules.md)）；五個欄位，只接受數字、`*`、範圍、步進與逗號清單，超出欄位範圍即拒絕 |
 | `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
 | `gate.tolerance` | 0 ≤ x < 1，選填 | 評估閘門（§8）給平台訓練結果的相對容忍幅度，預設 `0.05`；省略 `[gate]` 即用預設值 |
-| `training` | table | 平台訓練的欄位，見下表。沒有這張表的 ML 任務不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，只能靠釘選的模型服務；釘選還不能宣告，所以目前載入時以 `training` 為欄位路徑拒絕 |
+| `training` | table | 平台訓練的欄位，見下表。沒有這張表的 ML 任務不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，只能靠釘選的模型服務；只能靠釘選上線的規則還沒落地，所以目前載入時以 `training` 為欄位路徑拒絕 |
 
 `[training]`：
 
@@ -53,6 +53,8 @@ serving 目前從 `[training]` 讀取任務類型、`[training.params]` 與 `tra
 高負載預警任務設定 `tasks/high_load_alert.toml`：`output_contract = "high_load_alert"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "5 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`；`[training]` `task_type = "direct_classification"`、`schedule = "30 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`alert_probability = 0.5`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
 
 用電型態異常偵測任務設定 `tasks/load_pattern_anomaly.toml`：`output_contract = "anomaly_flag"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_recall = 0.8`、`max_false_positive_rate = 0.05`；`[training]` `task_type = "unsupervised_reconstruction"`、`schedule = "0 1 * * *"`、氣象代表點 `Taipei`（`temperature`、`relative_humidity`）、`min_training_hours = 672`、`window_hours = 24`、`threshold_quantile = 0.99`、`hidden_layer_sizes = [32, 8, 32]`、`alpha = 0.0001`、`learning_rate_init = 0.001`、`max_iter = 500`。
+
+每份任務設定都有一份同名的期望狀態檔 `serving/<task_id>.toml`（§9.1）；離線測試檢查 `tasks/` 與 `serving/` 的 `task_id` 一對一。
 
 ### 1.1 映像只提供相依
 
@@ -138,7 +140,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ## 4. 模型存放（`tasks/model_store.py`）
 
-平台模型以內容定址存放：`DATA_DIR/models/<task_id>/<sha256>/`，目錄名是目錄內檔案的雜湊，同一個任務可以並存多份。哪一份是現役模型不由檔案決定，而由該任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）指出；模型存放只依它的 `model_sha256` 找目錄。它不是 model registry：沒有 alias、階段或核准狀態，MLflow 的 model version 只是訓練時的附註（[Dagster 排程 §1](dagster-schedules.md)），serving 不依它決定載入哪個模型。模型交付包的存放區 `DATA_DIR/handoffs/<task_id>/<sha256>/`（`settings.handoffs_dir`）採同一條路徑規則，由交付指令寫入（[研究空間 §6.6](lab.md#66-交付存放與保留)）。保留與清理尚未實作：目前不刪除任何一份。
+平台模型以內容定址存放：`DATA_DIR/models/<task_id>/<sha256>/`，目錄名是目錄內檔案的雜湊，同一個任務可以並存多份。哪一份是現役模型不由檔案決定，而由該任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）指出；模型存放只依它的 `model_sha256` 找目錄。它不是 model registry：沒有 alias、階段或核准狀態，MLflow 的 model version 只是訓練時的附註（[Dagster 排程 §1](dagster-schedules.md)），serving 不依它決定載入哪個模型。模型交付包的存放區 `DATA_DIR/handoffs/<task_id>/<sha256>/`（`settings.handoffs_dir`）採同一條路徑規則，由交付指令寫入（[研究空間 §6.6](lab.md#66-交付存放與保留)）；`ModelStore` 依生效紀錄的出處種類，在兩個根目錄之一找模型目錄。保留與清理尚未實作：目前不刪除任何一份。
 
 - **模型版本識別**：`model_directory_sha256(directory) -> str` 為模型目錄檔案內容的 SHA-256（完整 64 字元小寫十六進位），不依賴 MLflow。目錄內所有檔案（含子目錄）依相對 POSIX 路徑排序，每個檔案依序餵入 UTF-8 相對路徑、一個 NUL 位元組、檔案大小（8 位元組 big-endian）與檔案內容；因此雜湊只取決於相對路徑與內容，不受檔案時間戳、列舉順序或目錄所在位置影響，改動任一檔案內容、新增或更名檔案則雜湊改變。
 - **路徑**：`task_directory(root, task_id)` 為 `root/<task_id>`，`model_directory(root, task_id, sha256)` 為 `root/<task_id>/<sha256>`。`root` 為 `DATA_DIR/models`。
@@ -146,12 +148,12 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - `save_model(root, task_id, model) -> SavedModel`：模型先寫入暫存目錄 `root/.<task_id>.staging-<token>`，計算雜湊後在排他鎖內以單次 rename 移到 `model_directory(root, task_id, sha256)`，回傳 `SavedModel(directory, sha256)`。先前的模型都留著；相同檔案已存在時保留既有那份、丟棄暫存。讀取端不會看到寫到一半的目錄。存入不會讓模型生效。
 - `load_model_with_sha256(root, task, sha256) -> LoadedModel`：在共享鎖內先計算 `model_directory(root, task.task_id, sha256)` 的雜湊、再解析並載入，回傳 `LoadedModel(model, sha256)`。目錄不存在時拋 `ModelNotStoredError`；雜湊不等於目錄名時拋 `ModelSha256MismatchError`，不解析任何檔案內容（視為不可服務）。
 - 載入規則：目錄含 `declaration.json` 即為成品，以 `read_artifact` 載入為 `DeclaredModel`；宣告的 `task_id` 不是受載入的任務時拋 `ArtifactTaskMismatchError`。目錄沒有宣告時拋 `UndeclaredModelError`，要求重新訓練。載入不讀任務設定的 `[training]`。
-- `ModelStore(root, activations, *, clock=taiwan_now)`：模型存放加上生效紀錄（`ActivationStore`），API、已發布預報與冷啟動階段都經由它：
+- `ModelStore(root, activations, *, handoffs_root=None, clock=taiwan_now)`：模型存放加上生效紀錄（`ActivationStore`），API、已發布預報、冷啟動階段與 reconciler 都經由它。`root_for(provenance)` 是該出處種類的根目錄：`platform` 為 `root`，`handoff` 為 `handoffs_root`（`DATA_DIR/handoffs`；沒有設定時拋 `ModelNotStoredError`，該存放找不到生效的交付包）。部署的開啟點（Dagster 的 `platform_model_store`、API、smoke check）都帶上 `handoffs_root`：
   - `save(task_id, model)`：同 `save_model`。
   - `active_sha256(task_id)`：最新一筆生效紀錄的 SHA，沒有生效紀錄時為 `None`。
-  - `load_active(task) -> LoadedModel | None`：在同一把共享鎖內讀最新一筆生效紀錄並載入它指到的模型；沒有生效紀錄時為 `None`，目錄不存在或雜湊不符時與 `load_model_with_sha256` 拋同樣的例外。
-  - `has_active_model(task_id) -> bool`：最新一筆生效紀錄指到的目錄是否存在，不載入模型、不計算雜湊。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
-  - `record_activation(task_id, sha256, *, provenance, basis, basis_record_id=None, platform_commit=None)`：以 `clock` 為生效時刻寫一筆生效紀錄並回傳 `RecordedActivation`；不檢查該 SHA 是否已存入。
+  - `load_active(task) -> LoadedModel | None`：讀最新一筆生效紀錄，從它的出處種類的根目錄（`root_for`）載入它指到的模型；平台模型在同一把共享鎖內讀紀錄與檔案。沒有生效紀錄時為 `None`，目錄不存在或雜湊不符時與 `load_model_with_sha256` 拋同樣的例外。
+  - `has_active_model(task_id) -> bool`：最新一筆生效紀錄指到的目錄（依出處種類）是否存在，不載入模型、不計算雜湊。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
+  - `record_activation(task_id, sha256, *, provenance, basis, basis_record_id=None, platform_commit=None)`：以 `clock` 為生效時刻寫一筆生效紀錄並回傳 `RecordedActivation`；不檢查該 SHA 是否已存入，由呼叫端（reconciler，§9）先驗證。
   - `adopt_existing(task_id) -> RecordedActivation | None`：既有模型接軌，見下。
 - **既有模型接軌**：內容定址之前，每個任務只有一份模型，放在 `root/<task_id>/` 本身。`adopt_existing` 在排他鎖內把它改名為 `root/.<task_id>.adopting`，任務還沒有生效紀錄時寫一筆（`platform`、`grandfathered`、`platform_commit` 為 `NULL`），再移到 `root/<task_id>/<sha256>/`；中途中斷時下一次呼叫從 `.adopting` 接著做完，不會再寫第二筆。只接軌已是成品格式（有 `declaration.json`）的模型；格式改變前保存的模型不搬也不登記，該任務視為冷啟動，下一次訓練的結果和輸出契約的 naive 基準比（§8）。已接軌、或沒有舊目錄時什麼都不做，回傳 `None`。Dagster 每次經 `platform_model_store`（`pipelines/task_pipelines.py`）開啟模型存放時，對每個已部署任務呼叫一次，因此升級後第一個讀寫模型的 run 或排程 tick 完成接軌；API 唯讀掛載模型，不接軌，在接軌之後重新啟動才載入接軌的模型。
 - 模型檔只使用原生非執行格式（格式清單）：
@@ -212,7 +214,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | 6. 訓練截止 | `training_cutoff` | 由寫入函式取訓練資料（`TrainingData.load`）中 `validation_start` 之前、有實際負載的最後一個目標小時，即擬合用到的最後一個小時，呼叫端不能傳入；驗證小時不算，評估閘門因此能在驗證窗上評分平台的結果。沒有驗證小時時即最後一個目標小時 |
 | 7. 出處 | `provenance` | 依 `origin` 區分，見下 |
 
-- **平台出處**（`origin = "platform"`）：`as_of`（訓練 run 的 `as_of`）與 `commit`。`commit` 目前一律為 `null`，由 #456 的後續票改取最新一筆工作樹更新紀錄。
+- **平台出處**（`origin = "platform"`）：`as_of`（訓練 run 的 `as_of`）與 `commit`。`commit` 是訓練時最新一筆工作樹更新紀錄的 commit（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），主機還沒有紀錄時為 `null`；它屬於成品的位元組，所以會改變 SHA。
 - **研究出處**（`origin = "handoff"`）：`freeze_sha256`、`frozen_at`、`source_revision`（40 字元 commit SHA，取自寫出時的 `HEAD`）、`study_directory`（`lab/<YYYY-MM-DD>-<topic>`）。
 - **不宣告的項目**：lookback 與 `history_coverage` 由任務類型的 `serving_requirements(declaration)` 從配方推出；高負載門檻的定義屬於輸出契約。
 
@@ -220,7 +222,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 | 函式 | 行為 |
 | :--- | :--- |
-| `platform_artifact(task, model, training_data, *, as_of) -> DeclaredModel` | 組成平台出處的宣告；代表點與權重取自 `[training.weather]`，其餘取自模型的 `recipe()` 與任務設定的身分。`{task_id}__model` asset 以它安裝模型（[Dagster 排程](dagster-schedules.md)） |
+| `platform_artifact(task, model, training_data, *, as_of, commit=None) -> DeclaredModel` | 組成平台出處的宣告；代表點與權重取自 `[training.weather]`，其餘取自模型的 `recipe()` 與任務設定的身分。`{task_id}__model` asset 以它寫出訓練結果，`commit` 傳最新一筆工作樹更新紀錄的 commit（[Dagster 排程](dagster-schedules.md)） |
 | `write_handoff_artifact(directory, model, *, task, training_data, reference_points, freeze_sha256, frozen_at, study_directory, checkout)` | 寫出研究出處的成品。`checkout`（`GitCheckout`）有未提交的變更（`git status --porcelain` 非空，含未追蹤檔案）時拋 `UncommittedChangesError`，不寫入任何檔案 |
 | `DeclaredModel(model, declaration)` | `predict` 交給模型；`save(directory)` 先寫原生模型檔，再寫 `declaration.json` |
 | `read_artifact(directory) -> DeclaredModel` | 解析宣告，交由宣告指名的任務類型 `load(directory, declaration)`；任務類型未註冊時拋 `UnknownTaskTypeError`，原生檔與宣告不一致時拋 `ValueError` |
@@ -348,6 +350,51 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ### 8.4 平台模型與平台訓練
 
-- **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model_sha256(task_id, *, activations, verdicts)`）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。
-- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與安裝，對手為 `platform_model_sha256` 指到的模型（以 `load_model_with_sha256` 從模型存放載入），見 [Dagster 排程](dagster-schedules.md)。
+- **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`，只要 SHA 時用 `platform_model_sha256`）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
+- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與存入，對手為 `platform_model_sha256` 指到的模型（以 `load_model_with_sha256` 從模型存放載入），見 [Dagster 排程](dagster-schedules.md)。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
 - **已知限制**：`unsupervised_reconstruction` 的判定門檻取自驗證期的校準日（§2），平台訓練的結果因此在評估窗的一半日期上用過資料；其餘任務類型只以驗證窗之前的資料擬合。
+
+## 9. 期望狀態與核對（`tasks/serving_state.py`、`tasks/reconciler.py`）
+
+依 [ADR-0020 §2.4](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#24-期望狀態在-repo平台紀錄在資料庫)：期望狀態在 repo，以 PR 修改；reconciler 讀期望狀態與平台紀錄，驗證通過才寫生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）。Dagster 的 sensor 與 smoke check 見 [Dagster 排程](dagster-schedules.md)。
+
+### 9.1 期望狀態檔（`serving/<task_id>.toml`）
+
+每個 ML 任務一份，放在 repo 根目錄的 `serving/`，與 `tasks/` 一樣由 `REPO_ROOT` 解析（`settings.serving_dir`）。檔名即 `task_id`。熱生效：讀者（reconciler、訓練排程）每次評估都重讀，不必重啟。
+
+| 欄位 | 規則 |
+| :--- | :--- |
+| `pinned_model` | 選填，64 字元小寫十六進位的 SHA-256；省略表示沒有釘選，由平台模型服務 |
+| `auto_train` | 必填布林（不接受字串）；`false` 時 `{task_id}__training_schedule` 以 `SkipReason` 略過並說明原因，手動執行 `{task_id}__training_job` 不受影響 |
+
+未知欄位一律拒絕。`load_serving_state(directory, task_id) -> ServingState(task_id, pinned_model, auto_train)` 與 `load_serving_states(directory)` 讀取並驗證；檔案不存在、不是 TOML 或不符 schema 時拋 `ServingStateError`，訊息含 `serving/<task_id>.toml` 與欄位。離線測試（`tests/unit/test_serving_state.py`）檢查每份檔案符合 schema，以及 `tasks/` 與 `serving/` 的 `task_id` 一對一，任一邊多出或缺少即失敗。既有三個 ML 任務皆為 `auto_train = true`、沒有釘選。
+
+### 9.2 核對規則
+
+`Reconciler(models, verdicts, worktree_updates)`：`models` 是帶 `handoffs_root` 的 `ModelStore`（§4）。`plan(task, desired) -> Reconciliation` 只判定不寫入；`reconcile(task, desired)` 判定為可生效時寫一筆生效紀錄。現役模型是該任務最新一筆生效紀錄指到的 SHA（沒有時為 `None`）。
+
+| 期望 | 目標 | 生效條件（依序檢查） | 生效紀錄 |
+| :--- | :--- | :--- | :--- |
+| 沒有 `pinned_model` | 平台模型（§8.4） | 在 `DATA_DIR/models` 且雜湊相符；可服務檢查通過。不再過閘門 | `platform`，依據沿用讓它成為平台模型的那一筆 |
+| `pinned_model` 不是現役模型 | 交付包 | 在 `DATA_DIR/handoffs` 且雜湊相符；有對目前現役模型（沒有時為 naive 基準）仍然有效的 `passed` 判定（`standing_verdict`，§8.3）；可服務檢查通過 | `handoff`、`gate`，`basis_record_id` 為該判定 |
+
+- 目標已是現役模型時不寫（`in_effect`）。沒有釘選、也還沒有平台模型時不寫（`nothing_to_serve`），現役模型照舊。
+- **解除釘選**：回到平台模型即上表第一列，不過閘門，也不寫新的判定。
+- **釘選期間的平台訓練**：勝出的結果成為待命的平台模型（§8.4），不寫生效紀錄；解除釘選後才生效。
+- **判定過時**：交付包的 `passed` 是對另一個對手或另一個評分器版本得出的，以 `reconcile-stale-verdict` 拒絕並等待重評（重評由交付評估的 sensor 觸發）。對目前現役模型的新判定寫入後，下一次核對即依它決定：`passed` 則生效，`failed` 則以 `reconcile-no-passing-verdict` 拒絕。
+- **平台 commit**：寫入的生效紀錄 `platform_commit` 取自最新一筆工作樹更新紀錄（`WorktreeUpdateStore.latest_commit()`），沒有時為 `NULL`；平台訓練的成品宣告 `provenance.commit` 取自同一處（§6）。
+- 退回（釘選生效過的 SHA）與只能靠釘選上線的 ML 任務尚未落地，見[研究空間 §6.9](lab.md#69-核對與生效)；目前任何不是現役模型的釘選都依上表第二列檢查。
+
+`Reconciliation` 的欄位：`task_id`、`outcome`（`ReconcileOutcome`：`in_effect`、`activated`、`pending`（只出現在 `plan`）、`rejected`、`nothing_to_serve`）、`desired_sha256`、`serving_sha256`、`detail`、`rejection`（僅 `rejected`）、`activation`（僅 `activated`）；`summary()` 是一行的摘要，含拒絕理由的代碼。
+
+### 9.3 拒絕理由（`ReconcileRejection`）
+
+拒絕時不寫生效紀錄，舊的現役模型繼續服務。
+
+| 代碼 | 情形 |
+| :--- | :--- |
+| `reconcile-model-not-stored` | 目標 SHA 不在這個 ML 任務的存放區（平台模型在 `DATA_DIR/models`，交付包在 `DATA_DIR/handoffs`） |
+| `reconcile-sha256-mismatch` | 重新雜湊的結果與目錄名不符 |
+| `reconcile-not-servable` | 可服務檢查（§7）未通過；`detail` 含報告全文 |
+| `reconcile-no-passing-verdict` | 沒有 `passed` 的判定：尚未評估、`failed`（終局）或 `inconclusive` |
+| `reconcile-stale-verdict` | `passed` 的判定已過時（對手或評分器版本不同），等待重評 |

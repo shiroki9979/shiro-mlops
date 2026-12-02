@@ -36,6 +36,11 @@ class Settings(BaseSettings):
         """Directory of the ML task configs, ``tasks/<task_id>.toml`` (ADR-0019)."""
         return self.REPO_ROOT / "tasks"
 
+    @property
+    def serving_dir(self) -> Path:
+        """Directory of the desired-state files, ``serving/<task_id>.toml`` (ADR-0020 §2.4)."""
+        return self.REPO_ROOT / "serving"
+
     # WHY-NOT(IMAGE_DEPENDENCIES_SHA256_FILE): None skips the startup dependency check. Only the
     # API and Dagster images (docker/Dockerfile.api, docker/Dockerfile.dagster) set it; elsewhere
     # the worktree's own uv sync installed the packages, so there is nothing to compare.

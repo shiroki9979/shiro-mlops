@@ -245,11 +245,12 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert f"[WAIT] schedule {ISSUED_SCHEDULE}" in report
     assert f"[FAIL] schedule {TRACK_RECORD_SCHEDULE}" in report
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
-    # 每個任務：兩個 job 通過、累積／模型／兩個 tick 等待、新鮮度通過、兩個排程未啟動；
+    assert "[WAIT] dynamic_horizon_forecast desired state: nothing to serve" in report
+    # 每個任務：兩個 job 通過、累積／模型／兩個 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
     # 發布排程停用與其 tick 各等待一項；擷取、預報實績與匯出排程未啟動。
     tasks = len(deployed_tasks())
     failed = ALWAYS_ON_SCHEDULES + 2 * tasks
-    waiting = 5 * tasks + ISSUED_WAITS
+    waiting = 6 * tasks + ISSUED_WAITS
     assert report.splitlines()[-1] == f"Summary: {2 * tasks} pass, {waiting} wait, {failed} fail"
     assert exit_code(results, require_ready=False) == 1
 
@@ -329,7 +330,7 @@ def test_full_run_scoped_to_one_task_reports_only_that_task(
     assert f"[FAIL] schedule {TRACK_RECORD_SCHEDULE}" in report
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     failed = ALWAYS_ON_SCHEDULES + 2
-    assert report.splitlines()[-1] == f"Summary: 2 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+    assert report.splitlines()[-1] == f"Summary: 2 pass, {6 + ISSUED_WAITS} wait, {failed} fail"
 
 
 def test_unknown_task_is_a_usage_error_listing_deployed_tasks(

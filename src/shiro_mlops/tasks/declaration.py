@@ -88,8 +88,8 @@ class DeclaredInputs(_Section):
 class PlatformProvenance(_Section):
     """Trained by the platform at ``as_of``.
 
-    ``commit`` stays ``None`` until a later ticket of #456 reads it from the worktree
-    update record.
+    ``commit`` is the commit of the newest worktree update record when the platform
+    trained it (``WorktreeUpdateStore.latest_commit()``); ``None`` before the first.
     """
 
     origin: Literal["platform"] = "platform"

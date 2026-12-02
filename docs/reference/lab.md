@@ -160,7 +160,6 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 成品格式、宣告的七節、寫入與讀取函式、`handoff` 出處遇未提交變更即拒絕寫出，以及三份清單已實作，見 [ML 任務設定 §6](ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)。尚未落地的部分：
 
-- **平台出處的 commit**：取自最新一筆工作樹更新紀錄（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update) 的 `WorktreeUpdateStore.latest_commit()`），因為程式改由工作樹執行，映像不再代表程式版本；目前寫出 `null`。
 - **只能靠釘選上線的任務類型**：訓練程式放在 `lab/` 的常設模組（與 `lab/backtest.py` 同層，受 `lab/tests` 保護），呼叫 `src/` 的特徵程式與寫入函式 `write_handoff_artifact`。
 
 ### 6.4 可服務檢查
@@ -207,21 +206,10 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 
 ### 6.7 任務設定與期望狀態
 
-任務設定 `tasks/<task_id>.toml` 的位置、`output_contract`、`[training]` 與頂層欄位、映像相依的檢查已落地，見 [ML 任務 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)。`serving/` 與 `tasks/` 一樣在 repo 根目錄，由同一個設定項 `REPO_ROOT` 解析。
+任務設定 `tasks/<task_id>.toml`（含 `[gate]`）見 [ML 任務 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)；期望狀態檔 `serving/<task_id>.toml` 的 schema、熱生效、`auto_train` 與一對一的離線測試見 [ML 任務 §9.1](ml-tasks.md#91-期望狀態檔servingtask_idtoml)。尚未落地的部分：
 
-`tasks/<task_id>.toml` 還要加入 `[gate]`：`tolerance` 是平台訓練結果的相對容忍幅度，預設 `0.05`。目前沒有 `[training]` 的任務設定載入失敗；`serving/` 能宣告 `pinned_model` 之後，這類任務設定才能載入，只能靠釘選上線。
-
-`serving/<task_id>.toml`（熱生效）：
-
-| 欄位 | 規則 |
-| :--- | :--- |
-| `pinned_model` | 選填，64 字元小寫十六進位的 SHA-256；省略表示沒有釘選 |
-| `auto_train` | 必填布林；`false` 時 `{task_id}__training_schedule` 以 `SkipReason` 略過，手動執行 `{task_id}__training_job` 不受影響 |
-
-離線測試（`uv run pytest tests/`）另外檢查：
-
-- `tasks/` 與 `serving/` 的 `task_id` 一對一。
-- 沒有 `[training]` 的 ML 任務必須有 `pinned_model`，且不得 `auto_train = true`。
+- 目前沒有 `[training]` 的任務設定載入失敗；只能靠釘選上線的規則落地之後，這類任務設定才能載入。
+- 離線測試另外檢查：沒有 `[training]` 的 ML 任務必須有 `pinned_model`，且不得 `auto_train = true`。
 
 ### 6.8 平台紀錄
 
@@ -232,34 +220,25 @@ lab 的 run 記錄於 experiment `lab/<topic>`；不得呼叫 model registry 的
 | `model_handoff`（交付紀錄） | 一次 `submit` | `task_id`、`model_sha256`、`source_revision`、祖先檢查的結果、交付時間 |
 | `model_load`（載入紀錄） | API 的一次載入嘗試 | `task_id`、`model_sha256`、結果、失敗原因、時間 |
 
-- **解除釘選**時寫入平台模型的生效紀錄，依據沿用讓它成為平台模型的那一筆。
-
 ### 6.9 核對與生效
 
-reconciler 是一個 Dagster sensor，每 30–60 秒讀一次 `serving/` 與平台紀錄，決定每個 ML 任務的現役模型應該是哪一份，驗證通過才寫一筆 `activation`。
+reconciler（`serving_reconciler` sensor，每 30 秒）、沒有釘選與釘選交付包的生效條件、解除釘選、拒絕理由的代碼與 smoke check 已落地，見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy) 與 [Dagster 排程](dagster-schedules.md)。尚未落地的部分：
 
 | 期望 | 生效條件 |
 | :--- | :--- |
-| `pinned_model` 是交付包，沒有生效過 | 成品在存放區且雜湊相符；有對目前的現役模型仍然有效的 `passed` 判定，過時的先重評（§6.5）；可服務檢查通過 |
-| `pinned_model` 在同一個 `task_id` 下生效過（退回） | 成品在存放區且雜湊相符；重新做可服務檢查並通過。不看判定，也不分出處種類 |
-| 沒有 `pinned_model` | 平台模型；它成為平台模型時已通過閘門，不再過閘門 |
+| `pinned_model` 在同一個 `task_id` 下生效過（退回） | 成品在存放區且雜湊相符；重新做可服務檢查並通過。不看判定，也不分出處種類。生效紀錄的依據為 `rollback`，引用該 SHA 先前的生效紀錄；平台出處的退回同時讓它重新成為平台模型 |
 
-拒絕時不寫 `activation`，舊的現役模型繼續服務。拒絕理由的代碼（提議）：
-
-| 代碼 | 情形 |
+| 代碼（提議） | 情形 |
 | :--- | :--- |
-| `reconcile-model-not-stored` | SHA 不在這個 ML 任務的存放區，包括已被清理的平台模型 |
-| `reconcile-sha256-mismatch` | 重新雜湊的結果與目錄名不符 |
-| `reconcile-not-servable` | 可服務檢查未通過 |
-| `reconcile-no-passing-verdict` | 沒有生效過，也沒有 `passed` 的判定（尚未評估、`failed` 或 `inconclusive`） |
-| `reconcile-stale-verdict` | `passed` 的判定已過時（對手或評分器版本不同），等待重評；重評通過後生效 |
 | `reconcile-pin-required` | 只能靠釘選上線的 ML 任務沒有 `pinned_model` |
+
+`reconcile-model-not-stored` 也涵蓋已被清理的平台模型。
 
 對外介面：
 
 - API 輪詢最新的 `activation`，SHA 與目前載入的不同時先做可服務檢查再原子替換，未通過就保留舊的。API 啟動時對最新的 `activation` 做可服務檢查，未通過就啟動失敗。每一次載入嘗試，不論成功或失敗，都寫一筆 `model_load`。
 - `POST /tasks/{task_id}/predict` 的回應帶 `model_sha256`；`/tasks/{task_id}/ready` 帶 `desired_sha` 與 `serving_sha`，期望未生效時仍回 200。
-- `make smoke-check` 在期望未生效時判 FAIL。主機端檢查已落地，見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)。
+- `make smoke-check` 比對 API 回報的 `serving_sha` 與最新一筆 `activation`。期望未生效時判 FAIL 已落地（`{task_id} desired state`）；主機端檢查見[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)。
 
 ### 6.10 監控
 

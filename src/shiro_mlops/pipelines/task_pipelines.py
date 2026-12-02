@@ -39,7 +39,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
-from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
+from shiro_mlops.data.activation_store import ActivationStore, Provenance
 from shiro_mlops.data.gate_verdict_store import (
     GateVerdict,
     GateVerdictStore,
@@ -75,6 +75,7 @@ from shiro_mlops.tasks.runner import (
     training_table,
 )
 from shiro_mlops.tasks.servability import check_servability
+from shiro_mlops.tasks.serving_state import load_serving_state
 
 TIME_SERIES_REPO = "time_series_repo"
 # 目標序列來源對應其推算資產，僅供 lineage；訓練只讀該資產寫入的資料表。
@@ -191,8 +192,8 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
         name=names.model,
         group_name=names.task_id,
         description=(
-            "Train through the runner, check the result is servable, and install it only if it "
-            "wins the evaluation gate against the platform model; track it in MLflow"
+            "Train through the runner, check the result is servable, and store it as the "
+            "platform model only if it wins the evaluation gate; track it in MLflow"
         ),
         ins={"features": AssetIn(key=AssetKey(names.features))},
         required_resource_keys={TIME_SERIES_REPO},
@@ -203,7 +204,13 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
         metrics = {name: float(value) for name, value in trained.metrics.items()}
         as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
         engine = getattr(context.resources, TIME_SERIES_REPO).engine
-        candidate = platform_artifact(task, trained.model, data, as_of=as_of)
+        candidate = platform_artifact(
+            task,
+            trained.model,
+            data,
+            as_of=as_of,
+            commit=WorktreeUpdateStore(engine).latest_commit(),
+        )
         with TemporaryDirectory(prefix=f"{task.task_id}-candidate-") as staging:
             directory = Path(staging) / "artifact"
             candidate.save(directory)
@@ -241,14 +248,16 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
 
 
 def platform_model_store(engine: Engine) -> ModelStore:
-    """The model store on ``DATA_DIR/models``, after adopting models of the earlier layout.
+    """The model store on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
 
     Every Dagster reader and writer of models opens the store here, so the first one
     after the upgrade adopts each deployed task's model (``ModelStore.adopt_existing``);
     later calls find nothing to adopt. The API mounts the models read-only and never
     adopts.
     """
-    models = ModelStore(settings.models_dir, ActivationStore(engine))
+    models = ModelStore(
+        settings.models_dir, ActivationStore(engine), handoffs_root=settings.handoffs_dir
+    )
     for task_id in sorted(deployed_tasks()):
         models.adopt_existing(task_id)
     return models
@@ -301,8 +310,10 @@ def _gate_platform_result(
 ) -> _GatedResult:
     """Gate the result against the platform model (the naive baseline before one exists).
 
-    Only a ``passed`` result is stored and activated; ``failed`` and ``inconclusive``
-    leave the platform model and the serving model as they were.
+    Only a ``passed`` result is stored, and its verdict makes it the platform model;
+    ``failed`` and ``inconclusive`` leave the platform model as it was. No activation is
+    written here: the reconciler (``serving_reconciler``) makes the platform model serve
+    when nothing is pinned, and leaves it standing by while something is.
     """
     models = platform_model_store(engine)
     verdicts = GateVerdictStore(engine)
@@ -326,22 +337,7 @@ def _gate_platform_result(
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
-    _activate_winner(models, task.task_id, saved.sha256, verdict_id=outcome.recorded.id)
     return _GatedResult(outcome.recorded, installed=saved.directory)
-
-
-def _activate_winner(models: ModelStore, task_id: str, sha256: str, *, verdict_id: int) -> None:
-    """Make the platform training result that won the gate the serving model.
-
-    TODO(#481): the reconciler writes activations instead, and only while nothing is pinned.
-    """
-    models.record_activation(
-        task_id,
-        sha256,
-        provenance=Provenance.PLATFORM,
-        basis=ActivationBasis.GATE,
-        basis_record_id=verdict_id,
-    )
 
 
 def _gate_metadata(recorded: RecordedGateVerdict) -> dict[str, MetadataValue]:
@@ -489,10 +485,18 @@ def _training_schedule(
         job=job,
         cron_schedule=cron,
         execution_timezone=TAIWAN_TZ,
-        description=f"Retrain {names.task_id} once its minimum accumulation is met",
+        description=(
+            f"Retrain {names.task_id} once its minimum accumulation is met, unless "
+            f"serving/{names.task_id}.toml turns auto_train off"
+        ),
         required_resource_keys={TIME_SERIES_REPO},
     )
     def training_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
+        if not load_serving_state(settings.serving_dir, names.task_id).auto_train:
+            return SkipReason(
+                f"auto_train = false in serving/{names.task_id}.toml; scheduled training is "
+                f"off, and a manual {names.training_job} run still trains."
+            )
         decision = read_training_decision(task, runtime=_runtime(context))
         return decision.run_or_skip(tick_run_request(context))
 

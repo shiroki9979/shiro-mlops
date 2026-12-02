@@ -258,14 +258,14 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
   - `provenance` (VARCHAR(16), NOT NULL)：出處種類，`platform`（平台訓練）或 `handoff`（模型交付包）。
   - `basis` (VARCHAR(16), NOT NULL)：依據，`gate`（通過的閘門判定）、`rollback`（退回）或 `grandfathered`（沒有判定）。
   - `basis_record_id` (BIGINT)：依據所引用的紀錄：`gate` 為閘門判定的 `id`，`rollback` 為同一 SHA 先前那一筆 `activation` 的 `id`，`grandfathered` 為 `NULL`。
-  - `platform_commit` (VARCHAR(64))：生效時主機執行的 commit，取自 `WorktreeUpdateStore.latest_commit()`（§3.5）；由 reconciler 寫入之前一律為 `NULL`。
+  - `platform_commit` (VARCHAR(64))：生效時主機執行的 commit，取自 `WorktreeUpdateStore.latest_commit()`（§3.5）；主機還沒有工作樹更新紀錄時為 `NULL`，既有模型接軌也寫 `NULL`。
   - `activated_at` (TIMESTAMPTZ, NOT NULL)：生效時刻，經 `to_storage_time` 寫入。
   - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance` 與 `basis` 的值，以及「`basis` 為 `grandfathered` 恰好在 `basis_record_id` 為 `NULL` 時」；索引 `(task_id, id)`。`grandfathered` 只用於 `platform`，由 `Activation` 建構時檢查。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `activation is append-only`。永久保留，不受模型清理影響。
 - **讀寫**：`shiro_mlops.data.activation_store.ActivationStore`。`append(Activation)` 回傳帶 `id` 的 `RecordedActivation`；`latest(task_id)` 回傳該任務 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。帶時鐘的寫入入口是 `ModelStore.record_activation`。
-- **目前的寫入者**：
+- **寫入者**：
   - 既有模型接軌：模型存放的 `ModelStore.adopt_existing`，寫 `platform`、`grandfathered`（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
-  - 平台訓練：`{task_id}__model` 的結果通過評估閘門時，存入模型並寫一筆 `platform`、`gate`，`basis_record_id` 為那一筆閘門判定（§3.8）的 `id`；`failed` 與 `inconclusive` 不寫（[Dagster 排程](dagster-schedules.md)）。這是 reconciler 上線前的過渡做法：reconciler 上線後改由它寫入（釘選期間不讓平台模型生效）並填 `platform_commit`。
+  - reconciler：期望狀態（`serving/<task_id>.toml`）指到的模型驗證通過、而且還不是現役模型時寫一筆（[ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)）。沒有釘選時寫平台模型，出處種類 `platform`，依據沿用讓它成為平台模型的那一筆（通過的閘門判定為 `gate`）；釘選交付包時寫 `handoff`、`gate`，`basis_record_id` 為對目前現役模型仍然有效的 `passed` 判定。平台訓練本身不寫生效紀錄。
 - **已發布預報的平台版本**：已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
 
 ### 3.7 可服務檢查報告 `servability_report`

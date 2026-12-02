@@ -25,7 +25,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
-from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.cwa_weather_store import (
     CWAWeatherStore,
@@ -35,6 +35,12 @@ from shiro_mlops.data.cwa_weather_store import (
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.data.worktree_update_store import (
+    UpdateMethod,
+    UpdateOutcome,
+    WorktreeUpdate,
+    WorktreeUpdateStore,
+)
 from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
@@ -48,9 +54,11 @@ from shiro_mlops.pipelines.task_pipelines import (
     build_task_pipelines,
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.servability import check_servability
 from tests.helpers import (
     REEXECUTION,
@@ -75,6 +83,7 @@ TRAINABLE_HOURS = 24 * 24
 TAIPEI = ZoneInfo("Asia/Taipei")
 TRACKED = TrackedRun(run_id="run-1", model_version="1")
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+HOST_COMMIT = "4" * 40
 
 
 def _features(repository: TimeSeriesRepository) -> pd.DataFrame:
@@ -464,10 +473,23 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
     """Scheduled at the data's end, the gate scores the 14 validation days.
 
     The first result beats the naive baseline (cold start) and becomes the platform
-    model; a one-tree model then loses to it: it is neither stored nor activated, and
-    the run still succeeds.
+    model; a one-tree model then loses to it: it is not stored, and the run still
+    succeeds. Training writes no activation: the reconciler makes the platform model
+    serve. The winner declares the commit of the newest worktree update record.
     """
     _trainable_task_definitions(test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch)
+    WorktreeUpdateStore(test_repo.engine).append(
+        WorktreeUpdate(
+            from_commit="0" * 40,
+            to_commit=HOST_COMMIT,
+            target_commit=HOST_COMMIT,
+            method=UpdateMethod.FULL,
+            outcome=UpdateOutcome.SUCCEEDED,
+            forced=False,
+            detail="",
+            updated_at=datetime(2026, 9, 26, 12, 0),
+        )
+    )
     tick = (trainable_load["datetime"].max() + pd.Timedelta(hours=1)).to_pydatetime()
     tags = scheduled_run_tags(
         _task_schedule(NAMES.training_schedule),
@@ -482,16 +504,22 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
     assert (winner["gate_verdict"].value, loser["gate_verdict"].value) == ("passed", "failed")
     assert winner["gate_opponent_sha256"] == MetadataValue.null()
     assert loser["gate_opponent_sha256"].value == winner["model_sha256"].value
-    (activation,) = ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST)
-    assert activation.model_sha256 == winner["model_sha256"].value
-    assert (activation.activation.basis, activation.activation.basis_record_id) == (
-        ActivationBasis.GATE,
-        winner["gate_verdict_id"].value,
+    assert ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
+    assert (
+        platform_model_sha256(
+            DYNAMIC_HORIZON_FORECAST,
+            activations=ActivationStore(test_repo.engine),
+            verdicts=GateVerdictStore(test_repo.engine),
+        )
+        == winner["model_sha256"].value
     )
     stored = model_directory(
         settings.models_dir, DYNAMIC_HORIZON_FORECAST, winner["model_sha256"].value
     )
     assert model_directory_sha256(stored) == winner["model_sha256"].value
+    declared = Declaration.from_json((stored / DECLARATION_FILE).read_text(encoding="utf-8"))
+    assert declared.provenance.origin == "platform"
+    assert declared.provenance.commit == HOST_COMMIT
     assert not model_directory(
         settings.models_dir, DYNAMIC_HORIZON_FORECAST, loser["model_sha256"].value
     ).exists()
@@ -499,6 +527,35 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
         DYNAMIC_HORIZON_FORECAST, loser["model_sha256"].value
     )
     assert report.check.servable
+
+
+def test_a_manual_training_run_trains_while_auto_train_is_off(
+    test_repo: TimeSeriesRepository,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``auto_train`` only stops the schedule (ADR-0020 §2.2)."""
+    job_defs = _trainable_task_definitions(
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    )
+    serving = tmp_path / "repo" / "serving"
+    serving.mkdir(parents=True)
+    for task_id in deployed_tasks():
+        (serving / f"{task_id}.toml").write_text("auto_train = false\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "REPO_ROOT", serving.parent)
+
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
+        training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
+            instance=dagster_instance
+        )
+
+    assert training.success
+    assert _gated_candidate(test_repo.engine).candidate_sha256 == (
+        _latest_model_metadata(dagster_instance)["model_sha256"].value
+    )
 
 
 def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(

@@ -410,9 +410,6 @@ def gate_candidate(
     return GateOutcome(recorded=recorded, evaluated=True)
 
 
-# --- Scoring per output contract ----------------------------------------------------------
-
-
 @dataclass
 class _Run:
     """One model's predictions at each admitted origin, keyed by the origin's hour."""
@@ -529,7 +526,7 @@ def _predict_at_origins(
     runs = [_Run() for _ in sides]
     rejected: list[list[RejectedOrigin]] = [[] for _ in sides]
     for origin in origins:
-        assert last_actual is not None  # 視窗內有起點即有實際負載
+        assert last_actual is not None, "an origin in the window implies actual load"
         hour = origin.floor("h")
         horizon = scoring.horizon(hour, last_actual)
         prepared: dict[ServingInputs, PreparedInputs | TaskUnavailableError] = {}
