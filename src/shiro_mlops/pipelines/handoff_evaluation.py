@@ -23,11 +23,15 @@ from dagster import (
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
+from shiro_mlops.pipelines.execution_origin import (
+    WithoutTick,
+    run_as_of,
+    sensor_evaluation_time,
+)
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_store
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.handoff_evaluation import (
@@ -58,7 +62,6 @@ def platform_handoff_evaluator(engine: Engine) -> HandoffEvaluator:
             verdicts=GateVerdictStore(engine),
             worktree_updates=WorktreeUpdateStore(engine),
         ),
-        clock=taiwan_now,
     )
 
 
@@ -86,7 +89,7 @@ def evaluate_handoff(context: OpExecutionContext, config: HandoffEvaluationConfi
         config.model_sha256,
         EvaluationReason(config.reason),
         TaskRuntime.from_composition_root(repository),
-        as_of=taiwan_now(),
+        as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
     )
     if evaluated.servability is not None:
         context.log.info(evaluated.servability.to_text())
@@ -122,7 +125,9 @@ def handoff_evaluation(context: SensorEvaluationContext) -> list[RunRequest] | S
     engine = getattr(context.resources, TIME_SERIES_REPO).engine
     tasks = deployed_tasks()
     states = {task_id: load_serving_state(settings.serving_dir, task_id) for task_id in tasks}
-    due = platform_handoff_evaluator(engine).due(tasks, states, today=taiwan_now().date())
+    due = platform_handoff_evaluator(engine).due(
+        tasks, states, today=sensor_evaluation_time().date()
+    )
     if not due:
         return SkipReason("No hand-off package is due for evaluation")
     return [

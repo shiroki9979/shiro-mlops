@@ -58,7 +58,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
     for task_id in deployed_tasks():
         _desire(task_id, pinned=None)
-    monkeypatch.setattr(pipeline, "taiwan_now", lambda: TODAY)
+    monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: TODAY)
 
 
 def _desire(task_id: str, *, pinned: str | None) -> None:
@@ -319,7 +319,7 @@ def test_an_inconclusive_verdict_is_evaluated_once_a_day_against_the_model_servi
     assert request.tags[pipeline.HANDOFF_REASON_TAG] == "inconclusive"
     assert scored.opponents == [b]
     assert _verdicts(engine, sha256)[-1] == (Verdict.FAILED, b)
-    monkeypatch.setattr(pipeline, "taiwan_now", lambda: TODAY + timedelta(days=1))
+    monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: TODAY + timedelta(days=1))
     assert _tick(test_repo) == []
 
 
