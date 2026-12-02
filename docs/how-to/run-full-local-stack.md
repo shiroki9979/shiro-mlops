@@ -1,7 +1,7 @@
 # 如何在全地端運行完整 MLOps 容器化環境
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-02
 
 具備 Docker 與 MLOps 基本概念的工程師可依本指南，在全地端執行拓撲中透過 Docker Compose 一鍵啟動並驗證完整的 MLOps Stack：Nginx 前端預覽、FastAPI、TimescaleDB、Redis (Feast Online Store)、MLflow Tracking Server 與 Dagster。首次擷取仍需連線至台電與 CWA 外部資料來源。Nginx 提供 Docker 建置後的靜態前端，不提供熱重載；雲端前端部署不在此流程內。本指南不從零教 Python，也不推導時序演算法的數學細節。
 
