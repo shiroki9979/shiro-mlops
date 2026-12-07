@@ -1,77 +1,220 @@
 # `dynamic_horizon_forecast` 加權天氣與放假日採用研究
 
-> [!NOTE]
-> **狀態：尚未執行。** 研究腳本已備妥，待正式資料的有效評估起點涵蓋至少 7 個日曆日後執行（[GitHub #98](https://github.com/shiroki9979/shiro-mlops/issues/98)）。執行後依 [研究空間 §5](../../docs/reference/lab.md#5-研究報告labyyyy-mm-dd-topicreadmemd) 的固定段落與重現紀錄欄位改寫本檔，下列各段的數字必須來自同一次執行。
+本報告記錄 TICKET-303（[GitHub #98](https://github.com/shiroki9979/shiro-mlops/issues/98)）的滾動起點回測：判定 `dynamic_horizon_forecast` 是否採用三點加權天氣與放假日特徵。結論為**不採用**，任務設定 TOML 與前端維持不變。
 
 ---
 
 ## 1. 問題 (Problem)
 
-`dynamic_horizon_forecast` 的氣象輸入只有臺北一個氣象代表點，日曆特徵也分不出國定假日與補假。能力段（TICKET-301、302）已讓任務設定支援三點加權天氣與放假日特徵；本研究判定是否在 `dynamic_horizon_forecast.toml` 採用（[ADR-0012](../../docs/adr/0012-combine-weather-reference-points-into-weighted-weather.md)、[GitHub #95](https://github.com/shiroki9979/shiro-mlops/issues/95)）。
+`dynamic_horizon_forecast` 的氣象輸入只有臺北一個氣象代表點，日曆特徵也分不出國定假日與補假。能力段（TICKET-301、302）已讓任務設定支援三點加權天氣與放假日特徵；本研究判定是否在 `dynamic_horizon_forecast.toml` 採用（[ADR-0012](../../docs/adr/0012-combine-weather-reference-points-into-weighted-weather.md)、[GitHub #95](https://github.com/shiroki9979/shiro-mlops/issues/95)）。採用規則沿用 [GitHub #92](https://github.com/shiroki9979/shiro-mlops/issues/92)：評估起點涵蓋至少 7 個日曆日，且在搜尋起點選出的最佳候選於評估起點的整體 MAPE 低於基線。
 
 ## 2. 快照 (Snapshot)
 
-訓練表只保存加權後的天氣，因此每組天氣各凍結一份快照，兩份使用相同的 `as_of`；放假日只改 `[params]`，與同天氣的候選共用快照。
+訓練表只保存加權後的天氣，因此每組天氣各凍結一份快照，兩份使用相同的 `as_of`，三點快照以 `--variant three-point` 區分檔名；放假日只改 `[params]`，與同天氣的候選共用快照。本研究不新增原始資料層快照。
 
-1. 推算權重並記錄計算期間、有效樣本數與四區占比：
+### 2.1 權重
 
-   ```bash
-   uv run --package lab python -m lab.regional_weights --start <start> --end <end>
-   ```
+```bash
+uv run --package lab python -m lab.regional_weights --start 2026-09-28T00:00:00 --end 2026-11-29T19:00:00
+```
 
-2. 凍結基線快照與 `three-point` 快照：
+- **計算期間**：`source_time` 落在 `[2026-09-28 00:00, 2026-11-29 19:00)`（Asia/Taipei）。起點為快照第一列；終點為第一個評估目標小時，權重因此不含任何評估目標時段的負載。
+- **有效樣本數**：`6887` 個四區齊全的 `source_time`。
+- **四區占比**：北部 `0.3515`、中部 `0.2731`、南部 `0.3606`、東部 `0.0148`。
+- **權重**（東部依比例分給三點後正規化，取 3 位小數）：臺北 `0.357`、臺中 `0.277`、高雄 `0.366`。
 
-   ```bash
-   uv run --package lab python -m lab.snapshot dynamic_horizon_forecast --as-of <as_of>
-   ```
+原執行未記錄權重的計算期間；上述期間是事後以同一份區域供需快照驗證、可重現相同 3 位小數權重的期間。權重對期間不敏感，下表為其他期間的結果，三點權重的差距都在 `0.02` 以內：
 
-   ```bash
-   uv run --package lab python -m lab.snapshot dynamic_horizon_forecast --as-of <as_of> --variant three-point --reference-points Taipei Taichung Kaohsiung --weights <w_taipei> <w_taichung> <w_kaohsiung>
-   ```
+| 計算期間 | 有效樣本數 | 臺北 | 臺中 | 高雄 |
+| :--- | ---: | ---: | ---: | ---: |
+| `[2026-09-28, 2026-11-29 19:00)`（採用） | 6887 | `0.357` | `0.277` | `0.366` |
+| `[2026-09-28, 2026-12-07)` | 7918 | `0.356` | `0.280` | `0.364` |
+| `[2026-09-06, 2026-12-07)`（全部資料） | 10184 | `0.353` | `0.282` | `0.365` |
+| `[2026-11-01, 2026-12-07)` | 3308 | `0.355` | `0.297` | `0.348` |
 
-3. 確認兩份快照都提供足夠起點，兩次輸出的 `sufficient` 皆須為 `yes`：
+### 2.2 快照檔案
 
-   ```bash
-   uv run --package lab python -m lab.origins dynamic_horizon_forecast --as-of <as_of>
-   ```
+```bash
+uv run --package lab python -m lab.snapshot dynamic_horizon_forecast --as-of 2026-12-07T00:00:00
+```
 
-   ```bash
-   uv run --package lab python -m lab.origins dynamic_horizon_forecast --as-of <as_of> --variant three-point --reference-points Taipei Taichung Kaohsiung --weights <w_taipei> <w_taichung> <w_kaohsiung>
-   ```
+```bash
+uv run --package lab python -m lab.snapshot dynamic_horizon_forecast --as-of 2026-12-07T00:00:00 --variant three-point --reference-points Taipei Taichung Kaohsiung --weights 0.357 0.277 0.366
+```
 
-執行後在此記錄兩份快照的路徑（code span）、SHA-256、列數與時間範圍。
+| 快照 | 路徑（版控忽略） | SHA-256 |
+| :--- | :--- | :--- |
+| 基線（臺北） | `data/lab/snapshots/dynamic_horizon_forecast/2026-12-07T00:00:00.parquet` | `eda80a61bcf05ea15749dfb50426bd8a1da9617f64083b728b603f6b544d5471` |
+| `three-point` | `data/lab/snapshots/dynamic_horizon_forecast/three-point/2026-12-07T00:00:00.parquet` | `ff0e8ae133792cc21eca8dcc8e65673e088693da1ad6b0508a8fcbed51a58e8c` |
+
+兩份快照的內容摘要相同：
+
+- **`task_id`**：`dynamic_horizon_forecast`；**`as_of`**：`2026-12-07T00:00:00`（Asia/Taipei）。
+- **總列數**：`1343` 列，時間範圍 `2026-09-28 00:00:00` 至 `2026-12-06 23:00:00`。
+- **實際負載非空**：`1324` 小時。
+- **氣象非空**（`temperature`、`relative_humidity`）：兩份都是 `1152` 小時。三點加權採嚴格缺值（任一點缺值即整列缺值），但臺中與高雄沒有臺北以外的額外缺值，三點快照沒有損失任何氣象小時。
+
+### 2.3 合格起點盤點
+
+```bash
+uv run --package lab python -m lab.origins dynamic_horizon_forecast --as-of 2026-12-07T00:00:00
+```
+
+```bash
+uv run --package lab python -m lab.origins dynamic_horizon_forecast --as-of 2026-12-07T00:00:00 --variant three-point --reference-points Taipei Taichung Kaohsiung --weights 0.357 0.277 0.366
+```
+
+兩份快照的輸出相同：合格起點 `232` 個、涵蓋 `11` 個日曆日，分成兩段連續區間 `2026-10-26T18:00 .. 2026-10-29T22:00`（77 小時）與 `2026-11-29T13:00 .. 2026-12-05T23:00`（155 小時），兩段之間沒有合格起點；`sufficient: yes`。
 
 ## 3. 回測設定 (Backtest Settings)
 
 ```bash
-uv run --package lab python lab/2026-11-17-dhf-weather-calendar/study.py --as-of <as_of> --weights <w_taipei> <w_taichung> <w_kaohsiung> --output data/lab/dhf-weather-calendar-summary.json
+uv run --package lab python lab/2026-11-17-dhf-weather-calendar/study.py --as-of 2026-12-07T00:00:00 --weights 0.357 0.277 0.366 --output data/lab/dhf-weather-calendar-summary.json
 ```
 
-- **研究腳本**：[`study.py`](study.py)（Jupytext `percent` 格式）。
-- **預報視界**：`24` 小時；最低累積沿用 `policies.min_training_hours = 672`，不覆寫。
-- **起點**：取四個候選合格起點的交集，每 6 小時取一個整點；評估起點為最後 7 個日曆日，搜尋起點為更早且目標時段不重疊者。交集不足 7 個日曆日時，腳本改以一半的日曆日作為評估起點，並輸出 `adoption_eligible: false`。
-- **起點有效性**：由預測輸入關卡判定，與 serving 接受的起點相同（[研究空間 §2](../../docs/reference/lab.md#2-滾動起點回測labbacktestpy)）。
+- **Git revision**：`bc4fb73`。原執行於 2026-12-07 00:44（Asia/Taipei）完成；之後在同一 commit 以 `MLFLOW_TRACKING_URI` 指向暫存目錄重跑，輸出的 JSON 摘要與原執行逐欄位相同。
+- **研究腳本**：[`study.py`](study.py)（Jupytext `percent` 格式），JSON 摘要輸出到 `data/lab/dhf-weather-calendar-summary.json`（版控忽略）。
+- **預報視界 (`horizon_hours`)**：`24` 小時。
+- **最低累積**：`min_history_hours = 672`，沿用 `policies.min_training_hours`，未覆寫。
+- **起點**：取四個候選合格起點的交集，每 6 小時取一個整點；評估起點為最後 7 個日曆日，搜尋起點為更早且目標時段不重疊者。起點有效性由預測輸入關卡判定，與 serving 接受的起點相同（[研究空間 §2](../../docs/reference/lab.md#2-滾動起點回測labbacktestpy)）。
+  - **搜尋起點（13 個）**：`2026-10-26T18:00` 起每 6 小時一個，至 `2026-10-29T18:00`。預報目標涵蓋 `2026-10-26 19:00 .. 2026-10-30 18:00`。
+  - **評估起點（25 個）**：`2026-11-29T18:00` 起每 6 小時一個，至 `2026-12-05T18:00`。預報目標涵蓋 `2026-11-29 19:00 .. 2026-12-06 18:00`，`eval_calendar_days = 7`，`adoption_eligible: true`。
+- **搜尋設定**：不做超參數搜尋。搜尋空間是 §5 的四個固定候選，在搜尋起點上以整體 MAPE 選出最佳者；LightGBM 參數沿用 TOML，未另設 seed，同一 commit 重跑結果相同。
 - **MLflow**：experiment `lab/dhf-weather-calendar`，每個候選一個 run，不建立 registered model。
-- **觀測氣象聲明**：回測使用觀測氣象，結果為「氣象已知」條件下的條件式數字，不代表正式 serving 誤差。
+
+  | 候選 | run ID |
+  | :--- | :--- |
+  | `baseline` | `86ce18a283f14051acd96add315244b6` |
+  | `day_off` | `aebfe8ff01ca466cb73a7bc915168c2d` |
+  | `three_point` | `266755f99d00408b85222870a7153c66` |
+  | `three_point_day_off` | `fca7e7dd56f04edbb0ed489cea7e01dc` |
+
+> [!IMPORTANT]
+> **觀測氣象條件式回測聲明**
+>
+> 回測視界的氣象特徵來自快照中的 CWA 測站觀測值（2 小時向後對齊），不是正式推論使用的鄉鎮預報或降級替代值。結果是「氣象已知」條件下的條件式數字，不代表正式 serving 誤差，也不構成其上界或下界。
 
 ## 4. 基線 (Baseline)
 
-`baseline`：任務設定 TOML 的現行參數（臺北權重 1，`day_off = false`）。執行後記錄搜尋與評估起點的整體 MAPE、`1..24` 各分組 MAPE 與訓練列數。
+`baseline` 為 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../src/shiro_mlops/tasks/dynamic_horizon_forecast.toml) 的現行設定：氣象代表點只有 `Taipei`（權重 1），`day_off = false`。
+
+```toml
+[params]
+lags = [1, 2, 24, 48, 168]
+rolling_windows = [6, 24]
+
+[params.model]
+n_estimators = 100
+learning_rate = 0.05
+num_leaves = 31
+```
+
+| 指標 | 值 |
+| :--- | ---: |
+| 搜尋起點整體 MAPE (%) | `2.7269` |
+| 評估起點整體 MAPE (%) | `2.4107` |
+| 訓練列數（最後一個評估起點） | `884` |
+
+各分組 MAPE 與候選並列於 §5.3。
 
 ## 5. 候選 (Candidates)
 
-| 候選 | 天氣 | 放假日 |
-| :--- | :--- | :--- |
-| `day_off` | 臺北 | 開 |
-| `three_point` | 臺北／臺中／高雄加權 | 關 |
-| `three_point_day_off` | 臺北／臺中／高雄加權 | 開 |
+| 候選 | 天氣 | 放假日 | 快照 |
+| :--- | :--- | :--- | :--- |
+| `day_off` | 臺北 | 開 | 基線 |
+| `three_point` | 臺北 `0.357`／臺中 `0.277`／高雄 `0.366` | 關 | `three-point` |
+| `three_point_day_off` | 臺北 `0.357`／臺中 `0.277`／高雄 `0.366` | 開 | `three-point` |
 
-執行後逐一記錄與基線相同的欄位；三點候選的訓練列數少於基線的部分，即為三點嚴格缺值造成的訓練列損失。
+候選只改天氣與 `day_off`，`[params]` 其餘欄位與 `[params.model]` 同基線。
+
+### 5.1 整體 MAPE 與訓練列數
+
+| 候選 | 訓練列數 | 搜尋起點整體 MAPE (%) | 評估起點整體 MAPE (%) | 評估起點勝過基線的起點數 |
+| :--- | ---: | ---: | ---: | ---: |
+| `baseline` | `884` | `2.7269` | `2.4107` | — |
+| `day_off` | `884` | **`2.5052`** | `2.4209` | 14 / 25 |
+| `three_point` | `884` | `3.1559` | `2.2815` | 13 / 25 |
+| `three_point_day_off` | `884` | `2.7891` | **`2.2009`** | 15 / 25 |
+
+四個候選的訓練列數相同，三點嚴格缺值沒有造成訓練列損失（與 §2.2 的氣象非空小時數一致）。
+
+### 5.2 逐起點觀察
+
+整體 MAPE 等於各起點 MAPE 的平均（每個起點的預報步數都是 24）。逐起點拆開後有兩點：
+
+1. **`day_off` 在搜尋起點的領先集中在單一起點**：起點 `2026-10-29T18:00`（目標為週四晚間至週五）的 MAPE 由基線的 `5.263` 降為 `1.642`。排除這個起點後，搜尋起點的平均 MAPE 為基線 `2.5155`、`day_off` `2.5772`、`three_point` `2.9498`、`three_point_day_off` `2.8892`，`day_off` 不再領先。這個起點改善的原因未查明。
+2. **兩組起點的放假日組成不同**：依台灣行政機關辦公日曆，快照期間的平日放假日只有 `2026-09-28`（教師節）、`2026-10-09`（國慶日補假）與 `2026-10-26`（光復節補假），其中 `2026-10-26` 落在搜尋起點的第一天。評估目標時段（`2026-11-29 .. 2026-12-06`）沒有平日放假日，`is_day_off` 與 `is_weekend` 完全相同，放假日特徵在評估起點提供不了額外資訊。
+
+### 5.3 各提前時數分組 MAPE
+
+搜尋起點（13 個）：
+
+| 提前時數 | `baseline` | `day_off` | `three_point` | `three_point_day_off` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | `1.0269` | `0.9861` | `1.1469` | `1.0745` |
+| 2 | `2.4897` | `2.3524` | `2.6330` | `2.5621` |
+| 3 | `2.1002` | `2.0548` | `2.4612` | `2.4600` |
+| 4 | `2.0086` | `2.0955` | `2.3161` | `2.3133` |
+| 5 | `2.0876` | `2.1041` | `2.3297` | `2.5274` |
+| 6 | `1.9676` | `2.0256` | `2.3682` | `2.1996` |
+| 7 | `2.0835` | `2.2242` | `2.4203` | `2.1828` |
+| 8 | `3.1000` | `3.4302` | `3.5520` | `3.4821` |
+| 9 | `2.9084` | `3.0779` | `3.1214` | `3.2403` |
+| 10 | `2.5494` | `2.7500` | `3.1354` | `3.1728` |
+| 11 | `2.3326` | `2.5104` | `2.6885` | `2.8956` |
+| 12 | `2.1037` | `2.3436` | `2.4296` | `2.3824` |
+| 13 | `2.4640` | `2.5946` | `2.6957` | `2.5430` |
+| 14 | `4.1159` | `3.9118` | `4.4596` | `4.0740` |
+| 15 | `3.5842` | `3.1997` | `4.2150` | `3.5825` |
+| 16 | `3.1245` | `2.6600` | `3.8561` | `3.2505` |
+| 17 | `3.0601` | `2.3275` | `3.3995` | `2.7251` |
+| 18 | `2.6682` | `2.2131` | `3.1565` | `2.5565` |
+| 19 | `3.3647` | `2.8344` | `3.6278` | `3.0213` |
+| 20 | `4.4030` | `3.5324` | `4.8535` | `4.1173` |
+| 21 | `3.7042` | `2.7747` | `4.3430` | `3.2121` |
+| 22 | `3.2656` | `2.3934` | `3.8771` | `2.6238` |
+| 23 | `2.5853` | `1.8178` | `3.4143` | `2.3269` |
+| 24 | `2.3464` | `1.9096` | `3.2423` | `2.4124` |
+
+評估起點（25 個）：
+
+| 提前時數 | `baseline` | `day_off` | `three_point` | `three_point_day_off` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | `1.2508` | `1.2149` | `1.2267` | `1.2008` |
+| 2 | `2.1716` | `2.1142` | `2.0912` | `1.9256` |
+| 3 | `2.1937` | `2.0752` | `2.1400` | `2.0760` |
+| 4 | `2.1250` | `1.9844` | `2.1360` | `2.1441` |
+| 5 | `2.3000` | `1.9615` | `2.1417` | `2.1509` |
+| 6 | `2.0658` | `2.0121` | `1.8470` | `1.8074` |
+| 7 | `2.0888` | `1.8469` | `1.9477` | `1.8362` |
+| 8 | `2.8569` | `2.4562` | `2.8789` | `2.6922` |
+| 9 | `2.8131` | `2.3868` | `2.7626` | `2.5500` |
+| 10 | `2.7325` | `2.5334` | `2.5807` | `2.4996` |
+| 11 | `2.6059` | `2.6576` | `2.4441` | `2.3733` |
+| 12 | `2.3363` | `2.4116` | `2.1551` | `2.1387` |
+| 13 | `2.3073` | `2.3626` | `2.3226` | `2.1627` |
+| 14 | `3.1048` | `3.0243` | `3.1523` | `2.8337` |
+| 15 | `2.7947` | `2.6851` | `2.8564` | `2.6811` |
+| 16 | `2.7117` | `2.7301` | `2.8546` | `2.5066` |
+| 17 | `2.2877` | `2.6474` | `2.5314` | `2.1762` |
+| 18 | `2.2132` | `2.3511` | `2.1570` | `1.9561` |
+| 19 | `2.3351` | `2.8105` | `2.2994` | `2.2605` |
+| 20 | `2.7337` | `3.2436` | `2.6046` | `2.6235` |
+| 21 | `2.5755` | `2.9359` | `2.1550` | `2.3731` |
+| 22 | `2.5135` | `2.8318` | `1.9249` | `2.2189` |
+| 23 | `2.4345` | `2.4503` | `1.6922` | `1.8060` |
+| 24 | `2.3059` | `2.3732` | `1.8545` | `1.8291` |
 
 ## 6. 結論 (Conclusion)
 
-待執行。腳本以搜尋起點的整體 MAPE 選出最佳候選（`best_candidate_on_search`），再於評估起點與基線比較（`best_beats_baseline_on_eval`）。
+1. **依協定的判定**：搜尋起點的最佳候選為 `day_off`（`2.5052` vs 基線 `2.7269`），但它在評估起點的整體 MAPE `2.4209` 高於基線 `2.4107`（`best_beats_baseline_on_eval: false`），因此 `adopt: false`。
+2. **搜尋與評估的排名相反**：`day_off` 在搜尋起點最好、在評估起點最差；兩個三點候選在搜尋起點最差、在評估起點最好（`three_point_day_off` `2.2009`，比基線低 `0.21` 個百分點）。原因有兩個：搜尋起點只有 13 個、約 3 個日曆日，且 `day_off` 的領先來自單一起點（§5.2）；兩組起點的放假日組成也不同。
+3. **三點加權的跡象不足以採用**：`three_point_day_off` 在評估起點第 11–24 小時的各分組都低於基線，但兩個三點候選只在 13–15 / 25 個評估起點勝過基線，搜尋起點又明顯較差（各勝過基線 4 / 13）。若事後改以評估起點挑選三點候選，就是在評估集上做選擇，違反搜尋與評估分離的協定。
+4. **放假日特徵目前無法判定**：評估目標時段沒有平日放假日，`is_day_off` 與 `is_weekend` 相同，本次評估無法檢驗它的效果。
+5. **三點嚴格缺值無代價**：四個候選的訓練列數都是 `884`，三點快照的氣象非空小時數與基線相同。
 
 ## 7. 是否採用 (Adoption)
 
-待執行。只有 `adopt: true`（評估起點涵蓋至少 7 個日曆日，且最佳候選在評估起點的整體 MAPE 低於基線）時才修改 `dynamic_horizon_forecast.toml`，在權重與開關旁加註解連回本報告，並將儀表板天氣欄位的語系字典改為「加權氣溫／加權濕度」（中英文）。否則 TOML 與前端不變，本報告作為探索報告保存。
+- **決定**：**不採用**。`dynamic_horizon_forecast.toml` 維持 `reference_points = ["Taipei"]`、不開 `day_off`；儀表板天氣欄位的語系字典不變。本報告作為探索報告保存。
+- **判定依據**：評估起點涵蓋 7 個日曆日（`adoption_eligible: true`），但搜尋起點選出的最佳候選 `day_off` 在評估起點沒有低於基線。
+- **後續建議**：搜尋起點目前只有 `2026-10-26 .. 2026-10-29` 一段。待合格起點再累積，使搜尋起點與評估起點都涵蓋至少 7 個日曆日，且評估期間包含平日放假日（例如元旦或春節前後）時，以新的 `as_of` 重跑本研究。重跑時權重計算期間的終點同樣取第一個評估目標小時。
