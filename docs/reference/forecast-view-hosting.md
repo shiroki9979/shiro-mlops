@@ -1,11 +1,11 @@
 # 預報檢視的雲端託管
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-08
 
 ---
 
-依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端只以 S3 + CloudFront 提供預報檢視的發布產物，沒有 API origin。本節的配置經 [GitHub #128](https://github.com/shiroki9979/shiro-mlops/issues/128) 定案，已由 TICKET-412 實作於 `infra/terraform/`；瀏覽器 `Cache-Control` 與安全標頭已由 [GitHub #169](https://github.com/shiroki9979/shiro-mlops/issues/169) 實作。
+依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端只以 S3 + CloudFront 提供預報檢視的發布產物，沒有 API origin。本節的配置經 [GitHub #128](https://github.com/shiroki9979/shiro-mlops/issues/128) 定案，已由 TICKET-412 實作於 `infra/terraform/`；瀏覽器 `Cache-Control` 與安全標頭已由 [GitHub #169](https://github.com/shiroki9979/shiro-mlops/issues/169) 實作。CloudFront 開通前的過渡託管見 [§7](#7-過渡期託管cloudflare-worker)。
 
 ## 1. S3 配置與寫入權限
 
@@ -105,3 +105,28 @@ CloudFront 固定費率 Free 方案（每月 0 美元、額度為 100 萬次請�
 - 與該 distribution 關聯的資源（例如 `spa-rewrite`）不能與其他 distribution 共用；使用 Shield Advanced 或 Firewall Manager 的 distribution 不能訂閱。
 - 每個帳號最多 3 個 Free 方案，每個方案一個 distribution。
 - **未證實**：方案不能設定 price class，邊緣節點由 AWS 決定。原頁未提及 price class，只寫方案涵蓋全球傳遞。
+
+## 7. 過渡期託管（Cloudflare Worker）
+
+AWS 帳號尚未開通 CloudFront，§2、§3 的 distribution 無法建立。在開通前，預報檢視暫由 Cloudflare Worker 以 `*.workers.dev` 網址提供。這是登記在 [GitHub #496](https://github.com/shiroki9979/shiro-mlops/issues/496) 的技術債，目標架構仍是 ADR-0015 的 S3 + CloudFront；開通後依該 issue 拆除本節與 `infra/cloudflare-interim/`。部署與拆除步驟見 [`infra/cloudflare-interim/README.md`](../../infra/cloudflare-interim/README.md)。
+
+S3 bucket、§1 的地端上傳與 Terraform 都不變，只替換對外提供內容的那一層：
+
+| 路徑 | 來源 | 瀏覽器 `Cache-Control` |
+| :--- | :--- | :--- |
+| `/assets/*` | Workers static assets（本機 `forecast-view` 建置產物） | `public, max-age=31536000, immutable` |
+| `/published/*` | Worker 以 SigV4 讀取 S3 的 `published/<檔名>` | `public, max-age=60`（只加在 200 回應） |
+| 其餘路徑 | Workers static assets；找不到檔案時回 `index.html`（`not_found_handling: "single-page-application"`） | `no-cache` |
+
+- **讀取 S3 的身分**：一個只能 `s3:GetObject` 到 `published/*` 的 IAM 使用者，以 CLI 手動建立，不放進 Terraform，否則主設定每次 apply 都會先撞到 CloudFront 的 `AccessDenied`。它的 access key 與 bucket 名稱存為 Worker secret；region 寫在 `wrangler.jsonc` 的 `AWS_REGION`，須等於 Terraform 輸出 `aws_region`。
+- **`/published/*` 的回應**：只接受單層、由英數字與 `._-` 組成的檔名，其他路徑直接回 404，不呼叫 S3。S3 回 404 或 `AccessDenied` 的 403 時回 404（沒有 `s3:ListBucket` 時，缺檔就是 403），其他錯誤回 502 並記錄 S3 的錯誤代碼，避免 key 或簽章錯誤被當成「尚無預報」。`GET`、`HEAD` 以外的方法回 405。
+- **安全標頭**：值與 §3 相同。static assets 由 `infra/cloudflare-interim/_headers` 加上；Cloudflare 不會把 `_headers` 套用到 Worker 自己產生的回應，所以 `handle-request.js` 的 `SECURITY_HEADERS` 再加一次，兩者由測試比對。
+- **部署**：從本機手動 `wrangler deploy`，CI 不部署；`AWS_TERRAFORM_APPLY_ROLE_ARN` 維持未設定，`main` 的 deploy job 因此略過。Worker 的離線測試由 `scripts/infra_check.sh` 執行。
+- **smoke check**：§5 的 `scripts/smoke_cloudfront.py` 以 `--base-url https://<worker>.<subdomain>.workers.dev` 執行，項目與判定不變。
+
+與 §2、§3 的差異：
+
+- 沒有邊緣快取，每次 `/published/*` 請求都讀一次 S3。
+- `/assets/` 下不存在的檔案與 `/favicon.ico` 這類帶副檔名的缺檔，也落到 SPA fallback，回 200 與 `index.html`；`/assets/*` 的缺檔因此帶一年的 `immutable`。CloudFront 對這些路徑回 403。
+- `/index.html` 回 307 轉到 `/`（static assets 預設的 `html_handling`）；`/`、`/history`、`/history/` 直接回 200。
+- Workers Free 方案每日 10 萬次 Worker 請求的上限只計 `/published/*`，static assets 的請求不計；超過上限後 `/published/*` 回錯誤，直到 UTC 00:00 重置。

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Check infra/terraform offline: the CloudFront Function tests, then for both Terraform layers
-# (the main configuration and infra/terraform/bootstrap) formatting, a committed provider lock
-# file, configuration validation against the providers only, and `terraform test` plans against
-# a mocked AWS provider. Shared
-# by CI and `make infra-check`; needs node and terraform on PATH, but no state backend or AWS
-# credentials.
+# Check infra/ offline: the CloudFront Function and interim Cloudflare Worker tests, then for both
+# Terraform layers (the main configuration and infra/terraform/bootstrap) formatting, a committed
+# provider lock file, configuration validation against the providers only, and `terraform test`
+# plans against a mocked AWS provider. Shared by CI and `make infra-check`; needs node and
+# terraform on PATH, but no state backend or AWS credentials.
 #
 # Usage: scripts/infra_check.sh
 set -euo pipefail
@@ -53,6 +52,11 @@ main() {
   echo "==> Testing CloudFront Functions"
   # Runs the CloudFront Function source that Terraform reads with file(); no dependencies needed.
   node --test "functions/*.test.mjs"
+
+  echo "==> Testing the interim Cloudflare Worker"
+  # TODO(#496): drop with infra/cloudflare-interim/ once CloudFront serves the Forecast View.
+  # The tests fake S3 and the assets binding, so the directory's npm dependencies are not needed.
+  (cd "${REPO_ROOT}/infra/cloudflare-interim" && node --test "src/*.test.mjs")
 
   echo "==> Checking Terraform formatting in both layers"
   terraform fmt -check -recursive
