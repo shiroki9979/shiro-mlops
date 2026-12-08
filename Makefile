@@ -26,7 +26,7 @@ help:
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
 	@echo "  make cloud-smoke   Verify the deployed Forecast View URL (ARGS=\"--base-url <forecast_view_url>\")"
-	@echo "  make infra-check   Test CloudFront Functions, then check formatting and validity and run Terraform tests offline for both Terraform layers"
+	@echo "  make infra-check   Test CloudFront Functions and the interim Cloudflare Worker, then check formatting and validity and run Terraform tests offline for both Terraform layers"
 	@echo "  make rc-start      Start Claude Remote Control in a detached tmux session (no-op if running; RC_ARGS=\"...\")"
 	@echo "  make rc-stop       Stop Claude Remote Control: Ctrl-C first, kill after RC_STOP_TIMEOUT=$(RC_STOP_TIMEOUT)s (no-op if stopped)"
 	@echo "  make rc-status     Show whether the Remote Control tmux session ($(RC_SESSION)) is running"
