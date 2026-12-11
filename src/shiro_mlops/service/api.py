@@ -33,6 +33,7 @@ from shiro_mlops.service.served_tasks import (
     LoadFailed,
     ServedModel,
     ServedPrediction,
+    ServedReadiness,
     ServedTasks,
     ServingFailedError,
     ServingUnavailableError,
@@ -487,39 +488,31 @@ def _readiness(served: ServedTasks, task_id: str) -> ReadyResponse | JSONRespons
     has not taken effect still answers 200 when the serving one is ready.
     """
     report = served.readiness_report(task_id)
-    shas = {
-        "desired_sha": report.desired_sha256,
-        "desired_error": report.desired_error,
-        "serving_sha": report.serving_sha256,
-    }
     match report.state:
         case Ready(mode=mode):
-            return ReadyResponse(status="ready", mode=mode, model_loaded=True, **shas)
+            return ReadyResponse(status="ready", mode=mode, model_loaded=True, **_shas(report))
         case Untrained() | LoadFailed() as missing:
-            return _not_ready(model_loaded=False, reason=missing.reason, **shas)
+            return _not_ready(report, model_loaded=False, reason=missing.reason)
         case InputsUnavailable() | Failed() as unserved:
-            return _not_ready(model_loaded=True, reason=unserved.reason, **shas)
+            return _not_ready(report, model_loaded=True, reason=unserved.reason)
         case unprojected:
             assert_never(unprojected)
 
 
-def _not_ready(
-    *,
-    model_loaded: bool,
-    reason: str,
-    desired_sha: str | None,
-    desired_error: str | None,
-    serving_sha: str | None,
-) -> JSONResponse:
+def _not_ready(report: ServedReadiness, *, model_loaded: bool, reason: str) -> JSONResponse:
     response = ReadyResponse(
-        status="not_ready",
-        model_loaded=model_loaded,
-        reason=reason,
-        desired_sha=desired_sha,
-        desired_error=desired_error,
-        serving_sha=serving_sha,
+        status="not_ready", model_loaded=model_loaded, reason=reason, **_shas(report)
     )
     return JSONResponse(status_code=503, content=response.model_dump())
+
+
+def _shas(report: ServedReadiness) -> dict[str, str | None]:
+    """The report's desired and serving SHA-256 under their ``ReadyResponse`` field names."""
+    return {
+        "desired_sha": report.desired_sha256,
+        "desired_error": report.desired_error,
+        "serving_sha": report.serving_sha256,
+    }
 
 
 def _predict(served: ServedTasks, task_id: str, *, horizon_hours: int) -> ServedPrediction:
