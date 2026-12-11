@@ -30,7 +30,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from types import MappingProxyType
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
@@ -49,9 +50,10 @@ from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inp
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.output_contracts import (
     ANOMALY_FLAG,
+    HIGH_LOAD_ALERT,
+    LOAD_CURVE,
     ORIGIN_COL,
     AnomalyFlag,
-    OutputContract,
     Score,
     SyntheticAnomaly,
     get_output_contract,
@@ -294,7 +296,7 @@ def evaluate_gate(
         as_of=as_of,
         last_actual_hour=None if last_actual is None else last_actual.to_pydatetime(),
     )
-    scoring = _scoring(contract)
+    scoring = _SCORINGS[contract.name]
     runs = _predict_at_origins(task, sides, runtime, origins, scoring, last_actual)
     common = set(runs[0].predicted)
     for run in runs[1:]:
@@ -422,18 +424,35 @@ class _Run:
 class _ForecastContract(Protocol):
     """A contract scoring forecast pairs (``origin``, ``datetime``) against actual load."""
 
-    max_horizon_hours: int
+    @property
+    def max_horizon_hours(self) -> int: ...
 
     def score(self, predictions: pd.DataFrame, actual_load: pd.DataFrame) -> Score: ...
 
     def naive_baseline(self, pairs: pd.DataFrame, actual_load: pd.DataFrame) -> pd.DataFrame: ...
 
 
-class _Scoring:
-    """How a forecast contract is predicted, paired with actual load and scored."""
+class _Scoring(Protocol):
+    """How the gate predicts a contract's models at an origin, pairs them and scores them."""
 
-    def __init__(self, contract: _ForecastContract) -> None:
-        self.contract = contract
+    def horizon(self, origin_hour: pd.Timestamp, last_actual: pd.Timestamp) -> int: ...
+
+    def injections(self) -> Sequence[str]: ...
+
+    def enough_pairs(self, origins: Sequence[pd.Timestamp], actual: pd.DataFrame) -> bool:
+        """Whether ``origins``, the common ones where every side was admitted, hold enough pairs."""
+        ...
+
+    def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score: ...
+
+    def naive(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score: ...
+
+
+@dataclass(frozen=True)
+class _ForecastScoring:
+    """A forecast contract: every lead hour up to the last actual hour, scored on its pairs."""
+
+    contract: _ForecastContract
 
     def horizon(self, origin_hour: pd.Timestamp, last_actual: pd.Timestamp) -> int:
         """Lead hours worth predicting: none past the last actual hour."""
@@ -444,10 +463,7 @@ class _Scoring:
         return ()
 
     def enough_pairs(self, origins: Sequence[pd.Timestamp], actual: pd.DataFrame) -> bool:
-        """Every lead hour has a target with actual load on ``MIN_PAIR_DAYS`` dates of ``origins``.
-
-        ``origins`` are the common ones, where every side was admitted.
-        """
+        """Every lead hour has a target with actual load on ``MIN_PAIR_DAYS`` dates of ``origins``."""
         if not origins:
             return False
         leads = np.arange(1, self.contract.max_horizon_hours + 1) * ONE_HOUR_NS
@@ -469,11 +485,11 @@ class _Scoring:
         return self.contract.score(naive, actual)
 
 
-class _AnomalyScoring(_Scoring):
+@dataclass(frozen=True)
+class _AnomalyScoring:
     """The anomaly flag scores each origin's newest window, clean and with each anomaly injected."""
 
-    def __init__(self, contract: AnomalyFlag) -> None:
-        self.anomaly = contract
+    contract: AnomalyFlag
 
     def horizon(self, origin_hour: pd.Timestamp, last_actual: pd.Timestamp) -> int:
         return 1
@@ -485,7 +501,7 @@ class _AnomalyScoring(_Scoring):
         return len({origin.date() for origin in origins}) >= MIN_PAIR_DAYS
 
     def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
-        return self.anomaly.score(
+        return self.contract.score(
             _frames(run.predicted, common),
             {
                 kind: _frames({o: run.injected[o][kind] for o in run.injected}, common)
@@ -494,14 +510,18 @@ class _AnomalyScoring(_Scoring):
         )
 
     def naive(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
-        never = self.anomaly.naive_baseline(_frames(run.predicted, common))
-        return self.anomaly.score(never, dict.fromkeys(SyntheticAnomaly, never))
+        never = self.contract.naive_baseline(_frames(run.predicted, common))
+        return self.contract.score(never, dict.fromkeys(SyntheticAnomaly, never))
 
 
-def _scoring(contract: OutputContract[Any]) -> _Scoring:
-    if isinstance(contract, AnomalyFlag):
-        return _AnomalyScoring(contract)
-    return _Scoring(cast(_ForecastContract, contract))
+_SCORINGS: Mapping[str, _Scoring] = MappingProxyType(
+    {
+        LOAD_CURVE.name: _ForecastScoring(LOAD_CURVE),
+        HIGH_LOAD_ALERT.name: _ForecastScoring(HIGH_LOAD_ALERT),
+        ANOMALY_FLAG.name: _AnomalyScoring(ANOMALY_FLAG),
+    }
+)
+"""How the gate scores each output contract, by the contract's name."""
 
 
 def _frames(

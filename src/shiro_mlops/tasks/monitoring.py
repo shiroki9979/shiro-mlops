@@ -53,10 +53,10 @@ from shiro_mlops.tasks.model_store import (
     load_model_with_sha256,
 )
 from shiro_mlops.tasks.output_contracts import (
+    LOAD_CURVE,
     ORIGIN_COL,
     HealthAssessment,
     HealthStatus,
-    LoadCurve,
     get_output_contract,
 )
 from shiro_mlops.tasks.platform_model import platform_model_sha256
@@ -335,7 +335,7 @@ def monitor_serving(
         platform_days_without_win=days_without_win,
         track_record=None
         if records.track_record is None
-        else _track_record(task, activation.model_sha256, records.track_record, as_of),
+        else _track_record(activation.model_sha256, records.track_record, as_of),
     )
 
 
@@ -531,11 +531,9 @@ def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStor
 
 
 def _track_record(
-    task: TaskDefinition, sha256: str, store: ForecastTrackRecordStore, as_of: datetime
-) -> TrackRecordScore | None:
-    contract = get_output_contract(task.output_contract)
-    if not isinstance(contract, LoadCurve):
-        return None
+    sha256: str, store: ForecastTrackRecordStore, as_of: datetime
+) -> TrackRecordScore:
+    """Issued forecasts are load curves, so the load curve contract scores them."""
     end = floor_to_hour(as_of)
     window = TrackRecordWindow(start=end - GATE_WINDOW, end=end)
     pairs = store.fetch_pairs(window, model_sha256=sha256)
@@ -552,10 +550,10 @@ def _track_record(
             LOAD_MW_COL: [pair.actual_load_mw for pair in pairs],
         }
     ).drop_duplicates(DATETIME_COL)
-    score = contract.score(predictions, actual) if pairs else None
+    score = LOAD_CURVE.score(predictions, actual) if pairs else None
     return TrackRecordScore(
         sha256=sha256,
-        core_metric=contract.core_metric,
+        core_metric=LOAD_CURVE.core_metric,
         core_metric_value=None if score is None else score.core_metric,
         pairs=len(pairs),
         window_start=window.start,
