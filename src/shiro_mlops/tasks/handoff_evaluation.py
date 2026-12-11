@@ -13,9 +13,10 @@ the ``handoff_evaluation`` sensor launches, never in the API (ADR-0020 §2.3, §
   day, against the model serving at that moment. The first verdict reached on enough
   data is final.
 - ``stale_pin``: the desired state pins the package and its ``passed`` verdict is stale
-  (the reconciler plans ``reconcile-stale-verdict``). It is gated once against the
-  serving model, still strictly better or ``failed`` for good. A stale pass that is not
-  pinned is never evaluated again.
+  (the reconciler plans ``reconcile-stale-verdict``). It is gated against the serving
+  model, still strictly better or ``failed`` for good; an ``inconclusive`` against it is
+  gated again the next day, as above. A stale pass that is not pinned is never
+  evaluated again.
 
 Each due evaluation carries the run key that keeps the sensor from launching it twice.
 """
@@ -160,7 +161,7 @@ class HandoffEvaluator:
             key = (task_id, state.pinned_model)
             if key in found and found[key].reason is EvaluationReason.SUBMITTED:
                 continue
-            stale = self._stale_pin(tasks[task_id], state)
+            stale = self._stale_pin(tasks[task_id], state, today=today)
             if stale is not None:
                 found[key] = stale
         return list(found.values())
@@ -215,17 +216,32 @@ class HandoffEvaluator:
             )
         return None
 
-    def _stale_pin(self, task: TaskDefinition, state: ServingState) -> DueEvaluation | None:
+    def _stale_pin(
+        self, task: TaskDefinition, state: ServingState, *, today: date
+    ) -> DueEvaluation | None:
+        """Due once a day while the pin's pass is stale; not on a day it was already judged.
+
+        The only verdict against the serving model a stale pin can hold is ``inconclusive``
+        (a pass would hold, a ``failed`` is final), so a judged day waits for tomorrow.
+        """
         plan = self._reconciler.plan(task, state)
         if plan.rejection is not ReconcileRejection.STALE_VERDICT or state.pinned_model is None:
             return None
         scorer_version = get_output_contract(task.output_contract).scorer_version
+        against_serving = [
+            recorded.verdict.evaluated_at.date()
+            for recorded in self._records.verdicts.for_candidate(task.task_id, state.pinned_model)
+            if recorded.verdict.opponent_sha256 == plan.serving_sha256
+            and recorded.verdict.scorer_version == scorer_version
+        ]
+        if against_serving and against_serving[-1] >= today:
+            return None
         return DueEvaluation(
             task.task_id,
             state.pinned_model,
             EvaluationReason.STALE_PIN,
             f"{task.task_id}/{state.pinned_model}/stale_pin/"
-            f"{plan.serving_sha256 or 'naive'}/{scorer_version}",
+            f"{plan.serving_sha256 or 'naive'}/{scorer_version}/{today.isoformat()}",
         )
 
     def _check(self, task: TaskDefinition, sha256: str) -> ServabilityReport:

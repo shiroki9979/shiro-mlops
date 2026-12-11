@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-11
 
 ---
 
@@ -455,6 +455,6 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | :--- | :--- | :--- |
 | `submitted` | 一份交付包最新一次交付晚於它最新一次可服務檢查 | 可服務檢查（`expected_sha256` 為存放的 SHA，`source_revision_on_dev` 取最新一次交付的祖先檢查），報告寫入 `servability_report`。可服務而且這份交付包還沒有任何判定時進閘門；相同位元組重新交付只重做檢查，沿用既有判定 |
 | `inconclusive` | 最新的檢查可服務、判定全部是 `inconclusive`，最新一筆判定的日期早於今天 | 對現役模型重評一次；第一次有足夠資料的評估即為終局，之後不再到期。`failed` 永不重評 |
-| `stale_pin` | 期望狀態的 `pinned_model` 是它，而且 `Reconciler.plan` 判 `reconcile-stale-verdict`（§9.3） | 對現役模型重評一次，仍須嚴格優於，落敗即終局。沒有被釘選的過時 `passed` 不重評 |
+| `stale_pin` | 期望狀態的 `pinned_model` 是它，而且 `Reconciler.plan` 判 `reconcile-stale-verdict`（§9.3）；今天還沒有對現役模型與目前評分器版本的判定 | 對現役模型重評一次，仍須嚴格優於，落敗即終局；判 `inconclusive` 時隔天再到期，同 `inconclusive`。沒有被釘選的過時 `passed` 不重評 |
 
-同一份交付包同時符合多項時只取一項，優先序 `submitted`、`stale_pin`、`inconclusive`。`DueEvaluation.run_key` 命名這一次評估（`<task_id>/<sha256>/submitted/<交付紀錄 id>`、`.../inconclusive/<日期>`、`.../stale_pin/<現役 SHA 或 naive>/<評分器版本>`），sensor 以它避免重複啟動。Dagster 的 sensor 與 job 見 [Dagster 排程](dagster-schedules.md)。
+同一份交付包同時符合多項時只取一項，優先序 `submitted`、`stale_pin`、`inconclusive`。`DueEvaluation.run_key` 命名這一次評估（`<task_id>/<sha256>/submitted/<交付紀錄 id>`、`.../inconclusive/<日期>`、`.../stale_pin/<現役 SHA 或 naive>/<評分器版本>/<日期>`），sensor 以它避免同一天重複啟動。Dagster 的 sensor 與 job 見 [Dagster 排程](dagster-schedules.md)。

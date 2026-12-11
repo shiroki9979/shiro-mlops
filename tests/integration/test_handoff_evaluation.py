@@ -33,12 +33,15 @@ from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, V
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.definitions import defs
+from shiro_mlops.pipelines.task_pipelines import platform_model_store
 from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation
+from shiro_mlops.tasks.handoff_evaluation import HandoffEvaluator, HandoffRecords
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.servability import ServabilityRule
@@ -370,6 +373,58 @@ def test_a_pinned_package_whose_pass_is_stale_is_evaluated_once_against_the_serv
     assert scored.opponents == [b]
     assert _verdicts(engine, sha256)[-1] == (Verdict.PASSED, b)
     assert _tick(test_repo) == []
+
+
+def _launch_new(repository: TimeSeriesRepository, launched: set[str]) -> list[RunRequest]:
+    """One tick as Dagster runs it: a run key already launched is skipped, the rest run."""
+    requests = [request for request in _tick(repository) if request.run_key not in launched]
+    for request in requests:
+        assert request.run_key is not None
+        launched.add(request.run_key)
+        _run(repository, request)
+    return requests
+
+
+def _on(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
+    """Ticks at ``at``, and the verdicts its runs record are stamped ``at``."""
+    monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: at)
+
+    def evaluator_at(engine: Engine) -> HandoffEvaluator:
+        return HandoffEvaluator(
+            platform_model_store(engine),
+            HandoffRecords(
+                handoffs=HandoffStore(engine),
+                reports=ServabilityReportStore(engine),
+                verdicts=GateVerdictStore(engine),
+                worktree_updates=WorktreeUpdateStore(engine),
+            ),
+            clock=lambda: at,
+        )
+
+    monkeypatch.setattr(pipeline, "platform_handoff_evaluator", evaluator_at)
+
+
+def test_a_stale_pin_judged_inconclusive_is_evaluated_again_the_next_day_once(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec: ``inconclusive`` is evaluated again daily against the model serving then."""
+    engine = test_repo.engine
+    sha256, b = _passed_against_a_then_b_serves(engine)
+    _desire(TASK, pinned=sha256)
+    scored = _scored(monkeypatch, Verdict.INCONCLUSIVE)
+    launched: set[str] = set()
+
+    _on(monkeypatch, TODAY)
+    first_day = _launch_new(test_repo, launched)
+    _on(monkeypatch, TODAY + timedelta(hours=6))
+    later_that_day = _launch_new(test_repo, launched)
+    _on(monkeypatch, TODAY + timedelta(days=1))
+    scored.verdict = Verdict.PASSED
+    next_day = _launch_new(test_repo, launched)
+
+    assert [len(first_day), len(later_that_day), len(next_day)] == [1, 0, 1]
+    assert scored.opponents == [b, b]
+    assert _verdicts(engine, sha256)[-1] == (Verdict.PASSED, b)
 
 
 def test_a_stale_pass_that_is_not_pinned_is_not_evaluated_again(
