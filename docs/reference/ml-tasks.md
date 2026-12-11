@@ -448,8 +448,8 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `delete <sha256>` | 只刪除從未生效、而且不在等待判定的交付包的成品（`delete_model`）；紀錄都保留。生效過或等待判定時拒絕 |
 | `delete-freeze <file>` | 刪除凍結檔與同名的 `.json` 清單；被任何保留中的交付包（成品仍在 `DATA_DIR/handoffs`）引用時拒絕 |
 
-- **等待判定**（`awaiting_verdict`）：最新一次交付之後還沒有可服務檢查；或最新的檢查可服務、但還沒有 `passed` 或 `failed` 的判定（尚未評估或 `inconclusive`）。不可服務的交付包不等待判定，可以刪除，修正後重新交付。
-- **已待定的天數**（`pending_days`）：判定全部是 `inconclusive` 時，自第一筆判定起算的整天數；否則為 `null`。
+- **等待判定**（`awaiting_verdict`）：最新一次交付之後還沒有可服務檢查；或最新的檢查可服務、但還沒有任何判定，或最新一筆判定是 `inconclusive`。不可服務的交付包不等待判定，可以刪除，修正後重新交付。
+- **已待定的天數**（`pending_days`）：依最新一筆判定決定。它是 `inconclusive` 時，自最後這一段連續 `inconclusive` 的第一筆起算的整天數（`pending_since`），因此通過判定過時、被釘選後對新的對手判 `inconclusive` 的交付包，從那一筆起重新算待定；最新一筆是 `passed` 或 `failed` 時為 `null`。
 - **可退回的 SHA**（`rollback_sha256s`）：同一個 ML 任務下有過生效紀錄、成品仍在存放區（依生效紀錄的出處種類）的 SHA，依第一次生效的順序，含目前的現役模型。
 
 ### 10.2 評估（`HandoffEvaluator`）
@@ -459,7 +459,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `EvaluationReason` | 何時到期 | run 做什麼 |
 | :--- | :--- | :--- |
 | `submitted` | 一份交付包最新一次交付晚於它最新一次可服務檢查 | 可服務檢查（`expected_sha256` 為存放的 SHA，`source_revision_on_dev` 取最新一次交付的祖先檢查），報告寫入 `servability_report`。可服務而且這份交付包還沒有任何判定時進閘門；相同位元組重新交付只重做檢查，沿用既有判定 |
-| `inconclusive` | 最新的檢查可服務、判定全部是 `inconclusive`，最新一筆判定的日期早於今天 | 對現役模型重評一次；第一次有足夠資料的評估即為終局，之後不再到期。`failed` 永不重評 |
-| `stale_pin` | 期望狀態的 `pinned_model` 是它，而且 `Reconciler.plan` 判 `reconcile-stale-verdict`（§9.3）；今天還沒有對現役模型與目前評分器版本的判定 | 對現役模型重評一次，仍須嚴格優於，落敗即終局；判 `inconclusive` 時隔天再到期，同 `inconclusive`。沒有被釘選的過時 `passed` 不重評 |
+| `inconclusive` | 最新的檢查可服務、最新一筆判定是 `inconclusive`（之前有過 `passed` 也算），而且最新一筆判定的日期早於今天 | 對現役模型重評一次；第一次有足夠資料的評估即為終局，之後不再到期。`failed` 永不重評 |
+| `stale_pin` | 期望狀態的 `pinned_model` 是它，而且 `Reconciler.plan` 判 `reconcile-stale-verdict`（§9.3）；最新一筆判定的日期早於今天 | 對現役模型重評一次，仍須嚴格優於，落敗即終局；判 `inconclusive` 時成為待定，隔天再到期。沒有被釘選的過時 `passed` 不重評 |
 
-同一份交付包同時符合多項時只取一項，優先序 `submitted`、`stale_pin`、`inconclusive`。`DueEvaluation.run_key` 命名這一次評估（`<task_id>/<sha256>/submitted/<交付紀錄 id>`、`.../inconclusive/<日期>`、`.../stale_pin/<現役 SHA 或 naive>/<評分器版本>/<日期>`），sensor 以它避免同一天重複啟動。Dagster 的 sensor 與 job 見 [Dagster 排程](dagster-schedules.md)。
+同一份交付包同時符合多項時只取一項，優先序 `submitted`、`stale_pin`、`inconclusive`。`DueEvaluation.run_key` 命名這一次評估：`submitted` 為 `<task_id>/<sha256>/submitted/<交付紀錄 id>`；`inconclusive` 與 `stale_pin` 都是重評，共用 `<task_id>/<sha256>/reevaluation/<日期>`。sensor 以 run key 避免重複啟動，因此每份交付包每天最多一個重評的 run：當天先到期的是哪一項、之後現役模型是否又換了一份，都不再啟動第二個，隔天再對當時的現役模型重評。當天已有判定的交付包（例如當天交付並進了閘門）也等到隔天。Dagster 的 sensor 與 job 見 [Dagster 排程](dagster-schedules.md)。

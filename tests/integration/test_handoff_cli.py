@@ -329,6 +329,29 @@ def test_status_reports_an_inconclusive_package_with_the_days_it_has_been_pendin
     assert "pending for 5 days" in status.to_text()
 
 
+def test_status_counts_pending_days_from_the_newest_run_of_inconclusive_verdicts(
+    host: Host,
+) -> None:
+    """A pass against A went stale and the pin was judged inconclusive against B twice:
+    the package is pending again, since its first inconclusive verdict against B."""
+    a = _platform_model(host, 0)
+    b = _platform_model(host, 2)
+    _activate(host, b, Provenance.PLATFORM, hours=0)
+    sha256 = _submitted(host)
+    _servable(host, sha256)
+    _verdict(host, sha256, Verdict.INCONCLUSIVE, opponent=a, at=NOW - timedelta(days=9))
+    _verdict(host, sha256, Verdict.PASSED, opponent=a, at=NOW - timedelta(days=6))
+    _verdict(host, sha256, Verdict.INCONCLUSIVE, opponent=b, at=NOW - timedelta(days=3))
+    _verdict(host, sha256, Verdict.INCONCLUSIVE, opponent=b, at=NOW - timedelta(days=1))
+
+    pending = host.desk().status(sha256)
+    _verdict(host, sha256, Verdict.PASSED, opponent=b, at=NOW)
+    decided = host.desk().status(sha256)
+
+    assert (pending.pending_days, pending.awaiting_verdict) == (3, True)
+    assert (decided.pending_days, decided.awaiting_verdict) == (None, False)
+
+
 def test_status_lists_as_rollback_targets_every_activated_sha_still_stored(host: Host) -> None:
     kept = _platform_model(host, 0)
     cleaned = _platform_model(host, 2)
