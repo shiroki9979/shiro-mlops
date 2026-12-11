@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-11
 
 ---
 
@@ -471,4 +471,4 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 - **新欄位在引入的那一版必須是選填**：前端 schema 要讀的新欄位，在第一次加入匯出的那一版以 `.optional()`（或 `.nullable().optional()`）宣告，網站在欄位缺席時照常顯示。要改成必填，等下一次發布、`main` 上的 fixture 已帶有這個欄位之後。
 - **不刪除、不改型別**：匯出端不移除前端仍在讀的欄位，也不改變既有欄位的型別或意義；需要時新增欄位，舊欄位依上一條的節奏退場。前端 schema 會略去未知欄位，匯出端先加欄位不影響已部署的網站。
 - **fixture 隨匯出端更新**：§6 的 fixtures 與匯出結果一致，因此 `main` 上的 fixture 代表上一版匯出端的輸出。
-- **CI 驗證**：進入 `main` 的 PR，`frontend` job 取出 PR base（`main`）上的 `tests/fixtures/published/`，以 PR 的前端 schema 解析（`frontend/apps/forecast-view/tests/unit/published-compat.test.ts`，以環境變數 `PREVIOUS_PUBLISHED_DIR` 指定目錄）；任一份被拒即失敗。檔名與 schema 的對照在 `src/schemas/published-compat.ts`，網站已不讀的檔案不檢查。其他 PR 以同一個測試檢查自己分支的 fixtures。
+- **CI 驗證**：進入 `main` 的 PR，`frontend` job 以 `make published-compat-check BASE=<PR base 的 commit>`（`scripts/check_published_compat.sh`）取出 PR base（`main`）上的 `tests/fixtures/published/`，以 PR 的前端 schema 解析（`frontend/apps/forecast-view/tests/unit/published-compat.test.ts`，以環境變數 `PREVIOUS_PUBLISHED_DIR` 指定目錄）；任一份被拒，或 base 上沒有這個目錄，即失敗。本機以 `make published-compat-check BASE=origin/main` 重現。檔名與 schema 的對照在 `src/schemas/published-compat.ts`，網站已不讀的檔案不檢查。其他 PR 以同一個測試檢查自己分支的 fixtures。

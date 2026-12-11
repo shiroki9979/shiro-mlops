@@ -1,4 +1,4 @@
-.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
@@ -20,6 +20,7 @@ help:
 	@echo "  make frontend-test Run frontend Vitest suites and workspace tooling tests"
 	@echo "  make frontend-build Type-check and build both frontend apps"
 	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or /predict call (after frontend-build)"
+	@echo "  make published-compat-check BASE=<ref> Check the Forecast View still reads the published JSON fixtures of <ref> (CI: the PR base on PRs into main)"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
 	@echo "  make test          Run Python test suite with pytest"
@@ -57,6 +58,9 @@ frontend-build:
 
 frontend-bundle-check:
 	node scripts/check_forecast_view_bundle.mjs
+
+published-compat-check:
+	scripts/check_published_compat.sh "$(BASE)"
 
 dagster:
 	DAGSTER_HOME=.dagster_home uv run dagster dev -f src/shiro_mlops/pipelines/definitions.py

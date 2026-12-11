@@ -110,12 +110,7 @@ jobs:
         working-directory: .
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          mkdir -p "$RUNNER_TEMP/previous-published"
-          git archive "$BASE_SHA" tests/fixtures/published | tar -x -C "$RUNNER_TEMP/previous-published" --strip-components=3
-          cd frontend/apps/forecast-view
-          PREVIOUS_PUBLISHED_DIR="$RUNNER_TEMP/previous-published" pnpm exec vitest run tests/unit/published-compat.test.ts
+        run: make published-compat-check BASE="$BASE_SHA"
 
       - name: Build frontend
         run: pnpm run build
