@@ -282,19 +282,27 @@ def evaluation_window(
     )
 
 
-def evaluate_gate(
-    task: TaskDefinition,
-    candidate: Contender,
-    opponent: Contender | None,
-    runtime: TaskRuntime,
-    *,
-    provenance: Provenance,
-    as_of: datetime,
-) -> GateEvaluation:
-    """Score ``candidate`` and ``opponent`` (``None``: the naive baseline) on the window and judge.
+@dataclass(frozen=True)
+class GateMatch:
+    """One task's ``candidate`` against ``opponent`` (``None``: the naive baseline) as of a time.
+
+    ``provenance`` is the candidate's; it picks the winning rule (``judge``).
+    """
+
+    task: TaskDefinition
+    candidate: Contender
+    opponent: Contender | None
+    provenance: Provenance
+    as_of: datetime
+
+
+def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+    """Score the match's candidate and opponent on the window ending at its ``as_of``, and judge.
 
     Writes nothing; ``gate_candidate`` records the verdict.
     """
+    task, candidate, opponent = match.task, match.candidate, match.opponent
+    provenance, as_of = match.provenance, match.as_of
     contract = get_output_contract(task.output_contract)
     actual = runtime.hourly_actual_load.series(
         start=None, end=floor_to_hour(as_of) + ONE_HOUR, known_by=None, subject=task.subject
@@ -394,31 +402,6 @@ def standing_verdict(
     return None
 
 
-@dataclass(frozen=True)
-class GateMatch:
-    """One task's ``candidate`` against ``opponent`` (``None``: the naive baseline) as of a time.
-
-    ``provenance`` is the candidate's; it picks the winning rule (``judge``).
-    """
-
-    task: TaskDefinition
-    candidate: Contender
-    opponent: Contender | None
-    provenance: Provenance
-    as_of: datetime
-
-    def evaluate(self, runtime: TaskRuntime) -> GateEvaluation:
-        """``evaluate_gate`` on this match; writes nothing."""
-        return evaluate_gate(
-            self.task,
-            self.candidate,
-            self.opponent,
-            runtime,
-            provenance=self.provenance,
-            as_of=self.as_of,
-        )
-
-
 def gate_candidate(
     match: GateMatch,
     runtime: TaskRuntime,
@@ -441,7 +424,7 @@ def gate_candidate(
     )
     if standing is not None:
         return GateOutcome(recorded=standing, evaluated=False)
-    evaluation = match.evaluate(runtime)
+    evaluation = evaluate_gate(match, runtime)
     recorded = verdicts.append(evaluation.to_verdict(task.task_id, evaluated_at=clock()))
     return GateOutcome(recorded=recorded, evaluated=True)
 

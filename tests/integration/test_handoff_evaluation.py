@@ -40,10 +40,11 @@ from shiro_mlops.pipelines.task_pipelines import platform_model_store
 from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation
+from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.handoff_evaluation import HandoffEvaluator, HandoffRecords
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.output_contracts import Score
+from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
@@ -208,7 +209,8 @@ class ScoredStandIn:
     verdict: Verdict
     opponents: list[str | None] = field(default_factory=list)
 
-    def __call__(self, task, candidate, opponent, runtime, *, provenance, as_of) -> GateEvaluation:
+    def __call__(self, match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+        candidate, opponent = match.candidate, match.opponent
         self.opponents.append(None if opponent is None else opponent.sha256)
 
         def side(sha256: str, metric: float) -> ContenderScore:
@@ -217,7 +219,7 @@ class ScoredStandIn:
         return GateEvaluation(
             verdict=self.verdict,
             reason="stand-in",
-            provenance=provenance,
+            provenance=match.provenance,
             core_metric="mape",
             scorer_version=1,
             tolerance=None,

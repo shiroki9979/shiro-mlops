@@ -172,7 +172,7 @@ def _evaluate(
     provenance: Provenance = Provenance.PLATFORM,
 ):
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    return evaluate_gate(task, candidate, opponent, runtime, provenance=provenance, as_of=AS_OF)
+    return evaluate_gate(GateMatch(task, candidate, opponent, provenance, as_of=AS_OF), runtime)
 
 
 @pytest.fixture
@@ -267,9 +267,8 @@ def test_a_window_without_any_high_load_hour_is_inconclusive_not_failed(
         ),
     )
 
-    evaluation = evaluate_gate(
-        task, candidate, None, task_runtime(test_repo), provenance=Provenance.PLATFORM, as_of=AS_OF
-    )
+    match = GateMatch(task, candidate, None, Provenance.PLATFORM, as_of=AS_OF)
+    evaluation = evaluate_gate(match, task_runtime(test_repo))
 
     assert evaluation.verdict is Verdict.INCONCLUSIVE
     assert evaluation.candidate.score.core_metric is None
@@ -289,7 +288,7 @@ def test_anomaly_flags_are_scored_on_windows_with_injected_anomalies(
     )
 
     evaluation = evaluate_gate(
-        task, candidate, None, runtime, provenance=Provenance.PLATFORM, as_of=AS_OF
+        GateMatch(task, candidate, None, Provenance.PLATFORM, as_of=AS_OF), runtime
     )
 
     metrics = evaluation.candidate.score.metrics

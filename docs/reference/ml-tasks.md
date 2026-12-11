@@ -360,8 +360,8 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 | 函式 | 行為 |
 | :--- | :--- |
-| `evaluate_gate(task, candidate, opponent, runtime, *, provenance, as_of) -> GateEvaluation` | 評估一次，不寫紀錄。`candidate`／`opponent` 為 `Contender(sha256, model)`；`opponent` 為 `None` 時對手是 naive 基準（冷啟動）。結果含判定與原因、核心指標名稱、評分器版本、容忍幅度（交付包為 `None`）、評估窗的第一與最後起點與起點數、雙方的 `ContenderScore`（`score`、`admitted_origins`、`rejected`），以及 naive 基準的 `Score`（有對手時仍列出，不參與判定）；`to_verdict(task_id, evaluated_at=...)` 轉為 `gate_verdict` 的一列 |
-| `GateMatch(task, candidate, opponent, provenance, as_of)` | 一次比較的雙方與條件：`provenance` 是候選的出處種類，決定勝出規則（§8.2）。`evaluate(runtime)` 即以這些欄位呼叫 `evaluate_gate` |
+| `GateMatch(task, candidate, opponent, provenance, as_of)` | 一次比較的雙方與條件：`candidate`／`opponent` 為 `Contender(sha256, model)`，`opponent` 為 `None` 時對手是 naive 基準（冷啟動）；`provenance` 是候選的出處種類，決定勝出規則（§8.2）；評估窗以 `as_of` 為終點 |
+| `evaluate_gate(match, runtime) -> GateEvaluation` | 評估一場 `GateMatch` 一次，不寫紀錄；閘門、監控與研究空間的預覽都經這個入口。結果含判定與原因、核心指標名稱、評分器版本、容忍幅度（交付包為 `None`）、評估窗的第一與最後起點與起點數、雙方的 `ContenderScore`（`score`、`admitted_origins`、`rejected`），以及 naive 基準的 `Score`（有對手時仍列出，不參與判定）；`to_verdict(task_id, evaluated_at=...)` 轉為 `gate_verdict` 的一列 |
 | `gate_candidate(match, runtime, verdicts, *, clock=taiwan_now) -> GateOutcome(recorded, evaluated)` | 先以 `standing_verdict` 找現有判定：候選已有 `failed` 時直接回傳，不論對手是誰都不再評估；同一對手與評分器版本已有 `passed` 時沿用。否則評估並寫入一筆新判定（`inconclusive` 每次都重評、另寫一列）。`evaluated` 表示這次是否評估 |
 | `standing_verdict(verdicts, *, opponent_sha256, scorer_version)` | 一個候選的判定（由舊到新）中仍然算數的那一筆：最早的 `failed`，否則最新一筆對 `opponent_sha256` 與 `scorer_version` 仍然有效的 `passed`；都沒有時為 `None` |
 | `verdict_holds(verdict, *, opponent_sha256, scorer_version)` | `passed` 的判定是否仍可讓候選取代 `opponent_sha256`：對手與評分器版本都要相同，否則視同過時，要對目前的對手重評（釘選的交付包由 §10.2 的 sensor 觸發） |
