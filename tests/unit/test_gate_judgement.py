@@ -20,6 +20,7 @@ def _judge(candidate: Standing, opponent: Standing, provenance=Provenance.PLATFO
         opponent,
         provenance=provenance,
         tolerance=0.05,
+        enough_window=rule.pop("enough_window", True),
         enough_pairs=rule.pop("enough_pairs", True),
         **rule,
     ).verdict
@@ -62,15 +63,34 @@ def test_a_candidate_admitted_at_fewer_origins_fails_whatever_its_core_metric() 
 
 
 def test_far_fewer_admitted_origins_fail_even_when_the_common_pairs_are_too_few() -> None:
-    """Admitted at 20 of 336 origins against the opponent's 336: the common origins span
-    too few days for pairs, yet the lower availability alone loses (spec #479)."""
+    """Admitted at 50 origins against the opponent's 310 in a window long enough: the
+    common origins span too few days for pairs, yet the lower availability alone loses
+    (spec #479)."""
     assert (
-        _judge(Standing(1.00, 20), Standing(5.00, 336), enough_pairs=False, **LOWER)
+        _judge(Standing(1.00, 50), Standing(5.00, 310), enough_pairs=False, **LOWER)
         is Verdict.FAILED
     )
 
 
-def test_too_few_days_of_pairs_is_inconclusive_when_availability_does_not_decide() -> None:
+@pytest.mark.parametrize(("candidate", "opponent"), [(2, 3), (0, 1), (200, 240)])
+def test_a_window_too_short_for_the_opponent_is_inconclusive_whatever_the_availability(
+    candidate: int, opponent: int
+) -> None:
+    """Too few days of origins the opponent was admitted at (10 days after the cutoffs,
+    or a handful of origins): the data are lacking, not the candidate (ADR-0020 §2.3)."""
+    assert (
+        _judge(
+            Standing(1.00, candidate),
+            Standing(5.00, opponent),
+            enough_window=False,
+            enough_pairs=False,
+            **LOWER,
+        )
+        is Verdict.INCONCLUSIVE
+    )
+
+
+def test_too_few_days_of_common_pairs_is_inconclusive_when_availability_does_not_decide() -> None:
     assert (
         _judge(Standing(1.00, 310), Standing(5.00, 310), enough_pairs=False, **LOWER)
         is Verdict.INCONCLUSIVE
