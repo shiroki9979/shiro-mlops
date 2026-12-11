@@ -1,7 +1,7 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-11
 
 ---
 
@@ -62,7 +62,7 @@
      - **預報實績**：動態視界預報另讀已發布預報（`issued_forecast.model_sha256` 等於現役模型的那些），以目標小時落在 as_of 之前 14 天（整點，半開區間）的配對，用輸出契約的評分器算現役模型的核心指標（`track_record`；其他任務為空值）。
      - **期望狀態**：`Reconciler.plan` 的結果（不寫入）。
      - **載入**：最新一筆生效紀錄有沒有 `outcome = loaded` 的載入紀錄（[資料契約 §3.9](data-contracts.md#39-載入紀錄-model_load)），逾時期限 `deadline` 為生效時刻加 `API_LOAD_TIMEOUT`（10 分鐘：API 每 30 秒輪詢一次，餘裕涵蓋 API 重啟與大型模型的載入）。
-     - **`WARNING` 只有四種來源**（`warnings[].source`），其餘一律 `HEALTHY`，釘選本身不判 `WARNING`：`health`（現役模型的健康判定未通過）、`no_platform_win`（平台訓練最近一次勝出之後，已有 3 個台灣日期有平台訓練的結果而沒有勝出；結果沒通過可服務性檢查而沒有判定的那天也算，依 `servability_report` 的平台紀錄；第 2 天不判）、`desired_not_in_effect`（reconciler 拒絕期望狀態，附拒絕理由的代碼與說明）、`not_loaded`（逾時期限已過而載入紀錄沒有成功的一筆，附最近一筆失敗的原因）。
+     - **`WARNING` 只有四種來源**（`warnings[].source`），其餘一律 `HEALTHY`，釘選本身不判 `WARNING`：`health`（現役模型的健康判定未通過）、`no_platform_win`（平台訓練最近一次勝出之後，連續 3 個台灣日期都有平台訓練的結果而沒有勝出，由最新一個這樣的日期往前數；結果沒通過可服務性檢查而沒有判定的那天也算，依 `servability_report` 的平台紀錄；中間有一天沒有任何結果即中斷計數；第 2 天不判）、`desired_not_in_effect`（reconciler 拒絕期望狀態，附拒絕理由的代碼與說明）、`not_loaded`（逾時期限已過而載入紀錄沒有成功的一筆，附最近一筆失敗的原因）。
      - **成本**：每次監控多一次閘門等級的評估（重播現役模型）；釘選而平台模型是另一份時再多一次。重播讀取完整的實際負載序列與評估窗內每個起點的輸入。
    - **排程 run_key 與 as_of**：兩個排程以 `tick_run_request` 把 tick 的台灣本地時間 ISO 字串同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），同一 tick 重複評估不重跑；無 tick 的手動評估兩者都不帶。`{task_id}__features` 與 `{task_id}__monitoring` 以 run 的 as_of 讀資料，沒有 tick 時退回現在：排程 tick 發起的 run 為該 tick（例如動態視界預報每日 00:00 的訓練固定以 00:00 為 as_of，不因排隊或執行延遲而後移），手動執行與重新執行的 run 為 run 建立時刻；資產沒有 tick 設定欄位。訓練 job 內所有資產共用同一 run 的 as_of，因此訓練 job 裡的 monitoring 與 features 用同一時刻。兩個 job 目前沒有重試政策。
    - **MLflow**：每個任務擁有獨立 experiment 與 registered model，名稱皆等於 `task_id`。每次訓練以 `{task_id}_training` 為 run 名稱記錄 metrics、攤平的 `[training.params]`（巢狀鍵以 `.` 連接，另含 `task_id`、`task_type`）與模型目錄（artifact path `model`）；閘門的雙方與 naive 基準的核心指標另記為 metrics `gate_candidate_{核心指標}`、`gate_opponent_{核心指標}`、`gate_naive_{核心指標}`（無法計算時不記），判定與評估窗記為 tags `gate_verdict`、`gate_verdict_id`、`gate_window_start`、`gate_window_end`；並以該 artifact URI 建立新的 model version（落敗的結果也建立，以 tag 區分）（模型為原生檔案而非 MLflow logged model，ADR-0010）。MLflow 不可用時記錄警告、`run_id` 標為 `local_run`，已保存的模型仍有效。

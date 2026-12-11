@@ -400,6 +400,23 @@ def test_platform_training_without_a_win_warns_on_the_third_day(
     assert (report.status is HealthStatus.WARNING) is warns
 
 
+def test_days_without_a_win_count_only_while_consecutive(
+    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+) -> None:
+    """Spec: 3 consecutive days without a win warn. Results on 3 days after the last win,
+    with a day between them that has no result, are 2 consecutive days at most."""
+    models.store(PLATFORM, 1.05)
+    _activate(records, PLATFORM)
+    _verdict(records, PLATFORM, Verdict.PASSED, at=AS_OF - timedelta(days=5))
+    for day in (0, 1, 3):
+        _verdict(records, OTHER, Verdict.FAILED, at=AS_OF - timedelta(days=day, hours=1))
+
+    report = _monitor(runtime, records, models)
+
+    assert report.platform_days_without_win == 2
+    assert WarningSource.NO_PLATFORM_WIN not in _sources(report)
+
+
 def test_a_day_whose_training_result_was_not_servable_counts_as_a_day_without_a_win(
     runtime: TaskRuntime, records: PlatformRecords, models: _Models
 ) -> None:

@@ -71,7 +71,7 @@ The API polls every 30 seconds (``MODEL_POLL_INTERVAL_SECONDS``); the margin cov
 API restart and a large model's load.
 """
 PLATFORM_NO_WIN_DAYS = 3
-"""Calendar days with platform training results and no win, since the last win, that warn.
+"""Consecutive calendar days with platform training results and no win since the last win that warn.
 
 A result that fails the servability check gets no verdict; its day counts all the same.
 """
@@ -490,10 +490,11 @@ def _evaluation(
 def _days_without_win(
     task_id: str, verdicts: GateVerdictStore, servability: ServabilityReportStore
 ) -> int:
-    """Distinct days with platform training results after its newest ``passed`` verdict.
+    """Consecutive days, back from the newest, with platform training results after its last win.
 
     A result is a verdict that is not ``passed``, or a servability check that failed
-    (such a result never reaches the gate, so it has no verdict).
+    (such a result never reaches the gate, so it has no verdict). A day without any
+    result breaks the run: it is not known to be a day without a win.
     """
     platform = [
         recorded.verdict
@@ -508,7 +509,14 @@ def _days_without_win(
         for recorded in servability.history(task_id)
         if recorded.check.provenance is Provenance.PLATFORM and not recorded.check.servable
     ]
-    return len({at.date() for at in [*losses, *unservable] if last_win is None or at > last_win})
+    days = {at.date() for at in [*losses, *unservable] if last_win is None or at > last_win}
+    if not days:
+        return 0
+    newest = max(days)
+    run = 1
+    while newest - timedelta(days=run) in days:
+        run += 1
+    return run
 
 
 def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStore) -> ApiLoad:
