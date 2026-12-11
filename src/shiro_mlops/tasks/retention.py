@@ -1,4 +1,4 @@
-"""Retention of platform models (ADR-0020 §2.6): which stored ones the daily cleanup removes.
+"""Retention of platform models (ADR-0020 §2.6): which stored ones are removed.
 
 A stored platform model is removed when it is none of the task's serving model (newest
 activation), platform model (``shiro_mlops.tasks.platform_model``) or pinned model
@@ -6,8 +6,12 @@ activation), platform model (``shiro_mlops.tasks.platform_model``) or pinned mod
 
 - it served, and stopped serving ``PLATFORM_MODEL_RETENTION`` (30 days) ago or longer,
   counted from the activation that replaced it; or
-- it never served: it won while something was pinned and was replaced as the platform
-  model before it served.
+- it never served (no activation names it): it was replaced as the platform model
+  before it served, for example after winning while something was pinned.
+
+A platform model that never served goes as soon as a gate winner replaces it
+(``remove_replaced_platform_model``, called by platform training); the daily cleanup
+(``clean_platform_models``) removes the rest and any the training run left behind.
 
 Only directories are removed; activations, gate verdicts and servability reports stay.
 Hand-off packages are never touched. A rollback to a removed model is rejected as
@@ -55,11 +59,7 @@ def clean_platform_models(
     # WHY-NOT(stored_sha256s): 先列出目錄再讀紀錄；訓練先寫判定才存放，因此讀紀錄時一定看得到列出的每一份的判定。
     stored = models.stored_sha256s(task_id)
     history = models.activations.history(task_id)
-    protected = {
-        platform_model_sha256(task_id, activations=models.activations, verdicts=verdicts),
-        history[-1].model_sha256 if history else None,
-        desired.pinned_model,
-    }
+    protected = _protected(task_id, history, models=models, verdicts=verdicts, desired=desired)
     removed = []
     for sha256 in stored:
         if sha256 in protected:
@@ -71,6 +71,45 @@ def clean_platform_models(
         removed.append(sha256)
     kept = tuple(sha256 for sha256 in stored if sha256 not in removed)
     return PlatformModelCleanup(task_id, removed=tuple(removed), kept=kept)
+
+
+def remove_replaced_platform_model(
+    task_id: str,
+    replaced_sha256: str,
+    *,
+    models: ModelStore,
+    verdicts: GateVerdictStore,
+    desired: ServingState,
+) -> bool:
+    """Remove the platform model a gate winner replaced if it never served; return whether it was.
+
+    Called after the winner's ``passed`` verdict is written and the winner is stored. A
+    model with any activation served and waits for ``clean_platform_models``; one that
+    is still the platform model, serving or pinned is kept.
+    """
+    history = models.activations.history(task_id)
+    protected = _protected(task_id, history, models=models, verdicts=verdicts, desired=desired)
+    served = any(recorded.model_sha256 == replaced_sha256 for recorded in history)
+    if served or replaced_sha256 in protected:
+        return False
+    models.remove(task_id, replaced_sha256)
+    return True
+
+
+def _protected(
+    task_id: str,
+    history: tuple[RecordedActivation, ...],
+    *,
+    models: ModelStore,
+    verdicts: GateVerdictStore,
+    desired: ServingState,
+) -> set[str | None]:
+    """The platform model, the serving model and the pinned model: never removed."""
+    return {
+        platform_model_sha256(task_id, activations=models.activations, verdicts=verdicts),
+        history[-1].model_sha256 if history else None,
+        desired.pinned_model,
+    }
 
 
 def _stopped_serving_at(history: tuple[RecordedActivation, ...], sha256: str) -> datetime | None:

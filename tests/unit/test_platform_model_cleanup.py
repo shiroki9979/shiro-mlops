@@ -1,4 +1,7 @@
-"""Platform model retention (ADR-0020 §2.6): which stored platform models the daily cleanup removes.
+"""Platform model retention (ADR-0020 §2.6): which stored platform models are removed.
+
+The daily cleanup removes what retention no longer keeps; a gate winner's training run
+removes the platform model it replaced at once when that one never served.
 
 Expected values follow the ticket's acceptance criteria and the spec's example ("a
 platform model standing by while pinned is not removed, however long it has not
@@ -21,7 +24,7 @@ from shiro_mlops.data.activation_store import (
 )
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.tasks.model_store import ModelStore, model_directory, model_directory_sha256
-from shiro_mlops.tasks.retention import clean_platform_models
+from shiro_mlops.tasks.retention import clean_platform_models, remove_replaced_platform_model
 from shiro_mlops.tasks.serving_state import ServingState
 
 TASK = "sample_task"
@@ -240,3 +243,72 @@ def test_cleanup_leaves_the_activations_untouched(
     assert result.removed == (old,)
     assert models.activations.history(TASK) == before
     assert [recorded.model_sha256 for recorded in before][0] == old
+
+
+def _replace(
+    models: ModelStore, engine: Engine, replaced: str, *, pinned: str | None = None
+) -> bool:
+    return remove_replaced_platform_model(
+        TASK,
+        replaced,
+        models=models,
+        verdicts=GateVerdictStore(engine),
+        desired=ServingState(TASK, pinned_model=pinned, auto_train=True),
+    )
+
+
+def test_a_replaced_platform_model_that_never_served_is_removed_at_once(
+    models: ModelStore, sqlite_engine: Engine
+) -> None:
+    """Spec: a platform model that never served is removed when it is replaced."""
+    _served(models, PINNED_HANDOFF, 1, days_ago=8, provenance=Provenance.HANDOFF)
+    replaced = _platform_model(
+        models, sqlite_engine, "replaced", None, won_days_ago=5, served_days_ago=None
+    )
+    winner = _platform_model(
+        models, sqlite_engine, "winner", replaced, won_days_ago=0, served_days_ago=None
+    )
+
+    assert _replace(models, sqlite_engine, replaced, pinned=PINNED_HANDOFF)
+    assert not _is_stored(models, replaced)
+    assert _is_stored(models, winner)
+
+
+def test_a_replaced_platform_model_that_served_waits_for_the_daily_cleanup(
+    models: ModelStore, sqlite_engine: Engine
+) -> None:
+    replaced = _platform_model(
+        models, sqlite_engine, "replaced", None, won_days_ago=5, served_days_ago=4
+    )
+    _platform_model(models, sqlite_engine, "winner", replaced, won_days_ago=0, served_days_ago=None)
+
+    assert not _replace(models, sqlite_engine, replaced)
+    assert _is_stored(models, replaced)
+
+
+def test_a_replaced_platform_model_that_is_pinned_is_kept(
+    models: ModelStore, sqlite_engine: Engine
+) -> None:
+    """The pin names it but the reconciler has not activated it yet: it never served."""
+    replaced = _platform_model(
+        models, sqlite_engine, "replaced", None, won_days_ago=5, served_days_ago=None
+    )
+    _platform_model(models, sqlite_engine, "winner", replaced, won_days_ago=0, served_days_ago=None)
+
+    assert not _replace(models, sqlite_engine, replaced, pinned=replaced)
+    assert _is_stored(models, replaced)
+
+
+def test_a_model_that_is_still_the_platform_model_is_kept(
+    models: ModelStore, sqlite_engine: Engine
+) -> None:
+    """The winner beat an earlier platform model, so the named one was not replaced."""
+    earlier = _platform_model(
+        models, sqlite_engine, "earlier", None, won_days_ago=10, served_days_ago=None
+    )
+    current = _platform_model(
+        models, sqlite_engine, "current", earlier, won_days_ago=5, served_days_ago=None
+    )
+
+    assert not _replace(models, sqlite_engine, current)
+    assert _is_stored(models, current)
