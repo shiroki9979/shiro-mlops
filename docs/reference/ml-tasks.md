@@ -166,10 +166,10 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ### 4.1 平台模型的保留（`tasks/retention.py`）
 
-依 [ADR-0020 §2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#26-存放與保留)。兩個進入點，都不刪下列三份，不論多久沒有服務：目前的平台模型（§8.4）、現役模型（最新一筆生效紀錄）與期望狀態檔 `pinned_model` 指到的 SHA。「服務過」指該 SHA 有任何一筆生效紀錄。
+依 [ADR-0020 §2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#26-存放與保留)。兩個進入點都收 `TaskRetention(task_id, models, verdicts, desired)`：一個任務的模型存放、閘門判定與期望狀態。每次呼叫只讀一次該任務的生效紀錄，從同一次讀取得出不刪的三份，不論多久沒有服務：目前的平台模型（§8.4）、現役模型（最新一筆生效紀錄）與期望狀態檔 `pinned_model` 指到的 SHA。「服務過」指該 SHA 有任何一筆生效紀錄。
 
-- `remove_replaced_platform_model(task_id, replaced_sha256, *, models, verdicts, desired) -> bool`：平台訓練的結果勝出、寫入判定並存入之後，對被它取代的前一個平台模型呼叫（§8.4）；它從未服務過時立即刪除並回傳 `True`，服務過的留給每日清理。
-- `clean_platform_models(task_id, *, models, verdicts, desired, now, retention=PLATFORM_MODEL_RETENTION) -> PlatformModelCleanup(task_id, removed, kept)`：由每日的 `platform_model_cleanup_job`（[Dagster 排程](dagster-schedules.md)）對每個已部署的 ML 任務呼叫，處理其餘存放的平台模型：
+- `remove_replaced_platform_model(task, replaced_sha256) -> bool`：平台訓練的結果勝出、寫入判定並存入之後，對被它取代的前一個平台模型呼叫（§8.4）；它從未服務過時立即刪除並回傳 `True`，服務過的留給每日清理。
+- `clean_platform_models(task, *, now, retention=PLATFORM_MODEL_RETENTION) -> PlatformModelCleanup(task_id, removed, kept)`：由每日的 `platform_model_cleanup_job`（[Dagster 排程](dagster-schedules.md)）對每個已部署的 ML 任務呼叫，處理其餘存放的平台模型：
 
 | 情形 | 處理 |
 | :--- | :--- |

@@ -69,7 +69,7 @@ from shiro_mlops.tasks.model_store import (
 )
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.platform_model import platform_model_sha256
-from shiro_mlops.tasks.retention import remove_replaced_platform_model
+from shiro_mlops.tasks.retention import TaskRetention, remove_replaced_platform_model
 from shiro_mlops.tasks.runner import (
     TaskNotReady,
     TaskRuntime,
@@ -381,7 +381,7 @@ def _remove_replaced(
     except ServingStateError as error:
         return _ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
     removed = remove_replaced_platform_model(
-        task_id, replaced_sha256, models=models, verdicts=verdicts, desired=desired
+        TaskRetention(task_id, models, verdicts, desired), replaced_sha256
     )
     return _ReplacedModel(replaced_sha256, removed=removed)
 

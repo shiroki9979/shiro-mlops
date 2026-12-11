@@ -23,7 +23,7 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_store
 from shiro_mlops.tasks.deployed import deployed_tasks
-from shiro_mlops.tasks.retention import clean_platform_models
+from shiro_mlops.tasks.retention import TaskRetention, clean_platform_models
 from shiro_mlops.tasks.serving_state import load_serving_state
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與
@@ -45,7 +45,7 @@ def clean_platform_models_op(context: OpExecutionContext) -> None:
     now = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
     for task_id in sorted(tasks):
         cleanup = clean_platform_models(
-            task_id, models=models, verdicts=verdicts, desired=desired[task_id], now=now
+            TaskRetention(task_id, models, verdicts, desired[task_id]), now=now
         )
         context.log.info(cleanup.summary())
 

@@ -24,7 +24,11 @@ from shiro_mlops.data.activation_store import (
 )
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.tasks.model_store import ModelStore, model_directory, model_directory_sha256
-from shiro_mlops.tasks.retention import clean_platform_models, remove_replaced_platform_model
+from shiro_mlops.tasks.retention import (
+    TaskRetention,
+    clean_platform_models,
+    remove_replaced_platform_model,
+)
 from shiro_mlops.tasks.serving_state import ServingState
 
 TASK = "sample_task"
@@ -116,14 +120,17 @@ def _platform_model(
     return sha256
 
 
-def _clean(models: ModelStore, engine: Engine, *, pinned: str | None = None):
-    return clean_platform_models(
+def _retention(models: ModelStore, engine: Engine, pinned: str | None) -> TaskRetention:
+    return TaskRetention(
         TASK,
-        models=models,
-        verdicts=GateVerdictStore(engine),
-        desired=ServingState(TASK, pinned_model=pinned, auto_train=True),
-        now=NOW,
+        models,
+        GateVerdictStore(engine),
+        ServingState(TASK, pinned_model=pinned, auto_train=True),
     )
+
+
+def _clean(models: ModelStore, engine: Engine, *, pinned: str | None = None):
+    return clean_platform_models(_retention(models, engine, pinned), now=NOW)
 
 
 def _is_stored(models: ModelStore, sha256: str) -> bool:
@@ -248,13 +255,7 @@ def test_cleanup_leaves_the_activations_untouched(
 def _replace(
     models: ModelStore, engine: Engine, replaced: str, *, pinned: str | None = None
 ) -> bool:
-    return remove_replaced_platform_model(
-        TASK,
-        replaced,
-        models=models,
-        verdicts=GateVerdictStore(engine),
-        desired=ServingState(TASK, pinned_model=pinned, auto_train=True),
-    )
+    return remove_replaced_platform_model(_retention(models, engine, pinned), replaced)
 
 
 def test_a_replaced_platform_model_that_never_served_is_removed_at_once(
