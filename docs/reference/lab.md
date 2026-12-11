@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-11
 
 ---
 
@@ -51,7 +51,7 @@
 
 **邊界**：`lab/`（`lab/tests/` 除外，它要建立被凍結的來源資料庫）只能經由 `open_freeze` 與 `open_freeze_regional_supply_demand` 讀資料，不得 import 或建構 `TimeSeriesRepository`、建立 engine，或讀取資料庫連線設定；由 `scripts/check_conventions.py lab-data-access` 在 CI 檢查。
 
-## 1.1 代表點權重（`lab/regional_weights.py`）
+### 1.1 代表點權重（`lab/regional_weights.py`）
 
 `regional_load_shares(snapshots, *, start, end) -> RegionalLoadShares` 以區域供需快照計算 `source_time` 落在 `[start, end)` 的北中南東用電占比，供 TICKET-303 推算氣象代表點權重。
 
@@ -113,7 +113,7 @@ CLI：`uv run --package lab python -m lab.origins <task_id> --freeze <凍結檔>
 
 `candidate.beats(baseline)`：起點清單、視界與回測模式相同時，`overall_mape` 嚴格較低即為贏；任一不同時拋 `ValueError`。研究報告的回測結果以標準模式為準；「氣象已知」模式的數字是觀測天氣下的條件式數字，不代表正式 serving 誤差，也不是其上界或下界，只作診斷。
 
-## 2.1 交付包（`lab/handoff.py`）
+### 2.1 交付包（`lab/handoff.py`）
 
 依 [ADR-0019 §2.2、§2.7](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020 §2.1](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。研究在凍結資料上訓練、寫出交付包，交付前自己先做預檢與預覽閘門；交付包的提交、正式檢查與閘門見 [ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
 
