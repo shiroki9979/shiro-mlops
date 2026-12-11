@@ -62,9 +62,12 @@ class Distribution:
             "/published/forecast_track_record.json": _json(_fixture("forecast_track_record.json")),
         }
         self.missing = Response(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml")
+        self.blocks_python_user_agent = False
         self.base_url = ""
 
-    def respond(self, path: str) -> Response:
+    def respond(self, path: str, user_agent: str) -> Response:
+        if self.blocks_python_user_agent and user_agent.startswith("Python-urllib/"):
+            return Response(403, b"error code: 1010")
         return self.routes.get(path, self.missing)
 
 
@@ -74,7 +77,7 @@ def distribution() -> Iterator[Distribution]:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            response = stub.respond(self.path)
+            response = stub.respond(self.path, self.headers.get("User-Agent", ""))
             self.send_response(response.status)
             self.send_header("Content-Type", response.content_type)
             self.send_header("Content-Length", str(len(response.body)))
@@ -255,6 +258,15 @@ def test_every_failing_check_is_listed(distribution, capsys) -> None:
         "- /published/latest_issued_forecast.json is fresh: HTTP 403, expected 200",
         "- /published/forecast_track_record.json is JSON: HTTP 403, expected 200",
     ]
+
+
+def test_host_blocking_the_python_default_user_agent_passes(distribution, capsys) -> None:
+    # Cloudflare answers Python-urllib/* with 403 "error code: 1010" on workers.dev.
+    distribution.blocks_python_user_agent = True
+
+    exit_code, output = _run(distribution, capsys)
+
+    assert exit_code == 0, output
 
 
 def test_unreachable_host_fails_every_check(capsys) -> None:
