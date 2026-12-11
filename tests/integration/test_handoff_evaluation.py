@@ -33,15 +33,13 @@ from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, V
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.pipelines.task_pipelines import platform_model_store
+from shiro_mlops.pipelines.handoff_evaluation import platform_handoff_evaluator
 from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation, GateMatch
-from shiro_mlops.tasks.handoff_evaluation import HandoffEvaluator, HandoffRecords
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime
@@ -381,20 +379,11 @@ def _launch_new(repository: TimeSeriesRepository, launched: set[str]) -> list[Ru
 def _on(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
     """Ticks at ``at``, and the verdicts its runs record are stamped ``at``."""
     monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: at)
-
-    def evaluator_at(engine: Engine) -> HandoffEvaluator:
-        return HandoffEvaluator(
-            platform_model_store(engine),
-            HandoffRecords(
-                handoffs=HandoffStore(engine),
-                reports=ServabilityReportStore(engine),
-                verdicts=GateVerdictStore(engine),
-                worktree_updates=WorktreeUpdateStore(engine),
-            ),
-            clock=lambda: at,
-        )
-
-    monkeypatch.setattr(pipeline, "platform_handoff_evaluator", evaluator_at)
+    monkeypatch.setattr(
+        pipeline,
+        "platform_handoff_evaluator",
+        lambda engine: platform_handoff_evaluator(engine, clock=lambda: at),
+    )
 
 
 def test_a_stale_pin_judged_inconclusive_is_evaluated_again_the_next_day_once(

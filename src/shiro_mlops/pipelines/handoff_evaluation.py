@@ -8,6 +8,9 @@ The run records the servability check and the gate verdict; its timeout is Dagst
 run monitoring (GitHub #426). The sensor is on by default.
 """
 
+from collections.abc import Callable
+from datetime import datetime
+
 from dagster import (
     Config,
     DefaultSensorStatus,
@@ -23,6 +26,7 @@ from dagster import (
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
@@ -52,8 +56,13 @@ HANDOFF_REASON_TAG = "shiro/handoff_reason"
 _OP = "evaluate_handoff"
 
 
-def platform_handoff_evaluator(engine: Engine) -> HandoffEvaluator:
-    """The evaluator over the platform's model store, hand-off packages and records."""
+def platform_handoff_evaluator(
+    engine: Engine, *, clock: Callable[[], datetime] = taiwan_now
+) -> HandoffEvaluator:
+    """The evaluator over the platform's model store, hand-off packages and records.
+
+    ``clock`` stamps the verdicts its runs record.
+    """
     return HandoffEvaluator(
         platform_model_store(engine),
         HandoffRecords(
@@ -62,6 +71,7 @@ def platform_handoff_evaluator(engine: Engine) -> HandoffEvaluator:
             verdicts=GateVerdictStore(engine),
             worktree_updates=WorktreeUpdateStore(engine),
         ),
+        clock=clock,
     )
 
 
