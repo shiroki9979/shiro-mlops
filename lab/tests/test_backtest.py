@@ -70,9 +70,6 @@ def data(fast_task: TaskDefinition, runtime: TaskRuntime) -> TrainingData:
     return load_training_data(fast_task, runtime, as_of=LAST_HOUR)
 
 
-# --- the standard mode ------------------------------------------------------------------------
-
-
 def test_the_standard_backtest_reports_its_mode_and_each_origins_forecast_mode(
     fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
 ) -> None:
@@ -200,9 +197,6 @@ def test_reports_of_different_modes_are_not_comparable(fast_task: TaskDefinition
         weather_known.beats(standard)
 
 
-# --- origin checks ----------------------------------------------------------------------------
-
-
 def test_an_origin_below_min_history_is_rejected_unless_overridden(
     fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
 ) -> None:
@@ -268,9 +262,6 @@ def test_the_weather_known_mode_rejects_observed_weather_gaps_beyond_the_alignme
     assert isinstance(exc_info.value.__cause__, WeatherUnavailableError)
 
 
-# --- inputs that would silently skew a study -------------------------------------------------
-
-
 def test_rolling_origin_backtest_rejects_a_repeated_origin(
     fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
 ) -> None:
@@ -298,9 +289,6 @@ def test_rolling_origin_backtest_rejects_no_origins(
 ) -> None:
     with pytest.raises(ValueError, match="origins must not be empty"):
         rolling_origin_backtest(fast_task, data, [], HORIZON_HOURS, runtime=runtime)
-
-
-# --- reports, splits and helpers ------------------------------------------------------------
 
 
 def _report(

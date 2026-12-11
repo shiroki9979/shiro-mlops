@@ -446,9 +446,6 @@ def test_an_invalid_pin_writes_no_activation_and_fails_the_smoke_check(
     assert rejection.value in check.detail
 
 
-# --- Rollback (ADR-0020 §2.5) ------------------------------------------------------------
-
-
 def _hours_after(recorded: RecordedActivation) -> int:
     """Hours from ``T0`` to just after an activation the reconciler stamped with the wall clock."""
     return (recorded.activation.activated_at - T0) // timedelta(hours=1) + 1
@@ -608,9 +605,6 @@ def test_unpinning_after_a_platform_rollback_returns_to_the_current_platform_mod
     assert GateVerdictStore(engine).history(TASK) == verdicts_before
 
 
-# --- ML tasks only a pin can serve --------------------------------------------------------
-
-
 def _pinned_only() -> TaskDefinition:
     return replace(deployed_task(TASK), training=None)
 
@@ -652,9 +646,6 @@ def test_a_task_without_training_serves_its_pinned_hand_off_after_a_cold_start_p
         handoff,
         verdict_id,
     )
-
-
-# --- Delisting and relisting ----------------------------------------------------------------
 
 
 @pytest.fixture

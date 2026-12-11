@@ -177,9 +177,6 @@ def test_the_declaration_is_written_beside_the_native_model_file(
     }
 
 
-# --- serving follows the declaration, not [training] ----------------------------------------
-
-
 def test_serving_follows_the_model_declaration_when_training_params_changed(
     trained_model, tmp_path: Path
 ) -> None:
@@ -235,9 +232,6 @@ def test_a_model_declared_for_another_task_is_refused(trained_model, tmp_path: P
         load_model_with_sha256(tmp_path, task, saved.sha256)
 
 
-# --- the golden artifact of format version 1 ------------------------------------------------
-
-
 def test_the_golden_format_v1_artifact_loads_and_predicts() -> None:
     golden = read_artifact(GOLDEN_V1)
 
@@ -245,9 +239,6 @@ def test_the_golden_format_v1_artifact_loads_and_predicts() -> None:
 
     assert golden.declaration.format_version == 1
     assert predictions["predicted_load_mw"].tolist() == pytest.approx(GOLDEN_PREDICTIONS, rel=1e-9)
-
-
-# --- research hand-off -----------------------------------------------------------------------
 
 
 def _git(directory: Path, *args: str) -> None:

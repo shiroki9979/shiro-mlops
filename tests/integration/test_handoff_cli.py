@@ -154,9 +154,6 @@ def _stored(host: Host, sha256: str) -> Path:
     return model_directory(host.data / "handoffs", TASK, sha256)
 
 
-# --- submit --------------------------------------------------------------------------------
-
-
 def test_a_submission_on_dev_is_copied_under_its_hash_and_recorded(host: Host) -> None:
     package = host.package(host.merged_revision(), host.freeze())
 
@@ -214,9 +211,6 @@ def test_submitting_the_same_bytes_again_keeps_one_copy_and_records_both(host: H
 
     assert first.directory == second.directory
     assert len(HandoffStore(host.engine).history()) == 2
-
-
-# --- status --------------------------------------------------------------------------------
 
 
 def _verdict(
@@ -358,9 +352,6 @@ def test_status_of_an_unknown_sha_is_refused(host: Host) -> None:
         host.desk().status("0" * 64)
 
 
-# --- delete --------------------------------------------------------------------------------
-
-
 def test_a_package_that_never_served_and_failed_is_deleted_but_its_records_stay(
     host: Host,
 ) -> None:
@@ -401,9 +392,6 @@ def test_a_package_that_served_or_awaits_a_verdict_is_not_deleted(host: Host, st
     assert _stored(host, sha256).is_dir()
 
 
-# --- delete-freeze -------------------------------------------------------------------------
-
-
 def test_a_freeze_a_kept_package_was_trained_on_is_not_deleted(host: Host) -> None:
     _submitted(host)
 
@@ -429,9 +417,6 @@ def test_a_freeze_whose_packages_were_all_deleted_is_deleted_with_its_manifest(
         "2026-10-01T00:00:00.json",
         "2026-10-01T00:00:00.sqlite",
     ]
-
-
-# --- the command line ----------------------------------------------------------------------
 
 
 def test_the_command_prints_the_serving_sha_and_a_status_as_json(

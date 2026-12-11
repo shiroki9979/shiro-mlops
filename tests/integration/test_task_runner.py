@@ -845,9 +845,6 @@ def _record_load_reads(
     return reads
 
 
-# --- a declared model's inputs come from its declaration (ADR-0019 §2.5) ---------------------
-
-
 def test_a_declared_model_reads_the_weather_its_declaration_names_not_training_weather(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel
 ) -> None:

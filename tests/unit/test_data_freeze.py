@@ -168,8 +168,6 @@ def test_the_late_rows_change_what_is_known_so_the_round_trip_compares_both_view
     assert after.load_anchor == pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
 
 
-# --- The freeze file -----------------------------------------------------------------------
-
 FROZEN_AT = datetime(2026, 9, 21, 1, 0)
 
 
@@ -353,9 +351,6 @@ def test_a_source_migrated_differently_from_this_program_is_not_frozen(
         freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
 
     assert list((tmp_path / "freezes").glob("*")) == []
-
-
-# --- The command ---------------------------------------------------------------------------
 
 
 def _git(repo: Path, *args: str) -> str:

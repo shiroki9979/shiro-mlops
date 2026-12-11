@@ -240,9 +240,6 @@ def _verdicts(engine: Engine, sha256: str) -> list[tuple[Verdict, str | None]]:
     ]
 
 
-# --- a new submission -----------------------------------------------------------------------
-
-
 def test_the_sensor_and_job_are_deployed() -> None:
     assert defs.resolve_sensor_def(pipeline.HANDOFF_EVALUATION_SENSOR)
     assert defs.resolve_job_def(pipeline.HANDOFF_EVALUATION_JOB)
@@ -299,9 +296,6 @@ def test_the_same_bytes_submitted_again_are_checked_again_but_keep_their_verdict
     assert scored.opponents == []
 
 
-# --- inconclusive ---------------------------------------------------------------------------
-
-
 def test_an_inconclusive_verdict_is_evaluated_once_a_day_against_the_model_serving_then(
     test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -342,9 +336,6 @@ def test_a_failed_verdict_is_never_evaluated_again(test_repo: TimeSeriesReposito
     _verdict(engine, sha256, None, Verdict.FAILED, at=YESTERDAY)
 
     assert _tick(test_repo) == []
-
-
-# --- a stale pass ---------------------------------------------------------------------------
 
 
 def _passed_against_a_then_b_serves(engine: Engine) -> tuple[str, str]:

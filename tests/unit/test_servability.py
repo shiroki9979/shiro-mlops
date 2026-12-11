@@ -87,8 +87,6 @@ def test_the_golden_artifact_is_servable(artifact: Path) -> None:
     assert report.stage is ServabilityStage.INFERENCE
 
 
-# --- static rules -------------------------------------------------------------------------
-
 STATIC_CASES: dict[ServabilityRule, Callable[[Path], object]] = {
     ServabilityRule.FILE_NOT_ALLOWED: lambda d: (d / "notes.md").write_text("hi"),
     ServabilityRule.DECLARATION_SCHEMA: _declaring(_set("format_version", value=2)),
@@ -201,9 +199,6 @@ def test_a_source_revision_off_the_development_branch_is_judged_only_when_asked(
     assert platform.violations[0].path == "provenance.source_revision"
 
 
-# --- the directory hash -------------------------------------------------------------------
-
-
 def test_a_matching_directory_hash_is_servable(artifact: Path) -> None:
     report = check_servability(artifact, _task(), expected_sha256=model_directory_sha256(artifact))
 
@@ -219,9 +214,6 @@ def test_a_hash_mismatch_parses_no_file(artifact: Path) -> None:
 
     assert report.rules == (ServabilityRule.SHA256_MISMATCH,)
     assert report.stage is ServabilityStage.STATIC
-
-
-# --- size ---------------------------------------------------------------------------------
 
 
 def test_an_npz_over_the_limit_unpacked_is_rejected_before_loading(artifact: Path) -> None:
@@ -247,9 +239,6 @@ def test_an_npz_over_the_limit_unpacked_is_rejected_before_loading(artifact: Pat
     assert report.rules == (ServabilityRule.SIZE_EXCEEDED,)
     assert report.stage is ServabilityStage.STATIC
     assert loaded == []
-
-
-# --- loading and trial inference ----------------------------------------------------------
 
 
 def test_files_the_task_type_cannot_load_fail_the_load_stage(artifact: Path) -> None:
@@ -321,9 +310,6 @@ def test_missing_values_and_wrong_types_break_the_output_shape(artifact: Path) -
         "missing values in ['predicted_load_mw']",
         "wrong types in ['predicted_load_mw']",
     ]
-
-
-# --- the report ---------------------------------------------------------------------------
 
 
 def test_the_report_reads_as_json_and_as_text(artifact: Path) -> None:

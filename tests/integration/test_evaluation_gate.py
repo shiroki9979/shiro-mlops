@@ -193,9 +193,6 @@ def _gate(runtime: TaskRuntime, verdicts: GateVerdictStore, candidate, opponent)
     )
 
 
-# --- verdicts ------------------------------------------------------------------------------
-
-
 def test_a_platform_result_within_tolerance_passes_and_keeps_its_verdict(
     runtime: TaskRuntime, actual: pd.DataFrame, verdicts: GateVerdictStore
 ) -> None:
@@ -306,9 +303,6 @@ def test_anomaly_flags_are_scored_on_windows_with_injected_anomalies(
     assert metrics["recall_level_shift"] == 1.0
     assert evaluation.naive.core_metric == 0.0
     assert evaluation.verdict is Verdict.PASSED
-
-
-# --- the verdict log ------------------------------------------------------------------------
 
 
 def test_a_pass_against_one_opponent_is_evaluated_again_against_another(

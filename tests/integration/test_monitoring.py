@@ -232,9 +232,6 @@ def _sources(report: MonitoringReport) -> set[WarningSource]:
     return {warning.source for warning in report.warnings}
 
 
-# --- the serving model's own health ---------------------------------------------------------
-
-
 def test_the_serving_model_is_replayed_and_judged_by_the_health_thresholds(
     runtime: TaskRuntime, records: PlatformRecords, models: _Models
 ) -> None:
@@ -279,9 +276,6 @@ def test_the_age_of_the_serving_models_training_cutoff_is_always_reported(
     assert serving.training_cutoff == CUTOFF
     assert serving.training_cutoff_age == timedelta(days=15)
     assert not serving.pinned
-
-
-# --- while pinned -----------------------------------------------------------------------------
 
 
 def test_while_pinned_the_report_evaluates_the_serving_and_the_platform_model_each_named(
@@ -378,9 +372,6 @@ def test_a_cleaned_up_platform_model_while_pinned_is_listed_as_not_evaluated(
     [missing] = report.unevaluated
     assert (missing.target, missing.sha256) == (EvaluationTarget.PLATFORM, PLATFORM)
     assert report.status is HealthStatus.HEALTHY
-
-
-# --- the four sources of WARNING --------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("days", "warns"), [(2, False), (3, True)])
@@ -480,9 +471,6 @@ def test_before_any_activation_nothing_is_evaluated(
     assert report.serving is None
     assert report.evaluations == ()
     assert report.status is HealthStatus.HEALTHY
-
-
-# --- the issued forecasts' track record -------------------------------------------------------
 
 
 def test_the_track_record_scores_only_forecasts_issued_by_the_serving_model(

@@ -357,9 +357,6 @@ def test_empty_weather_yields_an_empty_forecast(trained) -> None:
     assert forecast.empty
 
 
-# --- a saved model serves only the recipe its declaration states ---------------------------
-
-
 def _save_declared(model, directory: Path) -> Path:
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     platform_artifact(task, model, _training_data(), as_of=LAST_HOUR).save(directory)

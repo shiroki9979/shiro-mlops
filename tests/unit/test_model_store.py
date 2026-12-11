@@ -115,9 +115,6 @@ def _root_directories(root: Path) -> list[str]:
     return sorted(path.name for path in root.iterdir() if path.is_dir())
 
 
-# --- Content-addressed storage -------------------------------------------------------------
-
-
 def test_a_model_is_stored_under_the_hash_of_its_files(root: Path, tmp_path: Path) -> None:
     saved = save_model(root, _TASK_ID, _RecordingModel("v1"))
 
@@ -237,9 +234,6 @@ def test_a_task_without_activations_serves_no_model_from_a_read_only_root(
     assert not store.has_active_model(_TASK_ID)
 
 
-# --- The serving model is the one the newest activation names ------------------------------
-
-
 def test_the_serving_model_is_the_newest_activation_even_beside_newer_files(
     store: ModelStore, activations: ActivationStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -274,9 +268,6 @@ def test_an_activation_whose_directory_is_gone_has_no_model(
     assert not store.has_active_model(_TASK_ID)
     with pytest.raises(ModelNotStoredError):
         store.load_active(_TASK)
-
-
-# --- Adopting the model directory of the earlier layout ------------------------------------
 
 
 def _legacy_install(root: Path, version: str, *, declared: bool = True) -> str:
@@ -391,9 +382,6 @@ def test_a_reader_waits_for_an_adoption_and_then_loads_the_adopted_model(
 
     assert loaded is not None
     assert (loaded.model.version, loaded.sha256) == ("v1", sha256)
-
-
-# --- Directory hash ------------------------------------------------------------------------
 
 
 def _write_files(directory: Path, files: dict[str, bytes]) -> Path:

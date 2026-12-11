@@ -32,9 +32,6 @@ def _at(hour: int) -> pd.Timestamp:
     return T0 + pd.Timedelta(hours=hour)
 
 
-# --- registry ------------------------------------------------------------------------------
-
-
 def test_three_named_contracts_are_registered() -> None:
     assert set(OUTPUT_CONTRACTS) == {"load_curve", "high_load_alert", "anomaly_flag"}
     assert get_output_contract("load_curve") is LOAD_CURVE
@@ -57,9 +54,6 @@ def test_each_contract_names_its_fields_and_commits_to_168_hours(contract, field
     assert set(contract.item.model_fields) == fields
     assert contract.max_horizon_hours == 168
     assert contract.item.__doc__
-
-
-# --- load curve ----------------------------------------------------------------------------
 
 
 def test_load_curve_averages_one_mape_per_lead_with_equal_weight() -> None:
@@ -119,8 +113,6 @@ def test_load_curve_health_and_comparison_direction() -> None:
     assert LOAD_CURVE.core_metric == "mape"
     assert LOAD_CURVE.higher_is_better is False
 
-
-# --- high-load alert -----------------------------------------------------------------------
 
 # 28 日門檻窗：錨點（第 671 小時）前 672 小時的負載為 1..672，P90（線性內插）= 1 + 0.9 × 671。
 WINDOW_HOURS = 28 * 24
@@ -196,9 +188,6 @@ def test_high_load_alert_naive_baseline_asks_whether_the_hour_a_week_earlier_was
     assert naive["is_high_load"].tolist() == [False, True]
     assert naive["threshold_mw"].tolist() == pytest.approx([P90_OF_ONE_TO_672] * 2)
     assert HIGH_LOAD_ALERT.higher_is_better is True
-
-
-# --- anomaly flag --------------------------------------------------------------------------
 
 
 def _flags(flagged: int, total: int) -> pd.DataFrame:
@@ -295,9 +284,6 @@ def test_a_level_shift_raises_the_last_day_by_a_tenth() -> None:
 def test_injection_refuses_an_unknown_anomaly() -> None:
     with pytest.raises(ValueError, match="unknown synthetic anomaly"):
         ANOMALY_FLAG.inject(_history(30), "blackout")
-
-
-# --- health --------------------------------------------------------------------------------
 
 
 def _health(contract, thresholds: dict[str, float], metrics: dict[str, float]):
