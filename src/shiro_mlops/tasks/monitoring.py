@@ -60,7 +60,7 @@ from shiro_mlops.tasks.output_contracts import (
     get_output_contract,
 )
 from shiro_mlops.tasks.platform_model import platform_model_sha256
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
 
@@ -171,9 +171,9 @@ class DesiredState:
     """The reconciler's plan for the desired state, as ``Reconciler.plan`` decides it."""
 
     pinned_model: str | None
-    outcome: str
+    outcome: ReconcileOutcome
     desired_sha256: str | None
-    rejection: str | None
+    rejection: ReconcileRejection | None
     detail: str
 
 
@@ -242,9 +242,11 @@ class MonitoringReport:
             ],
             "desired": {
                 "pinned_model": self.desired.pinned_model,
-                "outcome": self.desired.outcome,
+                "outcome": self.desired.outcome.value,
                 "desired_sha256": self.desired.desired_sha256,
-                "rejection": self.desired.rejection,
+                "rejection": None
+                if self.desired.rejection is None
+                else self.desired.rejection.value,
                 "detail": self.desired.detail,
             },
             "load": None
@@ -345,9 +347,9 @@ def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecor
     )
     return DesiredState(
         pinned_model=desired.pinned_model,
-        outcome=plan.outcome.value,
+        outcome=plan.outcome,
         desired_sha256=plan.desired_sha256,
-        rejection=None if plan.rejection is None else plan.rejection.value,
+        rejection=plan.rejection,
         detail=plan.detail,
     )
 
@@ -355,7 +357,7 @@ def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecor
 def _record_warnings(planned: DesiredState, days_without_win: int) -> list[MonitoringWarning]:
     """The warnings the platform records raise whatever model serves."""
     warnings: list[MonitoringWarning] = []
-    if planned.outcome == ReconcileOutcome.REJECTED.value:
+    if planned.outcome is ReconcileOutcome.REJECTED:
         warnings.append(
             MonitoringWarning(
                 WarningSource.DESIRED_NOT_IN_EFFECT, f"{planned.rejection}: {planned.detail}"
