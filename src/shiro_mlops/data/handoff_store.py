@@ -15,14 +15,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
+from shiro_mlops.data.append_only_table import AppendOnlyTable
 
 _COLUMNS = (
-    "task_id, model_sha256, source_revision, freeze_sha256, source_revision_on_dev, submitted_at"
+    "task_id",
+    "model_sha256",
+    "source_revision",
+    "freeze_sha256",
+    "source_revision_on_dev",
+    "submitted_at",
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -57,7 +62,7 @@ class HandoffStore:
     """Append and read submissions; ``clock`` stamps the ones ``record`` writes (Taiwan-local)."""
 
     def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        self._engine = engine
+        self._table = AppendOnlyTable(engine, "model_handoff", _COLUMNS)
         self._clock = clock
 
     def record(
@@ -83,23 +88,17 @@ class HandoffStore:
 
     def append(self, handoff: Handoff) -> RecordedHandoff:
         """Write one row; rows are never changed or removed afterwards."""
-        with self._engine.begin() as connection:
-            row_id = connection.execute(
-                text(
-                    f"INSERT INTO model_handoff ({_COLUMNS}) VALUES (:task_id, :model_sha256, "
-                    ":source_revision, :freeze_sha256, :source_revision_on_dev, :submitted_at) "
-                    "RETURNING id"
-                ),
-                {
-                    "task_id": handoff.task_id,
-                    "model_sha256": handoff.model_sha256,
-                    "source_revision": handoff.source_revision,
-                    "freeze_sha256": handoff.freeze_sha256,
-                    "source_revision_on_dev": handoff.source_revision_on_dev,
-                    "submitted_at": to_storage_time(handoff.submitted_at),
-                },
-            ).scalar_one()
-        return RecordedHandoff(id=int(row_id), handoff=handoff)
+        row_id = self._table.insert(
+            {
+                "task_id": handoff.task_id,
+                "model_sha256": handoff.model_sha256,
+                "source_revision": handoff.source_revision,
+                "freeze_sha256": handoff.freeze_sha256,
+                "source_revision_on_dev": handoff.source_revision_on_dev,
+                "submitted_at": to_storage_time(handoff.submitted_at),
+            }
+        )
+        return RecordedHandoff(id=row_id, handoff=handoff)
 
     def for_model(self, model_sha256: str) -> tuple[RecordedHandoff, ...]:
         """Every submission of one package, oldest first."""
@@ -111,19 +110,12 @@ class HandoffStore:
 
     def history(self) -> tuple[RecordedHandoff, ...]:
         """Every submission, oldest first."""
-        return self._select("1 = 1", {})
+        return self._select()
 
-    def _select(self, where: str, params: dict[str, Any]) -> tuple[RecordedHandoff, ...]:
-        with self._engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    text(f"SELECT id, {_COLUMNS} FROM model_handoff WHERE {where} ORDER BY id"),
-                    params,
-                )
-                .mappings()
-                .all()
-            )
-        return tuple(_from_row(row) for row in rows)
+    def _select(
+        self, where: str = "1 = 1", params: dict[str, Any] | None = None
+    ) -> tuple[RecordedHandoff, ...]:
+        return tuple(_from_row(row) for row in self._table.rows(where, params))
 
 
 def _from_row(row: Any) -> RecordedHandoff:

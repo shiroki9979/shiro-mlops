@@ -16,13 +16,13 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
+from shiro_mlops.data.append_only_table import AppendOnlyTable
 
-_COLUMNS = "task_id, model_sha256, activation_id, outcome, reason, attempted_at"
+_COLUMNS = ("task_id", "model_sha256", "activation_id", "outcome", "reason", "attempted_at")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -69,7 +69,7 @@ class ModelLoadStore:
     """Append and read load attempts; ``clock`` stamps the attempts ``record`` writes (Taiwan-local)."""
 
     def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        self._engine = engine
+        self._table = AppendOnlyTable(engine, "model_load", _COLUMNS)
         self._clock = clock
 
     def record(
@@ -89,42 +89,29 @@ class ModelLoadStore:
 
     def append(self, load: ModelLoad) -> RecordedModelLoad:
         """Write one row; rows are never changed or removed afterwards."""
-        with self._engine.begin() as connection:
-            row_id = connection.execute(
-                text(
-                    f"INSERT INTO model_load ({_COLUMNS}) VALUES (:task_id, :model_sha256, "
-                    ":activation_id, :outcome, :reason, :attempted_at) RETURNING id"
-                ),
-                {
-                    "task_id": load.task_id,
-                    "model_sha256": load.model_sha256,
-                    "activation_id": load.activation_id,
-                    "outcome": load.outcome.value,
-                    "reason": load.reason,
-                    "attempted_at": to_storage_time(load.attempted_at),
-                },
-            ).scalar_one()
-        return RecordedModelLoad(id=int(row_id), load=load)
+        row_id = self._table.insert(
+            {
+                "task_id": load.task_id,
+                "model_sha256": load.model_sha256,
+                "activation_id": load.activation_id,
+                "outcome": load.outcome.value,
+                "reason": load.reason,
+                "attempted_at": to_storage_time(load.attempted_at),
+            }
+        )
+        return RecordedModelLoad(id=row_id, load=load)
 
     def latest(self, task_id: str) -> RecordedModelLoad | None:
         """The task's newest load attempt; ``None`` before any."""
-        rows = self._select(task_id, "ORDER BY id DESC LIMIT 1")
+        rows = self._select(task_id, newest_only=True)
         return rows[0] if rows else None
 
     def history(self, task_id: str) -> tuple[RecordedModelLoad, ...]:
         """Every load attempt of the task, oldest first."""
-        return self._select(task_id, "ORDER BY id")
+        return self._select(task_id)
 
-    def _select(self, task_id: str, order: str) -> tuple[RecordedModelLoad, ...]:
-        with self._engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    text(f"SELECT id, {_COLUMNS} FROM model_load WHERE task_id = :task_id {order}"),
-                    {"task_id": task_id},
-                )
-                .mappings()
-                .all()
-            )
+    def _select(self, task_id: str, *, newest_only: bool = False) -> tuple[RecordedModelLoad, ...]:
+        rows = self._table.rows("task_id = :task_id", {"task_id": task_id}, newest_only=newest_only)
         return tuple(_from_row(row) for row in rows)
 
 

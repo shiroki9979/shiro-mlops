@@ -14,15 +14,22 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.activation_store import Provenance
+from shiro_mlops.data.append_only_table import AppendOnlyTable
 
 _COLUMNS = (
-    "task_id, model_sha256, provenance, servable, stage, violations, platform_commit, checked_at"
+    "task_id",
+    "model_sha256",
+    "provenance",
+    "servable",
+    "stage",
+    "violations",
+    "platform_commit",
+    "checked_at",
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -67,7 +74,7 @@ class ServabilityReportStore:
     """Append and read servability reports; ``clock`` stamps the checks ``record`` writes (Taiwan-local)."""
 
     def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        self._engine = engine
+        self._table = AppendOnlyTable(engine, "servability_report", _COLUMNS)
         self._clock = clock
 
     def record(
@@ -96,27 +103,21 @@ class ServabilityReportStore:
 
     def append(self, check: ServabilityCheck) -> RecordedServabilityCheck:
         """Write one row; rows are never changed or removed afterwards."""
-        with self._engine.begin() as connection:
-            row_id = connection.execute(
-                text(
-                    f"INSERT INTO servability_report ({_COLUMNS}) VALUES (:task_id, "
-                    ":model_sha256, :provenance, :servable, :stage, :violations, "
-                    ":platform_commit, :checked_at) RETURNING id"
+        row_id = self._table.insert(
+            {
+                "task_id": check.task_id,
+                "model_sha256": check.model_sha256,
+                "provenance": check.provenance.value,
+                "servable": check.servable,
+                "stage": check.stage,
+                "violations": json.dumps(
+                    [dict(violation) for violation in check.violations], ensure_ascii=False
                 ),
-                {
-                    "task_id": check.task_id,
-                    "model_sha256": check.model_sha256,
-                    "provenance": check.provenance.value,
-                    "servable": check.servable,
-                    "stage": check.stage,
-                    "violations": json.dumps(
-                        [dict(violation) for violation in check.violations], ensure_ascii=False
-                    ),
-                    "platform_commit": check.platform_commit,
-                    "checked_at": to_storage_time(check.checked_at),
-                },
-            ).scalar_one()
-        return RecordedServabilityCheck(id=int(row_id), check=check)
+                "platform_commit": check.platform_commit,
+                "checked_at": to_storage_time(check.checked_at),
+            }
+        )
+        return RecordedServabilityCheck(id=row_id, check=check)
 
     def for_model(self, task_id: str, model_sha256: str) -> tuple[RecordedServabilityCheck, ...]:
         """Every check of one artifact of the task, oldest first."""
@@ -132,19 +133,7 @@ class ServabilityReportStore:
     def _select(
         self, condition: str, parameters: Mapping[str, str]
     ) -> tuple[RecordedServabilityCheck, ...]:
-        with self._engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    text(
-                        f"SELECT id, {_COLUMNS} FROM servability_report "
-                        f"WHERE {condition} ORDER BY id"
-                    ),
-                    parameters,
-                )
-                .mappings()
-                .all()
-            )
-        return tuple(_from_row(row) for row in rows)
+        return tuple(_from_row(row) for row in self._table.rows(condition, parameters))
 
 
 def _from_row(row: Any) -> RecordedServabilityCheck:

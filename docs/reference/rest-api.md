@@ -1,7 +1,7 @@
 # API 介面規格 (REST Interface)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-11
 
 ---
 
@@ -50,8 +50,8 @@
 
 - **路徑**：`GET /tasks/{task_id}/ready`；`GET /ready` 為動態視界預報任務 `dynamic_horizon_forecast` 的別名，回應與 `GET /tasks/dynamic_horizon_forecast/ready` 相同。
 - **未知任務**：`task_id` 不在已部署任務設定中時回傳 HTTP 404。
-- **回應 Body**：`status`（`ready` 或 `not_ready`）、`mode`、`model_loaded`（該任務）、`reason`、`desired_sha`、`serving_sha`。`mode` 在 OpenAPI 為 `ForecastMode` enum（`normal`、`degraded`）或 `null`；未就緒時為 `null`。
-- **`desired_sha` 與 `serving_sha`**：`serving_sha` 是這個 API process 目前服務的模型 SHA-256，沒有模型時為 `null`；`desired_sha` 是期望狀態指到的模型（[ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)：釘選的 `pinned_model`，沒有釘選時為平台模型），取 reconciler 不寫入的判斷 `Reconciler.plan(...).desired_sha256`；沒有可服務的對象，或期望狀態檔讀不到（原因記一行 warning 日誌）時為 `null`。兩者不同不影響狀態碼與 `status`：期望未生效（例如釘選了存放區沒有的 SHA）時，現役模型就緒仍回 HTTP 200。兩個欄位在 200 與 503 的 body 都有。
+- **回應 Body**：`status`（`ready` 或 `not_ready`）、`mode`、`model_loaded`（該任務）、`reason`、`desired_sha`、`desired_error`、`serving_sha`。`mode` 在 OpenAPI 為 `ForecastMode` enum（`normal`、`degraded`）或 `null`；未就緒時為 `null`。
+- **`desired_sha`、`desired_error` 與 `serving_sha`**：`serving_sha` 是這個 API process 目前服務的模型 SHA-256，沒有模型時為 `null`；`desired_sha` 是期望狀態指到的模型（[ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)：釘選的 `pinned_model`，沒有釘選時為平台模型），取 reconciler 不寫入的判斷 `Reconciler.plan(...).desired_sha256`；沒有可服務的對象，或讀不到期望的模型時為 `null`。`desired_error` 區分這兩種 `null`：讀不到時是原因（例如期望狀態檔不合 schema 時為 `ServingStateError: Invalid desired state ...`；資料庫無法連線時為固定的 `Persistence unavailable`，資料庫錯誤本身只記在 warning 日誌），讀到了（包括沒有可服務的對象）為 `null`。這些欄位不影響狀態碼與 `status`：期望未生效（例如釘選了存放區沒有的 SHA）或讀不到期望時，現役模型就緒仍回 HTTP 200。三個欄位在 200 與 503 的 body 都有。
 - **就緒狀態與回應的對應**：一個已部署任務的就緒狀態是封閉的六態，由 `ServedTasks.readiness` 原樣交給 HTTP adapter，只在 adapter 投影成下表的欄位與狀態碼。
 
   | 就緒狀態 | HTTP | `status` | `mode` | `model_loaded` | `reason` |

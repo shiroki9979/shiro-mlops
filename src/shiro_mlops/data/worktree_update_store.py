@@ -14,12 +14,21 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
+from shiro_mlops.data.append_only_table import AppendOnlyTable
 
-_COLUMNS = "updated_at, from_commit, to_commit, target_commit, method, outcome, forced, detail"
+_COLUMNS = (
+    "updated_at",
+    "from_commit",
+    "to_commit",
+    "target_commit",
+    "method",
+    "outcome",
+    "forced",
+    "detail",
+)
 
 
 class UpdateMethod(StrEnum):
@@ -65,40 +74,27 @@ class WorktreeUpdateStore:
     """Append and read worktree update records."""
 
     def __init__(self, engine: Engine) -> None:
-        self._engine = engine
+        self._table = AppendOnlyTable(engine, "worktree_update", _COLUMNS)
 
     def append(self, update: WorktreeUpdate) -> None:
         """Write one record; records are never changed or removed afterwards."""
-        with self._engine.begin() as connection:
-            connection.execute(
-                text(
-                    f"INSERT INTO worktree_update ({_COLUMNS}) VALUES (:updated_at, "
-                    ":from_commit, :to_commit, :target_commit, :method, :outcome, :forced, "
-                    ":detail)"
-                ),
-                {
-                    "updated_at": to_storage_time(update.updated_at),
-                    "from_commit": update.from_commit,
-                    "to_commit": update.to_commit,
-                    "target_commit": update.target_commit,
-                    "method": None if update.method is None else update.method.value,
-                    "outcome": update.outcome.value,
-                    "forced": update.forced,
-                    "detail": update.detail,
-                },
-            )
+        self._table.insert(
+            {
+                "updated_at": to_storage_time(update.updated_at),
+                "from_commit": update.from_commit,
+                "to_commit": update.to_commit,
+                "target_commit": update.target_commit,
+                "method": None if update.method is None else update.method.value,
+                "outcome": update.outcome.value,
+                "forced": update.forced,
+                "detail": update.detail,
+            }
+        )
 
     def latest(self) -> WorktreeUpdate | None:
         """Return the newest record, or ``None`` before the command has ever run."""
-        with self._engine.connect() as connection:
-            row = (
-                connection.execute(
-                    text(f"SELECT {_COLUMNS} FROM worktree_update ORDER BY id DESC LIMIT 1")
-                )
-                .mappings()
-                .first()
-            )
-        return None if row is None else _from_row(row)
+        rows = self._table.rows(newest_only=True)
+        return _from_row(rows[0]) if rows else None
 
     def latest_commit(self) -> str | None:
         """Return the commit the host runs: ``to_commit`` of the newest record."""

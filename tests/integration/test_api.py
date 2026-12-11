@@ -604,6 +604,27 @@ def test_ready_reports_a_desired_model_that_does_not_serve_and_stays_ready(
     assert (untrained.json()["desired_sha"], untrained.json()["serving_sha"]) == (None, None)
 
 
+def test_ready_tells_an_unreadable_desired_state_from_no_desired_model(
+    fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    """An invalid desired-state file is reported, and the serving model stays ready."""
+    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    serving = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(models, DYNAMIC_HORIZON_FORECAST, serving)
+    (settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(
+        "auto_train = 1\n", "utf-8"
+    )
+
+    with TestClient(create_app(repository=test_repo)) as client:
+        ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+        untrained = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
+
+    assert ready.status_code == 200, ready.json()
+    assert ready.json()["desired_sha"] is None
+    assert ready.json()["desired_error"].startswith("ServingStateError: Invalid desired state")
+    assert (untrained.json()["desired_sha"], untrained.json()["desired_error"]) == (None, None)
+
+
 def test_a_new_activation_serves_after_the_next_poll_without_a_restart(
     fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
 ) -> None:

@@ -283,7 +283,7 @@ class ModelStore:
     def remove(self, task_id: str, sha256: str) -> None:
         """Delete one stored platform model under the task's exclusive lock; its records stay.
 
-        Only the retention cleanup (``shiro_mlops.tasks.retention``) calls this, after
+        Only retention (``shiro_mlops.tasks.retention``) calls this, after
         checking the model is neither serving, the platform model nor pinned.
         """
         with _exclusive_lock(self.root, task_id):

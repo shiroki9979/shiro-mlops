@@ -19,6 +19,7 @@ from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.service.served_tasks import (
+    PERSISTENCE_UNAVAILABLE_REASON,
     Failed,
     Loaded,
     LoadFailed,
@@ -562,8 +563,50 @@ def test_an_unreadable_desired_state_reports_no_desired_sha256(
     with caplog.at_level("WARNING", logger="shiro_mlops.service.served_tasks"):
         report = served.readiness_report(task.task_id)
 
-    assert report == ServedReadiness(Untrained(), serving_sha256=None, desired_sha256=None)
+    assert report == ServedReadiness(
+        Untrained(),
+        serving_sha256=None,
+        desired_sha256=None,
+        desired_error="ServingStateError: Cannot read desired state serving/x.toml",
+    )
     assert "Cannot read desired state" in caplog.text
+
+
+def test_unreachable_persistence_reports_the_fixed_reason_as_the_desired_error(
+    serving_repo: TimeSeriesRepository,
+) -> None:
+    """Without a pin the desired model is read from the records: the database error stays in the log."""
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+
+    def unreachable(_task: TaskDefinition) -> str:
+        raise OperationalError("SELECT 1", {}, Exception("could not connect to db-host"))
+
+    served = ServedTasks(
+        {task.task_id: task},
+        {},
+        runtime=task_runtime(serving_repo),
+        clock=lambda: FRESH_AS_OF,
+        desired=unreachable,
+    )
+
+    report = served.readiness_report(task.task_id)
+
+    assert (report.desired_sha256, report.desired_error) == (None, PERSISTENCE_UNAVAILABLE_REASON)
+
+
+def test_no_desired_model_is_not_an_error(serving_repo: TimeSeriesRepository) -> None:
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    served = ServedTasks(
+        {task.task_id: task},
+        {},
+        runtime=task_runtime(serving_repo),
+        clock=lambda: FRESH_AS_OF,
+        desired=lambda _task: None,
+    )
+
+    report = served.readiness_report(task.task_id)
+
+    assert (report.desired_sha256, report.desired_error) == (None, None)
 
 
 def test_a_task_without_training_serves_its_activated_model_under_the_declared_task_type(

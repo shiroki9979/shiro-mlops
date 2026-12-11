@@ -69,6 +69,7 @@ from shiro_mlops.tasks.model_store import (
 )
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.platform_model import platform_model_sha256
+from shiro_mlops.tasks.retention import remove_replaced_platform_model
 from shiro_mlops.tasks.runner import (
     TaskNotReady,
     TaskRuntime,
@@ -227,6 +228,12 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
             gated = _gate_platform_result(
                 engine, task, Contender(sha256, candidate), _runtime(context), as_of=as_of
             )
+            if gated.removed is not None:
+                context.log.info(
+                    "%s: removed the replaced platform model %s, which never served",
+                    task.task_id,
+                    gated.removed,
+                )
             run_id, model_version = _track(context, task, metrics, gated, directory)
         return Output(
             value=dict(
@@ -302,6 +309,8 @@ class _GatedResult:
 
     recorded: RecordedGateVerdict
     installed: Path | None
+    removed: str | None = None
+    """The replaced platform model removed because it never served; ``None`` when none was."""
 
     @property
     def verdict(self) -> GateVerdict:
@@ -319,10 +328,14 @@ def _gate_platform_result(
     """Gate the result against the platform model (the naive baseline before one exists).
 
     Only a ``passed`` result is stored, and its verdict makes it the platform model;
-    ``failed`` and ``inconclusive`` leave the platform model as it was. No activation is
-    written here: the reconciler (``serving_reconciler``) makes the platform model serve
-    when nothing is pinned, and leaves it standing by while something is.
+    ``failed`` and ``inconclusive`` leave the platform model as it was. The platform
+    model a winner replaces is removed at once if it never served
+    (``remove_replaced_platform_model``); an invalid ``serving/<task_id>.toml`` fails the
+    run before the gate. No activation is written here: the reconciler
+    (``serving_reconciler``) makes the platform model serve when nothing is pinned, and
+    leaves it standing by while something is.
     """
+    desired = load_serving_state(settings.serving_dir, task.task_id)
     models = platform_model_store(engine)
     verdicts = GateVerdictStore(engine)
     opponent_sha256 = platform_model_sha256(
@@ -345,7 +358,12 @@ def _gate_platform_result(
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
-    return _GatedResult(outcome.recorded, installed=saved.directory)
+    removed = opponent_sha256 is not None and remove_replaced_platform_model(
+        task.task_id, opponent_sha256, models=models, verdicts=verdicts, desired=desired
+    )
+    return _GatedResult(
+        outcome.recorded, installed=saved.directory, removed=opponent_sha256 if removed else None
+    )
 
 
 def _gate_metadata(recorded: RecordedGateVerdict) -> dict[str, MetadataValue]:

@@ -18,16 +18,28 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.activation_store import Provenance
+from shiro_mlops.data.append_only_table import AppendOnlyTable
 
 _COLUMNS = (
-    "task_id, candidate_sha256, candidate_provenance, opponent_sha256, verdict, "
-    "scorer_version, core_metric, tolerance, candidate_core_metric, opponent_core_metric, "
-    "naive_core_metric, window_start, window_end, report, evaluated_at"
+    "task_id",
+    "candidate_sha256",
+    "candidate_provenance",
+    "opponent_sha256",
+    "verdict",
+    "scorer_version",
+    "core_metric",
+    "tolerance",
+    "candidate_core_metric",
+    "opponent_core_metric",
+    "naive_core_metric",
+    "window_start",
+    "window_end",
+    "report",
+    "evaluated_at",
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -87,38 +99,30 @@ class GateVerdictStore:
     """Append and read gate verdicts."""
 
     def __init__(self, engine: Engine) -> None:
-        self._engine = engine
+        self._table = AppendOnlyTable(engine, "gate_verdict", _COLUMNS)
 
     def append(self, verdict: GateVerdict) -> RecordedGateVerdict:
         """Write one row; rows are never changed or removed afterwards."""
-        with self._engine.begin() as connection:
-            row_id = connection.execute(
-                text(
-                    f"INSERT INTO gate_verdict ({_COLUMNS}) VALUES (:task_id, :candidate_sha256, "
-                    ":candidate_provenance, :opponent_sha256, :verdict, :scorer_version, "
-                    ":core_metric, :tolerance, :candidate_core_metric, :opponent_core_metric, "
-                    ":naive_core_metric, :window_start, :window_end, :report, :evaluated_at) "
-                    "RETURNING id"
-                ),
-                {
-                    "task_id": verdict.task_id,
-                    "candidate_sha256": verdict.candidate_sha256,
-                    "candidate_provenance": verdict.candidate_provenance.value,
-                    "opponent_sha256": verdict.opponent_sha256,
-                    "verdict": verdict.verdict.value,
-                    "scorer_version": verdict.scorer_version,
-                    "core_metric": verdict.core_metric,
-                    "tolerance": verdict.tolerance,
-                    "candidate_core_metric": verdict.candidate_core_metric,
-                    "opponent_core_metric": verdict.opponent_core_metric,
-                    "naive_core_metric": verdict.naive_core_metric,
-                    "window_start": _storage_time(verdict.window_start),
-                    "window_end": _storage_time(verdict.window_end),
-                    "report": json.dumps(dict(verdict.report), ensure_ascii=False),
-                    "evaluated_at": to_storage_time(verdict.evaluated_at),
-                },
-            ).scalar_one()
-        return RecordedGateVerdict(id=int(row_id), verdict=verdict)
+        row_id = self._table.insert(
+            {
+                "task_id": verdict.task_id,
+                "candidate_sha256": verdict.candidate_sha256,
+                "candidate_provenance": verdict.candidate_provenance.value,
+                "opponent_sha256": verdict.opponent_sha256,
+                "verdict": verdict.verdict.value,
+                "scorer_version": verdict.scorer_version,
+                "core_metric": verdict.core_metric,
+                "tolerance": verdict.tolerance,
+                "candidate_core_metric": verdict.candidate_core_metric,
+                "opponent_core_metric": verdict.opponent_core_metric,
+                "naive_core_metric": verdict.naive_core_metric,
+                "window_start": _storage_time(verdict.window_start),
+                "window_end": _storage_time(verdict.window_end),
+                "report": json.dumps(dict(verdict.report), ensure_ascii=False),
+                "evaluated_at": to_storage_time(verdict.evaluated_at),
+            }
+        )
+        return RecordedGateVerdict(id=row_id, verdict=verdict)
 
     def get(self, verdict_id: int) -> RecordedGateVerdict | None:
         """The verdict with this ``id``; ``None`` when there is none."""
@@ -137,16 +141,7 @@ class GateVerdictStore:
         return self._select("task_id = :task_id", {"task_id": task_id})
 
     def _select(self, where: str, params: dict[str, Any]) -> tuple[RecordedGateVerdict, ...]:
-        with self._engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    text(f"SELECT id, {_COLUMNS} FROM gate_verdict WHERE {where} ORDER BY id"),
-                    params,
-                )
-                .mappings()
-                .all()
-            )
-        return tuple(_from_row(row) for row in rows)
+        return tuple(_from_row(row) for row in self._table.rows(where, params))
 
 
 def _storage_time(value: datetime | None) -> datetime | None:
