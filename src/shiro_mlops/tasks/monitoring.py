@@ -77,10 +77,7 @@ The API polls every ``shiro_mlops.core.config.Settings.MODEL_POLL_INTERVAL_SECON
 margin over that interval covers an API restart and a large model's load.
 """
 PLATFORM_NO_WIN_DAYS = 3
-"""Consecutive calendar days with platform training results and no win since the last win that warn.
-
-A result that fails the servability check gets no verdict; its day counts all the same.
-"""
+"""Calendar days without a platform training win, up to ``as_of``, that warn (``_days_without_win``)."""
 
 ModelLoader = Callable[[Provenance, str], DeclaredModel]
 """Loads a stored model by provenance and SHA-256."""
@@ -295,7 +292,9 @@ def monitor_serving(
     load = load_model or _stored(task, records.models)
     activation = records.models.activations.latest(task.task_id)
     planned = _planned(task, desired, records)
-    days_without_win = _days_without_win(task.task_id, records.verdicts, records.servability)
+    days_without_win = _days_without_win(
+        task.task_id, records.verdicts, records.servability, as_of=as_of
+    )
     warnings = _record_warnings(planned, days_without_win)
     if activation is None:
         return MonitoringReport(
@@ -496,35 +495,45 @@ def _evaluation(
 
 
 def _days_without_win(
-    task_id: str, verdicts: GateVerdictStore, servability: ServabilityReportStore
+    task_id: str,
+    verdicts: GateVerdictStore,
+    servability: ServabilityReportStore,
+    *,
+    as_of: datetime,
 ) -> int:
-    """Consecutive days, back from the newest, with platform training results after its last win.
+    """Calendar days without a platform training win, from the day after the last win to ``as_of``.
 
-    A result is a verdict that is not ``passed``, or a servability check that failed
-    (such a result never reaches the gate, so it has no verdict). A day without any
-    result breaks the run: it is not known to be a day without a win.
+    Only records at or before ``as_of`` count. A result is a platform training verdict,
+    or a failed servability check (such a result never reaches the gate, so it has no
+    verdict). Every day in between counts whether or not training left a result that
+    day: training that failed outright still left the platform model a day older.
+    Never having won, the count starts on the day of the first result; without any
+    result there is nothing to count. The day of ``as_of`` counts only once a result of
+    that day is recorded: when that day's training should have finished cannot be told
+    from its schedule, since a run can queue or take long.
     """
     platform = [
         recorded.verdict
         for recorded in verdicts.history(task_id)
         if recorded.verdict.candidate_provenance is Provenance.PLATFORM
+        and recorded.verdict.evaluated_at <= as_of
     ]
-    wins = [verdict.evaluated_at for verdict in platform if verdict.verdict is Verdict.PASSED]
-    last_win = max(wins, default=None)
-    losses = [verdict.evaluated_at for verdict in platform if verdict.verdict is not Verdict.PASSED]
     unservable = [
         recorded.check.checked_at
         for recorded in servability.history(task_id)
-        if recorded.check.provenance is Provenance.PLATFORM and not recorded.check.servable
+        if recorded.check.provenance is Provenance.PLATFORM
+        and not recorded.check.servable
+        and recorded.check.checked_at <= as_of
     ]
-    days = {at.date() for at in [*losses, *unservable] if last_win is None or at > last_win}
-    if not days:
+    results = [verdict.evaluated_at for verdict in platform] + unservable
+    if not results:
         return 0
-    newest = max(days)
-    run = 1
-    while newest - timedelta(days=run) in days:
-        run += 1
-    return run
+    wins = [verdict.evaluated_at for verdict in platform if verdict.verdict is Verdict.PASSED]
+    first = max(wins).date() + timedelta(days=1) if wins else min(results).date()
+    last = as_of.date()
+    if all(at.date() < last for at in results):
+        last -= timedelta(days=1)
+    return max(0, (last - first).days + 1)
 
 
 def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStore) -> ApiLoad:
