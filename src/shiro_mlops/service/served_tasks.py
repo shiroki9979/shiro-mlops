@@ -318,12 +318,14 @@ class ServedTasks:
             return None, None
         try:
             return self._desired(task), None
+        except SQLAlchemyError as error:
+            return None, _persistence_unavailable(
+                error, activity="Desired model lookup", task_id=task.task_id
+            )
         except Exception as error:
             logger.warning(
                 "Cannot tell the desired model of task %s: %s", task.task_id, _describe(error)
             )
-            if isinstance(error, SQLAlchemyError):
-                return None, PERSISTENCE_UNAVAILABLE_REASON
             return None, _describe(error)
 
     def _readiness(self, task_id: str, state: ModelState) -> ReadinessState:
@@ -382,17 +384,20 @@ def _classify(error: Exception, *, activity: str, task_id: str) -> InputsUnavail
         case TaskUnavailableError():
             return InputsUnavailable(str(error))
         case SQLAlchemyError():
-            logger.warning(
-                "%s for task %s: persistence unavailable: %s: %s",
-                activity,
-                task_id,
-                type(error).__name__,
-                " ".join(str(error).split()),
+            return InputsUnavailable(
+                _persistence_unavailable(error, activity=activity, task_id=task_id)
             )
-            return InputsUnavailable(PERSISTENCE_UNAVAILABLE_REASON)
         case _:
             logger.error("%s failed for task %s", activity, task_id, exc_info=error)
             return Failed(str(error))
+
+
+def _persistence_unavailable(error: SQLAlchemyError, *, activity: str, task_id: str) -> str:
+    """Log the database error in one line and return the fixed ``PERSISTENCE_UNAVAILABLE_REASON``."""
+    logger.warning(
+        "%s for task %s: persistence unavailable: %s", activity, task_id, _describe(error)
+    )
+    return PERSISTENCE_UNAVAILABLE_REASON
 
 
 def _describe(error: BaseException) -> str:
