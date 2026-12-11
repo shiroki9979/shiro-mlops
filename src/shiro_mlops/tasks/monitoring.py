@@ -4,7 +4,7 @@ The report names what each evaluation is of, so the platform model's health is n
 read as the serving model's:
 
 - **Serving model**: the model the newest activation names, replayed on the gate's
-  window ending at ``as_of`` (``tasks.gate.evaluate_gate`` against the naive baseline,
+  window ending at ``as_of`` (``tasks.gate.GateMatch.evaluate`` against the naive baseline,
   inputs known by each origin) and judged by the output contract's health rule with
   the task's ``[health]`` thresholds. A window that cannot support the core metric is
   inconclusive, not a warning.
@@ -45,7 +45,7 @@ from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import GATE_WINDOW, Contender, GateEvaluation, evaluate_gate
+from shiro_mlops.tasks.gate import GATE_WINDOW, Contender, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     ModelSha256MismatchError,
@@ -53,25 +53,25 @@ from shiro_mlops.tasks.model_store import (
     load_model_with_sha256,
 )
 from shiro_mlops.tasks.output_contracts import (
+    LOAD_CURVE,
     ORIGIN_COL,
     HealthAssessment,
     HealthStatus,
-    LoadCurve,
     get_output_contract,
 )
 from shiro_mlops.tasks.platform_model import platform_model_sha256
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
 
 API_LOAD_TIMEOUT = timedelta(minutes=10)
 """How long after an activation the API may take to load it before monitoring warns.
 
-The API polls every 30 seconds (``MODEL_POLL_INTERVAL_SECONDS``); the margin covers an
-API restart and a large model's load.
+The API polls every ``shiro_mlops.core.config.Settings.MODEL_POLL_INTERVAL_SECONDS``; the
+margin over that interval covers an API restart and a large model's load.
 """
 PLATFORM_NO_WIN_DAYS = 3
-"""Calendar days with platform training results and no win, since the last win, that warn.
+"""Consecutive calendar days with platform training results and no win since the last win that warn.
 
 A result that fails the servability check gets no verdict; its day counts all the same.
 """
@@ -171,9 +171,9 @@ class DesiredState:
     """The reconciler's plan for the desired state, as ``Reconciler.plan`` decides it."""
 
     pinned_model: str | None
-    outcome: str
+    outcome: ReconcileOutcome
     desired_sha256: str | None
-    rejection: str | None
+    rejection: ReconcileRejection | None
     detail: str
 
 
@@ -242,9 +242,11 @@ class MonitoringReport:
             ],
             "desired": {
                 "pinned_model": self.desired.pinned_model,
-                "outcome": self.desired.outcome,
+                "outcome": self.desired.outcome.value,
                 "desired_sha256": self.desired.desired_sha256,
-                "rejection": self.desired.rejection,
+                "rejection": None
+                if self.desired.rejection is None
+                else self.desired.rejection.value,
                 "detail": self.desired.detail,
             },
             "load": None
@@ -311,7 +313,7 @@ def monitor_serving(
         EvaluationTarget.SERVING,
         provenance,
         serving,
-        evaluate_gate(task, serving, None, runtime, provenance=provenance, as_of=as_of),
+        GateMatch(task, serving, None, provenance, as_of=as_of).evaluate(runtime),
     )
     health = serving_evaluation.health
     if health is not None and health.status is HealthStatus.WARNING:
@@ -335,7 +337,7 @@ def monitor_serving(
         platform_days_without_win=days_without_win,
         track_record=None
         if records.track_record is None
-        else _track_record(task, activation.model_sha256, records.track_record, as_of),
+        else _track_record(activation.model_sha256, records.track_record, as_of),
     )
 
 
@@ -345,9 +347,9 @@ def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecor
     )
     return DesiredState(
         pinned_model=desired.pinned_model,
-        outcome=plan.outcome.value,
+        outcome=plan.outcome,
         desired_sha256=plan.desired_sha256,
-        rejection=None if plan.rejection is None else plan.rejection.value,
+        rejection=plan.rejection,
         detail=plan.detail,
     )
 
@@ -355,7 +357,7 @@ def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecor
 def _record_warnings(planned: DesiredState, days_without_win: int) -> list[MonitoringWarning]:
     """The warnings the platform records raise whatever model serves."""
     warnings: list[MonitoringWarning] = []
-    if planned.outcome == ReconcileOutcome.REJECTED.value:
+    if planned.outcome is ReconcileOutcome.REJECTED:
         warnings.append(
             MonitoringWarning(
                 WarningSource.DESIRED_NOT_IN_EFFECT, f"{planned.rejection}: {planned.detail}"
@@ -405,8 +407,8 @@ def _platform_evaluation(
         platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
     except (ModelNotStoredError, ModelSha256MismatchError) as error:
         return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
-    evaluation = evaluate_gate(
-        task, platform, serving, runtime, provenance=Provenance.PLATFORM, as_of=as_of
+    evaluation = GateMatch(task, platform, serving, Provenance.PLATFORM, as_of=as_of).evaluate(
+        runtime
     )
     return (
         _evaluation(task, EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, evaluation),
@@ -490,10 +492,11 @@ def _evaluation(
 def _days_without_win(
     task_id: str, verdicts: GateVerdictStore, servability: ServabilityReportStore
 ) -> int:
-    """Distinct days with platform training results after its newest ``passed`` verdict.
+    """Consecutive days, back from the newest, with platform training results after its last win.
 
     A result is a verdict that is not ``passed``, or a servability check that failed
-    (such a result never reaches the gate, so it has no verdict).
+    (such a result never reaches the gate, so it has no verdict). A day without any
+    result breaks the run: it is not known to be a day without a win.
     """
     platform = [
         recorded.verdict
@@ -508,7 +511,14 @@ def _days_without_win(
         for recorded in servability.history(task_id)
         if recorded.check.provenance is Provenance.PLATFORM and not recorded.check.servable
     ]
-    return len({at.date() for at in [*losses, *unservable] if last_win is None or at > last_win})
+    days = {at.date() for at in [*losses, *unservable] if last_win is None or at > last_win}
+    if not days:
+        return 0
+    newest = max(days)
+    run = 1
+    while newest - timedelta(days=run) in days:
+        run += 1
+    return run
 
 
 def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStore) -> ApiLoad:
@@ -523,11 +533,9 @@ def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStor
 
 
 def _track_record(
-    task: TaskDefinition, sha256: str, store: ForecastTrackRecordStore, as_of: datetime
-) -> TrackRecordScore | None:
-    contract = get_output_contract(task.output_contract)
-    if not isinstance(contract, LoadCurve):
-        return None
+    sha256: str, store: ForecastTrackRecordStore, as_of: datetime
+) -> TrackRecordScore:
+    """Issued forecasts are load curves, so the load curve contract scores them."""
     end = floor_to_hour(as_of)
     window = TrackRecordWindow(start=end - GATE_WINDOW, end=end)
     pairs = store.fetch_pairs(window, model_sha256=sha256)
@@ -544,10 +552,10 @@ def _track_record(
             LOAD_MW_COL: [pair.actual_load_mw for pair in pairs],
         }
     ).drop_duplicates(DATETIME_COL)
-    score = contract.score(predictions, actual) if pairs else None
+    score = LOAD_CURVE.score(predictions, actual) if pairs else None
     return TrackRecordScore(
         sha256=sha256,
-        core_metric=contract.core_metric,
+        core_metric=LOAD_CURVE.core_metric,
         core_metric_value=None if score is None else score.core_metric,
         pairs=len(pairs),
         window_start=window.start,
