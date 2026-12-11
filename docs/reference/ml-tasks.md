@@ -370,7 +370,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 ### 8.4 平台模型與平台訓練
 
 - **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`，只要 SHA 時用 `platform_model_sha256`）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
-- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與存入，對手為 `platform_model_sha256` 指到的模型（以 `load_model_with_sha256` 從模型存放載入），見 [Dagster 排程](dagster-schedules.md)。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔在閘門之前讀取，不合 schema 時 run 失敗、不進閘門。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
+- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與存入，對手為 `platform_model_sha256` 指到的模型（以 `load_model_with_sha256` 從模型存放載入），見 [Dagster 排程](dagster-schedules.md)。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔只在這時讀取（它的 `pinned_model` 不刪），閘門與存入都不讀它；讀不到或不合 schema 時 run 不失敗，被取代的模型留著，log 以 warning 寫出原因與檔案，交給每日清理（[Dagster 排程](dagster-schedules.md) 的 `platform_model_cleanup_job`），清理讀不到同一個檔案時明確失敗。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
 - **已知限制**：`unsupervised_reconstruction` 的判定門檻取自驗證期的校準日（§2），平台訓練的結果因此在評估窗的一半日期上用過資料；其餘任務類型只以驗證窗之前的資料擬合。
 
 ## 9. 期望狀態與核對（`tasks/serving_state.py`、`tasks/reconciler.py`）

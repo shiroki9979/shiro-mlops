@@ -79,7 +79,7 @@ from shiro_mlops.tasks.runner import (
     training_table,
 )
 from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import load_serving_state
+from shiro_mlops.tasks.serving_state import ServingStateError, load_serving_state
 
 TIME_SERIES_REPO = "time_series_repo"
 # 目標序列來源對應其推算資產，僅供 lineage；訓練只讀該資產寫入的資料表。
@@ -228,12 +228,7 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
             gated = _gate_platform_result(
                 engine, task, Contender(sha256, candidate), _runtime(context), as_of=as_of
             )
-            if gated.removed is not None:
-                context.log.info(
-                    "%s: removed the replaced platform model %s, which never served",
-                    task.task_id,
-                    gated.removed,
-                )
+            _log_replaced(context, task.task_id, gated.replaced)
             run_id, model_version = _track(context, task, metrics, gated, directory)
         return Output(
             value=dict(
@@ -304,13 +299,23 @@ def _require_servable(engine: Engine, task: TaskDefinition, directory: Path, sha
 
 
 @dataclass(frozen=True)
+class _ReplacedModel:
+    """The platform model a winner replaced, and whether it was removed at once."""
+
+    sha256: str
+    removed: bool
+    kept_because: str | None = None
+    """Why removal was left to the daily cleanup without checking: the desired state is unreadable."""
+
+
+@dataclass(frozen=True)
 class _GatedResult:
     """The gate verdict on a platform training result, and where it was installed if it won."""
 
     recorded: RecordedGateVerdict
     installed: Path | None
-    removed: str | None = None
-    """The replaced platform model removed because it never served; ``None`` when none was."""
+    replaced: _ReplacedModel | None = None
+    """The platform model the winner replaced; ``None`` when it lost or replaced none."""
 
     @property
     def verdict(self) -> GateVerdict:
@@ -329,13 +334,11 @@ def _gate_platform_result(
 
     Only a ``passed`` result is stored, and its verdict makes it the platform model;
     ``failed`` and ``inconclusive`` leave the platform model as it was. The platform
-    model a winner replaces is removed at once if it never served
-    (``remove_replaced_platform_model``); an invalid ``serving/<task_id>.toml`` fails the
-    run before the gate. No activation is written here: the reconciler
-    (``serving_reconciler``) makes the platform model serve when nothing is pinned, and
-    leaves it standing by while something is.
+    model a winner replaces is removed at once if it never served (``_remove_replaced``).
+    No activation is written here: the reconciler (``serving_reconciler``) makes the
+    platform model serve when nothing is pinned, and leaves it standing by while
+    something is.
     """
-    desired = load_serving_state(settings.serving_dir, task.task_id)
     models = platform_model_store(engine)
     verdicts = GateVerdictStore(engine)
     opponent_sha256 = platform_model_sha256(
@@ -358,12 +361,49 @@ def _gate_platform_result(
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
-    removed = opponent_sha256 is not None and remove_replaced_platform_model(
-        task.task_id, opponent_sha256, models=models, verdicts=verdicts, desired=desired
+    if opponent_sha256 is None:
+        return _GatedResult(outcome.recorded, installed=saved.directory)
+    replaced = _remove_replaced(task.task_id, opponent_sha256, models=models, verdicts=verdicts)
+    return _GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
+
+
+def _remove_replaced(
+    task_id: str, replaced_sha256: str, *, models: ModelStore, verdicts: GateVerdictStore
+) -> _ReplacedModel:
+    """Remove the replaced platform model if it never served and is not pinned.
+
+    The winner is already stored, so an unreadable ``serving/<task_id>.toml`` does not
+    fail the run: the replaced model stays for ``platform_model_cleanup_job``, which
+    fails on the same file until it is fixed.
+    """
+    try:
+        desired = load_serving_state(settings.serving_dir, task_id)
+    except ServingStateError as error:
+        return _ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
+    removed = remove_replaced_platform_model(
+        task_id, replaced_sha256, models=models, verdicts=verdicts, desired=desired
     )
-    return _GatedResult(
-        outcome.recorded, installed=saved.directory, removed=opponent_sha256 if removed else None
-    )
+    return _ReplacedModel(replaced_sha256, removed=removed)
+
+
+def _log_replaced(
+    context: AssetExecutionContext, task_id: str, replaced: _ReplacedModel | None
+) -> None:
+    if replaced is None:
+        return
+    if replaced.removed:
+        context.log.info(
+            "%s: removed the replaced platform model %s, which never served",
+            task_id,
+            replaced.sha256,
+        )
+    elif replaced.kept_because is not None:
+        context.log.warning(
+            "%s: kept the replaced platform model %s for platform_model_cleanup_job: %s",
+            task_id,
+            replaced.sha256,
+            replaced.kept_because,
+        )
 
 
 def _gate_metadata(recorded: RecordedGateVerdict) -> dict[str, MetadataValue]:
