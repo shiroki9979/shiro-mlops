@@ -33,10 +33,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
-from zoneinfo import ZoneInfo
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
-from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.worktree_update_store import (
     UpdateMethod,
     UpdateOutcome,
@@ -125,17 +124,13 @@ class _RunEndedError(Exception):
         self.detail = detail
 
 
-def taiwan_clock() -> datetime:
-    return datetime.now(ZoneInfo(TAIWAN_TZ)).replace(tzinfo=None)
-
-
 def update_host(
     checkout: GitCheckout,
     services: HostServices,
     store: WorktreeUpdateStore,
     options: UpdateOptions,
     *,
-    now: Callable[[], datetime] = taiwan_clock,
+    now: Callable[[], datetime] = taiwan_now,
     sleep: Callable[[float], None] = time.sleep,
 ) -> WorktreeUpdate:
     """Run the update once and append its record; idempotent at the release's tip.
