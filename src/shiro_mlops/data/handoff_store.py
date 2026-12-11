@@ -62,7 +62,7 @@ class HandoffStore:
     """Append and read submissions; ``clock`` stamps the ones ``record`` writes (Taiwan-local)."""
 
     def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        self._table = AppendOnlyTable(engine, "model_handoff", _COLUMNS)
+        self._table = AppendOnlyTable(engine, "model_handoff", _COLUMNS, _from_row)
         self._clock = clock
 
     def record(
@@ -102,20 +102,15 @@ class HandoffStore:
 
     def for_model(self, model_sha256: str) -> tuple[RecordedHandoff, ...]:
         """Every submission of one package, oldest first."""
-        return self._select("model_sha256 = :sha256", {"sha256": model_sha256})
+        return self._table.select(model_sha256=model_sha256)
 
     def referencing_freeze(self, freeze_sha256: str) -> tuple[RecordedHandoff, ...]:
         """Every submission of a package trained on the freeze with this SHA-256, oldest first."""
-        return self._select("freeze_sha256 = :sha256", {"sha256": freeze_sha256})
+        return self._table.select(freeze_sha256=freeze_sha256)
 
     def history(self) -> tuple[RecordedHandoff, ...]:
         """Every submission, oldest first."""
-        return self._select()
-
-    def _select(
-        self, where: str = "1 = 1", params: dict[str, Any] | None = None
-    ) -> tuple[RecordedHandoff, ...]:
-        return tuple(_from_row(row) for row in self._table.rows(where, params))
+        return self._table.select()
 
 
 def _from_row(row: Any) -> RecordedHandoff:

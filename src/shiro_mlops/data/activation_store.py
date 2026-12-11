@@ -108,7 +108,7 @@ class ActivationStore:
     """Append and read activations."""
 
     def __init__(self, engine: Engine) -> None:
-        self._table = AppendOnlyTable(engine, "activation", _COLUMNS)
+        self._table = AppendOnlyTable(engine, "activation", _COLUMNS, _from_row)
 
     def append(self, activation: Activation) -> RecordedActivation:
         """Write one row; rows are never changed or removed afterwards."""
@@ -127,16 +127,11 @@ class ActivationStore:
 
     def latest(self, task_id: str) -> RecordedActivation | None:
         """The task's newest activation, naming its serving model; ``None`` before any."""
-        rows = self._select(task_id, newest_only=True)
-        return rows[0] if rows else None
+        return self._table.newest(task_id=task_id)
 
     def history(self, task_id: str) -> tuple[RecordedActivation, ...]:
         """Every activation of the task, oldest first."""
-        return self._select(task_id)
-
-    def _select(self, task_id: str, *, newest_only: bool = False) -> tuple[RecordedActivation, ...]:
-        rows = self._table.rows("task_id = :task_id", {"task_id": task_id}, newest_only=newest_only)
-        return tuple(_from_row(row) for row in rows)
+        return self._table.select(task_id=task_id)
 
 
 def _from_row(row: Any) -> RecordedActivation:

@@ -69,7 +69,7 @@ class ModelLoadStore:
     """Append and read load attempts; ``clock`` stamps the attempts ``record`` writes (Taiwan-local)."""
 
     def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        self._table = AppendOnlyTable(engine, "model_load", _COLUMNS)
+        self._table = AppendOnlyTable(engine, "model_load", _COLUMNS, _from_row)
         self._clock = clock
 
     def record(
@@ -103,16 +103,11 @@ class ModelLoadStore:
 
     def latest(self, task_id: str) -> RecordedModelLoad | None:
         """The task's newest load attempt; ``None`` before any."""
-        rows = self._select(task_id, newest_only=True)
-        return rows[0] if rows else None
+        return self._table.newest(task_id=task_id)
 
     def history(self, task_id: str) -> tuple[RecordedModelLoad, ...]:
         """Every load attempt of the task, oldest first."""
-        return self._select(task_id)
-
-    def _select(self, task_id: str, *, newest_only: bool = False) -> tuple[RecordedModelLoad, ...]:
-        rows = self._table.rows("task_id = :task_id", {"task_id": task_id}, newest_only=newest_only)
-        return tuple(_from_row(row) for row in rows)
+        return self._table.select(task_id=task_id)
 
 
 def _from_row(row: Any) -> RecordedModelLoad:

@@ -74,7 +74,7 @@ class ServabilityReportStore:
     """Append and read servability reports; ``clock`` stamps the checks ``record`` writes (Taiwan-local)."""
 
     def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        self._table = AppendOnlyTable(engine, "servability_report", _COLUMNS)
+        self._table = AppendOnlyTable(engine, "servability_report", _COLUMNS, _from_row)
         self._clock = clock
 
     def record(
@@ -121,19 +121,11 @@ class ServabilityReportStore:
 
     def for_model(self, task_id: str, model_sha256: str) -> tuple[RecordedServabilityCheck, ...]:
         """Every check of one artifact of the task, oldest first."""
-        return self._select(
-            "task_id = :task_id AND model_sha256 = :model_sha256",
-            {"task_id": task_id, "model_sha256": model_sha256},
-        )
+        return self._table.select(task_id=task_id, model_sha256=model_sha256)
 
     def history(self, task_id: str) -> tuple[RecordedServabilityCheck, ...]:
         """Every check of the task's artifacts, oldest first."""
-        return self._select("task_id = :task_id", {"task_id": task_id})
-
-    def _select(
-        self, condition: str, parameters: Mapping[str, str]
-    ) -> tuple[RecordedServabilityCheck, ...]:
-        return tuple(_from_row(row) for row in self._table.rows(condition, parameters))
+        return self._table.select(task_id=task_id)
 
 
 def _from_row(row: Any) -> RecordedServabilityCheck:

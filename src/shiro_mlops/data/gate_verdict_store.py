@@ -99,7 +99,7 @@ class GateVerdictStore:
     """Append and read gate verdicts."""
 
     def __init__(self, engine: Engine) -> None:
-        self._table = AppendOnlyTable(engine, "gate_verdict", _COLUMNS)
+        self._table = AppendOnlyTable(engine, "gate_verdict", _COLUMNS, _from_row)
 
     def append(self, verdict: GateVerdict) -> RecordedGateVerdict:
         """Write one row; rows are never changed or removed afterwards."""
@@ -126,22 +126,16 @@ class GateVerdictStore:
 
     def get(self, verdict_id: int) -> RecordedGateVerdict | None:
         """The verdict with this ``id``; ``None`` when there is none."""
-        rows = self._select("id = :id", {"id": verdict_id})
+        rows = self._table.select(id=verdict_id)
         return rows[0] if rows else None
 
     def for_candidate(self, task_id: str, candidate_sha256: str) -> tuple[RecordedGateVerdict, ...]:
         """Every verdict on one candidate of the task, oldest first."""
-        return self._select(
-            "task_id = :task_id AND candidate_sha256 = :candidate_sha256",
-            {"task_id": task_id, "candidate_sha256": candidate_sha256},
-        )
+        return self._table.select(task_id=task_id, candidate_sha256=candidate_sha256)
 
     def history(self, task_id: str) -> tuple[RecordedGateVerdict, ...]:
         """Every verdict of the task, oldest first."""
-        return self._select("task_id = :task_id", {"task_id": task_id})
-
-    def _select(self, where: str, params: dict[str, Any]) -> tuple[RecordedGateVerdict, ...]:
-        return tuple(_from_row(row) for row in self._table.rows(where, params))
+        return self._table.select(task_id=task_id)
 
 
 def _storage_time(value: datetime | None) -> datetime | None:

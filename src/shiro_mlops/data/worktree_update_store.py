@@ -74,7 +74,7 @@ class WorktreeUpdateStore:
     """Append and read worktree update records."""
 
     def __init__(self, engine: Engine) -> None:
-        self._table = AppendOnlyTable(engine, "worktree_update", _COLUMNS)
+        self._table = AppendOnlyTable(engine, "worktree_update", _COLUMNS, _from_row)
 
     def append(self, update: WorktreeUpdate) -> None:
         """Write one record; records are never changed or removed afterwards."""
@@ -93,8 +93,7 @@ class WorktreeUpdateStore:
 
     def latest(self) -> WorktreeUpdate | None:
         """Return the newest record, or ``None`` before the command has ever run."""
-        rows = self._table.rows(newest_only=True)
-        return _from_row(rows[0]) if rows else None
+        return self._table.newest()
 
     def latest_commit(self) -> str | None:
         """Return the commit the host runs: ``to_commit`` of the newest record."""
