@@ -48,6 +48,9 @@ jobs:
       # The rule is read from main, not from the PR, so a PR cannot loosen the rule it is judged by.
       # The head is passed as its label (owner:branch), so the script never takes a fork's dev
       # for the release head.
+      # WHY-NOT(run): these steps stay inline instead of in a scripts/ wrapper with a Makefile
+      # target: CI would run the wrapper from the PR's checkout, so a PR could rewrite it to skip
+      # main's rule, and reading the wrapper from main too would take this same inline step.
       - name: Allow a PR from another branch into main only as a stop-loss
         if: env.IS_RELEASE != 'true'
         env:
