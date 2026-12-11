@@ -61,7 +61,7 @@ from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.gate import Contender, gate_candidate
+from shiro_mlops.tasks.gate import Contender, GateMatch, gate_candidate
 from shiro_mlops.tasks.model_store import (
     ModelStore,
     load_model_with_sha256,
@@ -336,7 +336,7 @@ def _gate_platform_result(
         )
     )
     outcome = gate_candidate(
-        task, candidate, opponent, runtime, verdicts, provenance=Provenance.PLATFORM, as_of=as_of
+        GateMatch(task, candidate, opponent, Provenance.PLATFORM, as_of=as_of), runtime, verdicts
     )
     if outcome.recorded.verdict.verdict is not Verdict.PASSED:
         return _GatedResult(outcome.recorded, installed=None)

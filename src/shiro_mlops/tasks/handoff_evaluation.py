@@ -38,7 +38,7 @@ from shiro_mlops.data.servability_report_store import (
 )
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import Contender, GateOutcome, gate_candidate
+from shiro_mlops.tasks.gate import Contender, GateMatch, GateOutcome, gate_candidate
 from shiro_mlops.tasks.model_store import ModelStore, load_model_with_sha256, model_directory
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.reconciler import Reconciler, ReconcileRejection
@@ -278,13 +278,7 @@ class HandoffEvaluator:
                 self._models.root_for(serving.activation.provenance), task, serving.model_sha256
             )
             opponent = Contender(serving.model_sha256, loaded.model)
-        return gate_candidate(
-            task,
-            Contender(sha256, candidate),
-            opponent,
-            runtime,
-            self._records.verdicts,
-            provenance=Provenance.HANDOFF,
-            as_of=as_of,
-            clock=self._clock,
+        match = GateMatch(
+            task, Contender(sha256, candidate), opponent, Provenance.HANDOFF, as_of=as_of
         )
+        return gate_candidate(match, runtime, self._records.verdicts, clock=self._clock)

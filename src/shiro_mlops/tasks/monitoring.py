@@ -4,7 +4,7 @@ The report names what each evaluation is of, so the platform model's health is n
 read as the serving model's:
 
 - **Serving model**: the model the newest activation names, replayed on the gate's
-  window ending at ``as_of`` (``tasks.gate.evaluate_gate`` against the naive baseline,
+  window ending at ``as_of`` (``tasks.gate.GateMatch.evaluate`` against the naive baseline,
   inputs known by each origin) and judged by the output contract's health rule with
   the task's ``[health]`` thresholds. A window that cannot support the core metric is
   inconclusive, not a warning.
@@ -45,7 +45,7 @@ from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import GATE_WINDOW, Contender, GateEvaluation, evaluate_gate
+from shiro_mlops.tasks.gate import GATE_WINDOW, Contender, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     ModelSha256MismatchError,
@@ -313,7 +313,7 @@ def monitor_serving(
         EvaluationTarget.SERVING,
         provenance,
         serving,
-        evaluate_gate(task, serving, None, runtime, provenance=provenance, as_of=as_of),
+        GateMatch(task, serving, None, provenance, as_of=as_of).evaluate(runtime),
     )
     health = serving_evaluation.health
     if health is not None and health.status is HealthStatus.WARNING:
@@ -407,8 +407,8 @@ def _platform_evaluation(
         platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
     except (ModelNotStoredError, ModelSha256MismatchError) as error:
         return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
-    evaluation = evaluate_gate(
-        task, platform, serving, runtime, provenance=Provenance.PLATFORM, as_of=as_of
+    evaluation = GateMatch(task, platform, serving, Provenance.PLATFORM, as_of=as_of).evaluate(
+        runtime
     )
     return (
         _evaluation(task, EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, evaluation),

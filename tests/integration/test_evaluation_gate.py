@@ -21,7 +21,7 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.gate import Contender, evaluate_gate, gate_candidate
+from shiro_mlops.tasks.gate import Contender, GateMatch, evaluate_gate, gate_candidate
 from shiro_mlops.tasks.output_contracts import LoadCurve
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import TaskRuntime
@@ -181,16 +181,10 @@ def verdicts(test_repo: TimeSeriesRepository) -> GateVerdictStore:
 
 
 def _gate(runtime: TaskRuntime, verdicts: GateVerdictStore, candidate, opponent):
-    return gate_candidate(
-        deployed_task(DYNAMIC_HORIZON_FORECAST),
-        candidate,
-        opponent,
-        runtime,
-        verdicts,
-        provenance=Provenance.PLATFORM,
-        as_of=AS_OF,
-        clock=fixture_clock,
+    match = GateMatch(
+        deployed_task(DYNAMIC_HORIZON_FORECAST), candidate, opponent, Provenance.PLATFORM, AS_OF
     )
+    return gate_candidate(match, runtime, verdicts, clock=fixture_clock)
 
 
 # --- verdicts ------------------------------------------------------------------------------

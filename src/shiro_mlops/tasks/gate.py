@@ -17,9 +17,9 @@ final actual load. Nothing a model carries about its own evaluation is trusted.
   better. A core metric the window cannot support is ``inconclusive``, never ``failed``.
 - **Cold start**: without an opponent model the opponent is the contract's naive
   baseline, which is never refused; with one, the naive score is still reported.
-- **Verdict log** (``gate_candidate``): ``failed`` is final for the candidate whoever
-  the opponent; a ``passed`` holds only for its opponent and scorer version
-  (``verdict_holds``); the same candidate, opponent and scorer version are never
+- **Verdict log** (``gate_candidate`` on a ``GateMatch``): ``failed`` is final for the
+  candidate whoever the opponent; a ``passed`` holds only for its opponent and scorer
+  version (``verdict_holds``); the same candidate, opponent and scorer version are never
   evaluated twice once final. ``inconclusive`` verdicts are evaluated again on request.
 """
 
@@ -380,34 +380,54 @@ def standing_verdict(
     return None
 
 
+@dataclass(frozen=True)
+class GateMatch:
+    """One task's ``candidate`` against ``opponent`` (``None``: the naive baseline) as of a time.
+
+    ``provenance`` is the candidate's; it picks the winning rule (``judge``).
+    """
+
+    task: TaskDefinition
+    candidate: Contender
+    opponent: Contender | None
+    provenance: Provenance
+    as_of: datetime
+
+    def evaluate(self, runtime: TaskRuntime) -> GateEvaluation:
+        """``evaluate_gate`` on this match; writes nothing."""
+        return evaluate_gate(
+            self.task,
+            self.candidate,
+            self.opponent,
+            runtime,
+            provenance=self.provenance,
+            as_of=self.as_of,
+        )
+
+
 def gate_candidate(
-    task: TaskDefinition,
-    candidate: Contender,
-    opponent: Contender | None,
+    match: GateMatch,
     runtime: TaskRuntime,
     verdicts: GateVerdictStore,
     *,
-    provenance: Provenance,
-    as_of: datetime,
     clock: Callable[[], datetime] = taiwan_now,
 ) -> GateOutcome:
-    """The standing verdict on ``candidate`` against ``opponent``, evaluating and recording one if needed.
+    """The standing verdict on the match's candidate against its opponent, evaluating if needed.
 
     A ``failed`` verdict, or a ``passed`` one against the same opponent and scorer
     version, is returned without evaluating. Otherwise, ``inconclusive`` included, the
     candidate is evaluated and the new verdict appended, stamped by ``clock``.
     """
+    task, opponent = match.task, match.opponent
     contract = get_output_contract(task.output_contract)
     standing = standing_verdict(
-        verdicts.for_candidate(task.task_id, candidate.sha256),
+        verdicts.for_candidate(task.task_id, match.candidate.sha256),
         opponent_sha256=None if opponent is None else opponent.sha256,
         scorer_version=contract.scorer_version,
     )
     if standing is not None:
         return GateOutcome(recorded=standing, evaluated=False)
-    evaluation = evaluate_gate(
-        task, candidate, opponent, runtime, provenance=provenance, as_of=as_of
-    )
+    evaluation = match.evaluate(runtime)
     recorded = verdicts.append(evaluation.to_verdict(task.task_id, evaluated_at=clock()))
     return GateOutcome(recorded=recorded, evaluated=True)
 
