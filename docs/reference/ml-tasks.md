@@ -190,6 +190,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
 - `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
+- `scored_on`（`ScoredOn`）：評分器比較的是什麼，閘門依它決定怎麼預測與配對（§8.1）。負載曲線與高負載預警為 `forecast_pairs`（每個提前時數的預測對目標小時的實際負載），異常旗標為 `injected_windows`（每個起點最新的時間窗，乾淨的與注入各種合成異常的）。新增同一種的契約只需在本模組定義；新的種類另要在閘門加上對應的評分方式。
 - `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
 - `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
 - `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`tasks/monitoring.py` 的 `monitor_serving`）以這條規則判定重播現役模型得到的分數，核心指標另以契約的 `core_metric` 為鍵放進 `metrics`；評估窗撐不起核心指標時不判定（[Dagster 排程](dagster-schedules.md) 的「監控報告」）。

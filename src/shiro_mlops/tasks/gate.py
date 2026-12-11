@@ -32,8 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Protocol, assert_never, cast
 
 import numpy as np
 import pandas as pd
@@ -52,11 +51,11 @@ from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inp
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.output_contracts import (
     ANOMALY_FLAG,
-    HIGH_LOAD_ALERT,
-    LOAD_CURVE,
     ORIGIN_COL,
     AnomalyFlag,
+    OutputContract,
     Score,
+    ScoredOn,
     SyntheticAnomaly,
     get_output_contract,
 )
@@ -315,7 +314,7 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
         as_of=as_of,
         last_actual_hour=None if last_actual is None else last_actual.to_pydatetime(),
     )
-    scoring = _SCORINGS[contract.name]
+    scoring = _scoring(contract)
     runs = _predict_at_origins(task, sides, runtime, origins, scoring, last_actual)
     common = set(runs[0].predicted)
     for run in runs[1:]:
@@ -531,14 +530,14 @@ class _AnomalyScoring:
         return self.contract.score(never, dict.fromkeys(SyntheticAnomaly, never))
 
 
-_SCORINGS: Mapping[str, _Scoring] = MappingProxyType(
-    {
-        LOAD_CURVE.name: _ForecastScoring(LOAD_CURVE),
-        HIGH_LOAD_ALERT.name: _ForecastScoring(HIGH_LOAD_ALERT),
-        ANOMALY_FLAG.name: _AnomalyScoring(ANOMALY_FLAG),
-    }
-)
-"""How the gate scores each output contract, by the contract's name."""
+def _scoring(contract: OutputContract[Any]) -> _Scoring:
+    """How the gate scores ``contract``, by what its scorer compares (``scored_on``)."""
+    shape = contract.scored_on
+    if shape is ScoredOn.FORECAST_PAIRS:
+        return _ForecastScoring(cast(_ForecastContract, contract))
+    if shape is ScoredOn.INJECTED_WINDOWS:
+        return _AnomalyScoring(cast(AnomalyFlag, contract))
+    assert_never(shape)
 
 
 def _frames(

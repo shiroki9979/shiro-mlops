@@ -67,11 +67,21 @@ class Score:
     metrics: Mapping[str, float] = field(default_factory=dict)
 
 
+class ScoredOn(StrEnum):
+    """What a contract's scorer compares; the evaluation gate pairs predictions by it."""
+
+    FORECAST_PAIRS = "forecast_pairs"
+    """Each lead hour's prediction against the actual load of its target hour."""
+    INJECTED_WINDOWS = "injected_windows"
+    """The newest window at each origin, clean and with each ``SyntheticAnomaly`` injected."""
+
+
 class OutputContract(Protocol[H]):
     """What every output contract defines beside its own scorer and naive baseline.
 
     ``scorer_version`` goes up whenever the scorer's definition changes, so gate
-    verdicts reached under an older version count as stale.
+    verdicts reached under an older version count as stale. ``scored_on`` names the
+    shape of the scorer's arguments, which tells the gate how to score the contract.
     """
 
     name: ClassVar[str]
@@ -80,6 +90,7 @@ class OutputContract(Protocol[H]):
     core_metric: ClassVar[str]
     higher_is_better: ClassVar[bool]
     scorer_version: ClassVar[int]
+    scored_on: ClassVar[ScoredOn]
     health_model: ClassVar[type[H]]
 
     def assess_health(self, thresholds: H, metrics: Mapping[str, float]) -> HealthAssessment: ...
@@ -109,6 +120,7 @@ class LoadCurve:
     core_metric: ClassVar[str] = "mape"
     higher_is_better: ClassVar[bool] = False
     scorer_version: ClassVar[int] = 1
+    scored_on: ClassVar[ScoredOn] = ScoredOn.FORECAST_PAIRS
     health_model: ClassVar[type[LoadCurveHealth]] = LoadCurveHealth
     naive_lag_hours: ClassVar[int] = MAX_HORIZON_HOURS
 
@@ -211,6 +223,7 @@ class HighLoadAlert:
     core_metric: ClassVar[str] = "f1"
     higher_is_better: ClassVar[bool] = True
     scorer_version: ClassVar[int] = 1
+    scored_on: ClassVar[ScoredOn] = ScoredOn.FORECAST_PAIRS
     health_model: ClassVar[type[HighLoadAlertHealth]] = HighLoadAlertHealth
     label: ClassVar[HighLoadThreshold] = HighLoadThreshold(window_days=28, quantile=0.9)
     naive_lag_hours: ClassVar[int] = MAX_HORIZON_HOURS
@@ -326,6 +339,7 @@ class AnomalyFlag:
     core_metric: ClassVar[str] = RECALL_METRIC
     higher_is_better: ClassVar[bool] = True
     scorer_version: ClassVar[int] = 1
+    scored_on: ClassVar[ScoredOn] = ScoredOn.INJECTED_WINDOWS
     health_model: ClassVar[type[AnomalyFlagHealth]] = AnomalyFlagHealth
     max_false_positive_rate: ClassVar[float] = 0.05
     injection_hours: ClassVar[int] = HOURS_PER_DAY
