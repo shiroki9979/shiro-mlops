@@ -1,7 +1,7 @@
 # 過渡期 Cloudflare Worker 的部署與拆除
 
 > - Created: 2026-12-08
-> - Last Updated: 2026-12-08
+> - Last Updated: 2026-12-11
 > - Related: [GitHub #496](https://github.com/shiroki9979/shiro-mlops/issues/496)、[預報檢視的雲端託管 §7](../../docs/reference/forecast-view-hosting.md#7-過渡期託管cloudflare-worker)
 
 CloudFront 開通前，依本文件把預報檢視部署到 Cloudflare Worker，並在開通後拆除。設計與它和 CloudFront 的差異見[預報檢視的雲端託管 §7](../../docs/reference/forecast-view-hosting.md#7-過渡期託管cloudflare-worker)。
@@ -49,6 +49,17 @@ aws iam put-user-policy \
 ```bash
 npx wrangler login
 ```
+
+授權後 wrangler 會等瀏覽器連回本機的 `localhost:8976`。如果瀏覽器和終端機不在同一台機器，或這個連線被擋住，登入會卡住。這時改用 API token：
+
+1. 在 Cloudflare 主控台的「My Profile → API Tokens」以「Edit Cloudflare Workers」範本建立 token，並設定到期日。token 值只會顯示一次。
+2. 在要執行 wrangler 的 shell 設定環境變數。`read -rs` 讀入時不會顯示在畫面上，也不會留在 shell 歷史裡：
+
+   ```bash
+   read -rs CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+   ```
+
+關掉終端機後，token 值就不在了。之後執行 `npm run deploy` 或 `wrangler secret put` 前，要在主控台 Roll 這個 token 取得新值，再設定一次。token 過期時重建一個新的。
 
 部署。第一次部署時，wrangler 會請你為帳號選一個 `workers.dev` 子網域。完成後印出 Worker 的網址 `https://shiro-mlops-forecast-view.<子網域>.workers.dev`：
 
