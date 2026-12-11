@@ -232,12 +232,7 @@ def _create_worktree_update(connection: Connection) -> None:
     TimescaleDB and SQLite, and the baseline reaches SQLite only as its ``CREATE TABLE``
     statements. Not a hypertable: one row per manual run, read newest first.
     """
-    if connection.dialect.name == "sqlite":
-        id_column = "id INTEGER NOT NULL PRIMARY KEY"
-        time_type = "TIMESTAMP"
-    else:
-        id_column = "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
-        time_type = "TIMESTAMPTZ"
+    id_column, time_type = _record_columns(connection)
     connection.execute(
         text(
             f"""
@@ -266,12 +261,7 @@ def _create_activation(connection: Connection) -> None:
     activation; ``grandfathered`` refers to none. The value sets are checked here, not
     only in Python, because the reconciler and the API read rows other processes wrote.
     """
-    if connection.dialect.name == "sqlite":
-        id_column = "id INTEGER NOT NULL PRIMARY KEY"
-        time_type = "TIMESTAMP"
-    else:
-        id_column = "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
-        time_type = "TIMESTAMPTZ"
+    id_column, time_type = _record_columns(connection)
     connection.execute(
         text(
             f"""
