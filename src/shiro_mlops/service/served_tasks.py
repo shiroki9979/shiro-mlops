@@ -122,11 +122,14 @@ class ServedReadiness:
 
     ``desired_sha256`` is what the reconciler would have serve now
     (``Reconciler.plan``); ``None`` when nothing is desired or it cannot be told.
+    ``desired_error`` says why it cannot be told, so ``None`` for both means nothing is
+    desired; unreachable persistence reads as ``PERSISTENCE_UNAVAILABLE_REASON``.
     """
 
     state: ReadinessState
     serving_sha256: str | None
     desired_sha256: str | None
+    desired_error: str | None = None
 
 
 class ActivatedModels:
@@ -301,22 +304,27 @@ class ServedTasks:
     def readiness_report(self, task_id: str) -> ServedReadiness:
         """Readiness with the serving and the desired SHA-256; a desired model not serving keeps the state."""
         state = self._state(task_id)
+        desired_sha256, desired_error = self._desired_sha256(self.task(task_id))
         return ServedReadiness(
             self._readiness(task_id, state),
             serving_sha256=state.sha256 if isinstance(state, Loaded) else None,
-            desired_sha256=self._desired_sha256(self.task(task_id)),
+            desired_sha256=desired_sha256,
+            desired_error=desired_error,
         )
 
-    def _desired_sha256(self, task: TaskDefinition) -> str | None:
+    def _desired_sha256(self, task: TaskDefinition) -> tuple[str | None, str | None]:
+        """The desired SHA-256, or why it cannot be told; an error never fails readiness."""
         if self._desired is None:
-            return None
+            return None, None
         try:
-            return self._desired(task)
+            return self._desired(task), None
         except Exception as error:
             logger.warning(
                 "Cannot tell the desired model of task %s: %s", task.task_id, _describe(error)
             )
-            return None
+            if isinstance(error, SQLAlchemyError):
+                return None, PERSISTENCE_UNAVAILABLE_REASON
+            return None, _describe(error)
 
     def _readiness(self, task_id: str, state: ModelState) -> ReadinessState:
         if not isinstance(state, Loaded):

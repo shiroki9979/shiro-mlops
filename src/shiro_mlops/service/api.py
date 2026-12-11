@@ -119,6 +119,13 @@ class ReadyResponse(BaseModel):
             "cannot be read. A desired model that does not serve does not change the status"
         ),
     )
+    desired_error: str | None = Field(
+        default=None,
+        description=(
+            "Why desired_sha cannot be read, e.g. an invalid serving/<task_id>.toml or "
+            "unreachable persistence; null when it was read. Does not change the status"
+        ),
+    )
     serving_sha: str | None = Field(
         default=None, description="sha256 of the model this process serves; null without one"
     )
@@ -480,7 +487,11 @@ def _readiness(served: ServedTasks, task_id: str) -> ReadyResponse | JSONRespons
     has not taken effect still answers 200 when the serving one is ready.
     """
     report = served.readiness_report(task_id)
-    shas = {"desired_sha": report.desired_sha256, "serving_sha": report.serving_sha256}
+    shas = {
+        "desired_sha": report.desired_sha256,
+        "desired_error": report.desired_error,
+        "serving_sha": report.serving_sha256,
+    }
     match report.state:
         case Ready(mode=mode):
             return ReadyResponse(status="ready", mode=mode, model_loaded=True, **shas)
@@ -493,13 +504,19 @@ def _readiness(served: ServedTasks, task_id: str) -> ReadyResponse | JSONRespons
 
 
 def _not_ready(
-    *, model_loaded: bool, reason: str, desired_sha: str | None, serving_sha: str | None
+    *,
+    model_loaded: bool,
+    reason: str,
+    desired_sha: str | None,
+    desired_error: str | None,
+    serving_sha: str | None,
 ) -> JSONResponse:
     response = ReadyResponse(
         status="not_ready",
         model_loaded=model_loaded,
         reason=reason,
         desired_sha=desired_sha,
+        desired_error=desired_error,
         serving_sha=serving_sha,
     )
     return JSONResponse(status_code=503, content=response.model_dump())
