@@ -45,12 +45,13 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
 
-      # The rule is read from main, not from the PR, so a PR cannot loosen the rule it is judged by.
-      # The head is passed as its label (owner:branch), so the script never takes a fork's dev
-      # for the release head.
-      # WHY-NOT(run): these steps stay inline instead of in a scripts/ wrapper with a Makefile
-      # target: CI would run the wrapper from the PR's checkout, so a PR could rewrite it to skip
-      # main's rule, and reading the wrapper from main too would take this same inline step.
+      # scripts/ci_branch_flow.sh reads the rule from the PR's base commit, so a PR that edits
+      # scripts/check_branch_flow.py cannot loosen the rule it is judged by by accident. That is
+      # its limit: on pull_request this file and the wrapper come from the PR's merge ref, so a PR
+      # that means to can rewrite either one and pass. The required check stops only PRs that leave
+      # them alone; the rest is maintainer review before merge (a fork PR also waits for approval
+      # to run, ADR-0016). The head is passed as its label (owner:branch), so a fork's dev is never
+      # taken for the release head.
       - name: Allow a PR from another branch into main only as a stop-loss
         if: env.IS_RELEASE != 'true'
         env:
@@ -58,11 +59,4 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.label }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if ! git show "${BASE_SHA}:scripts/check_branch_flow.py" > "${RUNNER_TEMP}/check_branch_flow.py"; then
-            echo "::error title=Wrong PR base branch::main has no scripts/check_branch_flow.py yet, so only dev releases go into main. Retarget this PR to dev; see docs/agents/issue-tracker.md#branches."
-            exit 1
-          fi
-          git diff --name-status -z --no-renames "${BASE_SHA}...${HEAD_SHA}" > "${RUNNER_TEMP}/changes"
-          uv run --no-project python -I "${RUNNER_TEMP}/check_branch_flow.py" \
-            --base-ref "$BASE_REF" --head-ref "$HEAD_REF" --changes "${RUNNER_TEMP}/changes"
+        run: scripts/ci_branch_flow.sh "$BASE_REF" "$HEAD_REF" "$BASE_SHA" "$HEAD_SHA"

@@ -1,7 +1,7 @@
 # GitHub Rulesets
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-11
 
 ---
 
@@ -65,7 +65,7 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 `branch-flow.yml` 會對 fork PR 執行（[ADR-0016](../adr/0016-make-repository-public.md)），因此：
 
 - token 只有 `contents: read`，不使用任何 secret；checkout 不保留憑證。
-- 判斷腳本取自 PR 的 base（`main`）的版本，不執行 PR 裡的版本，PR 改不了評斷自己的規則。`main` 還沒有這支腳本時，head 不是 `dev` 的 PR 一律擋下。workflow 檔本身仍取自 PR 的 merge commit，改到 `.github/` 的 PR 由審查把關，而且這種 PR 進 `main` 時本來就會被擋下。
+- 判斷由 `scripts/ci_branch_flow.sh` 執行（本機以 `make branch-flow-check` 重現）：它從 PR 的 base commit 取出 `scripts/check_branch_flow.py` 來跑，不執行 PR 裡的版本，所以改到判斷腳本的 PR 不會意外放寬評斷自己的規則。base 還沒有這支腳本時，head 不是 `dev` 的 PR 一律擋下。這只防意外：`pull_request` 事件下 workflow 檔與包裝腳本都取自 PR 的 merge commit，存心改寫其中之一的 PR 可以讓檢查通過。必要檢查只擋得住沒動它們的 PR，其餘靠維護者在合併前審查；fork PR 另須維護者核准才會執行 workflow（[ADR-0016](../adr/0016-make-repository-public.md)）。
 - PR 的分支名稱與檔案路徑只經環境變數與檔案傳遞，不嵌入指令；輸出到 log 前跳脫換行，不會被當成 workflow command。
 
 ## 3. `protect-release-tags`：發布標籤

@@ -117,7 +117,7 @@ def test_only_the_dev_branch_of_this_repository_counts_as_a_release() -> None:
     """A fork's branch named ``dev`` is a fork PR like any other (ADR-0016), judged as a stop-loss."""
     job = _load(WORKFLOWS_DIR / "branch-flow.yml")["jobs"]["pr-base-branch"]
     release = job["env"]["IS_RELEASE"]
-    judged = next(step for step in job["steps"] if "check_branch_flow.py" in step.get("run", ""))
+    judged = next(step for step in job["steps"] if "ci_branch_flow.sh" in step.get("run", ""))
 
     assert "github.head_ref == 'dev'" in release
     assert "github.event.pull_request.head.repo.full_name == github.repository" in release
