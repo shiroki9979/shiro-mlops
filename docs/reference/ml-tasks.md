@@ -337,7 +337,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 ### 8.1 評估窗與評分
 
 - **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
-- **配對足夠**：負載曲線與高負載預警的每個提前時數 1–168，都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有實際負載的目標小時；異常旗標的起點要涵蓋 7 個日期。不足判 `inconclusive`。只與評估窗的資料有關，與模型無關。
+- **配對足夠**：負載曲線與高負載預警的每個提前時數 1–168，都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有實際負載的目標小時；異常旗標的起點要涵蓋 7 個日期。只算共同起點（見下）。不足判 `inconclusive`，但候選通過關卡的起點少於對手時先判 `failed`（§8.2）。
 - **預測**：負載曲線與高負載預警在每個起點預測到最後一個實際負載小時為止（最多 168 小時）；異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
 
@@ -345,8 +345,8 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 `judge(candidate, opponent, *, provenance, higher_is_better, tolerance, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準：
 
-1. 配對不足：`inconclusive`。
-2. 候選通過關卡的起點數少於對手：`failed`，不論核心指標（同一組起點，比例與個數等價）。對手是 naive 基準時不判。
+1. 候選通過關卡的起點數少於對手：`failed`，不論核心指標，也不論共同起點上的配對是否足夠（同一組起點，比例與個數等價）。對手是 naive 基準時不判。
+2. 配對不足：`inconclusive`。
 3. 任一方核心指標無法計算（例如評估窗內沒有任何高負載的小時）：`inconclusive`，不判 `failed`。
 4. 候選未達契約的必要條件（`Score.qualified`，例如異常旗標的誤報率上限）：`failed`；只有對手未達時：`passed`。
 5. 平台訓練的結果：在相對容忍幅度 `[gate] tolerance`（§1）內即 `passed`，打平亦同（選較新的）。越低越好時上限為對手 × (1 + tolerance)，越高越好時下限為對手 × (1 − tolerance)。例：對手 MAPE 5.00、容忍 5%，候選 5.20 通過、5.30 落敗；對手 F1 0.80，候選 0.77 通過（下限 0.76）。

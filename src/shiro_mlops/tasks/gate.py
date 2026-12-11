@@ -148,18 +148,13 @@ def judge(
 ) -> Judgement:
     """Decide a verdict from both sides' standings, in the order ADR-0020 §2.3 sets.
 
-    Too few days of pairs is ``inconclusive``; a candidate admitted at fewer origins
-    than its opponent ``failed``, whatever its core metric; a core metric either side
-    lacks is ``inconclusive``; a candidate outside the contract's necessary condition
+    A candidate admitted at fewer origins than its opponent ``failed``, whatever its
+    core metric and however few the pairs on the common origins; then too few days of
+    pairs is ``inconclusive``; a core metric either side lacks is ``inconclusive``; a candidate outside the contract's necessary condition
     ``failed``. Otherwise a platform training result (``provenance`` platform) passes
     within the relative ``tolerance``, ties included, and a hand-off passes only when
     strictly better.
     """
-    if not enough_pairs:
-        return Judgement(
-            Verdict.INCONCLUSIVE,
-            f"fewer than {MIN_PAIR_DAYS} days of pairs at some lead hour in the window",
-        )
     if (
         opponent.admitted_origins is not None
         and candidate.admitted_origins is not None
@@ -169,6 +164,11 @@ def judge(
             Verdict.FAILED,
             f"candidate admitted at {candidate.admitted_origins} origins, fewer than the "
             f"opponent's {opponent.admitted_origins}",
+        )
+    if not enough_pairs:
+        return Judgement(
+            Verdict.INCONCLUSIVE,
+            f"fewer than {MIN_PAIR_DAYS} days of pairs at some lead hour in the window",
         )
     if candidate.core_metric is None or opponent.core_metric is None:
         return Judgement(Verdict.INCONCLUSIVE, "the core metric cannot be computed in the window")
