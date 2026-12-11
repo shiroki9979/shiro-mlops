@@ -67,8 +67,8 @@ from shiro_mlops.tasks.serving_state import ServingState
 API_LOAD_TIMEOUT = timedelta(minutes=10)
 """How long after an activation the API may take to load it before monitoring warns.
 
-The API polls every 30 seconds (``MODEL_POLL_INTERVAL_SECONDS``); the margin covers an
-API restart and a large model's load.
+The API polls every ``shiro_mlops.core.config.Settings.MODEL_POLL_INTERVAL_SECONDS``; the
+margin over that interval covers an API restart and a large model's load.
 """
 PLATFORM_NO_WIN_DAYS = 3
 """Consecutive calendar days with platform training results and no win since the last win that warn.
