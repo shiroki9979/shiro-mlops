@@ -18,13 +18,19 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
+from shiro_mlops.data.append_only_table import AppendOnlyTable
 
 _COLUMNS = (
-    "task_id, model_sha256, provenance, basis, basis_record_id, platform_commit, activated_at"
+    "task_id",
+    "model_sha256",
+    "provenance",
+    "basis",
+    "basis_record_id",
+    "platform_commit",
+    "activated_at",
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -102,48 +108,34 @@ class ActivationStore:
     """Append and read activations."""
 
     def __init__(self, engine: Engine) -> None:
-        self._engine = engine
+        self._table = AppendOnlyTable(engine, "activation", _COLUMNS)
 
     def append(self, activation: Activation) -> RecordedActivation:
         """Write one row; rows are never changed or removed afterwards."""
-        with self._engine.begin() as connection:
-            row_id = connection.execute(
-                text(
-                    f"INSERT INTO activation ({_COLUMNS}) VALUES (:task_id, :model_sha256, "
-                    ":provenance, :basis, :basis_record_id, :platform_commit, :activated_at) "
-                    "RETURNING id"
-                ),
-                {
-                    "task_id": activation.task_id,
-                    "model_sha256": activation.model_sha256,
-                    "provenance": activation.provenance.value,
-                    "basis": activation.basis.value,
-                    "basis_record_id": activation.basis_record_id,
-                    "platform_commit": activation.platform_commit,
-                    "activated_at": to_storage_time(activation.activated_at),
-                },
-            ).scalar_one()
-        return RecordedActivation(id=int(row_id), activation=activation)
+        row_id = self._table.insert(
+            {
+                "task_id": activation.task_id,
+                "model_sha256": activation.model_sha256,
+                "provenance": activation.provenance.value,
+                "basis": activation.basis.value,
+                "basis_record_id": activation.basis_record_id,
+                "platform_commit": activation.platform_commit,
+                "activated_at": to_storage_time(activation.activated_at),
+            }
+        )
+        return RecordedActivation(id=row_id, activation=activation)
 
     def latest(self, task_id: str) -> RecordedActivation | None:
         """The task's newest activation, naming its serving model; ``None`` before any."""
-        rows = self._select(task_id, "ORDER BY id DESC LIMIT 1")
+        rows = self._select(task_id, newest_only=True)
         return rows[0] if rows else None
 
     def history(self, task_id: str) -> tuple[RecordedActivation, ...]:
         """Every activation of the task, oldest first."""
-        return self._select(task_id, "ORDER BY id")
+        return self._select(task_id)
 
-    def _select(self, task_id: str, order: str) -> tuple[RecordedActivation, ...]:
-        with self._engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    text(f"SELECT id, {_COLUMNS} FROM activation WHERE task_id = :task_id {order}"),
-                    {"task_id": task_id},
-                )
-                .mappings()
-                .all()
-            )
+    def _select(self, task_id: str, *, newest_only: bool = False) -> tuple[RecordedActivation, ...]:
+        rows = self._table.rows("task_id = :task_id", {"task_id": task_id}, newest_only=newest_only)
         return tuple(_from_row(row) for row in rows)
 
 
