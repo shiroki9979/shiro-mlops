@@ -33,17 +33,16 @@ from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, V
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.pipelines.task_pipelines import platform_model_store
+from shiro_mlops.pipelines.handoff_evaluation import platform_handoff_evaluator
 from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation
-from shiro_mlops.tasks.handoff_evaluation import HandoffEvaluator, HandoffRecords
+from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.output_contracts import Score
+from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
@@ -208,7 +207,8 @@ class ScoredStandIn:
     verdict: Verdict
     opponents: list[str | None] = field(default_factory=list)
 
-    def __call__(self, task, candidate, opponent, runtime, *, provenance, as_of) -> GateEvaluation:
+    def __call__(self, match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+        candidate, opponent = match.candidate, match.opponent
         self.opponents.append(None if opponent is None else opponent.sha256)
 
         def side(sha256: str, metric: float) -> ContenderScore:
@@ -217,7 +217,7 @@ class ScoredStandIn:
         return GateEvaluation(
             verdict=self.verdict,
             reason="stand-in",
-            provenance=provenance,
+            provenance=match.provenance,
             core_metric="mape",
             scorer_version=1,
             tolerance=None,
@@ -379,20 +379,11 @@ def _launch_new(repository: TimeSeriesRepository, launched: set[str]) -> list[Ru
 def _on(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
     """Ticks at ``at``, and the verdicts its runs record are stamped ``at``."""
     monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: at)
-
-    def evaluator_at(engine: Engine) -> HandoffEvaluator:
-        return HandoffEvaluator(
-            platform_model_store(engine),
-            HandoffRecords(
-                handoffs=HandoffStore(engine),
-                reports=ServabilityReportStore(engine),
-                verdicts=GateVerdictStore(engine),
-                worktree_updates=WorktreeUpdateStore(engine),
-            ),
-            clock=lambda: at,
-        )
-
-    monkeypatch.setattr(pipeline, "platform_handoff_evaluator", evaluator_at)
+    monkeypatch.setattr(
+        pipeline,
+        "platform_handoff_evaluator",
+        lambda engine: platform_handoff_evaluator(engine, clock=lambda: at),
+    )
 
 
 def test_a_stale_pin_judged_inconclusive_is_evaluated_again_the_next_day_once(
@@ -416,6 +407,46 @@ def test_a_stale_pin_judged_inconclusive_is_evaluated_again_the_next_day_once(
     assert [len(first_day), len(later_that_day), len(next_day)] == [1, 0, 1]
     assert scored.opponents == [b, b]
     assert _verdicts(engine, sha256)[-1] == (Verdict.PASSED, b)
+
+
+def test_a_package_is_evaluated_at_most_once_a_day_even_when_the_serving_model_changes(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale pin judged inconclusive against B; C serves later that day. The next
+    evaluation is the next day's, against C, though both reasons are due then."""
+    engine = test_repo.engine
+    sha256, b = _passed_against_a_then_b_serves(engine)
+    _desire(TASK, pinned=sha256)
+    scored = _scored(monkeypatch, Verdict.INCONCLUSIVE)
+    launched: set[str] = set()
+
+    _on(monkeypatch, TODAY)
+    first_day = _launch_new(test_repo, launched)
+    c = _serving_platform_model(engine, 3)
+    _on(monkeypatch, TODAY + timedelta(hours=6))
+    later_that_day = _launch_new(test_repo, launched)
+    _on(monkeypatch, TODAY + timedelta(days=1))
+    next_day = _launch_new(test_repo, launched)
+
+    assert [len(first_day), len(later_that_day), len(next_day)] == [1, 0, 1]
+    assert scored.opponents == [b, c]
+
+
+def test_a_package_whose_newest_verdict_is_inconclusive_is_evaluated_daily_though_it_once_passed(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec #456: ``inconclusive`` is evaluated again daily, after a pass that went stale too."""
+    engine = test_repo.engine
+    sha256, b = _passed_against_a_then_b_serves(engine)
+    _verdict(engine, sha256, b, Verdict.INCONCLUSIVE, at=YESTERDAY)
+    scored = _scored(monkeypatch, Verdict.PASSED)
+
+    (request,) = _tick_and_run(test_repo)
+
+    assert request.tags[pipeline.HANDOFF_REASON_TAG] == "inconclusive"
+    assert scored.opponents == [b]
+    assert _verdicts(engine, sha256)[-1] == (Verdict.PASSED, b)
+    assert _tick(test_repo) == []
 
 
 def test_a_stale_pass_that_is_not_pinned_is_not_evaluated_again(

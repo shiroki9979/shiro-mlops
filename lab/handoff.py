@@ -32,7 +32,7 @@ from shiro_mlops.tasks.artifact import (
     write_handoff_artifact,
 )
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
-from shiro_mlops.tasks.gate import Contender, GateEvaluation, evaluate_gate
+from shiro_mlops.tasks.gate import Contender, GateEvaluation, GateMatch, evaluate_gate
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     load_model_with_sha256,
@@ -128,11 +128,11 @@ def preview_gate(
     ``opponent`` ``None`` is the output contract's naive baseline. The result is the
     platform's ``GateEvaluation``; nothing is recorded.
     """
-    return evaluate_gate(
+    match = GateMatch(
         task,
         package_contender(candidate),
         opponent,
-        open_freeze(freeze),
-        provenance=Provenance.HANDOFF,
+        Provenance.HANDOFF,
         as_of=read_freeze_manifest(freeze).frozen_at,
     )
+    return evaluate_gate(match, open_freeze(freeze))

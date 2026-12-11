@@ -172,7 +172,7 @@ def _evaluate(
     provenance: Provenance = Provenance.PLATFORM,
 ):
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    return evaluate_gate(task, candidate, opponent, runtime, provenance=provenance, as_of=AS_OF)
+    return evaluate_gate(GateMatch(task, candidate, opponent, provenance, as_of=AS_OF), runtime)
 
 
 @pytest.fixture
@@ -267,9 +267,8 @@ def test_a_window_without_any_high_load_hour_is_inconclusive_not_failed(
         ),
     )
 
-    evaluation = evaluate_gate(
-        task, candidate, None, task_runtime(test_repo), provenance=Provenance.PLATFORM, as_of=AS_OF
-    )
+    match = GateMatch(task, candidate, None, Provenance.PLATFORM, as_of=AS_OF)
+    evaluation = evaluate_gate(match, task_runtime(test_repo))
 
     assert evaluation.verdict is Verdict.INCONCLUSIVE
     assert evaluation.candidate.score.core_metric is None
@@ -289,7 +288,7 @@ def test_anomaly_flags_are_scored_on_windows_with_injected_anomalies(
     )
 
     evaluation = evaluate_gate(
-        task, candidate, None, runtime, provenance=Provenance.PLATFORM, as_of=AS_OF
+        GateMatch(task, candidate, None, Provenance.PLATFORM, as_of=AS_OF), runtime
     )
 
     metrics = evaluation.candidate.score.metrics
@@ -363,3 +362,35 @@ def test_too_few_days_both_models_were_admitted_at_is_inconclusive(
     assert evaluation.opponent is not None
     assert evaluation.opponent.admitted_origins < evaluation.candidate.admitted_origins
     assert evaluation.verdict is Verdict.INCONCLUSIVE
+
+
+def test_ten_days_of_origins_are_inconclusive_even_for_a_candidate_admitted_at_fewer(
+    runtime: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    """Spec #479: 10 days after the training cutoffs is inconclusive; lower availability
+    cannot fail a candidate before the window could judge it (ADR-0020 §2.3)."""
+    series = actual.set_index("datetime")["load_mw"]
+    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, TEN_DAY_CUTOFF)
+    refused = _RefusedBefore(_ScaledActual(series, 1.0), TEN_DAY_CUTOFF + timedelta(days=2))
+    candidate = Contender(A, DeclaredModel(refused, declaration))
+
+    evaluation = _evaluate(runtime, candidate, _load_curve_model(actual, B, 1.05))
+
+    assert evaluation.opponent is not None
+    assert evaluation.candidate.admitted_origins < evaluation.opponent.admitted_origins
+    assert evaluation.verdict is Verdict.INCONCLUSIVE
+
+
+def test_a_candidate_admitted_on_far_fewer_days_of_a_full_window_fails(
+    runtime: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    """Spec #479: lower availability loses once the window could judge; here the common
+    origins span only the last 2 days, yet the verdict is ``failed``, not inconclusive."""
+    series = actual.set_index("datetime")["load_mw"]
+    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
+    refused = _RefusedBefore(_ScaledActual(series, 1.0), AS_OF - timedelta(days=2))
+    candidate = Contender(A, DeclaredModel(refused, declaration))
+
+    evaluation = _evaluate(runtime, candidate, _load_curve_model(actual, B, 1.05))
+
+    assert evaluation.verdict is Verdict.FAILED

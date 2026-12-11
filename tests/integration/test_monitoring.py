@@ -374,15 +374,35 @@ def test_a_cleaned_up_platform_model_while_pinned_is_listed_as_not_evaluated(
     assert report.status is HealthStatus.HEALTHY
 
 
+def _day(days_before_as_of: int) -> datetime:
+    """An hour before ``AS_OF``'s time of day, ``days_before_as_of`` calendar days earlier."""
+    return AS_OF - timedelta(days=days_before_as_of, hours=1)
+
+
+def _unservable(records: PlatformRecords, sha256: str, *, at: datetime) -> None:
+    records.servability.append(
+        ServabilityCheck(
+            task_id=TASK.task_id,
+            model_sha256=sha256,
+            provenance=Provenance.PLATFORM,
+            servable=False,
+            stage="load",
+            violations=({"rule": "load-failed", "path": "model.txt", "message": "broken"},),
+            platform_commit=None,
+            checked_at=at,
+        )
+    )
+
+
 @pytest.mark.parametrize(("days", "warns"), [(2, False), (3, True)])
 def test_platform_training_without_a_win_warns_on_the_third_day(
     runtime: TaskRuntime, records: PlatformRecords, models: _Models, days: int, warns: bool
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
-    _verdict(records, PLATFORM, Verdict.PASSED, at=AS_OF - timedelta(days=5))
+    _verdict(records, PLATFORM, Verdict.PASSED, at=_day(days))
     for day in range(days):
-        _verdict(records, OTHER, Verdict.FAILED, at=AS_OF - timedelta(days=day, hours=1))
+        _verdict(records, OTHER, Verdict.FAILED, at=_day(day))
 
     report = _monitor(runtime, records, models)
 
@@ -391,46 +411,87 @@ def test_platform_training_without_a_win_warns_on_the_third_day(
     assert (report.status is HealthStatus.WARNING) is warns
 
 
-def test_days_without_a_win_count_only_while_consecutive(
+def test_a_day_without_any_training_result_still_counts_as_a_day_without_a_win(
     runtime: TaskRuntime, records: PlatformRecords, models: _Models
 ) -> None:
-    """Spec: 3 consecutive days without a win warn. Results on 3 days after the last win,
-    with a day between them that has no result, are 2 consecutive days at most."""
+    """Training that failed outright leaves no result, and the platform model went another
+    day without an update (spec #456: someone learns it has not been updated for days)."""
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
-    _verdict(records, PLATFORM, Verdict.PASSED, at=AS_OF - timedelta(days=5))
-    for day in (0, 1, 3):
-        _verdict(records, OTHER, Verdict.FAILED, at=AS_OF - timedelta(days=day, hours=1))
+    _verdict(records, PLATFORM, Verdict.PASSED, at=_day(3))
+    for day in (0, 2):
+        _verdict(records, OTHER, Verdict.FAILED, at=_day(day))
 
     report = _monitor(runtime, records, models)
 
-    assert report.platform_days_without_win == 2
+    assert report.platform_days_without_win == 3
+    assert WarningSource.NO_PLATFORM_WIN in _sources(report)
+
+
+def test_a_win_the_day_before_as_of_ends_an_older_run_without_wins(
+    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+) -> None:
+    models.store(PLATFORM, 1.05)
+    _activate(records, PLATFORM)
+    for day in (6, 5, 4, 0):
+        _verdict(records, OTHER, Verdict.FAILED, at=_day(day))
+    _verdict(records, PLATFORM, Verdict.PASSED, at=_day(1))
+
+    report = _monitor(runtime, records, models)
+
+    assert report.platform_days_without_win == 1
     assert WarningSource.NO_PLATFORM_WIN not in _sources(report)
 
 
-def test_a_day_whose_training_result_was_not_servable_counts_as_a_day_without_a_win(
+def test_the_day_of_as_of_counts_once_its_training_left_a_result_even_unservable(
     runtime: TaskRuntime, records: PlatformRecords, models: _Models
 ) -> None:
-    """A result failing the servability check gets no verdict, yet that day had no win."""
+    """Whether today's training should have finished cannot be told from its schedule, so
+    today counts only once a result of today is recorded; one that failed the servability
+    check gets no verdict, yet it is today's result without a win."""
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
-    _verdict(records, PLATFORM, Verdict.PASSED, at=AS_OF - timedelta(days=5))
-    _verdict(records, OTHER, Verdict.FAILED, at=AS_OF - timedelta(hours=1))
-    for day in (1, 2):
-        records.servability.append(
-            ServabilityCheck(
-                task_id=TASK.task_id,
-                model_sha256=f"{day}" * 64,
-                provenance=Provenance.PLATFORM,
-                servable=False,
-                stage="load",
-                violations=({"rule": "load-failed", "path": "model.txt", "message": "broken"},),
-                platform_commit=None,
-                checked_at=AS_OF - timedelta(days=day, hours=1),
-            )
-        )
+    _verdict(records, PLATFORM, Verdict.PASSED, at=_day(3))
+    for day in (2, 1):
+        _verdict(records, OTHER, Verdict.FAILED, at=_day(day))
 
-    report = _monitor(runtime, records, models)
+    before = _monitor(runtime, records, models)
+    _unservable(records, OTHER, at=_day(0))
+    after = _monitor(runtime, records, models)
+
+    assert before.platform_days_without_win == 2
+    assert WarningSource.NO_PLATFORM_WIN not in _sources(before)
+    assert after.platform_days_without_win == 3
+    assert WarningSource.NO_PLATFORM_WIN in _sources(after)
+
+
+def test_platform_training_that_never_won_counts_from_its_first_result(
+    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+) -> None:
+    models.store(PLATFORM, 1.05)
+    _activate(records, PLATFORM)
+
+    without_results = _monitor(runtime, records, models)
+    for day in (2, 0):
+        _verdict(records, OTHER, Verdict.FAILED, at=_day(day))
+    never_won = _monitor(runtime, records, models)
+
+    assert without_results.platform_days_without_win == 0
+    assert never_won.platform_days_without_win == 3
+    assert WarningSource.NO_PLATFORM_WIN in _sources(never_won)
+
+
+def test_days_without_a_win_end_at_as_of_and_ignore_later_records(
+    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+) -> None:
+    models.store(PLATFORM, 1.05)
+    _activate(records, PLATFORM, at=AS_OF - timedelta(days=4))
+    _verdict(records, PLATFORM, Verdict.PASSED, at=_day(6))
+    for day in (5, 4, 3):
+        _verdict(records, OTHER, Verdict.FAILED, at=_day(day))
+    _verdict(records, OTHER, Verdict.PASSED, at=_day(0))
+
+    report = _monitor(runtime, records, models, as_of=AS_OF - timedelta(days=3))
 
     assert report.platform_days_without_win == 3
     assert WarningSource.NO_PLATFORM_WIN in _sources(report)

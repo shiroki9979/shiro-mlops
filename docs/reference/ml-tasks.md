@@ -190,6 +190,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
 - `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
+- `scored_on`（`ScoredOn`）：評分器比較的是什麼，閘門依它決定怎麼預測與配對（§8.1）。負載曲線與高負載預警為 `forecast_pairs`（每個提前時數的預測對目標小時的實際負載），異常旗標為 `injected_windows`（每個起點最新的時間窗，乾淨的與注入各種合成異常的）。新增同一種的契約只需在本模組定義；新的種類另要在閘門加上對應的評分方式。
 - `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
 - `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
 - `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`tasks/monitoring.py` 的 `monitor_serving`）以這條規則判定重播現役模型得到的分數，核心指標另以契約的 `core_metric` 為鍵放進 `metrics`；評估窗撐不起核心指標時不判定（[Dagster 排程](dagster-schedules.md) 的「監控報告」）。
@@ -340,27 +341,28 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 ### 8.1 評估窗與評分
 
 - **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
-- **配對足夠**：負載曲線與高負載預警的每個提前時數 1–168，都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有實際負載的目標小時；異常旗標的起點要涵蓋 7 個日期。只算共同起點（見下）。不足判 `inconclusive`，但候選通過關卡的起點少於對手時先判 `failed`（§8.2）。
+- **配對足夠**：負載曲線與高負載預警的每個提前時數 1–168，都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有實際負載的目標小時；異常旗標的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手通過預測輸入關卡的起點計算（對手是 naive 基準時以評估窗內所有起點計算）；再看**共同起點**（見下）是否足夠。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
 - **預測**：負載曲線與高負載預警在每個起點預測到最後一個實際負載小時為止（最多 168 小時）；異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
 
 ### 8.2 勝出規則（`judge`）
 
-`judge(candidate, opponent, *, provenance, higher_is_better, tolerance, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準：
+`judge(candidate, opponent, *, provenance, higher_is_better, tolerance, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `evaluate_gate` 在評估時算出：
 
-1. 候選通過關卡的起點數少於對手：`failed`，不論核心指標，也不論共同起點上的配對是否足夠（同一組起點，比例與個數等價）。對手是 naive 基準時不判。
-2. 配對不足：`inconclusive`。
-3. 任一方核心指標無法計算（例如評估窗內沒有任何高負載的小時）：`inconclusive`，不判 `failed`。
-4. 候選未達契約的必要條件（`Score.qualified`，例如異常旗標的誤報率上限）：`failed`；只有對手未達時：`passed`。
-5. 平台訓練的結果：在相對容忍幅度 `[gate] tolerance`（§1）內即 `passed`，打平亦同（選較新的）。越低越好時上限為對手 × (1 + tolerance)，越高越好時下限為對手 × (1 − tolerance)。例：對手 MAPE 5.00、容忍 5%，候選 5.20 通過、5.30 落敗；對手 F1 0.80，候選 0.77 通過（下限 0.76）。
-6. 交付包：必須嚴格優於對手，打平即 `failed`。
+1. 評估窗本身不足（`enough_window` 為否）：`inconclusive`，不論雙方通過關卡的起點數。資料不足不讓候選落敗，資料足夠後重評（例：訓練截止之後只有 10 天的起點）。
+2. 候選通過關卡的起點數少於對手：`failed`，不論核心指標，也不論共同起點上的配對是否足夠（同一組起點，比例與個數等價）。例：對手 310、候選 300，或對手 310、候選 50。對手是 naive 基準時不判。
+3. 共同起點的配對不足（`enough_pairs` 為否）：`inconclusive`。
+4. 任一方核心指標無法計算（例如評估窗內沒有任何高負載的小時）：`inconclusive`，不判 `failed`。
+5. 候選未達契約的必要條件（`Score.qualified`，例如異常旗標的誤報率上限）：`failed`；只有對手未達時：`passed`。
+6. 平台訓練的結果：在相對容忍幅度 `[gate] tolerance`（§1）內即 `passed`，打平亦同（選較新的）。越低越好時上限為對手 × (1 + tolerance)，越高越好時下限為對手 × (1 − tolerance)。例：對手 MAPE 5.00、容忍 5%，候選 5.20 通過、5.30 落敗；對手 F1 0.80，候選 0.77 通過（下限 0.76）。
+7. 交付包：必須嚴格優於對手，打平即 `failed`。
 
 ### 8.3 判定與沿用
 
 | 函式 | 行為 |
 | :--- | :--- |
-| `evaluate_gate(task, candidate, opponent, runtime, *, provenance, as_of) -> GateEvaluation` | 評估一次，不寫紀錄。`candidate`／`opponent` 為 `Contender(sha256, model)`；`opponent` 為 `None` 時對手是 naive 基準（冷啟動）。結果含判定與原因、核心指標名稱、評分器版本、容忍幅度（交付包為 `None`）、評估窗的第一與最後起點與起點數、雙方的 `ContenderScore`（`score`、`admitted_origins`、`rejected`），以及 naive 基準的 `Score`（有對手時仍列出，不參與判定）；`to_verdict(task_id, evaluated_at=...)` 轉為 `gate_verdict` 的一列 |
-| `GateMatch(task, candidate, opponent, provenance, as_of)` | 一次比較的雙方與條件：`provenance` 是候選的出處種類，決定勝出規則（§8.2）。`evaluate(runtime)` 即以這些欄位呼叫 `evaluate_gate` |
+| `GateMatch(task, candidate, opponent, provenance, as_of)` | 一次比較的雙方與條件：`candidate`／`opponent` 為 `Contender(sha256, model)`，`opponent` 為 `None` 時對手是 naive 基準（冷啟動）；`provenance` 是候選的出處種類，決定勝出規則（§8.2）；評估窗以 `as_of` 為終點 |
+| `evaluate_gate(match, runtime) -> GateEvaluation` | 評估一場 `GateMatch` 一次，不寫紀錄；閘門、監控與研究空間的預覽都經這個入口。結果含判定與原因、核心指標名稱、評分器版本、容忍幅度（交付包為 `None`）、評估窗的第一與最後起點與起點數、雙方的 `ContenderScore`（`score`、`admitted_origins`、`rejected`），以及 naive 基準的 `Score`（有對手時仍列出，不參與判定）；`to_verdict(task_id, evaluated_at=...)` 轉為 `gate_verdict` 的一列 |
 | `gate_candidate(match, runtime, verdicts, *, clock=taiwan_now) -> GateOutcome(recorded, evaluated)` | 先以 `standing_verdict` 找現有判定：候選已有 `failed` 時直接回傳，不論對手是誰都不再評估；同一對手與評分器版本已有 `passed` 時沿用。否則評估並寫入一筆新判定（`inconclusive` 每次都重評、另寫一列）。`evaluated` 表示這次是否評估 |
 | `standing_verdict(verdicts, *, opponent_sha256, scorer_version)` | 一個候選的判定（由舊到新）中仍然算數的那一筆：最早的 `failed`，否則最新一筆對 `opponent_sha256` 與 `scorer_version` 仍然有效的 `passed`；都沒有時為 `None` |
 | `verdict_holds(verdict, *, opponent_sha256, scorer_version)` | `passed` 的判定是否仍可讓候選取代 `opponent_sha256`：對手與評分器版本都要相同，否則視同過時，要對目前的對手重評（釘選的交付包由 §10.2 的 sensor 觸發） |
@@ -447,8 +449,8 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `delete <sha256>` | 只刪除從未生效、而且不在等待判定的交付包的成品（`delete_model`）；紀錄都保留。生效過或等待判定時拒絕 |
 | `delete-freeze <file>` | 刪除凍結檔與同名的 `.json` 清單；被任何保留中的交付包（成品仍在 `DATA_DIR/handoffs`）引用時拒絕 |
 
-- **等待判定**（`awaiting_verdict`）：最新一次交付之後還沒有可服務檢查；或最新的檢查可服務、但還沒有 `passed` 或 `failed` 的判定（尚未評估或 `inconclusive`）。不可服務的交付包不等待判定，可以刪除，修正後重新交付。
-- **已待定的天數**（`pending_days`）：判定全部是 `inconclusive` 時，自第一筆判定起算的整天數；否則為 `null`。
+- **等待判定**（`awaiting_verdict`）：最新一次交付之後還沒有可服務檢查；或最新的檢查可服務、但還沒有任何判定，或最新一筆判定是 `inconclusive`。不可服務的交付包不等待判定，可以刪除，修正後重新交付。
+- **已待定的天數**（`pending_days`）：依最新一筆判定決定。它是 `inconclusive` 時，自最後這一段連續 `inconclusive` 的第一筆起算的整天數（`pending_since`），因此通過判定過時、被釘選後對新的對手判 `inconclusive` 的交付包，從那一筆起重新算待定；最新一筆是 `passed` 或 `failed` 時為 `null`。
 - **可退回的 SHA**（`rollback_sha256s`）：同一個 ML 任務下有過生效紀錄、成品仍在存放區（依生效紀錄的出處種類）的 SHA，依第一次生效的順序，含目前的現役模型。
 
 ### 10.2 評估（`HandoffEvaluator`）
@@ -458,7 +460,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `EvaluationReason` | 何時到期 | run 做什麼 |
 | :--- | :--- | :--- |
 | `submitted` | 一份交付包最新一次交付晚於它最新一次可服務檢查 | 可服務檢查（`expected_sha256` 為存放的 SHA，`source_revision_on_dev` 取最新一次交付的祖先檢查），報告寫入 `servability_report`。可服務而且這份交付包還沒有任何判定時進閘門；相同位元組重新交付只重做檢查，沿用既有判定 |
-| `inconclusive` | 最新的檢查可服務、判定全部是 `inconclusive`，最新一筆判定的日期早於今天 | 對現役模型重評一次；第一次有足夠資料的評估即為終局，之後不再到期。`failed` 永不重評 |
-| `stale_pin` | 期望狀態的 `pinned_model` 是它，而且 `Reconciler.plan` 判 `reconcile-stale-verdict`（§9.3）；今天還沒有對現役模型與目前評分器版本的判定 | 對現役模型重評一次，仍須嚴格優於，落敗即終局；判 `inconclusive` 時隔天再到期，同 `inconclusive`。沒有被釘選的過時 `passed` 不重評 |
+| `inconclusive` | 最新的檢查可服務、最新一筆判定是 `inconclusive`（之前有過 `passed` 也算），而且最新一筆判定的日期早於今天 | 對現役模型重評一次；第一次有足夠資料的評估即為終局，之後不再到期。`failed` 永不重評 |
+| `stale_pin` | 期望狀態的 `pinned_model` 是它，而且 `Reconciler.plan` 判 `reconcile-stale-verdict`（§9.3）；最新一筆判定的日期早於今天 | 對現役模型重評一次，仍須嚴格優於，落敗即終局；判 `inconclusive` 時成為待定，隔天再到期。沒有被釘選的過時 `passed` 不重評 |
 
-同一份交付包同時符合多項時只取一項，優先序 `submitted`、`stale_pin`、`inconclusive`。`DueEvaluation.run_key` 命名這一次評估（`<task_id>/<sha256>/submitted/<交付紀錄 id>`、`.../inconclusive/<日期>`、`.../stale_pin/<現役 SHA 或 naive>/<評分器版本>/<日期>`），sensor 以它避免同一天重複啟動。Dagster 的 sensor 與 job 見 [Dagster 排程](dagster-schedules.md)。
+同一份交付包同時符合多項時只取一項，優先序 `submitted`、`stale_pin`、`inconclusive`。`DueEvaluation.run_key` 命名這一次評估：`submitted` 為 `<task_id>/<sha256>/submitted/<交付紀錄 id>`；`inconclusive` 與 `stale_pin` 都是重評，共用 `<task_id>/<sha256>/reevaluation/<日期>`。sensor 以 run key 避免重複啟動，因此每份交付包每天最多一個重評的 run：當天先到期的是哪一項、之後現役模型是否又換了一份，都不再啟動第二個，隔天再對當時的現役模型重評。當天已有判定的交付包（例如當天交付並進了閘門）也等到隔天。Dagster 的 sensor 與 job 見 [Dagster 排程](dagster-schedules.md)。

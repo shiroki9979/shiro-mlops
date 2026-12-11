@@ -7,11 +7,13 @@ final actual load. Nothing a model carries about its own evaluation is trusted.
 
 - **Window** (``evaluation_window``): issue times later than the later of both training
   cutoffs, in the ``GATE_WINDOW`` ending at ``as_of``, whose first target hour already
-  has actual load. Every lead hour needs pairs on ``MIN_PAIR_DAYS`` calendar days, or
-  the verdict is ``inconclusive``.
-- **Common origins and availability**: the core metric is computed only on origins
-  both models were admitted at by the prediction input gate; a candidate admitted at
-  fewer origins than its opponent fails.
+  has actual load. Every lead hour needs pairs on ``MIN_PAIR_DAYS`` calendar days of the
+  origins the opponent was admitted at (all of them for the naive baseline), or the
+  verdict is ``inconclusive``: too little data never fails a candidate.
+- **Common origins and availability**: in a window long enough, a candidate admitted
+  at fewer origins than its opponent fails. The core metric is computed only on origins
+  both models were admitted at by the prediction input gate; too few days of pairs on
+  them is ``inconclusive``.
 - **Winning** (``judge``): a platform training result wins within the task's
   ``[gate] tolerance`` (a tie goes to the newer model); a hand-off must be strictly
   better. A core metric the window cannot support is ``inconclusive``, never ``failed``.
@@ -30,8 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Protocol, assert_never, cast
 
 import numpy as np
 import pandas as pd
@@ -50,11 +51,11 @@ from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inp
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.output_contracts import (
     ANOMALY_FLAG,
-    HIGH_LOAD_ALERT,
-    LOAD_CURVE,
     ORIGIN_COL,
     AnomalyFlag,
+    OutputContract,
     Score,
+    ScoredOn,
     SyntheticAnomaly,
     get_output_contract,
 )
@@ -146,17 +147,26 @@ def judge(
     provenance: Provenance,
     higher_is_better: bool,
     tolerance: float,
+    enough_window: bool,
     enough_pairs: bool,
 ) -> Judgement:
     """Decide a verdict from both sides' standings, in the order ADR-0020 §2.3 sets.
 
-    A candidate admitted at fewer origins than its opponent ``failed``, whatever its
-    core metric and however few the pairs on the common origins; then too few days of
-    pairs is ``inconclusive``; a core metric either side lacks is ``inconclusive``; a candidate outside the contract's necessary condition
-    ``failed``. Otherwise a platform training result (``provenance`` platform) passes
-    within the relative ``tolerance``, ties included, and a hand-off passes only when
-    strictly better.
+    A window too short to judge (``enough_window`` false) is ``inconclusive``, however
+    few origins the candidate was admitted at. In a window long enough, a candidate
+    admitted at fewer origins than its opponent ``failed``, whatever its core metric
+    and however few the pairs on the common origins. Then too few days of common pairs
+    (``enough_pairs`` false) is ``inconclusive``, and so is a core metric either side
+    lacks; a candidate outside the contract's necessary condition ``failed``. Otherwise
+    a platform training result (``provenance`` platform) passes within the relative
+    ``tolerance``, ties included, and a hand-off passes only when strictly better.
     """
+    if not enough_window:
+        return Judgement(
+            Verdict.INCONCLUSIVE,
+            f"fewer than {MIN_PAIR_DAYS} days of pairs at some lead hour on the origins "
+            "the opponent could be scored at",
+        )
     if (
         opponent.admitted_origins is not None
         and candidate.admitted_origins is not None
@@ -170,7 +180,7 @@ def judge(
     if not enough_pairs:
         return Judgement(
             Verdict.INCONCLUSIVE,
-            f"fewer than {MIN_PAIR_DAYS} days of pairs at some lead hour in the window",
+            f"fewer than {MIN_PAIR_DAYS} days of pairs at some lead hour on the common origins",
         )
     if candidate.core_metric is None or opponent.core_metric is None:
         return Judgement(Verdict.INCONCLUSIVE, "the core metric cannot be computed in the window")
@@ -271,19 +281,27 @@ def evaluation_window(
     )
 
 
-def evaluate_gate(
-    task: TaskDefinition,
-    candidate: Contender,
-    opponent: Contender | None,
-    runtime: TaskRuntime,
-    *,
-    provenance: Provenance,
-    as_of: datetime,
-) -> GateEvaluation:
-    """Score ``candidate`` and ``opponent`` (``None``: the naive baseline) on the window and judge.
+@dataclass(frozen=True)
+class GateMatch:
+    """One task's ``candidate`` against ``opponent`` (``None``: the naive baseline) as of a time.
+
+    ``provenance`` is the candidate's; it picks the winning rule (``judge``).
+    """
+
+    task: TaskDefinition
+    candidate: Contender
+    opponent: Contender | None
+    provenance: Provenance
+    as_of: datetime
+
+
+def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+    """Score the match's candidate and opponent on the window ending at its ``as_of``, and judge.
 
     Writes nothing; ``gate_candidate`` records the verdict.
     """
+    task, candidate, opponent = match.task, match.candidate, match.opponent
+    provenance, as_of = match.provenance, match.as_of
     contract = get_output_contract(task.output_contract)
     actual = runtime.hourly_actual_load.series(
         start=None, end=floor_to_hour(as_of) + ONE_HOUR, known_by=None, subject=task.subject
@@ -296,7 +314,7 @@ def evaluate_gate(
         as_of=as_of,
         last_actual_hour=None if last_actual is None else last_actual.to_pydatetime(),
     )
-    scoring = _SCORINGS[contract.name]
+    scoring = _scoring(contract)
     runs = _predict_at_origins(task, sides, runtime, origins, scoring, last_actual)
     common = set(runs[0].predicted)
     for run in runs[1:]:
@@ -315,6 +333,9 @@ def evaluate_gate(
         provenance=provenance,
         higher_is_better=contract.higher_is_better,
         tolerance=task.gate.tolerance,
+        enough_window=scoring.enough_pairs(
+            list(origins) if opponent is None else sorted(runs[1].predicted), actual
+        ),
         enough_pairs=scoring.enough_pairs(sorted(common), actual),
     )
     results = [
@@ -380,31 +401,6 @@ def standing_verdict(
     return None
 
 
-@dataclass(frozen=True)
-class GateMatch:
-    """One task's ``candidate`` against ``opponent`` (``None``: the naive baseline) as of a time.
-
-    ``provenance`` is the candidate's; it picks the winning rule (``judge``).
-    """
-
-    task: TaskDefinition
-    candidate: Contender
-    opponent: Contender | None
-    provenance: Provenance
-    as_of: datetime
-
-    def evaluate(self, runtime: TaskRuntime) -> GateEvaluation:
-        """``evaluate_gate`` on this match; writes nothing."""
-        return evaluate_gate(
-            self.task,
-            self.candidate,
-            self.opponent,
-            runtime,
-            provenance=self.provenance,
-            as_of=self.as_of,
-        )
-
-
 def gate_candidate(
     match: GateMatch,
     runtime: TaskRuntime,
@@ -427,7 +423,7 @@ def gate_candidate(
     )
     if standing is not None:
         return GateOutcome(recorded=standing, evaluated=False)
-    evaluation = match.evaluate(runtime)
+    evaluation = evaluate_gate(match, runtime)
     recorded = verdicts.append(evaluation.to_verdict(task.task_id, evaluated_at=clock()))
     return GateOutcome(recorded=recorded, evaluated=True)
 
@@ -460,7 +456,7 @@ class _Scoring(Protocol):
     def injections(self) -> Sequence[str]: ...
 
     def enough_pairs(self, origins: Sequence[pd.Timestamp], actual: pd.DataFrame) -> bool:
-        """Whether ``origins``, the common ones where every side was admitted, hold enough pairs."""
+        """Whether ``origins`` hold enough pairs: the opponent's for the window, the common ones after."""
         ...
 
     def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score: ...
@@ -534,14 +530,14 @@ class _AnomalyScoring:
         return self.contract.score(never, dict.fromkeys(SyntheticAnomaly, never))
 
 
-_SCORINGS: Mapping[str, _Scoring] = MappingProxyType(
-    {
-        LOAD_CURVE.name: _ForecastScoring(LOAD_CURVE),
-        HIGH_LOAD_ALERT.name: _ForecastScoring(HIGH_LOAD_ALERT),
-        ANOMALY_FLAG.name: _AnomalyScoring(ANOMALY_FLAG),
-    }
-)
-"""How the gate scores each output contract, by the contract's name."""
+def _scoring(contract: OutputContract[Any]) -> _Scoring:
+    """How the gate scores ``contract``, by what its scorer compares (``scored_on``)."""
+    shape = contract.scored_on
+    if shape is ScoredOn.FORECAST_PAIRS:
+        return _ForecastScoring(cast(_ForecastContract, contract))
+    if shape is ScoredOn.INJECTED_WINDOWS:
+        return _AnomalyScoring(cast(AnomalyFlag, contract))
+    assert_never(shape)
 
 
 def _frames(

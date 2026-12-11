@@ -9,16 +9,19 @@ the ``handoff_evaluation`` sensor launches, never in the API (ADR-0020 §2.3, §
   ``servability-source-revision-not-on-dev``) and, when it is servable and has no
   verdict yet, gates it against the serving model (the naive baseline before any).
   Submitting the same bytes again checks them again but keeps their verdicts.
-- ``inconclusive``: a servable package whose verdicts are all ``inconclusive``, once a
-  day, against the model serving at that moment. The first verdict reached on enough
-  data is final.
+- ``inconclusive``: a servable package whose newest verdict is ``inconclusive``, against
+  the model serving at that moment. The first verdict reached on enough data is final.
 - ``stale_pin``: the desired state pins the package and its ``passed`` verdict is stale
   (the reconciler plans ``reconcile-stale-verdict``). It is gated against the serving
-  model, still strictly better or ``failed`` for good; an ``inconclusive`` against it is
-  gated again the next day, as above. A stale pass that is not pinned is never
+  model, still strictly better or ``failed`` for good; an ``inconclusive`` against it
+  makes the package pending, as above. A stale pass that is not pinned is never
   evaluated again.
 
 Each due evaluation carries the run key that keeps the sensor from launching it twice.
+The last two re-evaluate a package at most once a day: never on a day its newest
+verdict was reached (``_judged_on``), and under one run key per package and day
+(``_reevaluation``), so the sensor launches one run whichever reason is due first and
+whatever model serves later that day.
 """
 
 from __future__ import annotations
@@ -40,13 +43,10 @@ from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import Contender, GateMatch, GateOutcome, gate_candidate
 from shiro_mlops.tasks.model_store import ModelStore, load_model_with_sha256, model_directory
-from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.reconciler import Reconciler, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityReport, check_servability
 from shiro_mlops.tasks.serving_state import ServingState
-
-FINAL_VERDICTS = frozenset({Verdict.PASSED, Verdict.FAILED})
 
 
 class EvaluationReason(StrEnum):
@@ -105,23 +105,33 @@ def awaiting_verdict(
     checks: Sequence[RecordedServabilityCheck],
     verdicts: Sequence[RecordedGateVerdict],
 ) -> bool:
-    """Whether a verdict is still to come: unchecked, or servable without a final verdict."""
+    """Whether a verdict is still to come: unchecked, or servable and not yet gated or pending."""
     if needs_check(submissions, checks):
         return True
     return (
         bool(checks)
         and checks[-1].check.servable
-        and not any(recorded.verdict.verdict in FINAL_VERDICTS for recorded in verdicts)
+        and (not verdicts or pending_since(verdicts) is not None)
     )
 
 
 def pending_since(verdicts: Sequence[RecordedGateVerdict]) -> datetime | None:
-    """When a package became pending: its first verdict, when every verdict is ``inconclusive``."""
-    if not verdicts or any(
-        recorded.verdict.verdict is not Verdict.INCONCLUSIVE for recorded in verdicts
-    ):
-        return None
-    return verdicts[0].verdict.evaluated_at
+    """When a package whose newest verdict is ``inconclusive`` became pending, else ``None``.
+
+    That is the first of the trailing run of ``inconclusive`` verdicts: a stale pass
+    judged ``inconclusive`` against a new opponent is pending again from then.
+    """
+    since = None
+    for recorded in reversed(verdicts):
+        if recorded.verdict.verdict is not Verdict.INCONCLUSIVE:
+            break
+        since = recorded.verdict.evaluated_at
+    return since
+
+
+def _judged_on(verdicts: Sequence[RecordedGateVerdict], day: date) -> bool:
+    """Whether the newest of a package's verdicts was reached on ``day`` or later."""
+    return bool(verdicts) and verdicts[-1].verdict.evaluated_at.date() >= day
 
 
 class HandoffEvaluator:
@@ -146,7 +156,7 @@ class HandoffEvaluator:
         *,
         today: date,
     ) -> list[DueEvaluation]:
-        """Every package of a deployed task due for evaluation, in submission order."""
+        """Every package of a deployed task due for evaluation, in submission order; one each."""
         found: dict[tuple[str, str], DueEvaluation] = {}
         for submitted in self._records.handoffs.history():
             task_id, sha256 = submitted.handoff.task_id, submitted.handoff.model_sha256
@@ -161,9 +171,10 @@ class HandoffEvaluator:
             key = (task_id, state.pinned_model)
             if key in found and found[key].reason is EvaluationReason.SUBMITTED:
                 continue
-            stale = self._stale_pin(tasks[task_id], state, today=today)
-            if stale is not None:
-                found[key] = stale
+            if self._stale_pin(tasks[task_id], state, today=today):
+                found[key] = _reevaluation(
+                    task_id, state.pinned_model, EvaluationReason.STALE_PIN, today
+                )
         return list(found.values())
 
     def evaluate(
@@ -182,9 +193,7 @@ class HandoffEvaluator:
             if not report.servable or verdicts:
                 return HandoffEvaluation(report, None)
             return HandoffEvaluation(report, self._gate(task, sha256, runtime, as_of=as_of))
-        if reason is EvaluationReason.INCONCLUSIVE and any(
-            recorded.verdict.verdict in FINAL_VERDICTS for recorded in verdicts
-        ):
+        if reason is EvaluationReason.INCONCLUSIVE and pending_since(verdicts) is None:
             return HandoffEvaluation(None, None)
         return HandoffEvaluation(None, self._gate(task, sha256, runtime, as_of=as_of))
 
@@ -206,43 +215,18 @@ class HandoffEvaluator:
         if (
             checks[-1].check.servable
             and pending_since(verdicts) is not None
-            and verdicts[-1].verdict.evaluated_at.date() < today
+            and not _judged_on(verdicts, today)
         ):
-            return DueEvaluation(
-                task_id,
-                sha256,
-                EvaluationReason.INCONCLUSIVE,
-                f"{task_id}/{sha256}/inconclusive/{today.isoformat()}",
-            )
+            return _reevaluation(task_id, sha256, EvaluationReason.INCONCLUSIVE, today)
         return None
 
-    def _stale_pin(
-        self, task: TaskDefinition, state: ServingState, *, today: date
-    ) -> DueEvaluation | None:
-        """Due once a day while the pin's pass is stale; not on a day it was already judged.
-
-        The only verdict against the serving model a stale pin can hold is ``inconclusive``
-        (a pass would hold, a ``failed`` is final), so a judged day waits for tomorrow.
-        """
+    def _stale_pin(self, task: TaskDefinition, state: ServingState, *, today: date) -> bool:
+        """Whether the pin's pass is stale and the pinned package was not judged today."""
         plan = self._reconciler.plan(task, state)
         if plan.rejection is not ReconcileRejection.STALE_VERDICT or state.pinned_model is None:
-            return None
-        scorer_version = get_output_contract(task.output_contract).scorer_version
-        against_serving = [
-            recorded.verdict.evaluated_at.date()
-            for recorded in self._records.verdicts.for_candidate(task.task_id, state.pinned_model)
-            if recorded.verdict.opponent_sha256 == plan.serving_sha256
-            and recorded.verdict.scorer_version == scorer_version
-        ]
-        if against_serving and against_serving[-1] >= today:
-            return None
-        return DueEvaluation(
-            task.task_id,
-            state.pinned_model,
-            EvaluationReason.STALE_PIN,
-            f"{task.task_id}/{state.pinned_model}/stale_pin/"
-            f"{plan.serving_sha256 or 'naive'}/{scorer_version}/{today.isoformat()}",
-        )
+            return False
+        verdicts = self._records.verdicts.for_candidate(task.task_id, state.pinned_model)
+        return not _judged_on(verdicts, today)
 
     def _check(self, task: TaskDefinition, sha256: str) -> ServabilityReport:
         submissions = self._records.handoffs.for_model(sha256)
@@ -282,3 +266,12 @@ class HandoffEvaluator:
             task, Contender(sha256, candidate), opponent, Provenance.HANDOFF, as_of=as_of
         )
         return gate_candidate(match, runtime, self._records.verdicts, clock=self._clock)
+
+
+def _reevaluation(
+    task_id: str, sha256: str, reason: EvaluationReason, today: date
+) -> DueEvaluation:
+    """A re-evaluation, named by the day alone so the sensor launches one a day whatever the reason."""
+    return DueEvaluation(
+        task_id, sha256, reason, f"{task_id}/{sha256}/reevaluation/{today.isoformat()}"
+    )

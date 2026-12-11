@@ -20,7 +20,7 @@ from shiro_mlops.freeze import freeze_data, read_freeze_manifest
 from shiro_mlops.tasks.artifact import UncommittedChangesError, read_artifact
 from shiro_mlops.tasks.declaration import HandoffProvenance
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training
-from shiro_mlops.tasks.gate import Contender, evaluate_gate
+from shiro_mlops.tasks.gate import Contender, GateMatch, evaluate_gate
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     model_directory_sha256,
@@ -166,14 +166,14 @@ def test_the_preview_scores_the_same_core_metrics_as_the_platform_gate(
     preview = preview_gate(
         task, handoff, freeze, opponent=stored_contender(task, stored.sha256, roots=[store])
     )
-    platform = evaluate_gate(
+    match = GateMatch(
         task,
         Contender(model_directory_sha256(handoff), read_artifact(handoff)),
         Contender(stored.sha256, read_artifact(stored.directory)),
-        runtime_over(source),
-        provenance=Provenance.HANDOFF,
+        Provenance.HANDOFF,
         as_of=FROZEN_AT,
     )
+    platform = evaluate_gate(match, runtime_over(source))
 
     assert preview.candidate.score.core_metric is not None
     assert preview.opponent is not None and platform.opponent is not None
