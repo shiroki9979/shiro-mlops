@@ -37,9 +37,11 @@ main() {
 
   local base_commit
   base_commit="$(resolve_base)"
+  # A base from before the fixtures existed published no JSON this checkout must still read,
+  # so the first release that brings them has nothing to be compatible with.
   if ! git cat-file -e "${base_commit}:${FIXTURES_DIR}" 2>/dev/null; then
-    echo "${BASE_REF} (${base_commit}) has no ${FIXTURES_DIR}/ to check the Forecast View against" >&2
-    exit 1
+    echo "${BASE_REF} (${base_commit}) has no ${FIXTURES_DIR}/; published JSON compatibility check skipped"
+    exit 0
   fi
 
   previous_dir="$(mktemp -d)"

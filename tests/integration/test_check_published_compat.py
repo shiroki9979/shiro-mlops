@@ -134,7 +134,7 @@ def test_a_failing_compat_test_fails_the_check(tmp_path: Path, origin: Path) -> 
     assert "passed" not in result.stdout
 
 
-def test_a_base_without_published_fixtures_fails_before_running_vitest(
+def test_a_base_without_published_fixtures_is_skipped_without_running_vitest(
     tmp_path: Path, origin: Path
 ) -> None:
     base = _commit(origin, {"README": ""})
@@ -142,8 +142,9 @@ def test_a_base_without_published_fixtures_fails_before_running_vitest(
 
     result, pnpm, _ = _run(tmp_path, checkout, base)
 
-    assert result.returncode == 1
-    assert f"has no {FIXTURES_DIR}/" in result.stderr
+    assert result.returncode == 0
+    assert f"has no {FIXTURES_DIR}/" in result.stdout
+    assert "skipped" in result.stdout
     assert pnpm == {}
 
 
