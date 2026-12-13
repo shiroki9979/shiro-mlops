@@ -7,6 +7,8 @@
 
 本調查為 [#507](https://github.com/shiroki9979/shiro-mlops/issues/507) 比較雲端資料庫的託管方式，供決策票 [#514](https://github.com/shiroki9979/shiro-mlops/issues/514)「雲端擷取的運算、排程與資料庫組合及預算分配」使用。預算是雲端總額每月 30 美元（含既有預報檢視），資料庫是雲端正本，地端只透過 S3 上的 Parquet 與少量中繼資料查詢使用它（[#506](https://github.com/shiroki9979/shiro-mlops/issues/506)）。
 
+**後續**：本調查完成後，地圖 [#506](https://github.com/shiroki9979/shiro-mlops/issues/506) 於同日改向為雲端不放資料庫、只抓取並把原始回應存進 S3，預算維持每月 10 美元；雲端資料庫列為該地圖的 Out of scope。本文保留作為「不在雲端放資料庫」的依據。
+
 結論先講：
 
 - **能放進 30 美元的只有自架**：EC2 Graviton 自架 TimescaleDB 每月約 13.6 美元（`t4g.micro`）到 21.5 美元（`t4g.small`），Lightsail 自架約 7 至 12 美元。RDS PostgreSQL 最小規格 `db.t4g.micro` 約 21 美元，只放得下資料庫，擷取運算幾乎沒有預算。
