@@ -7,6 +7,8 @@
 
 本調查為 [#508](https://github.com/shiroki9979/shiro-mlops/issues/508) 比較雲端擷取的運算與排程做法，列出各自的月費、網路成本陷阱與維運負擔，並比較 `ap-northeast-1`（東京，現行預報檢視所在）與 `ap-east-2`（台北）。結果供決策票 [#514](https://github.com/shiroki9979/shiro-mlops/issues/514)「雲端擷取的運算、排程與資料庫組合及預算分配」使用。資料庫本身的選項由 [#507](https://github.com/shiroki9979/shiro-mlops/issues/507) 調查，從 AWS 區域實際連到台電與氣象署端點的可達性由 [#509](https://github.com/shiroki9979/shiro-mlops/issues/509) 實測，本文不重複。
 
+**後續**：本調查完成後，地圖 [#506](https://github.com/shiroki9979/shiro-mlops/issues/506) 於同日改向為雲端不放資料庫、只抓取並把原始回應存進 S3，預算維持每月 10 美元；決策票 [#514](https://github.com/shiroki9979/shiro-mlops/issues/514) 改為「雲端抓取的執行環境、排程與 S3 配置」。本文關於資料庫連線與 EC2 同機的段落因此不再適用，NAT Gateway、Lambda 重試與區域的結論仍有效。
+
 結論先講：
 
 - **擷取本身的運算費幾乎可以忽略，網路拓撲才決定月費。** 每月約 5,760 次 run（照現行 job 切法），Lambda 落在免費額度內，Fargate 約 1.6 至 3.4 美元。真正的成本來自讓運算同時連得到外網（台電、氣象署）和私有資料庫的網路配置。
