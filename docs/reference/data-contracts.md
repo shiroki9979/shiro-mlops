@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-01
+> - Last Updated: 2026-12-12
 
 ---
 
@@ -142,7 +142,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
        - **Constraint**: `PRIMARY KEY (observed_at, unit_type, unit_name)`；同一排程 tick 重跑時更新同一機組快照。
        - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 payload 的 `DateTime`（以 `Asia/Taipei` 解讀後寫入 UTC）。
        - 功率與比率以來源單位保存：`capacity_mw`、`net_generation_mw`（可為 NULL，含 `N/A` 或 `-`）、`capacity_ratio_pct`（可為 NULL；來源百分比字串去除 `%` 後保存）、`remark`（可為 NULL；空白備註視為空值）。零發電（`0.0`）為合法數值並保留停機／歲修等備註。
-     - **回應移入 header 的遷移**：舊資料庫的每個機組列都帶 `raw_payload`，內容為該觀測時刻的完整回應。遷移 `0006_move_unit_generation_payload_to_batch` 為每個 `observed_at` 建立一筆 header，取 `source_time` 最新的一列的 `raw_payload`（同為最新時依 `(unit_type, unit_name)` 取第一列），再移除機組列的 `raw_payload` 欄。同一 tick 重跑時回應少了某機組，該機組列仍帶較早的回應與較早的 `source_time`，因此不會被選為 header。遷移後仍在執行舊版程式的 process 寫入機組快照時會因欄位不存在而失敗；新啟動的舊版程式遇到紀錄表裡的 `0006` 會拒絕啟動（§3.4 不支援降版）。移除欄位不會立即釋放磁碟空間：PostgreSQL 在列被改寫前（例如對各 chunk 執行 `VACUUM FULL`）仍保留已移除欄位的值。
+     - **回應移入 header 的遷移**：舊資料庫的每個機組列都帶 `raw_payload`，內容為該觀測時刻的完整回應。遷移 `0006_move_unit_generation_payload_to_batch` 為每個 `observed_at` 建立一筆 header，取 `source_time` 最新的一列的 `raw_payload`（同為最新時依 `(unit_type, unit_name)` 取第一列），再移除機組列的 `raw_payload` 欄。同一 tick 重跑時回應少了某機組，該機組列仍帶較早的回應與較早的 `source_time`，因此不會被選為 header。遷移後仍在執行舊版程式的 process 寫入機組快照時會因欄位不存在而失敗；新啟動的舊版程式遇到紀錄表裡的 `0006` 會拒絕啟動（§3.4 不支援降版）。移除欄位不會立即釋放磁碟空間：PostgreSQL 在列被改寫前仍保留已移除欄位的值。回收方式是逐 chunk 執行 `VACUUM FULL`，步驟見[回收機組快照表已移除欄位佔用的磁碟空間](../how-to/reclaim-dropped-unit-payload-space.md)。
      - 兩表皆永久保留歷史，不設定資料保留政策。
   9. `issued_forecast`（已發布預報 header，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）：
      - 每個發布時刻一列，由 `issued_forecast_job`（[Dagster 排程](dagster-schedules.md)）寫入；隨需 `/predict` 不寫入。一般資料表，非 hypertable。
