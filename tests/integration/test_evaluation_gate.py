@@ -418,6 +418,29 @@ def runtime_written_on_schedule(
     return task_runtime(test_repo)
 
 
+def test_origins_before_any_load_was_known_do_not_raise_the_lead_hours_required(
+    test_repo: TimeSeriesRepository, actual: pd.DataFrame
+) -> None:
+    """Load back-filled a day into the window: the origins before it have no anchor, so
+    serving reaches no lead hour from them, and the 13 days after still decide the verdict."""
+    backfilled_at = AS_OF - timedelta(days=13)
+    test_repo.cwa_weather_store.upsert_cwa_observation_batch(
+        canonical_observation_batch(_trending_load(HOURS)[1].assign(location="Taipei"))
+    )
+    backfilled = actual["datetime"] + SCHEDULED_WRITE_DELAY <= pd.Timestamp(backfilled_at)
+    HourlyActualLoadStore(test_repo.engine, clock=lambda: backfilled_at).write(actual[backfilled])
+    for row in actual[~backfilled].itertuples(index=False):
+        written_at = (row.datetime + SCHEDULED_WRITE_DELAY).to_pydatetime()
+        HourlyActualLoadStore(test_repo.engine, clock=lambda at=written_at: at).write(
+            pd.DataFrame({"datetime": [row.datetime], "load_mw": [row.load_mw]})
+        )
+
+    evaluation = _evaluate(task_runtime(test_repo), _load_curve_model(actual, A, 1.05), None)
+
+    assert evaluation.candidate.rejected
+    assert evaluation.verdict is Verdict.PASSED
+
+
 @dataclass
 class _RecordingHours:
     """A ``_ScaledActual`` that records how many hours each prediction held."""

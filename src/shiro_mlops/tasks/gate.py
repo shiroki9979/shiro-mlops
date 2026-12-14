@@ -348,7 +348,9 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
         else Standing(scores[1].core_metric, len(runs[1].predicted), scores[1].qualified)
     )
     tolerance = task.gate.tolerance if provenance is Provenance.PLATFORM else None
-    served = _ServedOrigins({origin.floor("h"): anchor for origin, anchor in anchors.items()})
+    served = _ServedOrigins(
+        {origin.floor("h"): anchor for origin, anchor in anchors.items() if anchor is not None}
+    )
     judgement = judge(
         Standing(scores[0].core_metric, len(runs[0].predicted), scores[0].qualified),
         opponent_standing,
@@ -459,7 +461,7 @@ class _Run:
 
 @dataclass(frozen=True)
 class _ServedOrigins:
-    """Origin hours with the anchor serving predicts from at each: the newest load hour known then."""
+    """Origin hours serving can predict at, each with its anchor: the newest load hour known then."""
 
     anchors: Mapping[pd.Timestamp, pd.Timestamp]
 
@@ -469,13 +471,13 @@ class _ServedOrigins:
         )
 
     def last_served_lead(self, max_horizon_hours: int) -> int:
-        """The last lead hour serving reaches from any of these origins; 0 without origins.
+        """The last lead hour serving reaches from any of these origins, of which there is one.
 
         ``max_horizon_hours`` after the anchor is that many lead hours less the hours
         the anchor is behind the origin's hour.
         """
-        behind = [(hour - anchor) // ONE_HOUR for hour, anchor in self.anchors.items()]
-        return max_horizon_hours - min(behind) if behind else 0
+        behind = min((hour - anchor) // ONE_HOUR for hour, anchor in self.anchors.items())
+        return max_horizon_hours - behind
 
 
 class _ForecastContract(Protocol):
@@ -552,6 +554,8 @@ class _ForecastScoring:
         self, predictions: pd.DataFrame, origins: _ServedOrigins, actual: pd.DataFrame
     ) -> bool:
         """Every served lead hour has targets with actual load from origins on ``MIN_PAIR_DAYS`` dates."""
+        if not origins.anchors:
+            return False
         origin_hours = pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))
         targets = pd.DatetimeIndex(pd.to_datetime(predictions[DATETIME_COL]))
         paired = targets.isin(pd.DatetimeIndex(pd.to_datetime(actual[DATETIME_COL])))
@@ -632,7 +636,7 @@ def _predict_at_origins(
     task: TaskDefinition,
     sides: Sequence[Contender],
     runtime: TaskRuntime,
-    anchors: Mapping[pd.Timestamp, pd.Timestamp],
+    anchors: Mapping[pd.Timestamp, pd.Timestamp | None],
     scoring: _Scoring,
     last_actual: pd.Timestamp | None,
 ) -> list[_Run]:
@@ -646,7 +650,8 @@ def _predict_at_origins(
     for origin, anchor in anchors.items():
         assert last_actual is not None, "an origin in the window implies actual load"
         hour = origin.floor("h")
-        horizon = scoring.horizon(anchor, last_actual)
+        # Without an anchor the prediction input gate refuses the origin whatever the horizon.
+        horizon = scoring.horizon(hour if anchor is None else anchor, last_actual)
         prepared: dict[ServingInputs, PreparedInputs | TaskUnavailableError] = {}
         for side, run, refused in zip(sides, runs, rejected, strict=True):
             inputs = serving_inputs(side.model)
@@ -672,15 +677,13 @@ def _predict_at_origins(
     return runs
 
 
-def _known_anchor(task: TaskDefinition, runtime: TaskRuntime, origin: pd.Timestamp) -> pd.Timestamp:
-    """The newest load hour known at ``origin``, which serving predicts from.
-
-    Without any, the origin's hour stands in: the prediction input gate then refuses
-    the origin whatever the horizon.
-    """
+def _known_anchor(
+    task: TaskDefinition, runtime: TaskRuntime, origin: pd.Timestamp
+) -> pd.Timestamp | None:
+    """The newest load hour known at ``origin``, which serving predicts from; ``None`` without any."""
     at = origin.to_pydatetime()
     latest = runtime.hourly_actual_load.latest_observation(at, known_by=at, subject=task.subject)
-    return origin.floor("h") if latest is None else pd.Timestamp(latest.hour)
+    return None if latest is None else pd.Timestamp(latest.hour)
 
 
 def _prepare(
