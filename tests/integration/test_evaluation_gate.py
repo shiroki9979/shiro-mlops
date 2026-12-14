@@ -19,7 +19,7 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.artifact import DeclaredModel
+from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.gate import Contender, GateMatch, evaluate_gate, gate_candidate
@@ -400,22 +400,25 @@ def test_a_candidate_admitted_on_far_fewer_days_of_a_full_window_fails(
 SCHEDULED_WRITE_DELAY = timedelta(hours=1, minutes=5)
 
 
-@pytest.fixture
-def runtime_written_on_schedule(
-    test_repo: TimeSeriesRepository, actual: pd.DataFrame
-) -> TaskRuntime:
-    """Load written as the derivation schedule writes it: hour ``hh`` is known from ``(hh+1):05``.
+def _written_on_schedule(test_repo: TimeSeriesRepository, hours: int) -> TaskRuntime:
+    """``hours`` of load written as the derivation schedule writes it: hour ``hh`` is known from ``(hh+1):05``.
 
     At an issue time ``hh:15`` the newest known load hour is therefore ``hh-1``, not ``hh``.
     """
-    in_window = actual["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
-    _seed(test_repo, actual[~in_window], _trending_load(HOURS)[1])
-    for row in actual[in_window].itertuples(index=False):
+    load, weather = _trending_load(hours)
+    in_window = load["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
+    _seed(test_repo, load[~in_window], weather)
+    for row in load[in_window].itertuples(index=False):
         written_at = (row.datetime + SCHEDULED_WRITE_DELAY).to_pydatetime()
         HourlyActualLoadStore(test_repo.engine, clock=lambda at=written_at: at).write(
             pd.DataFrame({"datetime": [row.datetime], "load_mw": [row.load_mw]})
         )
     return task_runtime(test_repo)
+
+
+@pytest.fixture
+def runtime_written_on_schedule(test_repo: TimeSeriesRepository) -> TaskRuntime:
+    return _written_on_schedule(test_repo, HOURS)
 
 
 def test_origins_before_any_load_was_known_do_not_raise_the_lead_hours_required(
@@ -479,6 +482,28 @@ def test_load_known_an_hour_late_is_predicted_as_serving_would_and_judged_on_tho
     }
     assert evaluation.candidate.score.core_metric == pytest.approx(5.2)
     assert evaluation.verdict is Verdict.PASSED
+
+
+HOURS_COVERING_THE_ALERT_LOOKBACK = 24 * 50
+
+
+def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_late(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """The trained classifier refuses target hours past 168 from the anchor, so the gate
+    asks it for no more, and judges it on the lead hours it serves."""
+    runtime = _written_on_schedule(test_repo, HOURS_COVERING_THE_ALERT_LOOKBACK)
+    golden = read_artifact(ARTIFACTS / "direct_classification" / "format_v1")
+    declaration = _declaration("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF)
+    candidate = Contender(A, DeclaredModel(golden.model, declaration))
+    match = GateMatch(
+        deployed_task(HIGH_LOAD_ALERT), candidate, None, Provenance.PLATFORM, as_of=AS_OF
+    )
+
+    evaluation = evaluate_gate(match, runtime)
+
+    assert not evaluation.candidate.rejected
+    assert evaluation.verdict is not Verdict.INCONCLUSIVE
 
 
 @dataclass(frozen=True)
