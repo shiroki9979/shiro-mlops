@@ -23,7 +23,7 @@ from shiro_mlops.data.gate_verdict_store import (
     Verdict,
 )
 from shiro_mlops.pipelines import task_pipelines
-from shiro_mlops.pipelines.task_pipelines import _gate_platform_result
+from shiro_mlops.pipelines.task_pipelines import GatedResult, gate_platform_result
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.gate import Contender, GateOutcome
 from shiro_mlops.tasks.model_store import (
@@ -106,8 +106,8 @@ def stub_gate(monkeypatch: pytest.MonkeyPatch) -> list[Verdict]:
     return queued
 
 
-def _gate(engine: Engine, candidate: Contender) -> task_pipelines._GatedResult:
-    return _gate_platform_result(engine, TASK, candidate, None, as_of=AS_OF)  # type: ignore[arg-type]
+def _gate(engine: Engine, candidate: Contender) -> GatedResult:
+    return gate_platform_result(engine, TASK, candidate, None, as_of=AS_OF)  # type: ignore[arg-type]
 
 
 def test_an_invalid_desired_state_file_does_not_stop_a_result_reaching_the_gate(

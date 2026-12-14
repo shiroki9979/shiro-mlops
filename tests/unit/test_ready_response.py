@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
-from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 
 from shiro_mlops.data.weather_resolution import ForecastMode
-from shiro_mlops.service.api import ReadyResponse, _readiness
+from shiro_mlops.service.api import create_app
 from shiro_mlops.service.served_tasks import (
     Failed,
     LoadFailed,
@@ -17,9 +16,10 @@ from shiro_mlops.service.served_tasks import (
     ServedReadiness,
     Untrained,
 )
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.tasks.runner import InputsUnavailable, Ready
 
-TASK = "sample_task"
+TASK = DYNAMIC_HORIZON_FORECAST
 DESIRED = "d" * 64
 SERVING = "s" * 64
 
@@ -35,11 +35,8 @@ class _Served:
 
 def _body(state: ReadinessState, **shas: Any) -> tuple[int, dict[str, Any]]:
     report = ServedReadiness(state, serving_sha256=SERVING, desired_sha256=DESIRED, **shas)
-    response = _readiness(_Served(report), TASK)  # type: ignore[arg-type]
-    if isinstance(response, ReadyResponse):
-        return 200, response.model_dump(mode="json")
-    assert isinstance(response, JSONResponse)
-    return response.status_code, json.loads(bytes(response.body))
+    response = TestClient(create_app(served_tasks=_Served(report))).get("/ready")  # type: ignore[arg-type]
+    return response.status_code, response.json()
 
 
 @pytest.mark.parametrize(

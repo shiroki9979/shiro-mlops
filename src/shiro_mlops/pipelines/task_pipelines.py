@@ -225,7 +225,7 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
             candidate.save(directory)
             sha256 = model_directory_sha256(directory)
             _require_servable(engine, task, directory, sha256)
-            gated = _gate_platform_result(
+            gated = gate_platform_result(
                 engine, task, Contender(sha256, candidate), _runtime(context), as_of=as_of
             )
             _log_replaced(context, task.task_id, gated.replaced)
@@ -299,7 +299,7 @@ def _require_servable(engine: Engine, task: TaskDefinition, directory: Path, sha
 
 
 @dataclass(frozen=True)
-class _ReplacedModel:
+class ReplacedModel:
     """The platform model a winner replaced, and whether it was removed at once."""
 
     sha256: str
@@ -309,12 +309,12 @@ class _ReplacedModel:
 
 
 @dataclass(frozen=True)
-class _GatedResult:
+class GatedResult:
     """The gate verdict on a platform training result, and where it was installed if it won."""
 
     recorded: RecordedGateVerdict
     installed: Path | None
-    replaced: _ReplacedModel | None = None
+    replaced: ReplacedModel | None = None
     """The platform model the winner replaced; ``None`` when it lost or replaced none."""
 
     @property
@@ -322,14 +322,14 @@ class _GatedResult:
         return self.recorded.verdict
 
 
-def _gate_platform_result(
+def gate_platform_result(
     engine: Engine,
     task: TaskDefinition,
     candidate: Contender,
     runtime: TaskRuntime,
     *,
     as_of: datetime,
-) -> _GatedResult:
+) -> GatedResult:
     """Gate the result against the platform model (the naive baseline before one exists).
 
     Only a ``passed`` result is stored, and its verdict makes it the platform model;
@@ -355,21 +355,21 @@ def _gate_platform_result(
         GateMatch(task, candidate, opponent, Provenance.PLATFORM, as_of=as_of), runtime, verdicts
     )
     if outcome.recorded.verdict.verdict is not Verdict.PASSED:
-        return _GatedResult(outcome.recorded, installed=None)
+        return GatedResult(outcome.recorded, installed=None)
     saved = models.save(task.task_id, candidate.model)
     if saved.sha256 != candidate.sha256:
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
     if opponent_sha256 is None:
-        return _GatedResult(outcome.recorded, installed=saved.directory)
+        return GatedResult(outcome.recorded, installed=saved.directory)
     replaced = _remove_replaced(task.task_id, opponent_sha256, models=models, verdicts=verdicts)
-    return _GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
+    return GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
 
 
 def _remove_replaced(
     task_id: str, replaced_sha256: str, *, models: ModelStore, verdicts: GateVerdictStore
-) -> _ReplacedModel:
+) -> ReplacedModel:
     """Remove the replaced platform model if it never served and is not pinned.
 
     The winner is already stored, so an unreadable ``serving/<task_id>.toml`` does not
@@ -379,15 +379,15 @@ def _remove_replaced(
     try:
         desired = load_serving_state(settings.serving_dir, task_id)
     except ServingStateError as error:
-        return _ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
+        return ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
     removed = remove_replaced_platform_model(
         TaskRetention(task_id, models, verdicts, desired), replaced_sha256
     )
-    return _ReplacedModel(replaced_sha256, removed=removed)
+    return ReplacedModel(replaced_sha256, removed=removed)
 
 
 def _log_replaced(
-    context: AssetExecutionContext, task_id: str, replaced: _ReplacedModel | None
+    context: AssetExecutionContext, task_id: str, replaced: ReplacedModel | None
 ) -> None:
     if replaced is None:
         return
@@ -516,7 +516,7 @@ def _track(
     context: AssetExecutionContext,
     task: TaskDefinition,
     metrics: dict[str, float],
-    gated: _GatedResult,
+    gated: GatedResult,
     model_dir: Path,
 ) -> tuple[str, str | None]:
     """MLflow outages must not discard a trained model; the gap is logged and marked."""
