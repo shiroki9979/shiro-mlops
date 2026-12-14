@@ -23,13 +23,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
+from shiro_mlops.core.sha256 import SHA256_PATTERN
 from shiro_mlops.tasks.input_catalog import WeatherInput
 
 DECLARATION_FILE = "declaration.json"
 FORMAT_VERSION = 1
 WEIGHT_SUM_TOLERANCE = 1e-6
-"""Float slack on the weights' sum, as for ``[training.weather]``."""
-SHA256_PATTERN = r"^[0-9a-f]{64}$"
+"""Float slack on a weight sum: decimal weights such as 0.45, 0.3, 0.25 need not add to 1."""
 COMMIT_PATTERN = r"^[0-9a-f]{40}$"
 
 

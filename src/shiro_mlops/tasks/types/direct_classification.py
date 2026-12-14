@@ -41,7 +41,7 @@ from shiro_mlops.features.vocabulary import (
 )
 from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
 from shiro_mlops.tasks.input_catalog import TAIWAN_HOLIDAYS
-from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT
+from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT, LEAD_HOURS_COL
 from shiro_mlops.tasks.types.base import (
     HistoryCoverage,
     InputRequirements,
@@ -66,7 +66,6 @@ if TYPE_CHECKING:
 TASK_TYPE_NAME = "direct_classification"
 ANCHOR_COL = "anchor"
 ANCHOR_LOAD_COL = f"anchor_{LOAD_MW_COL}"
-LEAD_HOURS_COL = "lead_hours"
 THRESHOLD_COL = "threshold_mw"
 LABEL_COL = "is_high_load"
 PROBABILITY_COL = "probability"

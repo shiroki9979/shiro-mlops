@@ -9,7 +9,6 @@ written again. The table is append-only and the database rejects UPDATE and DELE
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,11 +18,11 @@ from typing import Any
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.sha256 import require_sha256
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.append_only_table import AppendOnlyTable
 
 _COLUMNS = ("task_id", "model_sha256", "activation_id", "outcome", "reason", "attempted_at")
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class LoadOutcome(StrEnum):
@@ -49,10 +48,7 @@ class ModelLoad:
     attempted_at: datetime
 
     def __post_init__(self) -> None:
-        if not _SHA256.fullmatch(self.model_sha256):
-            raise ValueError(
-                f"model_sha256 must be 64 lowercase hex characters, got {self.model_sha256!r}"
-            )
+        require_sha256("model_sha256", self.model_sha256)
         if (self.outcome is LoadOutcome.FAILED) != (self.reason is not None):
             raise ValueError("A load has a reason exactly when it failed")
 

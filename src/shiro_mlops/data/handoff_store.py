@@ -9,7 +9,6 @@ table is append-only and the database rejects UPDATE and DELETE (migration
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,6 +17,7 @@ from typing import Any
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.sha256 import require_sha256
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.append_only_table import AppendOnlyTable
 
@@ -29,7 +29,6 @@ _COLUMNS = (
     "source_revision_on_dev",
     "submitted_at",
 )
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -46,8 +45,7 @@ class Handoff:
     def __post_init__(self) -> None:
         for name in ("model_sha256", "freeze_sha256"):
             value = getattr(self, name)
-            if not _SHA256.fullmatch(value):
-                raise ValueError(f"{name} must be 64 lowercase hex characters, got {value!r}")
+            require_sha256(name, value)
 
 
 @dataclass(frozen=True)

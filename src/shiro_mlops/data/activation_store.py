@@ -12,7 +12,6 @@ model is verified, and once per task by the adoption of a model of the earlier l
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -20,6 +19,7 @@ from typing import Any
 
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.core.sha256 import require_sha256
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.append_only_table import AppendOnlyTable
 
@@ -32,7 +32,6 @@ _COLUMNS = (
     "platform_commit",
     "activated_at",
 )
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class Provenance(StrEnum):
@@ -74,10 +73,7 @@ class Activation:
     activated_at: datetime
 
     def __post_init__(self) -> None:
-        if not _SHA256.fullmatch(self.model_sha256):
-            raise ValueError(
-                f"model_sha256 must be 64 lowercase hex characters, got {self.model_sha256!r}"
-            )
+        require_sha256("model_sha256", self.model_sha256)
         refers = self.basis is not ActivationBasis.GRANDFATHERED
         if refers != (self.basis_record_id is not None):
             raise ValueError(

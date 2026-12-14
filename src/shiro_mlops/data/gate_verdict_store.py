@@ -11,7 +11,6 @@ appends and reads.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +19,7 @@ from typing import Any
 
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.core.sha256 import require_sha256
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.append_only_table import AppendOnlyTable
@@ -41,7 +41,6 @@ _COLUMNS = (
     "report",
     "evaluated_at",
 )
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class Verdict(StrEnum):
@@ -83,8 +82,8 @@ class GateVerdict:
     def __post_init__(self) -> None:
         for name in ("candidate_sha256", "opponent_sha256"):
             value = getattr(self, name)
-            if value is not None and not _SHA256.fullmatch(value):
-                raise ValueError(f"{name} must be 64 lowercase hex characters, got {value!r}")
+            if value is not None:
+                require_sha256(name, value)
 
 
 @dataclass(frozen=True)

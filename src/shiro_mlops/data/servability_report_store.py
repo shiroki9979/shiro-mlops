@@ -8,7 +8,6 @@ The table is append-only and the database rejects UPDATE and DELETE (migration
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,6 +16,7 @@ from typing import Any
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.sha256 import require_sha256
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.append_only_table import AppendOnlyTable
@@ -31,7 +31,6 @@ _COLUMNS = (
     "platform_commit",
     "checked_at",
 )
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -54,10 +53,7 @@ class ServabilityCheck:
     checked_at: datetime
 
     def __post_init__(self) -> None:
-        if not _SHA256.fullmatch(self.model_sha256):
-            raise ValueError(
-                f"model_sha256 must be 64 lowercase hex characters, got {self.model_sha256!r}"
-            )
+        require_sha256("model_sha256", self.model_sha256)
         if self.servable == bool(self.violations):
             raise ValueError("A check is servable exactly when it found no violations")
 

@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
+from shiro_mlops.tasks.declaration import WEIGHT_SUM_TOLERANCE
 from shiro_mlops.tasks.output_contracts import UnknownOutputContractError, get_output_contract
 from shiro_mlops.tasks.types import UnknownTaskTypeError, get_task_type
 
@@ -126,10 +127,6 @@ class GateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     tolerance: float = Field(default=DEFAULT_GATE_TOLERANCE, ge=0.0, lt=1.0)
-
-
-# 權重總和容許的浮點誤差；TOML 中的十進位權重（例如 0.45、0.3、0.25）相加不一定剛好為 1。
-WEIGHT_SUM_TOLERANCE = 1e-6
 
 
 class _WeatherSection(BaseModel):
