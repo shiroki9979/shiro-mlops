@@ -22,7 +22,6 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
-import re
 import shutil
 import uuid
 from collections.abc import Callable, Iterator
@@ -32,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.sha256 import is_sha256
 from shiro_mlops.data.activation_store import (
     Activation,
     ActivationBasis,
@@ -42,8 +42,6 @@ from shiro_mlops.data.activation_store import (
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.definition import TaskDefinition
-
-_SHA256_NAME = re.compile(r"[0-9a-f]{64}")
 
 
 def task_directory(root: Path, task_id: str) -> Path:
@@ -274,9 +272,7 @@ class ModelStore:
             return ()
         return tuple(
             sorted(
-                path.name
-                for path in directory.iterdir()
-                if path.is_dir() and _SHA256_NAME.fullmatch(path.name)
+                path.name for path in directory.iterdir() if path.is_dir() and is_sha256(path.name)
             )
         )
 
