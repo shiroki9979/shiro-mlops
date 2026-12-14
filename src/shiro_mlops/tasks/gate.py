@@ -644,13 +644,14 @@ def _predict_at_origins(
 
     Sides declaring the same inputs share one read of them per origin; a refused
     origin is recorded with the input gate's reason.
+    An origin without an anchor is asked from its own hour: the input gate
+    refuses it whatever the horizon.
     """
     runs = [_Run() for _ in sides]
     rejected: list[list[RejectedOrigin]] = [[] for _ in sides]
     for origin, anchor in anchors.items():
         assert last_actual is not None, "an origin in the window implies actual load"
         hour = origin.floor("h")
-        # Without an anchor the prediction input gate refuses the origin whatever the horizon.
         horizon = scoring.horizon(hour if anchor is None else anchor, last_actual)
         prepared: dict[ServingInputs, PreparedInputs | TaskUnavailableError] = {}
         for side, run, refused in zip(sides, runs, rejected, strict=True):
