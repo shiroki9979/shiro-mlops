@@ -341,13 +341,13 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 ### 8.1 評估窗與評分
 
 - **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
-- **配對足夠**：負載曲線與高負載預警的每個提前時數 1–168，都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有實際負載的目標小時；異常旗標的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手通過預測輸入關卡的起點計算（對手是 naive 基準時以評估窗內所有起點計算）；再看**共同起點**（見下）是否足夠。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
-- **預測**：負載曲線與高負載預警在每個起點預測到最後一個實際負載小時為止（最多 168 小時）；異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
+- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有起點、每個有實際負載的目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
+- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從起點當下已知的最新負載小時（錨點，`known_by=T`）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。要求配對的提前時數是 1 到評估的起點中錨點落後最少者所能到達的最後一個。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
 
 ### 8.2 勝出規則（`judge`）
 
-`judge(candidate, opponent, *, provenance, higher_is_better, tolerance, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `evaluate_gate` 在評估時算出：
+`judge(candidate, opponent, rule, *, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`rule` 是 `WinRule(provenance, higher_is_better, tolerance)`，核心指標的比較（第 6、7 條）由它的 `compare` 判定；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `evaluate_gate` 在評估時算出：
 
 1. 評估窗本身不足（`enough_window` 為否）：`inconclusive`，不論雙方通過關卡的起點數。資料不足不讓候選落敗，資料足夠後重評（例：訓練截止之後只有 10 天的起點）。
 2. 候選通過關卡的起點數少於對手：`failed`，不論核心指標，也不論共同起點上的配對是否足夠（同一組起點，比例與個數等價）。例：對手 310、候選 300，或對手 310、候選 50。對手是 naive 基準時不判。

@@ -23,10 +23,11 @@ read as the serving model's:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -289,57 +290,95 @@ def monitor_serving(
     One gate-level evaluation replays the serving model; a pin whose platform model is
     another one adds a second.
     """
-    load = load_model or _stored(task, records.models)
+    report = _record_report(task, desired, records, as_of)
     activation = records.models.activations.latest(task.task_id)
+    if activation is None:
+        return report
+    load = load_model or _stored(task, records.models)
+    return _with_serving_model(
+        report, activation, _Replay(task, runtime, as_of), desired, records, load
+    )
+
+
+def _record_report(
+    task: TaskDefinition, desired: ServingState, records: PlatformRecords, as_of: datetime
+) -> MonitoringReport:
+    """What the platform records say whatever model serves: the whole report before any activation."""
     planned = _planned(task, desired, records)
     days_without_win = _days_without_win(
         task.task_id, records.verdicts, records.servability, as_of=as_of
     )
     warnings = _record_warnings(planned, days_without_win)
-    if activation is None:
-        return MonitoringReport(
-            task_id=task.task_id,
-            as_of=as_of,
-            status=_status(warnings),
-            warnings=tuple(warnings),
-            serving=None,
-            evaluations=(),
-            desired=planned,
-            load=None,
-            platform_days_without_win=days_without_win,
-        )
-
-    api_load = _api_load(task.task_id, activation, records.loads)
-    warnings += _load_warnings(activation, api_load, as_of)
-    provenance = activation.activation.provenance
-    serving = Contender(activation.model_sha256, load(provenance, activation.model_sha256))
-    serving_evaluation = _evaluation(
-        task,
-        EvaluationTarget.SERVING,
-        provenance,
-        serving,
-        evaluate_gate(GateMatch(task, serving, None, provenance, as_of=as_of), runtime),
-    )
-    health = serving_evaluation.health
-    if health is not None and health.status is HealthStatus.WARNING:
-        warnings.append(MonitoringWarning(WarningSource.HEALTH, health.reason))
-    platform_sha256 = platform_model_sha256(
-        task.task_id, activations=records.models.activations, verdicts=records.verdicts
-    )
-    platform_evaluations, unevaluated = _platform_evaluation(
-        task, runtime, desired, serving, platform_sha256, load, as_of=as_of
-    )
     return MonitoringReport(
         task_id=task.task_id,
         as_of=as_of,
         status=_status(warnings),
-        warnings=tuple(warnings),
+        warnings=warnings,
+        serving=None,
+        evaluations=(),
+        desired=planned,
+        load=None,
+        platform_days_without_win=days_without_win,
+    )
+
+
+@dataclass(frozen=True)
+class _Replay:
+    """The gate's window ending at ``as_of``, on which a task's models are replayed."""
+
+    task: TaskDefinition
+    runtime: TaskRuntime
+    as_of: datetime
+
+    def evaluate(
+        self,
+        target: EvaluationTarget,
+        provenance: Provenance,
+        model: Contender,
+        *,
+        against: Contender | None,
+    ) -> ModelEvaluation:
+        """Replay ``model`` against ``against`` (``None``: the naive baseline) by the gate."""
+        match = GateMatch(self.task, model, against, provenance, as_of=self.as_of)
+        evaluation = evaluate_gate(match, self.runtime)
+        return _evaluation(self.task, target, provenance, model, evaluation)
+
+
+def _with_serving_model(
+    report: MonitoringReport,
+    activation: RecordedActivation,
+    replay: _Replay,
+    desired: ServingState,
+    records: PlatformRecords,
+    load: ModelLoader,
+) -> MonitoringReport:
+    """``report`` with the model ``activation`` names: its load, replay, freshness and track record."""
+    task_id, as_of = replay.task.task_id, replay.as_of
+    api_load = _api_load(task_id, activation, records.loads)
+    provenance = activation.activation.provenance
+    serving = Contender(activation.model_sha256, load(provenance, activation.model_sha256))
+    serving_evaluation = replay.evaluate(
+        EvaluationTarget.SERVING, provenance, serving, against=None
+    )
+    platform_sha256 = platform_model_sha256(
+        task_id, activations=records.models.activations, verdicts=records.verdicts
+    )
+    platform_evaluations, unevaluated = _platform_evaluation(
+        replay, desired, serving, platform_sha256, load
+    )
+    warnings = (
+        *report.warnings,
+        *_load_warnings(activation, api_load, as_of),
+        *_health_warnings(serving_evaluation),
+    )
+    return dataclasses.replace(
+        report,
+        status=_status(warnings),
+        warnings=warnings,
         serving=_serving_model(activation, serving, desired, platform_sha256, as_of=as_of),
         evaluations=(serving_evaluation, *platform_evaluations),
         unevaluated=unevaluated,
-        desired=planned,
         load=api_load,
-        platform_days_without_win=days_without_win,
         track_record=None
         if records.track_record is None
         else _track_record(activation.model_sha256, records.track_record, as_of),
@@ -359,7 +398,7 @@ def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecor
     )
 
 
-def _record_warnings(planned: DesiredState, days_without_win: int) -> list[MonitoringWarning]:
+def _record_warnings(planned: DesiredState, days_without_win: int) -> tuple[MonitoringWarning, ...]:
     """The warnings the platform records raise whatever model serves."""
     warnings: list[MonitoringWarning] = []
     if planned.outcome is ReconcileOutcome.REJECTED:
@@ -375,7 +414,7 @@ def _record_warnings(planned: DesiredState, days_without_win: int) -> list[Monit
                 f"platform training has not won on {days_without_win} days since its last win",
             )
         )
-    return warnings
+    return tuple(warnings)
 
 
 def _load_warnings(
@@ -393,15 +432,19 @@ def _load_warnings(
     ]
 
 
+def _health_warnings(serving: ModelEvaluation) -> list[MonitoringWarning]:
+    health = serving.health
+    if health is None or health.status is not HealthStatus.WARNING:
+        return []
+    return [MonitoringWarning(WarningSource.HEALTH, health.reason)]
+
+
 def _platform_evaluation(
-    task: TaskDefinition,
-    runtime: TaskRuntime,
+    replay: _Replay,
     desired: ServingState,
     serving: Contender,
     platform_sha256: str | None,
     load: ModelLoader,
-    *,
-    as_of: datetime,
 ) -> tuple[tuple[ModelEvaluation, ...], tuple[UnevaluatedModel, ...]]:
     """While pinned, the platform model against the serving one, or why it could not be loaded."""
     if desired.pinned_model is None or platform_sha256 is None:
@@ -412,12 +455,10 @@ def _platform_evaluation(
         platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
     except (ModelNotStoredError, ModelSha256MismatchError) as error:
         return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
-    evaluation = evaluate_gate(
-        GateMatch(task, platform, serving, Provenance.PLATFORM, as_of=as_of), runtime
+    evaluation = replay.evaluate(
+        EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, against=serving
     )
-    return (
-        _evaluation(task, EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, evaluation),
-    ), ()
+    return (evaluation,), ()
 
 
 def _serving_model(
@@ -448,7 +489,7 @@ def _serving_model(
     )
 
 
-def _status(warnings: list[MonitoringWarning]) -> HealthStatus:
+def _status(warnings: Sequence[MonitoringWarning]) -> HealthStatus:
     return HealthStatus.WARNING if warnings else HealthStatus.HEALTHY
 
 

@@ -7,7 +7,7 @@ is that factor's error exactly.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -17,6 +17,7 @@ import pytest
 
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
+from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
@@ -394,3 +395,94 @@ def test_a_candidate_admitted_on_far_fewer_days_of_a_full_window_fails(
     evaluation = _evaluate(runtime, candidate, _load_curve_model(actual, B, 1.05))
 
     assert evaluation.verdict is Verdict.FAILED
+
+
+SCHEDULED_WRITE_DELAY = timedelta(hours=1, minutes=5)
+
+
+@pytest.fixture
+def runtime_written_on_schedule(
+    test_repo: TimeSeriesRepository, actual: pd.DataFrame
+) -> TaskRuntime:
+    """Load written as the derivation schedule writes it: hour ``hh`` is known from ``(hh+1):05``.
+
+    At an issue time ``hh:15`` the newest known load hour is therefore ``hh-1``, not ``hh``.
+    """
+    in_window = actual["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
+    _seed(test_repo, actual[~in_window], _trending_load(HOURS)[1])
+    for row in actual[in_window].itertuples(index=False):
+        written_at = (row.datetime + SCHEDULED_WRITE_DELAY).to_pydatetime()
+        HourlyActualLoadStore(test_repo.engine, clock=lambda at=written_at: at).write(
+            pd.DataFrame({"datetime": [row.datetime], "load_mw": [row.load_mw]})
+        )
+    return task_runtime(test_repo)
+
+
+@dataclass
+class _RecordingHours:
+    """A ``_ScaledActual`` that records how many hours each prediction held."""
+
+    scaled: _ScaledActual
+    hours: list[int] = field(default_factory=list)
+
+    def predict(self, data: PredictionData) -> pd.DataFrame:
+        predicted = self.scaled.predict(data)
+        self.hours.append(len(predicted))
+        return predicted
+
+    def save(self, directory: Path) -> None:
+        raise AssertionError("the gate never saves a model")
+
+
+def test_load_known_an_hour_late_is_predicted_as_serving_would_and_judged_on_those_lead_hours(
+    runtime_written_on_schedule: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    """Serving predicts at most 168 hours from the newest known load hour, so with that
+    hour one behind the issue time's the last lead hour is never served: the gate asks
+    no model for more, and judges on the lead hours serving produces."""
+    series = actual.set_index("datetime")["load_mw"]
+    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
+    recording = _RecordingHours(_ScaledActual(series, 1.052))
+
+    evaluation = _evaluate(
+        runtime_written_on_schedule,
+        Contender(A, DeclaredModel(recording, declaration)),
+        _load_curve_model(actual, B, 1.05),
+    )
+
+    assert max(recording.hours) == 168
+    assert set(evaluation.candidate.score.metrics) == {
+        f"mape_lead_{lead}" for lead in range(1, 168)
+    }
+    assert evaluation.candidate.score.core_metric == pytest.approx(5.2)
+    assert evaluation.verdict is Verdict.PASSED
+
+
+@dataclass(frozen=True)
+class _FirstDayOnly:
+    """A ``_ScaledActual`` that predicts only the 24 hours after the anchor, whatever was asked."""
+
+    scaled: _ScaledActual
+
+    def predict(self, data: PredictionData) -> pd.DataFrame:
+        return self.scaled.predict(data).head(24)
+
+    def save(self, directory: Path) -> None:
+        raise AssertionError("the gate never saves a model")
+
+
+@pytest.mark.parametrize("short_side", ["candidate", "opponent"])
+def test_a_lead_hour_either_side_left_unpaired_is_inconclusive(
+    runtime: TaskRuntime, actual: pd.DataFrame, short_side: str
+) -> None:
+    """Spec #479: every lead hour needs 7 days of pairs; target hours with actual load
+    are not pairs until the model predicts them."""
+    series = actual.set_index("datetime")["load_mw"]
+    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
+    short = Contender(A, DeclaredModel(_FirstDayOnly(_ScaledActual(series, 1.0)), declaration))
+    full = _load_curve_model(actual, B, 1.05)
+    candidate, opponent = (short, full) if short_side == "candidate" else (full, short)
+
+    evaluation = _evaluate(runtime, candidate, opponent)
+
+    assert evaluation.verdict is Verdict.INCONCLUSIVE

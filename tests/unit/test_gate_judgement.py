@@ -8,7 +8,7 @@ import pytest
 
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import Verdict
-from shiro_mlops.tasks.gate import Standing, judge
+from shiro_mlops.tasks.gate import Standing, WinRule, judge
 
 LOWER = {"higher_is_better": False}
 HIGHER = {"higher_is_better": True}
@@ -18,11 +18,9 @@ def _judge(candidate: Standing, opponent: Standing, provenance=Provenance.PLATFO
     return judge(
         candidate,
         opponent,
-        provenance=provenance,
-        tolerance=0.05,
-        enough_window=rule.pop("enough_window", True),
-        enough_pairs=rule.pop("enough_pairs", True),
-        **rule,
+        WinRule(provenance, rule["higher_is_better"], tolerance=0.05),
+        enough_window=rule.get("enough_window", True),
+        enough_pairs=rule.get("enough_pairs", True),
     ).verdict
 
 
