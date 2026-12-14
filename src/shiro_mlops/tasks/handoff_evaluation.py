@@ -18,10 +18,13 @@ the ``handoff_evaluation`` sensor launches, never in the API (ADR-0020 §2.3, §
   evaluated again.
 
 Each due evaluation carries the run key that keeps the sensor from launching it twice.
-The last two re-evaluate a package at most once a day: never on a day its newest
-verdict was reached (``_judged_on``), and under one run key per package and day
-(``_reevaluation``), so the sensor launches one run whichever reason is due first and
-whatever model serves later that day.
+A package whose newest verdict is ``inconclusive`` is evaluated again at most once a
+day, pinned or not: never on a day that verdict was reached (``_judged_on``), and under
+one run key per package and day (``_reevaluation``), so the sensor launches one run
+whichever reason is due first and whatever model serves later that day. A pinned
+package whose newest verdict is the stale pass does not wait for the next day: its run
+key names that pass (``_stale_pass_evaluation``), and the verdict the run appends ends
+it, so each stale pass is evaluated once.
 """
 
 from __future__ import annotations
@@ -171,10 +174,9 @@ class HandoffEvaluator:
             key = (task_id, state.pinned_model)
             if key in found and found[key].reason is EvaluationReason.SUBMITTED:
                 continue
-            if self._stale_pin(tasks[task_id], state, today=today):
-                found[key] = _reevaluation(
-                    task_id, state.pinned_model, EvaluationReason.STALE_PIN, today
-                )
+            stale_pin = self._stale_pin(tasks[task_id], state, today=today)
+            if stale_pin is not None:
+                found[key] = stale_pin
         return list(found.values())
 
     def evaluate(
@@ -220,13 +222,19 @@ class HandoffEvaluator:
             return _reevaluation(task_id, sha256, EvaluationReason.INCONCLUSIVE, today)
         return None
 
-    def _stale_pin(self, task: TaskDefinition, state: ServingState, *, today: date) -> bool:
-        """Whether the pin's pass is stale and the pinned package was not judged today."""
+    def _stale_pin(
+        self, task: TaskDefinition, state: ServingState, *, today: date
+    ) -> DueEvaluation | None:
+        """The evaluation of the pin whose pass is stale, unless it is pending and judged today."""
         plan = self._reconciler.plan(task, state)
         if plan.rejection is not ReconcileRejection.STALE_VERDICT or state.pinned_model is None:
-            return False
+            return None
         verdicts = self._records.verdicts.for_candidate(task.task_id, state.pinned_model)
-        return not _judged_on(verdicts, today)
+        if pending_since(verdicts) is None:
+            return _stale_pass_evaluation(task.task_id, state.pinned_model, verdicts[-1], today)
+        if _judged_on(verdicts, today):
+            return None
+        return _reevaluation(task.task_id, state.pinned_model, EvaluationReason.STALE_PIN, today)
 
     def _check(self, task: TaskDefinition, sha256: str) -> ServabilityReport:
         submissions = self._records.handoffs.for_model(sha256)
@@ -274,4 +282,22 @@ def _reevaluation(
     """A re-evaluation, named by the day alone so the sensor launches one a day whatever the reason."""
     return DueEvaluation(
         task_id, sha256, reason, f"{task_id}/{sha256}/reevaluation/{today.isoformat()}"
+    )
+
+
+def _stale_pass_evaluation(
+    task_id: str, sha256: str, stale_pass: RecordedGateVerdict, today: date
+) -> DueEvaluation:
+    """The evaluation that replaces ``stale_pass``, the newest verdict of a pinned package.
+
+    The run key names the pass, so the sensor launches one run for it whatever day it
+    was reached and whatever re-evaluation already ran that day; the verdict that run
+    appends is newer than the pass, so the same pass is never due again. The day is in
+    the key so that a run that ended without a verdict is launched again the next day.
+    """
+    return DueEvaluation(
+        task_id,
+        sha256,
+        EvaluationReason.STALE_PIN,
+        f"{task_id}/{sha256}/stale-pass/{stale_pass.id}/{today.isoformat()}",
     )

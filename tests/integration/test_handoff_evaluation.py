@@ -455,3 +455,33 @@ def test_a_stale_pass_that_is_not_pinned_is_not_evaluated_again(
     _passed_against_a_then_b_serves(test_repo.engine)
 
     assert _tick(test_repo) == []
+
+
+def test_a_pass_reached_today_that_goes_stale_is_evaluated_again_the_same_day_once(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec #482: a pinned stale pass is evaluated once against the serving model; only
+    ``inconclusive`` waits a day. Pending against A, the package passes in the morning's
+    daily evaluation; B replaces A and the package is pinned before the day is over."""
+    engine = test_repo.engine
+    a = _serving_platform_model(engine, 0)
+    sha256 = _submit(engine, at=YESTERDAY - timedelta(days=3))
+    _checked(engine, sha256, at=YESTERDAY - timedelta(days=3))
+    _verdict(engine, sha256, a, Verdict.INCONCLUSIVE, at=YESTERDAY)
+    scored = _scored(monkeypatch, Verdict.PASSED)
+    launched: set[str] = set()
+
+    _on(monkeypatch, TODAY)
+    morning = _launch_new(test_repo, launched)
+    b = _serving_platform_model(engine, 2)
+    _desire(TASK, pinned=sha256)
+    _on(monkeypatch, TODAY + timedelta(hours=6))
+    after_the_pin = _launch_new(test_repo, launched)
+    _on(monkeypatch, TODAY + timedelta(hours=7))
+    an_hour_later = _launch_new(test_repo, launched)
+
+    assert [len(morning), len(after_the_pin), len(an_hour_later)] == [1, 1, 0]
+    assert after_the_pin[0].tags[pipeline.HANDOFF_REASON_TAG] == "stale_pin"
+    assert scored.opponents == [a, b]
+    assert _verdicts(engine, sha256)[-1] == (Verdict.PASSED, b)
+    assert _tick(test_repo) == []
