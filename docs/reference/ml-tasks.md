@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-11
+> - Last Updated: 2026-12-14
 
 ---
 
@@ -38,7 +38,7 @@
 | `training.policies.max_training_hours` | 正整數，選填 | 訓練窗上限：訓練只讀取 `as_of` 所在整點往前這麼多小時的目標序列（以時間長度計，窗內缺漏的小時不補讀更早的資料）；不得小於 `min_training_hours`。省略時讀取全部歷史 |
 | `training.params` | table | 依任務類型驗證；為特徵配方與模型超參數的唯一來源 |
 
-驗證窗固定為最後 14 天（`runner.VALIDATION_WINDOW`），與評估閘門的評估窗一致，不可設定；`training.policies.validation_fraction` 已移除，寫了即以未知欄位拒絕。最低累積須足以在 14 天驗證窗之前留下擬合列。
+驗證窗固定為最後 14 天（`runner.VALIDATION_WINDOW`），與評估閘門的評估窗一致，不可設定，`training.policies` 沒有調整驗證窗的欄位。最低累積須足以在 14 天驗證窗之前留下擬合列。
 
 `recursive_regression` 的 `[training.params]`：`lags`（正整數 list，至少一個）、`rolling_windows`（正整數 list，至少一個）、`day_off`（布林，預設 `false`；開啟時加入以各小時日期判定的 `is_day_off`）、`[training.params.model]` 的 `n_estimators`（正整數）、`learning_rate`（正數）、`num_leaves`（≥ 2）；objective、metric 與 random seed 由任務類型固定。
 
@@ -203,7 +203,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `high_load_alert`（高負載預警） | `is_high_load`（判定）、`probability`、`threshold_mw`（MW，錨點的高負載門檻） | 高負載門檻 `HighLoadThreshold(window_days=28, quantile=0.9)`：起點前 28 日 `(origin - 672h, origin]` 全台逐時實際負載的 P90（線性內插），窗內須有 672 小時；目標小時實際負載 `>` 門檻即高負載 | `f1`（越高越好）：判定（不用機率）的 F1；評估窗內沒有任何高負載小時時無法計算 | 一週前同一小時的實際負載是否高於起點的門檻 |
 | `anomaly_flag`（異常旗標） | `anomaly_score`、`is_anomaly`（判定）、`threshold` | — | `recall`（越高越好）：三種合成異常（`sudden_drop`、`pattern_swap`、`level_shift`）的平均召回率；乾淨窗的誤報率不超過 `max_false_positive_rate = 0.05` 為必要條件，超過即 `qualified = False`；`score(clean, injected)` 收乾淨窗與每種注入異常的判定，缺少任一種即拋 `ValueError`，乾淨窗或注入窗為空時無法計算 | 完全不標記（召回率與誤報率皆為 0） |
 
-標籤定義的修改是破壞性變更。`direct_classification` 以高負載預警契約的標籤定義建構訓練列與 `threshold_mw` 特徵，不再由任務設定提供。
+標籤定義的修改是破壞性變更。`direct_classification` 以高負載預警契約的標籤定義建構訓練列與 `threshold_mw` 特徵；標籤定義只來自契約，任務設定沒有對應的欄位。
 
 健康判定（門檻皆來自 `[health]`）：
 
@@ -275,7 +275,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 - **輸入目錄**（`tasks/input_catalog.py`）：序列 `SERIES`（`hourly_actual_load` × `nationwide`）、天氣欄位 `WEATHER_FIELDS`（`temperature`、`relative_humidity`，即整條 serving 路徑都有降級的欄位）、代表點 `reference_points()`（CWA 擷取目錄 `CWA_LOCATION_ALLOWLIST`）、天氣模式 `WeatherInput`（`forecast`、`observed`）、日曆 `CALENDARS`（`taiwan_holidays`）。
 - **輸出契約**：§5。
 
-部署注意：成品格式上線後，三個任務類型的平台模型（動態視界預報、高負載預警、用電型態異常偵測）各要重訓一次才有新格式的成品；重訓前舊模型不接軌，該任務沒有生效紀錄，API 回報未訓練、已發布預報不發布；生效紀錄指到沒有宣告的模型時，可服務檢查不通過，API 啟動失敗。
+部署注意：沒有宣告（`declaration.json`）的模型不接軌（§4），三個任務類型（動態視界預報、高負載預警、用電型態異常偵測）皆然；該任務沒有生效紀錄，API 回報未訓練、已發布預報不發布，要由平台訓練一次才有成品。生效紀錄指到沒有宣告的模型時，可服務檢查不通過，API 啟動失敗。
 
 ## 7. 可服務檢查（`tasks/servability.py`）
 

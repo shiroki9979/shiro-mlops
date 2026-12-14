@@ -1,7 +1,7 @@
 # API 介面規格 (REST Interface)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-11
+> - Last Updated: 2026-12-14
 
 ---
 
@@ -83,7 +83,7 @@
 - **狀態欄位**：`status` 表示請求成功（固定為 `success`）；`mode` 表示預報運行狀態（`normal` 或 `degraded`），兩者不得混用。`mode` 為 required，OpenAPI 以 `ForecastMode` enum 描述，無預設值。
 - **`model_sha256`**：做出這次預測的模型 SHA-256（required），與 `/health` 的 `tasks.<task_id>.model_sha256`、已發布預報的 `model_sha256` 同一定義（§2 熱替換）。
 - **不寫入已發布預報**：隨需預報只讀不寫；已發布預報只由每小時的 `issued_forecast_schedule` 產生（[Dagster 排程](dagster-schedules.md)、ADR-0013）。
-- **輸入回聲 `inputs`**：每個預測點的 `inputs` 是形狀固定的物件，依「氣象欄位 → 氣象代表點別名 → 值與來源」逐一揭露每個代表點自己的值（`value`，該點該小時沒有值時為 `null`）與來源，以及可用的預報發布／更新時間；只有一個代表點時也採同一形狀。任務的天氣欄位或代表點改變時只改變 `inputs` 的鍵，item 的 schema 不變。模型使用的是各代表點依權重加權後的值（ADR-0012），`inputs` 列出加權前各點的值。同一時點允許不同欄位或不同代表點來自不同產品或降級來源。每個值一律帶齊 `value`、`source`、`dataset_id`、`issued_at`、`source_updated_at`、`observed_at` 六個鍵；`source` 屬於封閉集合（OpenAPI 的 `WeatherSourceKind`），其餘鍵是否有值由 `source` 決定：`three_day`、`weekly` 帶預報版本 `dataset_id`、`issued_at`、`source_updated_at`；降級來源 `previous_day_observation`、`climatology` 皆為 `null`；觀測天氣任務的 `station_observation` 只有 `observed_at`。來源中的時間為台灣本地時間，ISO 8601 不帶時區。這取代先前 item 上的天氣欄位（`temperature`、`relative_humidity`）與 `weather_sources`，是破壞性變更。
+- **輸入回聲 `inputs`**：每個預測點的 `inputs` 是形狀固定的物件，依「氣象欄位 → 氣象代表點別名 → 值與來源」逐一揭露每個代表點自己的值（`value`，該點該小時沒有值時為 `null`）與來源，以及可用的預報發布／更新時間；只有一個代表點時也採同一形狀。任務的天氣欄位或代表點改變時只改變 `inputs` 的鍵，item 的 schema 不變。模型使用的是各代表點依權重加權後的值（ADR-0012），`inputs` 列出加權前各點的值。同一時點允許不同欄位或不同代表點來自不同產品或降級來源。每個值一律帶齊 `value`、`source`、`dataset_id`、`issued_at`、`source_updated_at`、`observed_at` 六個鍵；`source` 屬於封閉集合（OpenAPI 的 `WeatherSourceKind`），其餘鍵是否有值由 `source` 決定：`three_day`、`weekly` 帶預報版本 `dataset_id`、`issued_at`、`source_updated_at`；降級來源 `previous_day_observation`、`climatology` 皆為 `null`；觀測天氣任務的 `station_observation` 只有 `observed_at`。來源中的時間為台灣本地時間，ISO 8601 不帶時區。天氣的值與來源只在 `inputs` 之下，item 上沒有 `temperature`、`relative_humidity` 或 `weather_sources` 欄位。
 - **請求 Body**：
 
   ```json
