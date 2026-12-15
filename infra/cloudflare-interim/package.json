@@ -1,0 +1,16 @@
+{
+  "name": "shiro-mlops-forecast-view-interim",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test 'src/*.test.mjs'"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.1"
+  }
+}

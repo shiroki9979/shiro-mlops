@@ -1,0 +1,5 @@
+# Local secrets for `wrangler dev`; the deployed Worker reads them from `wrangler secret put`.
+.dev.vars*
+.wrangler/
+# Written by scripts/prepare-assets.mjs from the Forecast View build on every dev and deploy.
+.assets/

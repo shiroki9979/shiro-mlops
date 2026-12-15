@@ -1,7 +1,7 @@
 # ADR-0017：凍結基線 DDL，schema 遷移依序套用並留下紀錄
 
 > - Created: 2026-11-23
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0009](0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[資料模型與契約](../reference/data-contracts.md)
@@ -62,7 +62,7 @@ DDL 凍結為**基線**，之後對既有表的變更一律寫成**遷移**；�
 - **正面效益（Positive）**：
   - 新增對既有表的變更時，只需在 `MIGRATIONS` 末尾加一筆，不必設計檢視邏輯，也不必個別處理同時執行。
   - 資料庫經過哪些變更、何時套用，可以直接查詢。
-  - 只改資料或約束的變更也能表達為遷移（例如 [#358](https://github.com/shiroki9979/shiro-mlops/issues/358) 的 `SET NOT NULL`）。
+  - 只改資料或約束的變更也能表達為遷移，前提是套用時不必等操作員先處理資料；需要先處理資料的約束（例如負載表 `source` 的 `NOT NULL`）不寫成遷移。
 - **代價與風險（Trade-offs & Risks）**：
   - 基線不再代表現行 schema。現行 schema 是基線加上全部遷移的結果，閱讀 DDL 時必須同時看 `MIGRATIONS`。
   - 以 DDL 當作現行 schema 的測試（例如 SQLite 與 TimescaleDB 的 schema 比對）在第五筆遷移出現時必須改為比對 `ensure_timescale_hypertables` 之後的結果。
@@ -70,7 +70,7 @@ DDL 凍結為**基線**，之後對既有表的變更一律寫成**遷移**；�
   - 直接以 SQL 手動修改 schema 不會留下紀錄，對應的遷移之後仍會執行。
   - 紀錄表出現前的程式版本不取鎖。新舊版本同時執行時，`0001` 至 `0004` 靠保留的檢視邏輯與 `IF EXISTS` 維持安全。
 - **不做／延後範圍（Out of Scope / Deferred）**：
-  - 需要操作員處理的資料狀態不在紀錄範圍內。負載表的 `source IS NULL` 舊列仍由全台逐時實際負載的累積盤點回報；升級後 `source` 仍可為 `NULL` 的缺口見 [#358](https://github.com/shiroki9979/shiro-mlops/issues/358)。
+  - 需要操作員處理的資料狀態不在紀錄範圍內。負載表的 `source IS NULL` 舊列仍由全台逐時實際負載的累積盤點回報；升級後 `source` 是否已補上 `NOT NULL` 由 container smoke check 回報（[#358](https://github.com/shiroki9979/shiro-mlops/issues/358)）。
   - 降版、遷移的 dry-run 與讀取紀錄的 Python 函式。
 
 ## 4. Compliance

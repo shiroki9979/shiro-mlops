@@ -1,7 +1,7 @@
 # 如何移除 d015046 時期的舊負載資料列
 
 > - Created: 2026-09-26
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-01
 
 負責升級既有 TimescaleDB volume 的操作人員可依本指南，在啟用 `hourly_actual_load_schedule` 前確認並清除 `raw_taipower_load` 中 d015046 時期的資料列，再補上 `source` 的 `NOT NULL` 約束。推算規則的設計理由見 [ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)，欄位契約見 [資料契約 §3](../reference/data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)，本指南不重複說明。
 
@@ -85,7 +85,15 @@ COMMIT;
 
 ## 6. 驗證並啟用推算排程
 
-1. 確認已無舊列且約束生效：
+1. 在專案根目錄執行 `make smoke-check`，確認已無舊列且約束生效：
+
+   ```text
+   [PASS] raw_taipower_load source constraint: source is NOT NULL
+   ```
+
+   這一行為 `WAIT` 表示仍有舊列，回到第 3 節；為 `FAIL` 且訊息為 `legacy rows are gone but source still allows NULL` 表示舊列已刪但漏了第 5 節的 `ALTER TABLE`，在 psql 補執行訊息裡的那一句即可。其他行的結果與本指南無關。
+
+   不經 smoke check 時，可直接查詢，預期為 `legacy_rows = 0`、`nullable = NO`：
 
    ```bash
    docker exec shiro_postgres psql -U postgres -d shiro_timeseries -c \
@@ -95,7 +103,6 @@ COMMIT;
       FROM raw_taipower_load;"
    ```
 
-   預期為 `legacy_rows = 0`、`nullable = NO`。
 2. 開啟 `http://localhost:3000`，手動 materialize `raw_taipower_load` 一次，確認 run 成功。
 3. 重跑第 3 節的查詢，確認只剩 `regional_snapshot_sum`。區域快照累積不足一小時時沒有新列，屬正常現象。
 4. 在 Dagster UI 開啟 `hourly_actual_load_schedule`。

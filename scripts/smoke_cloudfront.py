@@ -15,9 +15,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REQUEST_TIMEOUT_SECONDS = 10
+# WHY-NOT(USER_AGENT): Cloudflare answers urllib's default Python-urllib/* with 403
+# "error code: 1010", so every check would fail against the workers.dev host (hosting spec §7).
+USER_AGENT = "shiro-mlops-smoke-check"
 MAX_ISSUED_AGE = timedelta(hours=24)
 
 # 預報檢視匯出的兩個固定檔名與缺檔探測路徑；此腳本以 `uv run --no-project` 執行、不能 import
@@ -51,7 +54,8 @@ class FetchedResponse:
 def fetch(base_url: str, path: str) -> FetchedResponse:
     url = urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
     try:
-        with OPENER.open(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        request = Request(url, headers={"User-Agent": USER_AGENT})
+        with OPENER.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return FetchedResponse(
                 response.status, response.read(), response.headers.get("Content-Type", "")
             )

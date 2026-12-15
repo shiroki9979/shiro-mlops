@@ -1,0 +1,28 @@
+// Interim Cloudflare Worker for the Forecast View until CloudFront is available
+// (docs/reference/forecast-view-hosting.md §7). TODO(#496): delete this directory once CloudFront serves the view.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shiro-mlops-forecast-view",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "build": {
+    "command": "node scripts/prepare-assets.mjs"
+  },
+  "assets": {
+    "directory": ".assets",
+    "binding": "ASSETS",
+    // Extensionless paths such as /history get index.html with 200; the default html_handling
+    // ("auto-trailing-slash") does not redirect them, which the smoke check would count as a failure.
+    "not_found_handling": "single-page-application",
+    // Only /published/* runs the Worker: a matching asset would otherwise win, and a missing export
+    // would fall back to index.html with 200. Static asset requests are not billed against the Free
+    // plan's daily Worker request limit.
+    "run_worker_first": ["/published/*"]
+  },
+  "vars": {
+    // Must equal `terraform output -raw aws_region`.
+    "AWS_REGION": "ap-northeast-1"
+  }
+  // S3_BUCKET, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are Worker secrets (`wrangler secret put`);
+  // the bucket name stays out of this public repository like terraform.tfvars.
+}
