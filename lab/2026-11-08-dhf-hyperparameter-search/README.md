@@ -6,7 +6,7 @@
 
 ## 1. 問題 (Problem)
 
-`dynamic_horizon_forecast` 現行使用的特徵配方（`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`）與 LightGBM 超參數（`n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`）定義於 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../src/shiro_mlops/tasks/dynamic_horizon_forecast.toml)，過去尚未在凍結訓練表快照上以一致的滾動起點回測協定（`horizon_hours = 24`）量化各提前時數（1..24 小時）的基線誤差，也尚未驗證調整滯後階數、滾動視窗與 LightGBM 超參數是否能降低多步遞迴預報的整體 MAPE。
+`dynamic_horizon_forecast` 現行使用的特徵配方（`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`）與 LightGBM 超參數（`n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`）定義於 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../tasks/dynamic_horizon_forecast.toml)，過去尚未在凍結訓練表快照上以一致的滾動起點回測協定（`horizon_hours = 24`）量化各提前時數（1..24 小時）的基線誤差，也尚未驗證調整滯後階數、滾動視窗與 LightGBM 超參數是否能降低多步遞迴預報的整體 MAPE。
 
 本研究首先在凍結快照上建立現行 TOML 參數的滾動起點回測基線（TICKET-802），再以 Optuna 在搜尋起點上探索候選參數並於不重疊的評估起點上檢驗是否採用（TICKET-803）。
 
@@ -83,7 +83,7 @@
 
 ### 4.1 任務設定來源與完整基線參數
 
-來源：[`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../src/shiro_mlops/tasks/dynamic_horizon_forecast.toml)
+來源：[`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../tasks/dynamic_horizon_forecast.toml)
 
 ```toml
 [params]
@@ -230,4 +230,4 @@ num_leaves = 47
 - **判定依據**：
   1. **評估起點數量不足**：不重疊評估起點僅涵蓋 `1` 個日曆日（2 個整點起點），低於 `MIN_EVAL_DISTINCT_DAYS = 7` 的代表性門檻（`eval_sample_sufficient = False`）。
   2. **評估起點誤差未改善**：即便檢視現有 2 個評估起點，最佳候選 `trial_20` 的整體 MAPE（`7.2563%`）亦高於現行基線（`4.5076%`，`beats_baseline_on_eval = False`）。
-- **後續行動**：[`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../src/shiro_mlops/tasks/dynamic_horizon_forecast.toml) 的 `[params]` 與 `[params.model]` 保持原設定不動；待地端資料庫累積超過兩週以上無缺口有效起點（使不重疊評估起點涵蓋至少 7 個日曆日）後，再重新凍結快照執行下一輪研究。
+- **後續行動**：[`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../tasks/dynamic_horizon_forecast.toml) 的 `[params]` 與 `[params.model]` 保持原設定不動；待地端資料庫累積超過兩週以上無缺口有效起點（使不重疊評估起點涵蓋至少 7 個日曆日）後，再重新凍結快照執行下一輪研究。

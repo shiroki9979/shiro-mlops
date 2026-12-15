@@ -96,7 +96,7 @@ uv run --package lab python lab/2026-11-17-dhf-weather-calendar/study.py --as-of
 
 ## 4. 基線 (Baseline)
 
-`baseline` 為 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../src/shiro_mlops/tasks/dynamic_horizon_forecast.toml) 的現行設定：氣象代表點只有 `Taipei`（權重 1），`day_off = false`。
+`baseline` 為 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../tasks/dynamic_horizon_forecast.toml) 的現行設定：氣象代表點只有 `Taipei`（權重 1），`day_off = false`。
 
 ```toml
 [params]
