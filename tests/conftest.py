@@ -15,12 +15,21 @@ from shiro_mlops.core import database
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import SQLITE_DEFAULT_SCHEMA, ensure_timescale_hypertables
 from shiro_mlops.core.storage_time import register_sqlite_datetime_adapter
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.tasks.artifact import platform_artifact
+from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
-from tests.helpers import create_legacy_load_table, override_task_policies, write_derived_load
+from tests.helpers import (
+    create_legacy_load_table,
+    fixture_clock,
+    override_task_policies,
+    write_derived_load,
+)
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -113,6 +122,12 @@ def isolated_models_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 
 
 @pytest.fixture
+def model_store(isolated_models_dir: Path, sqlite_engine: Engine) -> ModelStore:
+    """The model store on the isolated model root, reading activations from the test database."""
+    return ModelStore(isolated_models_dir, ActivationStore(sqlite_engine), clock=fixture_clock)
+
+
+@pytest.fixture
 def dagster_instance(tmp_path: Path) -> Generator:
     """Create an isolated, temporary DagsterInstance for test materializations."""
     from dagster import DagsterInstance
@@ -146,7 +161,7 @@ def legacy_upgraded_engine(tmp_path: Path) -> Generator[Engine, None, None]:
 @pytest.fixture
 def test_repo(sqlite_engine: Engine) -> TimeSeriesRepository:
     """Create an empty TimeSeriesRepository backed by the test engine."""
-    return TimeSeriesRepository(engine=sqlite_engine)
+    return TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
 
 
 @pytest.fixture
@@ -156,7 +171,7 @@ def populated_repo(
     cwa_observation_batch: CWAObservationBatch,
 ) -> TimeSeriesRepository:
     """Create and populate TimeSeriesRepository with fixture data."""
-    repo = TimeSeriesRepository(engine=sqlite_engine)
+    repo = TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
     write_derived_load(repo.engine, taipower_raw_df)
     repo.cwa_weather_store.upsert_cwa_observation_batch(cwa_observation_batch)
     return repo
@@ -164,14 +179,17 @@ def populated_repo(
 
 @pytest.fixture
 def fitted_task_model(taipower_raw_df: pd.DataFrame, cwa_obs_df: pd.DataFrame) -> TaskModel:
-    """Train the deployed dynamic horizon task type directly on the fixture frames."""
+    """Train the deployed dynamic horizon task on the fixture frames, declared as platform training would."""
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     data = TrainingData(
         load=taipower_raw_df.assign(subject=task.subject),
-        weather=cwa_obs_df[["datetime", *task.weather.fields]],
+        weather=cwa_obs_df[["datetime", *require_training(task).weather.fields]],
         validation_start=taipower_raw_df["datetime"].max() + pd.Timedelta(hours=1),
     )
-    return get_task_type(task.task_type).train(task.params, data).model
+    trained = get_task_type(require_training(task).task_type).train(
+        require_training(task).params, data
+    )
+    return platform_artifact(task, trained.model, data, as_of=taipower_raw_df["datetime"].max())
 
 
 @pytest.fixture

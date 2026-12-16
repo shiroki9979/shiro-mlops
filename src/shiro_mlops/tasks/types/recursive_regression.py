@@ -1,60 +1,84 @@
 """Recursive regression task type: LightGBM one-step model rolled forward over a horizon.
 
-The recursive strategy (ADR-0003) applies only to tasks of this type. Models are
-persisted as LightGBM's native text format plus JSON metadata (ADR-0010).
+The recursive strategy (ADR-0003) applies only to tasks of this type. A model is an
+artifact (ADR-0019 §2.1): ``declaration.json`` beside LightGBM's native text format
+``model.txt`` (ADR-0010). The declaration's feature recipe alone decides the features,
+lookback and weather of inference; the booster's own feature names must match it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, LOCATION_COL, SUBJECT_COL
+from shiro_mlops.core.constants import (
+    DATETIME_COL,
+    LOAD_MW_COL,
+    LOCATION_COL,
+    ONE_HOUR_NS,
+    SUBJECT_COL,
+)
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
-from shiro_mlops.features.transformers import build_feature_pipeline, create_calendar_features
+from shiro_mlops.features.transformers import (
+    CALENDAR_COLUMNS,
+    DAY_OFF_COL,
+    build_feature_pipeline,
+    create_calendar_features,
+)
+from shiro_mlops.features.vocabulary import (
+    CALENDAR,
+    DAY_OFF,
+    LOAD_LAG,
+    LOAD_ROLLING,
+    WEATHER,
+)
 from shiro_mlops.models.evaluator import evaluate_forecast
+from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
+from shiro_mlops.tasks.input_catalog import TAIWAN_HOLIDAYS
+from shiro_mlops.tasks.output_contracts import LOAD_CURVE
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
-    HealthStatus,
     HistoryCoverage,
     InputRequirements,
     PredictionData,
     Trained,
     TrainingData,
-    WeatherEchoingItem,
     WeatherInput,
-    require_trained_recipe,
+    declared_feature_params,
+    require_declared_weather,
     split_at_validation,
 )
 from shiro_mlops.tasks.types.lightgbm_common import (
     LIGHTGBM_BASE_PARAMS,
+    MODEL_FILE,
     LightGBMParams,
-    NativeBoosterFiles,
+    read_booster,
 )
-from shiro_mlops.tasks.types.metadata import ModelFormat
 
 if TYPE_CHECKING:
     import lightgbm as lgb
 
 TASK_TYPE_NAME = "recursive_regression"
 PREDICTION_COL = f"predicted_{LOAD_MW_COL}"
-MODEL_FILES = NativeBoosterFiles(ModelFormat(TASK_TYPE_NAME, version=1))
-HEALTH_METRIC = "mape"
 NON_FEATURE_COLUMNS = frozenset({DATETIME_COL, LOAD_MW_COL, LOCATION_COL, SUBJECT_COL})
 FIXED_LIGHTGBM_PARAMS: dict[str, Any] = {
     **LIGHTGBM_BASE_PARAMS,
     "objective": "regression",
     "metric": "rmse",
 }
+FEATURE_KINDS = frozenset(
+    {CALENDAR.name, DAY_OFF.name, WEATHER.name, LOAD_LAG.name, LOAD_ROLLING.name}
+)
+REQUIRED_FEATURE_KINDS = frozenset({CALENDAR.name, LOAD_LAG.name, LOAD_ROLLING.name})
 
 
 class RecursiveRegressionParams(BaseModel):
-    """Feature recipe and model hyperparameters; the task definition is their only source."""
+    """``[training.params]``: the feature recipe and hyperparameters platform training uses."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -70,19 +94,78 @@ class RecursiveRegressionParams(BaseModel):
         return max(*self.lags, *self.rolling_windows)
 
 
-class RecursiveRegressionPrediction(WeatherEchoingItem):
-    """One served forecast hour: the predicted load, served with the weather that drove it."""
-
-    datetime: str
-    predicted_load_mw: float
-
-
-class RecursiveRegressionHealth(BaseModel):
-    """Monitoring thresholds read from the task definition's ``[health]`` table."""
+class RecursiveRegressionTaskTypeParams(BaseModel):
+    """The declaration's ``task_type_params``: the recursive strategy has no operating point."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    max_mape: PositiveFloat
+
+@dataclass(frozen=True)
+class _Recipe:
+    """The features one recursive step computes; list order decides nothing."""
+
+    lags: tuple[int, ...]
+    rolling_windows: tuple[int, ...]
+    day_off: bool
+    weather_columns: tuple[str, ...]
+
+    @property
+    def lookback_hours(self) -> int:
+        return max(*self.lags, *self.rolling_windows)
+
+    def features(self) -> tuple[DeclaredFeature, ...]:
+        recipe = [DeclaredFeature(kind=CALENDAR.name)]
+        if self.day_off:
+            recipe.append(DeclaredFeature(kind=DAY_OFF.name))
+        if self.weather_columns:
+            recipe.append(
+                DeclaredFeature(kind=WEATHER.name, params={"fields": list(self.weather_columns)})
+            )
+        recipe += [
+            DeclaredFeature(kind=LOAD_LAG.name, params={"hours": list(self.lags)}),
+            DeclaredFeature(kind=LOAD_ROLLING.name, params={"windows": list(self.rolling_windows)}),
+        ]
+        return tuple(recipe)
+
+    def columns(self) -> frozenset[str]:
+        """Feature columns the recipe yields, named as ``src/shiro_mlops/features/transformers.py`` names them."""
+        return frozenset(
+            (
+                *CALENDAR_COLUMNS,
+                *([DAY_OFF_COL] if self.day_off else []),
+                *self.weather_columns,
+                *(f"{LOAD_MW_COL}_lag_{lag}" for lag in self.lags),
+                *(
+                    f"{LOAD_MW_COL}_rolling_{statistic}_{window}"
+                    for window in self.rolling_windows
+                    for statistic in ("mean", "std")
+                ),
+            )
+        )
+
+    @classmethod
+    def from_declaration(cls, declaration: Declaration) -> _Recipe:
+        """Interpret the declared recipe; ``ValueError`` names what this task type cannot serve."""
+        declared = declared_feature_params(
+            declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
+        )
+        weather = WEATHER.params_in(declared)
+        return cls(
+            lags=tuple(LOAD_LAG.required_in(declared).hours),
+            rolling_windows=tuple(LOAD_ROLLING.required_in(declared).windows),
+            day_off=DAY_OFF.name in declared,
+            weather_columns=() if weather is None else tuple(weather.fields),
+        )
+
+
+def _requirements(lookback: int) -> InputRequirements:
+    # WHY-NOT(lookback): 要求整段 lookback 完整而非只查各步用到的 lag 小時；實際負載無替代來源
+    # （GLOSSARY），滾動窗同樣不得以缺值推演，且與回測起點有效性一致。
+    return InputRequirements(
+        weather=WeatherInput.FORECAST,
+        lookback_hours=lookback,
+        history_coverage=HistoryCoverage.complete(lookback),
+    )
 
 
 class RecursiveRegression:
@@ -90,18 +173,16 @@ class RecursiveRegression:
 
     name: ClassVar[str] = TASK_TYPE_NAME
     params_model: ClassVar[type[RecursiveRegressionParams]] = RecursiveRegressionParams
-    prediction_item: ClassVar[type[BaseModel]] = RecursiveRegressionPrediction
-    health_model: ClassVar[type[RecursiveRegressionHealth]] = RecursiveRegressionHealth
+    output_contracts: ClassVar[frozenset[str]] = frozenset({LOAD_CURVE.name})
+    feature_kinds: ClassVar[frozenset[str]] = FEATURE_KINDS
+    task_type_params_model: ClassVar[type[BaseModel]] = RecursiveRegressionTaskTypeParams
+    artifact_files: ClassVar[frozenset[str]] = frozenset({MODEL_FILE})
 
     def requirements(self, params: RecursiveRegressionParams) -> InputRequirements:
-        # WHY-NOT(lookback): 要求整段 lookback 完整而非只查各步用到的 lag 小時；實際負載無替代來源
-        # （GLOSSARY），滾動窗同樣不得以缺值推演，且與回測起點有效性一致。
-        lookback = params.lookback_hours
-        return InputRequirements(
-            weather=WeatherInput.FORECAST,
-            lookback_hours=lookback,
-            history_coverage=HistoryCoverage.complete(lookback),
-        )
+        return _requirements(params.lookback_hours)
+
+    def serving_requirements(self, declaration: Declaration) -> InputRequirements:
+        return _requirements(_Recipe.from_declaration(declaration).lookback_hours)
 
     def train(self, params: RecursiveRegressionParams, data: TrainingData) -> Trained:
         """Engineer features, fit on rows before the split, and evaluate one step ahead after it."""
@@ -110,64 +191,50 @@ class RecursiveRegression:
         model = RecursiveRegressionModel.fit(params, training_rows, data.weather_columns)
         return Trained(model=model, metrics=model.evaluate(validation_rows))
 
-    def load(
-        self, directory: Path, params: RecursiveRegressionParams, weather_fields: Sequence[str]
-    ) -> RecursiveRegressionModel:
-        model = RecursiveRegressionModel.load(directory)
-        require_trained_recipe(
-            directory,
-            trained=_recipe(
-                model.lags, model.rolling_windows, model.day_off, model.weather_columns
-            ),
-            declared=_recipe(params.lags, params.rolling_windows, params.day_off, weather_fields),
-        )
-        return model
-
-    def assess_health(
-        self, thresholds: RecursiveRegressionHealth, metrics: Mapping[str, float]
-    ) -> HealthAssessment:
-        """Healthy while validation MAPE stays below ``max_mape``; a missing MAPE warns."""
-        if HEALTH_METRIC not in metrics:
-            return HealthAssessment(
-                HealthStatus.WARNING,
-                f"No {HEALTH_METRIC} metric to compare with max_mape={thresholds.max_mape}",
+    def load(self, directory: Path, declaration: Declaration) -> RecursiveRegressionModel:
+        """Read ``model.txt`` and refuse it unless its features are exactly the declared recipe's."""
+        recipe = _Recipe.from_declaration(declaration)
+        RecursiveRegressionTaskTypeParams.model_validate(declaration.task_type_params)
+        require_declared_weather(declaration, WeatherInput.FORECAST, recipe.weather_columns)
+        booster = read_booster(directory)
+        if set(booster.feature_name()) != recipe.columns():
+            raise ValueError(
+                f"Model in {directory} has features {sorted(booster.feature_name())}, but its "
+                f"declaration's recipe yields {sorted(recipe.columns())}"
             )
-        mape = float(metrics[HEALTH_METRIC])
-        if mape < thresholds.max_mape:
-            return HealthAssessment(
-                HealthStatus.HEALTHY, f"{HEALTH_METRIC}={mape:.4g} < max_mape={thresholds.max_mape}"
-            )
-        return HealthAssessment(
-            HealthStatus.WARNING, f"{HEALTH_METRIC}={mape:.4g} >= max_mape={thresholds.max_mape}"
-        )
+        return RecursiveRegressionModel(booster, recipe)
 
 
 class RecursiveRegressionModel:
     """Fitted LightGBM booster plus the feature recipe it was trained with."""
 
-    def __init__(
-        self,
-        booster: lgb.Booster,
-        *,
-        lags: list[int],
-        rolling_windows: list[int],
-        feature_names: list[str],
-        weather_columns: list[str],
-        day_off: bool = False,
-    ):
+    def __init__(self, booster: lgb.Booster, recipe: _Recipe):
         self.booster = booster
-        self.lags = lags
-        self.rolling_windows = rolling_windows
-        self.day_off = day_off
-        self.feature_names = feature_names
-        self.weather_columns = weather_columns
+        self._recipe = recipe
+        self.feature_names: list[str] = list(booster.feature_name())
+
+    @property
+    def lags(self) -> list[int]:
+        return list(self._recipe.lags)
+
+    @property
+    def rolling_windows(self) -> list[int]:
+        return list(self._recipe.rolling_windows)
+
+    @property
+    def day_off(self) -> bool:
+        return self._recipe.day_off
+
+    @property
+    def weather_columns(self) -> list[str]:
+        return list(self._recipe.weather_columns)
 
     @classmethod
     def fit(
         cls,
         params: RecursiveRegressionParams,
         training_rows: pd.DataFrame,
-        weather_columns: list[str],
+        weather_columns: Sequence[str],
     ) -> RecursiveRegressionModel:
         # WHY-NOT(lgb): 用到時才 import；lightgbm 4.7.0 在 python -OO 下一 import 就崩潰，
         # 放在模組頂層會讓只讀任務設定的 CLI（smoke check 的 --help）在解析參數前就失敗。
@@ -176,13 +243,22 @@ class RecursiveRegressionModel:
         feature_names = [c for c in training_rows.columns if c not in NON_FEATURE_COLUMNS]
         regressor = lgb.LGBMRegressor(**FIXED_LIGHTGBM_PARAMS, **params.model.model_dump())
         regressor.fit(training_rows[feature_names], training_rows[LOAD_MW_COL])
-        return cls(
-            regressor.booster_,
-            lags=list(params.lags),
-            rolling_windows=list(params.rolling_windows),
-            feature_names=feature_names,
-            weather_columns=weather_columns,
+        recipe = _Recipe(
+            lags=tuple(params.lags),
+            rolling_windows=tuple(params.rolling_windows),
             day_off=params.day_off,
+            weather_columns=tuple(weather_columns),
+        )
+        return cls(regressor.booster_, recipe)
+
+    def recipe(self) -> ModelRecipe:
+        """What the model decides of its declaration: features, forecast weather and calendars."""
+        return ModelRecipe(
+            task_type=TASK_TYPE_NAME,
+            features=self._recipe.features(),
+            weather_mode=WeatherInput.FORECAST,
+            weather_fields=self._recipe.weather_columns,
+            calendars=(TAIWAN_HOLIDAYS,) if self.day_off else (),
         )
 
     def evaluate(self, validation_rows: pd.DataFrame) -> dict[str, float]:
@@ -212,39 +288,9 @@ class RecursiveRegressionModel:
         return pd.DataFrame({DATETIME_COL: weather[DATETIME_COL], PREDICTION_COL: predictions})
 
     def save(self, directory: Path) -> None:
-        metadata = {
-            "lags": self.lags,
-            "rolling_windows": self.rolling_windows,
-            "feature_names": self.feature_names,
-            "weather_columns": self.weather_columns,
-            "day_off": self.day_off,
-        }
-        MODEL_FILES.save(directory, self.booster, metadata)
-
-    @classmethod
-    def load(cls, directory: Path) -> RecursiveRegressionModel:
-        booster, metadata = MODEL_FILES.load(directory)
-        return cls(
-            booster,
-            lags=metadata["lags"],
-            rolling_windows=metadata["rolling_windows"],
-            feature_names=metadata["feature_names"],
-            weather_columns=metadata["weather_columns"],
-            # 放假日特徵加入前保存的模型沒有此鍵，即未使用該特徵。
-            day_off=metadata.get("day_off", False),
-        )
-
-
-def _recipe(
-    lags: Sequence[int], rolling_windows: Sequence[int], day_off: bool, weather: Sequence[str]
-) -> dict[str, object]:
-    """What decides a model's inputs; list order and hyperparameters decide nothing."""
-    return {
-        "lags": sorted(lags),
-        "rolling_windows": sorted(rolling_windows),
-        "day_off": day_off,
-        "weather_fields": sorted(weather),
-    }
+        """Write ``model.txt`` only; the artifact writer adds the declaration beside it."""
+        directory.mkdir(parents=True, exist_ok=True)
+        self.booster.save_model(str(directory / MODEL_FILE))
 
 
 def training_features(params: RecursiveRegressionParams, data: TrainingData) -> pd.DataFrame:
@@ -258,9 +304,6 @@ def training_features(params: RecursiveRegressionParams, data: TrainingData) -> 
         location_col=SUBJECT_COL,
         day_off=params.day_off,
     )
-
-
-_HOUR_NS = 3_600_000_000_000
 
 
 class _LoadHistory:
@@ -295,10 +338,10 @@ class _LoadHistory:
         now = moment.value
         features: dict[str, float] = {}
         for lag in lags:
-            features[f"{LOAD_MW_COL}_lag_{lag}"] = self._load_at(now - lag * _HOUR_NS)
+            features[f"{LOAD_MW_COL}_lag_{lag}"] = self._load_at(now - lag * ONE_HOUR_NS)
         end = np.searchsorted(self._times, now, side="left")
         for window in rolling_windows:
-            start = np.searchsorted(self._times, now - window * _HOUR_NS, side="left")
+            start = np.searchsorted(self._times, now - window * ONE_HOUR_NS, side="left")
             observed = self._loads[start:end]
             observed = observed[~np.isnan(observed)]
             features[f"{LOAD_MW_COL}_rolling_mean_{window}"] = (

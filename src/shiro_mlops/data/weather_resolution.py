@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import NamedTuple, Self, TypeAlias
 
+import numpy as np
 import pandas as pd
 
 from shiro_mlops.core.constants import (
@@ -141,7 +142,7 @@ class WeatherValueSource:
         return cls(WeatherSourceKind.STATION_OBSERVATION, observed_at=observed_at)
 
     def as_dict(self) -> dict[str, str]:
-        """The ``weather_sources`` JSON of this value: ``source`` plus the kind's own fields."""
+        """This value's provenance as JSON: ``source`` plus the kind's own fields."""
         result = {"source": self.kind.value}
         for name in _OPTIONAL_FIELDS:
             value = getattr(self, name)
@@ -275,6 +276,10 @@ class _ObservationFallback:
             work = pd.DataFrame({"observed_at": pd.Series(dtype="datetime64[ns]")})
         self._frame = work
         self._observed_at = pd.DatetimeIndex(work["observed_at"].map(_as_timestamp))
+        # WHY-NOT(_month): 每個 (欄位, 月, 時) 只算一次氣候平均；月、時與日序號先算好，免得每次重算 DatetimeIndex 屬性。
+        self._month = self._observed_at.month.to_numpy()
+        self._hour = self._observed_at.hour.to_numpy()
+        self._day = self._observed_at.normalize().to_numpy(dtype="datetime64[ns]")
         self._previous_day: dict[str, dict[pd.Timestamp, float | None]] = {}
         self._climatology: dict[tuple[str, int, int], float | None] = {}
 
@@ -303,11 +308,11 @@ class _ObservationFallback:
         key = (column, month, hour)
         if key not in self._climatology:
             present = (
-                (self._observed_at.month == month)
-                & (self._observed_at.hour == hour)
+                (self._month == month)
+                & (self._hour == hour)
                 & self._frame[column].notna().to_numpy()
             )
-            days = self._observed_at[present].normalize().nunique()
+            days = len(np.unique(self._day[present]))
             self._climatology[key] = (
                 float(self._frame[column].to_numpy()[present].astype(float).mean())
                 if days >= _CLIMATOLOGY_MIN_DAYS
@@ -385,7 +390,9 @@ def resolve_weather(
     that supplies the value. Only observation fills degrade.
 
     This module owns version choice: the store reads every vintage issued within
-    the staleness limit in one bounded query and chooses none.
+    the staleness limit in one bounded query and chooses none. ``as_of`` is also
+    the knowledge time (知悉時間, ADR-0018): forecast rows and observations written
+    after it are unknown, as if the read ran at ``as_of``.
 
     Raises ``WeatherCoverageError`` naming the reference point at the first value
     none of these covers, and ``ValueError`` when ``horizon_hours`` is below one.
@@ -405,6 +412,7 @@ def resolve_weather(
             valid_start=start,
             valid_end=end,
             include_adjacent_points=True,
+            known_by=cutoff,
         ),
         cutoff,
     )
@@ -413,6 +421,7 @@ def resolve_weather(
             start_time=start - timedelta(days=366),
             end_time=cutoff,
             station_id=reference_point.station_id,
+            known_by=cutoff,
         )
     )
     vintages = _vintages_newest_first(forecasts)

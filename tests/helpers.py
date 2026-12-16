@@ -1,5 +1,6 @@
 """集中共用測試資料，避免測試模組互相依賴私有 builder。"""
 
+import dataclasses
 import json
 import math
 from dataclasses import replace
@@ -29,6 +30,7 @@ from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.data.activation_store import Activation, ActivationBasis, Provenance
 from shiro_mlops.data.cwa_client import (
     DEFAULT_CWA_LOCATIONS,
     CWAForecastRelease,
@@ -55,13 +57,25 @@ from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.tasks.declaration import DeclaredReferencePoint
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import SavedModel, model_directory, save_model
-from shiro_mlops.tasks.runner import TaskRuntime, train_task
+from shiro_mlops.tasks.model_store import ModelStore, SavedModel
+from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
+from shiro_mlops.tasks.types.base import TaskModel
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
+# 測試資料視為在每個測試的 as_of 之前就已寫入，如同 serving 在 as_of 當下執行；
+# 要模擬晚到的列，另建一個帶較晚 clock 的 store 寫入。
+FIXTURE_WRITTEN_AT = datetime(2000, 1, 1)
+
+
+def fixture_clock() -> datetime:
+    """The write time of test fixture rows: before every ``as_of`` a test reads at."""
+    return FIXTURE_WRITTEN_AT
+
 
 # 人事行政總處公告的 2026 年辦公日曆中落在平日的 16 個放假日（含補假）；週末一律放假，
 # 2026 年起不再有週六補班。
@@ -239,26 +253,73 @@ class _ModelFilesDouble:
         (directory / "model.txt").write_text("trained", encoding="utf-8")
 
 
-def install_model_double(root: Path, task_id: str = DYNAMIC_HORIZON_FORECAST) -> None:
-    """Install a model directory through the model store, as training would, without training."""
-    save_model(root, task_id, _ModelFilesDouble())
+def train_declared(task: TaskDefinition, runtime: TaskRuntime, *, as_of: datetime) -> DeclaredModel:
+    """Train ``task`` on data known at ``as_of`` and declare it as platform training would."""
+    data = load_training_data(task, runtime, as_of=as_of)
+    return platform_artifact(task, fit_task(task, data).model, data, as_of=as_of)
 
 
-def hand_copied_model_double(root: Path, task_id: str = DYNAMIC_HORIZON_FORECAST) -> None:
-    """Write a model directory the model store did not install."""
-    _ModelFilesDouble().save(model_directory(root, task_id))
+def redeclare_weather(model: DeclaredModel, task: TaskDefinition) -> DeclaredModel:
+    """``model`` declared to read the weighted weather of ``task``'s reference points."""
+    points = tuple(
+        DeclaredReferencePoint(alias=point.location.alias, weight=point.weight)
+        for point in require_training(task).weather.reference_points
+    )
+    inputs = model.declaration.inputs
+    weather = inputs.weather.model_copy(update={"reference_points": points})
+    declaration = model.declaration.model_copy(
+        update={"inputs": inputs.model_copy(update={"weather": weather})}
+    )
+    return dataclasses.replace(model, declaration=declaration)
+
+
+def declared_for(model: TaskModel, task_id: str) -> TaskModel:
+    """``model``, a ``DeclaredModel``, declared for the copy of its task named ``task_id``."""
+    assert isinstance(model, DeclaredModel)
+    return dataclasses.replace(
+        model, declaration=model.declaration.model_copy(update={"task_id": task_id})
+    )
+
+
+def activate(models: ModelStore, task_id: str, sha256: str) -> None:
+    """Make ``sha256`` the task's serving model, as adopting a model of the earlier layout does."""
+    models.activations.append(
+        Activation(
+            task_id=task_id,
+            model_sha256=sha256,
+            provenance=Provenance.PLATFORM,
+            basis=ActivationBasis.GRANDFATHERED,
+            basis_record_id=None,
+            platform_commit=None,
+            activated_at=fixture_clock(),
+        )
+    )
+
+
+def install_model_double(models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:
+    """Store and activate a model, as training would, without training."""
+    saved = models.save(task_id, _ModelFilesDouble())
+    activate(models, task_id, saved.sha256)
+    return saved
+
+
+def unactivated_model_double(
+    models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST
+) -> SavedModel:
+    """Store a model directory that no activation names."""
+    return models.save(task_id, _ModelFilesDouble())
 
 
 def write_derived_load(
     engine: Engine, hourly_load: pd.DataFrame, *, subject: str = NATIONWIDE_SUBJECT
 ) -> None:
     """Seed derived hours from ``datetime`` and ``load_mw`` columns the way the schedule writes them."""
-    HourlyActualLoadStore(engine).write(hourly_load, subject=subject)
+    HourlyActualLoadStore(engine, clock=fixture_clock).write(hourly_load, subject=subject)
 
 
 def derived_load_series(engine: Engine, *, subject: str = NATIONWIDE_SUBJECT) -> pd.DataFrame:
     """Every derived hour stored for ``subject``, oldest first, in ``datetime`` and ``load_mw``."""
-    return HourlyActualLoadStore(engine).series(end=datetime.max, subject=subject)
+    return HourlyActualLoadStore(engine).series(end=datetime.max, known_by=None, subject=subject)
 
 
 # 0001 至 0004 早於紀錄表，各自檢視 schema 決定是否已套用，可在已遷移的資料庫上重跑（ADR-0017 §2.1）。
@@ -496,7 +557,7 @@ def with_dynamic_horizon_lookback(load: pd.DataFrame) -> pd.DataFrame:
     Earlier hours cycle through the given rows so the sequence still ends on the given last row;
     the given rows keep their values and serving finds every lookback hour present.
     """
-    hours = deployed_tasks()[DYNAMIC_HORIZON_FORECAST].params.lookback_hours
+    hours = require_training(deployed_tasks()[DYNAMIC_HORIZON_FORECAST]).params.lookback_hours
     given = load.sort_values("datetime").reset_index(drop=True)
     times = pd.date_range(end=given["datetime"].max(), periods=max(hours, len(given)), freq="h")
     offsets_from_last_row = np.arange(-len(times), 0)
@@ -507,10 +568,15 @@ def with_dynamic_horizon_lookback(load: pd.DataFrame) -> pd.DataFrame:
 def override_task_policies(
     monkeypatch, task_id: str = DYNAMIC_HORIZON_FORECAST, **updates: object
 ) -> TaskDefinition:
-    """Override deployed task policies with test values and let monkeypatch restore them."""
+    """Override deployed task policies with test values and let monkeypatch restore them.
+
+    ``stale_anchor_max_lag_hours`` is the top-level serving rule; the rest are ``[training]`` policies.
+    """
     tasks = deployed_tasks()
     task = tasks[task_id]
-    updated = replace(task, policies=task.policies.model_copy(update=updates))
+    serving = {key: updates.pop(key) for key in ("stale_anchor_max_lag_hours",) if key in updates}
+    policies = require_training(task).policies.model_copy(update=updates)
+    updated = replace(replace_training(task, policies=policies), **serving)
     monkeypatch.setitem(tasks, task_id, updated)
     return updated
 
@@ -522,7 +588,7 @@ def task_runtime(repository: TimeSeriesRepository) -> TaskRuntime:
 
 def train_and_install_forecast_model(
     repository: TimeSeriesRepository,
-    models_root: Path,
+    models: ModelStore,
     *,
     as_of: datetime,
     min_training_hours: int,
@@ -533,15 +599,22 @@ def train_and_install_forecast_model(
     ``n_estimators`` keeps training fast; a different value also yields a different model hash.
     """
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    task = replace(
+    training = require_training(shipped)
+    task = replace_training(
         shipped,
-        params=shipped.params.model_copy(
-            update={"model": shipped.params.model.model_copy(update={"n_estimators": n_estimators})}
+        params=training.params.model_copy(
+            update={
+                "model": training.params.model.model_copy(update={"n_estimators": n_estimators})
+            }
         ),
-        policies=shipped.policies.model_copy(update={"min_training_hours": min_training_hours}),
+        policies=training.policies.model_copy(update={"min_training_hours": min_training_hours}),
     )
-    model = train_task(task, task_runtime(repository), as_of=as_of).model
-    return save_model(models_root, DYNAMIC_HORIZON_FORECAST, model)
+    runtime = task_runtime(repository)
+    data = load_training_data(task, runtime, as_of=as_of)
+    model = fit_task(task, data).model
+    saved = models.save(DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of))
+    activate(models, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    return saved
 
 
 def upstream_http_500(url: str = "https://example.invalid/source") -> httpx.HTTPStatusError:

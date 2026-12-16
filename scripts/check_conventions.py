@@ -85,6 +85,24 @@ Checks:
              reminders into SYNC, and to-dos into TODO(#n) once a tech-debt issue exists; give
              noqa and type: ignore a reason. When a WHY-NOT name is missing, move the comment
              onto the code it protects or correct the name, or delete it with removed code.
+  lab-data-access
+             Python files under lab/, outside lab/tests/, must read data only through a data
+             freeze, `open_freeze` in src/shiro_mlops/freeze.py (ADR-0018 §2.3): they must not
+             import or build `TimeSeriesRepository`, create an engine (`create_engine`,
+             `get_timescale_engine`), or read the database connection settings (`timescale_uri`,
+             `TIMESCALE_*`, as attributes, names or strings). lab/tests/ builds source databases to
+             freeze, so it is not checked.
+             To fix: freeze with `uv run python -m shiro_mlops.freeze` and read the freeze with
+             `open_freeze(path)`.
+  lab-artifact-writes
+             Python files under lab/, outside lab/tests/, must write an artifact only through
+             src/'s writers, `write_handoff_artifact` in src/shiro_mlops/tasks/artifact.py
+             (ADR-0019 §2.2): they must not import `shiro_mlops.tasks.declaration`, name
+             `declaration.json` or `DECLARATION_FILE`, call `save_model` or `store_directory`,
+             or call a `.save(...)` method (a model's own `save` writes its native files
+             without the declaration). Defining a `save` method is allowed.
+             To fix: hand the trained model to `lab.handoff.train_handoff`, or call
+             `write_handoff_artifact`.
   blob-limits
              Each commit between --base and --head must not add or modify a file over 5 MiB,
              one whose extension is blocked (.parquet .pkl .joblib .onnx .ipynb .tfstate
@@ -102,6 +120,7 @@ Checks:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import shlex
@@ -128,6 +147,15 @@ EXCLUDED_DIRS = frozenset({"node_modules", ".venv"})
 DOC_SCOPE_EXCLUDED_ROOTS = frozenset({"lab", "data"})
 """Top-level directories whose Markdown the doc checks skip, besides EXCLUDED_DIRS at any depth."""
 COMMENT_KINDS_DIRS = ("src", "scripts")
+LAB_DATA_ACCESS_NAMES = frozenset(
+    {"TimeSeriesRepository", "create_engine", "get_timescale_engine", "timescale_uri"}
+)
+LAB_DATA_ACCESS_MODULE = "shiro_mlops.data.repository"
+LAB_CONNECTION_SETTING_PREFIX = "TIMESCALE_"
+LAB_ARTIFACT_WRITE_MODULE = "shiro_mlops.tasks.declaration"
+LAB_ARTIFACT_WRITE_NAMES = frozenset({"save_model", "store_directory", "DECLARATION_FILE"})
+LAB_ARTIFACT_WRITE_METHOD = "save"
+LAB_DECLARATION_FILE = "declaration.json"
 CHECKS_REQUIRING_BASE = ("doc-dates", "comment-kinds", "blob-limits")
 
 # Single source for terminology: banned term -> preferred replacement.
@@ -460,6 +488,8 @@ CHECKS: dict[str, Callable[[argparse.Namespace], list[Violation]]] = {
     "debt-markers": lambda args: check_debt_markers(REPO_ROOT),
     "comment-refs": lambda args: check_comment_refs(REPO_ROOT),
     "comment-kinds": lambda args: check_comment_kinds(GitRange(REPO_ROOT, args.base, args.head)),
+    "lab-data-access": lambda args: check_lab_data_access(REPO_ROOT),
+    "lab-artifact-writes": lambda args: check_lab_artifact_writes(REPO_ROOT),
     "blob-limits": lambda args: check_blob_limits(GitRange(REPO_ROOT, args.base, args.head)),
 }
 
@@ -1229,6 +1259,95 @@ def check_debt_markers(repo_root: Path) -> list[Violation]:
         if is_debt_marker_source(path)
         for hit in find_unlinked_debt_markers((repo_root / path).read_text(encoding="utf-8"))
     ]
+
+
+def check_lab_data_access(repo_root: Path) -> list[Violation]:
+    return [
+        Violation(
+            path,
+            hit.line,
+            f"lab/ reaches the database through '{hit.text}'; read a data freeze with "
+            "open_freeze(path) from shiro_mlops.freeze instead (ADR-0018 §2.3)",
+        )
+        for path in tracked_files(repo_root, "lab")
+        if is_lab_data_access_source(path)
+        for hit in find_lab_data_access((repo_root / path).read_text(encoding="utf-8"))
+    ]
+
+
+def is_lab_data_access_source(path: str) -> bool:
+    parts = PurePosixPath(path).parts
+    return path.endswith(".py") and parts[0] == "lab" and parts[1:2] != ("tests",)
+
+
+def find_lab_data_access(source: str) -> list[SourceLine]:
+    hits: dict[int, str] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.stmt, ast.expr)):
+            for text in lab_data_access_names(node):
+                hits.setdefault(node.lineno, text)
+    return [SourceLine(line, text) for line, text in sorted(hits.items())]
+
+
+def lab_data_access_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names if alias.name == LAB_DATA_ACCESS_MODULE]
+    if isinstance(node, ast.ImportFrom):
+        if node.module == LAB_DATA_ACCESS_MODULE:
+            return [node.module]
+        return [alias.name for alias in node.names if is_lab_data_access_name(alias.name)]
+    if isinstance(node, ast.Name):
+        return [node.id] if is_lab_data_access_name(node.id) else []
+    if isinstance(node, ast.Attribute):
+        return [node.attr] if is_lab_data_access_name(node.attr) else []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value] if node.value.startswith(LAB_CONNECTION_SETTING_PREFIX) else []
+    return []
+
+
+def is_lab_data_access_name(name: str) -> bool:
+    return name in LAB_DATA_ACCESS_NAMES or name.startswith(LAB_CONNECTION_SETTING_PREFIX)
+
+
+def check_lab_artifact_writes(repo_root: Path) -> list[Violation]:
+    return [
+        Violation(
+            path,
+            hit.line,
+            f"lab/ writes an artifact through '{hit.text}'; write it with "
+            "write_handoff_artifact from shiro_mlops.tasks.artifact instead (ADR-0019 §2.2)",
+        )
+        for path in tracked_files(repo_root, "lab")
+        if is_lab_data_access_source(path)
+        for hit in find_lab_artifact_writes((repo_root / path).read_text(encoding="utf-8"))
+    ]
+
+
+def find_lab_artifact_writes(source: str) -> list[SourceLine]:
+    hits: dict[int, str] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.stmt, ast.expr)):
+            for text in lab_artifact_write_names(node):
+                hits.setdefault(node.lineno, text)
+    return [SourceLine(line, text) for line, text in sorted(hits.items())]
+
+
+def lab_artifact_write_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names if alias.name == LAB_ARTIFACT_WRITE_MODULE]
+    if isinstance(node, ast.ImportFrom):
+        if node.module == LAB_ARTIFACT_WRITE_MODULE:
+            return [node.module]
+        return [alias.name for alias in node.names if alias.name in LAB_ARTIFACT_WRITE_NAMES]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        return [node.func.attr] if node.func.attr == LAB_ARTIFACT_WRITE_METHOD else []
+    if isinstance(node, ast.Name):
+        return [node.id] if node.id in LAB_ARTIFACT_WRITE_NAMES else []
+    if isinstance(node, ast.Attribute):
+        return [node.attr] if node.attr in LAB_ARTIFACT_WRITE_NAMES else []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value] if node.value == LAB_DECLARATION_FILE else []
+    return []
 
 
 def is_debt_marker_source(path: str) -> bool:

@@ -225,6 +225,238 @@ def _move_unit_generation_payload_to_batch(connection: Connection) -> None:
     )
 
 
+def _create_worktree_update(connection: Connection) -> None:
+    """Create the append-only log of host update command runs (ADR-0020 §2.8).
+
+    A migration rather than a baseline table: the append-only triggers differ between
+    TimescaleDB and SQLite, and the baseline reaches SQLite only as its ``CREATE TABLE``
+    statements. Not a hypertable: one row per manual run, read newest first.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE worktree_update (
+                {id_column},
+                updated_at {time_type} NOT NULL,
+                from_commit VARCHAR(64) NOT NULL,
+                to_commit VARCHAR(64) NOT NULL,
+                target_commit VARCHAR(64),
+                method VARCHAR(16),
+                outcome VARCHAR(32) NOT NULL,
+                forced BOOLEAN NOT NULL,
+                detail TEXT NOT NULL
+            )
+            """
+        )
+    )
+    _reject_row_changes(connection, "worktree_update")
+
+
+def _create_activation(connection: Connection) -> None:
+    """Create the append-only log of serving model changes (ADR-0020 §2.4).
+
+    One row each time a task's serving model changes. ``basis_record_id`` names the row
+    the basis refers to: a ``gate`` verdict or, for a ``rollback``, the earlier
+    activation; ``grandfathered`` refers to none. The value sets are checked here, not
+    only in Python, because the reconciler and the API read rows other processes wrote.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE activation (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                provenance VARCHAR(16) NOT NULL
+                    CHECK (provenance IN ('platform', 'handoff')),
+                basis VARCHAR(16) NOT NULL
+                    CHECK (basis IN ('gate', 'rollback', 'grandfathered')),
+                basis_record_id BIGINT,
+                platform_commit VARCHAR(64),
+                activated_at {time_type} NOT NULL,
+                CHECK ((basis = 'grandfathered') = (basis_record_id IS NULL))
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX activation_task_id_idx ON activation (task_id, id)"))
+    _reject_row_changes(connection, "activation")
+
+
+def _create_servability_report(connection: Connection) -> None:
+    """Create the append-only log of servability checks the platform ran (ADR-0020 §2.4).
+
+    One row per check of one artifact; ``violations`` holds the report's rule codes,
+    paths and messages as JSON text. Every report is kept.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE servability_report (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                provenance VARCHAR(16) NOT NULL
+                    CHECK (provenance IN ('platform', 'handoff')),
+                servable BOOLEAN NOT NULL,
+                stage VARCHAR(16) NOT NULL,
+                violations TEXT NOT NULL,
+                platform_commit VARCHAR(64),
+                checked_at {time_type} NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX servability_report_model_idx "
+            "ON servability_report (task_id, model_sha256, id)"
+        )
+    )
+    _reject_row_changes(connection, "servability_report")
+
+
+def _create_gate_verdict(connection: Connection) -> None:
+    """Create the append-only log of evaluation gate verdicts (ADR-0020 §2.3).
+
+    One row per evaluation of a candidate against an opponent, keyed by both SHA-256s
+    and the scorer version; ``opponent_sha256`` is NULL when the opponent was the
+    output contract's naive baseline. ``report`` holds the evaluation's details as JSON
+    text. Every verdict is kept.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE gate_verdict (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                candidate_sha256 CHAR(64) NOT NULL,
+                candidate_provenance VARCHAR(16) NOT NULL
+                    CHECK (candidate_provenance IN ('platform', 'handoff')),
+                opponent_sha256 CHAR(64),
+                verdict VARCHAR(16) NOT NULL
+                    CHECK (verdict IN ('passed', 'failed', 'inconclusive')),
+                scorer_version INTEGER NOT NULL,
+                core_metric VARCHAR(64) NOT NULL,
+                tolerance DOUBLE PRECISION,
+                candidate_core_metric DOUBLE PRECISION,
+                opponent_core_metric DOUBLE PRECISION,
+                naive_core_metric DOUBLE PRECISION,
+                window_start {time_type},
+                window_end {time_type},
+                report TEXT NOT NULL,
+                evaluated_at {time_type} NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX gate_verdict_candidate_idx "
+            "ON gate_verdict (task_id, candidate_sha256, id)"
+        )
+    )
+    _reject_row_changes(connection, "gate_verdict")
+
+
+def _create_model_load(connection: Connection) -> None:
+    """Create the append-only log of the API's model load attempts (ADR-0020 §5, 2026-11-30 note).
+
+    One row per attempt to load the model an activation names, loaded or failed;
+    ``reason`` says why a failed attempt failed and is NULL exactly when it loaded.
+    A failure repeated with the same reason is not written again.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE model_load (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                activation_id BIGINT NOT NULL,
+                outcome VARCHAR(16) NOT NULL CHECK (outcome IN ('loaded', 'failed')),
+                reason TEXT,
+                attempted_at {time_type} NOT NULL,
+                CHECK ((outcome = 'loaded') = (reason IS NULL))
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX model_load_task_id_idx ON model_load (task_id, id)"))
+    _reject_row_changes(connection, "model_load")
+
+
+def _create_model_handoff(connection: Connection) -> None:
+    """Create the append-only log of hand-off submissions (ADR-0020 §2.1, §2.4).
+
+    One row per ``submit`` of a hand-off package: the SHA-256 of the copy in the
+    hand-off store, the declared source revision and data freeze, and whether the
+    source revision was an ancestor of the development branch at submission. Every
+    submission is kept.
+    """
+    id_column, time_type = _record_columns(connection)
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE model_handoff (
+                {id_column},
+                task_id VARCHAR(128) NOT NULL,
+                model_sha256 CHAR(64) NOT NULL,
+                source_revision VARCHAR(64) NOT NULL,
+                freeze_sha256 CHAR(64) NOT NULL,
+                source_revision_on_dev BOOLEAN NOT NULL,
+                submitted_at {time_type} NOT NULL
+            )
+            """
+        )
+    )
+    connection.execute(
+        text("CREATE INDEX model_handoff_model_idx ON model_handoff (model_sha256, id)")
+    )
+    _reject_row_changes(connection, "model_handoff")
+
+
+def _record_columns(connection: Connection) -> tuple[str, str]:
+    """The id column and timestamp type of a platform record table on this dialect."""
+    if connection.dialect.name == "sqlite":
+        return "id INTEGER NOT NULL PRIMARY KEY", "TIMESTAMP"
+    return "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "TIMESTAMPTZ"
+
+
+def _reject_row_changes(connection: Connection, table: str) -> None:
+    """Make ``table`` append-only: the database itself rejects UPDATE, DELETE and TRUNCATE."""
+    message = f"{table} is append-only"
+    if connection.dialect.name == "sqlite":
+        for event in ("UPDATE", "DELETE"):
+            connection.execute(
+                text(
+                    f"CREATE TRIGGER {table}_reject_{event.lower()} BEFORE {event} ON {table} "
+                    f"BEGIN SELECT RAISE(ABORT, '{message}'); END"
+                )
+            )
+        return
+    connection.execute(
+        text(
+            "CREATE OR REPLACE FUNCTION reject_append_only_change() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$ BEGIN "
+            "RAISE EXCEPTION '% is append-only', TG_TABLE_NAME; "
+            "END $$"
+        )
+    )
+    connection.execute(
+        text(
+            f"CREATE TRIGGER {table}_append_only "
+            f"BEFORE UPDATE OR DELETE OR TRUNCATE ON {table} "
+            "FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_change()"
+        )
+    )
+
+
 MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0001_isolate_legacy_cwa_weather", _isolate_legacy_cwa_weather),
     SchemaMigration("0002_add_taipower_load_source_column", _add_taipower_load_source_column),
@@ -236,6 +468,12 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration(
         "0006_move_unit_generation_payload_to_batch", _move_unit_generation_payload_to_batch
     ),
+    SchemaMigration("0007_create_worktree_update", _create_worktree_update),
+    SchemaMigration("0008_create_activation", _create_activation),
+    SchemaMigration("0009_create_servability_report", _create_servability_report),
+    SchemaMigration("0010_create_gate_verdict", _create_gate_verdict),
+    SchemaMigration("0011_create_model_load", _create_model_load),
+    SchemaMigration("0012_create_model_handoff", _create_model_handoff),
 )
 
 

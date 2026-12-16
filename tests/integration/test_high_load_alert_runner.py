@@ -1,13 +1,12 @@
 """High-load alert through the runner: shared components apply to it like any other task."""
 
-from dataclasses import replace
 from datetime import datetime
 
 import pandas as pd
 import pytest
 
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import deployed_task
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
@@ -16,22 +15,23 @@ from shiro_mlops.tasks.runner import (
     TaskNotReady,
     TaskRuntime,
     check_task_ready,
-    monitor_task,
     predict_task,
     train_task,
 )
-from shiro_mlops.tasks.types.base import HealthStatus, TaskModel
+from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
     task_runtime,
+    train_declared,
     write_derived_load,
 )
 
 HIGH_LOAD_ALERT = "high_load_alert"
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 ANCHOR = pd.Timestamp(LAST_HOUR)
-HOURS = 24 * 21
+# 輸出契約的 28 日門檻窗之後，再留一週可擬合、兩週驗證窗（固定 14 天）的錨點。
+HOURS = 24 * 49
 HORIZON_HOURS = 6
 FRESH_AS_OF = ANCHOR + pd.Timedelta(minutes=30)
 STALE_AS_OF = ANCHOR + pd.Timedelta(hours=3, minutes=1)
@@ -44,15 +44,14 @@ def shipped() -> TaskDefinition:
 
 @pytest.fixture
 def task(shipped: TaskDefinition) -> TaskDefinition:
-    """The shipped task with a 7-day threshold window so 21 days of load can train it."""
-    params = shipped.params.model_copy(
+    """The shipped task with a lower minimum accumulation so 42 days of load can train it."""
+    params = require_training(shipped).params.model_copy(
         update={
-            "threshold": shipped.params.threshold.model_copy(update={"window_days": 7}),
-            "model": shipped.params.model.model_copy(update={"n_estimators": 20}),
+            "model": require_training(shipped).params.model.model_copy(update={"n_estimators": 20})
         }
     )
-    policies = shipped.policies.model_copy(update={"min_training_hours": HOURS})
-    return replace(shipped, params=params, policies=policies)
+    policies = require_training(shipped).policies.model_copy(update={"min_training_hours": HOURS})
+    return replace_training(shipped, params=params, policies=policies)
 
 
 @pytest.fixture
@@ -67,7 +66,7 @@ def runtime(test_repo: TimeSeriesRepository) -> TaskRuntime:
 
 @pytest.fixture
 def model(task: TaskDefinition, runtime: TaskRuntime) -> TaskModel:
-    return train_task(task, runtime, as_of=FRESH_AS_OF).model
+    return train_declared(task, runtime, as_of=FRESH_AS_OF)
 
 
 def test_shipped_minimum_accumulation_blocks_training(
@@ -92,7 +91,7 @@ def test_missing_forecast_degrades_and_keeps_one_prediction_per_weather_hour(
 
     assert outcome.mode == "degraded"
     assert outcome.predictions["datetime"].tolist() == outcome.weather["datetime"].tolist()
-    assert len(outcome.weather_sources) == HORIZON_HOURS
+    assert len(outcome.inputs) == HORIZON_HOURS
 
 
 def test_stale_load_anchor_refuses_the_alert(
@@ -122,7 +121,7 @@ def _drop_load_hours(
     [
         # A single missing hour leaves the threshold window incomplete.
         (ANCHOR - pd.Timedelta(hours=72), 1),
-        # 只剩錨點前 101 小時：歷史未涵蓋門檻窗。
+        # 門檻窗內缺了 380 小時。
         (ANCHOR - pd.Timedelta(days=20), 24 * 20 - 100),
     ],
 )
@@ -136,21 +135,9 @@ def test_threshold_window_without_enough_load_history_is_unavailable(
 ) -> None:
     _drop_load_hours(runtime, monkeypatch, gap_start, gap_hours)
 
-    with pytest.raises(InsufficientLoadHistoryError, match="168-hour window"):
+    with pytest.raises(InsufficientLoadHistoryError, match="672-hour window"):
         predict_task(task, model, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS)
 
     readiness = check_task_ready(task, model, runtime, as_of=FRESH_AS_OF)
     assert isinstance(readiness, InputsUnavailable)
-    assert "168-hour window" in readiness.reason
-
-
-def test_monitoring_judges_metrics_with_the_configured_floors(
-    task: TaskDefinition, runtime: TaskRuntime
-) -> None:
-    healthy = monitor_task(
-        task, runtime, {"precision": 0.9, "recall": 0.9, "f1": 0.9}, as_of=FRESH_AS_OF
-    )
-    missing_f1 = monitor_task(task, runtime, {"precision": 0.9, "recall": 0.9}, as_of=FRESH_AS_OF)
-
-    assert healthy.health.status is HealthStatus.HEALTHY
-    assert missing_f1.health.status is HealthStatus.WARNING
+    assert "672-hour window" in readiness.reason

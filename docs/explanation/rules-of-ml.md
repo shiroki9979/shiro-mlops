@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-12-02
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -113,7 +113,7 @@
 原文：*Test the infrastructure independently from the machine learning.*
 
 - **要點**：把學習的部分封裝起來，周圍的一切都要可測。具體是兩端：資料進入演算法（該有值的特徵欄有值、在隱私許可下人工檢視輸入、與他處處理的同一份資料比對統計）；模型離開訓練（訓練環境與 serving 環境中的同一模型給出相同分數）。serving 也要能載入並使用一個固定的模型。
-- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；載入時比對模型的輸入配方與任務設定，不一致即拒絕（`ModelRecipeMismatchError`）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
+- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；推論端的輸入只取自成品的宣告，載入時原生檔的特徵須恰為宣告配方推出的欄位，不一致即拒絕（[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
 
 #### Rule 6：複製管線時小心被丟掉的資料
 
@@ -145,7 +145,7 @@
 原文：*Detect problems before exporting models.*
 
 - **要點**：匯出到 serving 的模型出問題，就是使用者看得到的問題。匯出前做健全性檢查，例如確認保留資料上的表現合理；對資料仍有疑慮就不要匯出。未匯出模型的問題寄信即可，面對使用者的模型出問題可能要呼叫值班。
-- **對照（缺口）**：`{task_id}__model` 訓練完成後即以 `save_model` 原子交換進模型目錄（[task_pipelines.py](../../src/shiro_mlops/pipelines/task_pipelines.py)），已發布預報每個 tick 重新載入模型，下一次發布就使用它；健康判定在之後的 `{task_id}__monitoring` 執行，`WARNING` 只回報、不阻擋安裝（[Dagster 排程](../reference/dagster-schedules.md)）。已有的防線是：輸入配方不符時拒絕載入，高負載預警的訓練標籤只有單一類別時拒絕訓練。
+- **對照（缺口）**：`{task_id}__model` 訓練完成後即存入模型存放並寫一筆生效紀錄（[task_pipelines.py](../../src/shiro_mlops/pipelines/task_pipelines.py)），已發布預報每個 tick 重新載入最新一筆生效紀錄指到的模型，下一次發布就使用它；健康判定在之後的 `{task_id}__monitoring` 執行，`WARNING` 只回報、不阻擋安裝（[Dagster 排程](../reference/dagster-schedules.md)）。已有的防線是：輸入配方不符時拒絕載入，高負載預警的訓練標籤只有單一類別時拒絕訓練。
 
   補這個缺口時要與 [ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 區分。該 ADR 決定健康檢查為 `WARNING` 時照常發布，理由是暫停發布會讓預報實績避開表現差的期間。安裝關卡處理的是另一件事：新訓練的模型未通過檢查時，保留前一版繼續當現役模型，發布本身不中斷。
 
@@ -163,7 +163,7 @@
 原文：*Give feature columns owners and documentation.*
 
 - **要點**：系統大、特徵欄多時，要知道誰建立或維護每個特徵欄；除了描述性的名稱，還要寫下特徵是什麼、從哪裡來、預期怎麼幫助模型。
-- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的 `metadata.json` 記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
+- **對照（已落實）**：特徵配方與模型超參數的唯一來源是任務設定 TOML 的 `[training.params]`，經 Pydantic 驗證；各任務類型產生哪些特徵、取自哪些欄位寫在 [ML 任務設定](../reference/ml-tasks.md)，入庫資料的來源與欄位寫在[資料契約](../reference/data-contracts.md)；模型的宣告記錄特徵配方，原生模型檔記錄特徵名稱。研究採用的參數要在 TOML 參數旁以註解連回研究報告，保留「預期怎麼幫助」的證據（[研究空間 §5](../reference/lab.md)）。沒有逐特徵的負責人紀錄；責任以 GLOSSARY 的研究者與平台維護者兩個角色劃分。
 
 ### 4.4 Phase I：第一個目標（Rule 12–15）
 
@@ -307,7 +307,7 @@
 原文：*The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time.*
 
 - **要點**：即使無法對每個樣本都這樣做，也至少對一小部分做，才能驗證訓練與 serving 一致。原文提到改為在 serving 時記錄特徵的團隊，品質明顯改善，程式也變簡單。
-- **對照（缺口）**：已發布預報只保存每步的 `predicted_load_mw`，不保存天氣值與天氣來源（[資料契約 §3](../reference/data-contracts.md)）；隨需 `/predict` 的回應帶有 `weather_sources`，但不保存。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 把「已發布預報保存當時的輸入」與「研究者是否以預報天氣訓練」都列為延後。ADR-0018 的知悉時間是另一條路：以 `created_at <= T` 篩選，重建 T 時點已知的輸入，再以 serving 的解析規則推論。重建能否等於 serving 實際用到的值，取決於解析程式之後沒有改變、資料沒有被覆寫；保存 serving 時的值才能直接驗證。
+- **對照（缺口）**：已發布預報只保存每步的 `predicted_load_mw`，不保存天氣值與天氣來源（[資料契約 §3](../reference/data-contracts.md)）；隨需 `/predict` 的回應以 `inputs` 帶有天氣值與來源，但不保存。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 把「已發布預報保存當時的輸入」與「研究者是否以預報天氣訓練」都列為延後。ADR-0018 的知悉時間是另一條路：以 `created_at <= T` 篩選，重建 T 時點已知的輸入，再以 serving 的解析規則推論。重建能否等於 serving 實際用到的值，取決於解析程式之後沒有改變、資料沒有被覆寫；保存 serving 時的值才能直接驗證。
 
 #### Rule 30：抽樣的資料要做重要性加權，不要任意丟棄
 
@@ -321,7 +321,7 @@
 原文：*Beware that if you join data from a table at training and serving time, the data in the table may change.*
 
 - **要點**：訓練到 serving 之間，join 進來的特徵值可能已被更新，同一筆樣本的預測因此不同。最簡單的解法是在 serving 時記錄特徵（Rule 29）；表變動緩慢時，也可以每小時或每天保存一份表的副本，但無法完全解決。
-- **對照（部分落實）**：這正是 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)（已定案，尚未實作）要處理的問題：現行的 point-in-time 參數只篩資料時間、不篩本系統何時取得資料，以過去的 T 回溯，會看到 T 之後才入庫的資料。ADR-0018 以知悉時間（`created_at <= T`）篩選預測輸入，並以凍結資料取代訓練表快照。在它實作之前，滾動起點回測的起點只在「資料時間不晚於起點」的意義上是 point-in-time。
+- **對照（已落實）**：[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 處理的正是這個問題：預測輸入以知悉時間（`created_at <= T`）篩選，serving 與標準回測走同一段程式，以過去的 T 回溯時看不到 T 之後才入庫的資料；研究讀凍結資料，不再讀訓練表快照。訓練與監控讀最終值（[ML 任務設定 §3](../reference/ml-tasks.md#3-runnertasksrunnerpy)）。已知的殘餘：測站觀測以後到的值覆寫先前的空值時 `created_at` 不變（ADR-0018 §3）。
 
 #### Rule 32：盡可能在訓練與 serving 管線之間共用程式
 
@@ -335,7 +335,7 @@
 原文：*If you produce a model based on the data until January 5th, test the model on the data from January 6th and after.*
 
 - **要點**：以訓練資料之後蒐集的資料評估模型，較能反映正式表現。新資料上的表現會差一些，但不應差太多。
-- **對照（已落實）**：依時間切分是共用元件：runner 以 `validation_fraction` 推導 `validation_start`，任務類型不得自行切分（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。滾動起點回測在每個起點只用起點以前的資料訓練；超參數搜尋與採用判定分用兩組起點，評估起點全部晚於搜尋起點，且兩組的目標時段不重疊（[研究空間 §3](../reference/lab.md#3-搜尋起點與評估起點)）。GLOSSARY 也明列不以會打亂時間順序的交叉驗證代替滾動起點回測。
+- **對照（已落實）**：依時間切分是共用元件：runner 以固定的最後 14 天驗證窗推導 `validation_start`（與評估閘門的評估窗一致），任務類型不得自行切分（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。滾動起點回測在每個起點只用起點以前的資料訓練；超參數搜尋與採用判定分用兩組起點，評估起點全部晚於搜尋起點，且兩組的目標時段不重疊（[研究空間 §3](../reference/lab.md#3-搜尋起點與評估起點)）。GLOSSARY 也明列不以會打亂時間順序的交叉驗證代替滾動起點回測。
 
 #### Rule 34：在過濾用的二元分類中，以短期表現換取非常乾淨的資料
 
@@ -368,10 +368,10 @@
 | 原文的段 | 本專案的量測 | 現況 |
 | :--- | :--- | :--- |
 | 訓練與保留資料 | `{task_id}__model` 在驗證列上的指標，動態視界預報為單步 MAPE | 有，也是健康判定的依據 |
-| 保留與隔日資料 | 滾動起點回測依提前時數分組的 MAPE | 有，但以觀測天氣推論，是「氣象已知」條件下的數字（[研究空間 §2](../reference/lab.md#2-滾動起點回測labbacktestpy)） |
-| 隔日與即時資料 | 預報實績與同一時段、以 serving 規則重現的回測相比 | 缺：預報實績已在累積，但沒有以預報天氣重現 serving 的回測可比 |
+| 保留與隔日資料 | 滾動起點回測依提前時數分組的 MAPE | 有：標準模式以 serving 規則取輸入（[研究空間 §2](../reference/lab.md#2-滾動起點回測labbacktestpy)） |
+| 隔日與即時資料 | 預報實績與同一時段、以 serving 規則重現的回測相比 | 部分：標準回測可與預報實績逐小時對照，但兩者尚未自動並列 |
 
-因此目前分辨不出預報實績的誤差有多少來自氣象署預報本身、多少來自工程上的訓練與 serving 不一致。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 的標準回測（每個起點是模擬的發布時刻，天氣照 serving 規則解析，提前時數從發布時刻起算）補上第三段；在那之前，回測的步數與預報實績的提前時數不可直接比較（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）。
+[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 的標準回測（每個起點是模擬的發布時刻，天氣照 serving 規則解析，提前時數從發布時刻起算）讓回測的提前時數與預報實績（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）同義；同一時段兩者若有落差，來源只剩模型不同（回測在每個起點重新訓練）與工程上的不一致。以觀測天氣回測的「氣象已知」模式只作診斷：它與標準模式的差距，是氣象署預報誤差造成的部分。
 
 ### 4.8 Phase III：成長趨緩、精煉與複雜模型（Rule 38–43）
 
@@ -432,8 +432,7 @@
 | 14 | 沒有偏差（平均誤差）與機率校準的檢查 | 無 |
 | 24 | 沒有量測新舊模型的預報差異 | ADR-0013 延後依模型版本的分析 |
 | 29 | 已發布預報不保存當時的輸入 | [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 延後 |
-| 31 | point-in-time 只篩資料時間，不篩知悉時間 | ADR-0018（已定案，尚未實作） |
-| 37 | 回測只有「氣象已知」模式，無法與預報實績比較 | ADR-0018 的標準回測 |
+| 37 | 標準回測與預報實績尚未自動並列比較 | 無 |
 
 ## 6. 出處與授權
 

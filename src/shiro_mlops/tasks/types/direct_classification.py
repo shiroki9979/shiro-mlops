@@ -1,15 +1,19 @@
 """Direct classification task type: one LightGBM classifier answers every lead hour at once.
 
-Used by the high-load alert: each row pairs what is known at an
+Produces the high-load alert output contract, whose label definition (the
+high-load threshold) it trains on: each row pairs what is known at an
 anchor hour (its load, load lags and rolling statistics, and the high-load
 threshold) with one target hour's calendar, weather and lead time. Unlike the
-recursive strategy, no forecast output is fed back in. Models are persisted as
-LightGBM's native text format plus JSON metadata (ADR-0010).
+recursive strategy, no forecast output is fed back in. A model is an artifact
+(ADR-0019 §2.1): ``declaration.json`` beside LightGBM's native text format ``model.txt``
+(ADR-0010). The declaration's feature recipe decides the features and lookback of
+inference, its ``task_type_params`` the alert probability; the booster's own feature
+names must match the recipe.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -19,104 +23,188 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sklearn.metrics import f1_score, precision_score, recall_score
 
-from shiro_mlops.core.constants import (
-    DATETIME_COL,
-    HOURS_PER_DAY,
-    LOAD_MW_COL,
-    MAX_HORIZON_HOURS,
+from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
+from shiro_mlops.features.transformers import (
+    CALENDAR_COLUMNS,
+    DAY_OFF_COL,
+    create_calendar_features,
 )
-from shiro_mlops.features.transformers import create_calendar_features
+from shiro_mlops.features.vocabulary import (
+    ANCHOR_HIGH_LOAD_THRESHOLD,
+    ANCHOR_LOAD,
+    ANCHOR_LOAD_LAG,
+    ANCHOR_LOAD_ROLLING,
+    CALENDAR,
+    DAY_OFF,
+    LEAD_HOURS,
+    WEATHER,
+)
+from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
+from shiro_mlops.tasks.input_catalog import TAIWAN_HOLIDAYS
+from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT, LEAD_HOURS_COL
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
-    HealthStatus,
     HistoryCoverage,
     InputRequirements,
     PredictionData,
     Trained,
     TrainingData,
-    WeatherEchoingItem,
     WeatherInput,
-    require_trained_recipe,
+    declared_feature_params,
+    require_declared_weather,
     split_at_validation,
 )
 from shiro_mlops.tasks.types.lightgbm_common import (
     LIGHTGBM_BASE_PARAMS,
+    MODEL_FILE,
     LightGBMParams,
-    NativeBoosterFiles,
+    read_booster,
 )
-from shiro_mlops.tasks.types.metadata import ModelFormat
 
 if TYPE_CHECKING:
     import lightgbm as lgb
 
 TASK_TYPE_NAME = "direct_classification"
-MODEL_FILES = NativeBoosterFiles(ModelFormat(TASK_TYPE_NAME, version=1))
 ANCHOR_COL = "anchor"
 ANCHOR_LOAD_COL = f"anchor_{LOAD_MW_COL}"
-LEAD_HOURS_COL = "lead_hours"
 THRESHOLD_COL = "threshold_mw"
 LABEL_COL = "is_high_load"
 PROBABILITY_COL = "probability"
-# 視界上限與 API 接受的最長 horizon 一致，單一模型才能涵蓋任何請求的每個小時。
-MAX_LEAD_HOURS = MAX_HORIZON_HOURS
-# 以機率 0.5 判定是否預警，與 LightGBM 二元分類的預設決策界線一致。
-ALERT_PROBABILITY = 0.5
-METRIC_NAMES = ("precision", "recall", "f1")
 NON_FEATURE_COLUMNS = frozenset({ANCHOR_COL, DATETIME_COL, LOAD_MW_COL, LABEL_COL})
 FIXED_LIGHTGBM_PARAMS: dict[str, Any] = {**LIGHTGBM_BASE_PARAMS, "objective": "binary"}
 # WHY-NOT(FEATURE_DTYPE): 不沿用 float64：每個錨點展開 168 列，一年逐時負載即超過百萬列，
 # float32 讓特徵表減半；負載數萬 MW 在 float32 下的解析度仍小於 0.01 MW。
 FEATURE_DTYPE = np.float32
-
-
-class HighLoadThresholdParams(BaseModel):
-    """How the high-load threshold is derived from load known at the anchor."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    window_days: PositiveInt
-    quantile: float = Field(gt=0.0, lt=1.0)
-
-    @property
-    def window_hours(self) -> int:
-        return self.window_days * HOURS_PER_DAY
+FEATURE_KINDS = frozenset(
+    {
+        CALENDAR.name,
+        DAY_OFF.name,
+        WEATHER.name,
+        ANCHOR_LOAD.name,
+        ANCHOR_LOAD_LAG.name,
+        ANCHOR_LOAD_ROLLING.name,
+        ANCHOR_HIGH_LOAD_THRESHOLD.name,
+        LEAD_HOURS.name,
+    }
+)
+REQUIRED_FEATURE_KINDS = FEATURE_KINDS - {DAY_OFF.name, WEATHER.name}
 
 
 class DirectClassificationParams(BaseModel):
-    """Threshold rule, anchor feature recipe and model hyperparameters from the task definition."""
+    """Anchor feature recipe and model hyperparameters from the task definition.
+
+    The high-load threshold is the output contract's label, not a parameter.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    threshold: HighLoadThresholdParams
     lags: list[PositiveInt] = Field(min_length=1)
     rolling_windows: list[PositiveInt] = Field(min_length=1)
     # 放假日特徵（GLOSSARY）：依目標小時的日期判定，預設關閉以維持既有特徵集。
     day_off: bool = False
+    alert_probability: float = Field(gt=0.0, lt=1.0)
     model: LightGBMParams
 
     @property
     def lookback_hours(self) -> int:
         """History that covers the threshold window plus the longest lag or rolling window."""
-        return self.threshold.window_hours + max(*self.lags, *self.rolling_windows)
+        return _lookback_hours(self.lags, self.rolling_windows)
 
 
-class DirectClassificationPrediction(WeatherEchoingItem):
-    """One served alert hour: the verdict, its probability and threshold, served with the weather."""
-
-    datetime: str
-    is_high_load: bool
-    probability: float
-    threshold_mw: float
-
-
-class DirectClassificationHealth(BaseModel):
-    """Monitoring floors read from the task definition's ``[health]`` table."""
+class DirectClassificationTaskTypeParams(BaseModel):
+    """The declaration's ``task_type_params``: the operating point of the alert verdict."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    min_precision: float = Field(ge=0.0, le=1.0)
-    min_recall: float = Field(ge=0.0, le=1.0)
-    min_f1: float = Field(ge=0.0, le=1.0)
+    alert_probability: float = Field(gt=0.0, lt=1.0)
+
+
+def _lookback_hours(lags: Sequence[int], rolling_windows: Sequence[int]) -> int:
+    return HIGH_LOAD_ALERT.label.window_hours + max(*lags, *rolling_windows)
+
+
+@dataclass(frozen=True)
+class _Recipe:
+    """What decides a model's rows: anchor lags and rolling windows, day off and weather."""
+
+    lags: tuple[int, ...]
+    rolling_windows: tuple[int, ...]
+    day_off: bool
+    weather_columns: tuple[str, ...]
+
+    @property
+    def lookback_hours(self) -> int:
+        return _lookback_hours(self.lags, self.rolling_windows)
+
+    def features(self) -> tuple[DeclaredFeature, ...]:
+        recipe = [DeclaredFeature(kind=CALENDAR.name)]
+        if self.day_off:
+            recipe.append(DeclaredFeature(kind=DAY_OFF.name))
+        if self.weather_columns:
+            recipe.append(
+                DeclaredFeature(kind=WEATHER.name, params={"fields": list(self.weather_columns)})
+            )
+        recipe += [
+            DeclaredFeature(kind=ANCHOR_LOAD.name),
+            DeclaredFeature(kind=ANCHOR_LOAD_LAG.name, params={"hours": list(self.lags)}),
+            DeclaredFeature(
+                kind=ANCHOR_LOAD_ROLLING.name, params={"windows": list(self.rolling_windows)}
+            ),
+            DeclaredFeature(kind=ANCHOR_HIGH_LOAD_THRESHOLD.name),
+            DeclaredFeature(kind=LEAD_HOURS.name),
+        ]
+        return tuple(recipe)
+
+    def columns(self) -> frozenset[str]:
+        """Feature columns the recipe yields, named as ``training_rows`` names them."""
+        return frozenset(
+            (
+                ANCHOR_LOAD_COL,
+                *(_lag_column(lag) for lag in self.lags),
+                *(
+                    _rolling_column(statistic, window)
+                    for window in self.rolling_windows
+                    for statistic in ("mean", "std")
+                ),
+                THRESHOLD_COL,
+                LEAD_HOURS_COL,
+                *CALENDAR_COLUMNS,
+                *([DAY_OFF_COL] if self.day_off else []),
+                *self.weather_columns,
+            )
+        )
+
+    @classmethod
+    def from_params(
+        cls, params: DirectClassificationParams, weather_columns: Sequence[str]
+    ) -> _Recipe:
+        return cls(
+            lags=tuple(params.lags),
+            rolling_windows=tuple(params.rolling_windows),
+            day_off=params.day_off,
+            weather_columns=tuple(weather_columns),
+        )
+
+    @classmethod
+    def from_declaration(cls, declaration: Declaration) -> _Recipe:
+        """Interpret the declared recipe; ``ValueError`` names what this task type cannot serve."""
+        declared = declared_feature_params(
+            declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
+        )
+        weather = WEATHER.params_in(declared)
+        return cls(
+            lags=tuple(ANCHOR_LOAD_LAG.required_in(declared).hours),
+            rolling_windows=tuple(ANCHOR_LOAD_ROLLING.required_in(declared).windows),
+            day_off=DAY_OFF.name in declared,
+            weather_columns=() if weather is None else tuple(weather.fields),
+        )
+
+
+def _requirements(recipe: _Recipe) -> InputRequirements:
+    return InputRequirements(
+        weather=WeatherInput.FORECAST,
+        lookback_hours=recipe.lookback_hours,
+        history_coverage=HistoryCoverage.complete(HIGH_LOAD_ALERT.label.window_hours),
+    )
 
 
 class DirectClassification:
@@ -124,15 +212,16 @@ class DirectClassification:
 
     name: ClassVar[str] = TASK_TYPE_NAME
     params_model: ClassVar[type[DirectClassificationParams]] = DirectClassificationParams
-    prediction_item: ClassVar[type[BaseModel]] = DirectClassificationPrediction
-    health_model: ClassVar[type[DirectClassificationHealth]] = DirectClassificationHealth
+    output_contracts: ClassVar[frozenset[str]] = frozenset({HIGH_LOAD_ALERT.name})
+    feature_kinds: ClassVar[frozenset[str]] = FEATURE_KINDS
+    task_type_params_model: ClassVar[type[BaseModel]] = DirectClassificationTaskTypeParams
+    artifact_files: ClassVar[frozenset[str]] = frozenset({MODEL_FILE})
 
     def requirements(self, params: DirectClassificationParams) -> InputRequirements:
-        return InputRequirements(
-            weather=WeatherInput.FORECAST,
-            lookback_hours=params.lookback_hours,
-            history_coverage=HistoryCoverage.complete(params.threshold.window_hours),
-        )
+        return _requirements(_Recipe.from_params(params, ()))
+
+    def serving_requirements(self, declaration: Declaration) -> InputRequirements:
+        return _requirements(_Recipe.from_declaration(declaration))
 
     def train(self, params: DirectClassificationParams, data: TrainingData) -> Trained:
         """Label every (anchor, lead) pair, fit on targets before the split, evaluate after it."""
@@ -142,52 +231,45 @@ class DirectClassification:
         model = DirectClassificationModel.fit(params, fitting_rows, data.weather_columns)
         return Trained(model=model, metrics=model.evaluate(validation_rows))
 
-    def load(
-        self, directory: Path, params: DirectClassificationParams, weather_fields: Sequence[str]
-    ) -> DirectClassificationModel:
-        model = DirectClassificationModel.load(directory)
-        require_trained_recipe(
-            directory,
-            trained=_recipe(model.params, model.weather_columns),
-            declared=_recipe(params, weather_fields),
+    def load(self, directory: Path, declaration: Declaration) -> DirectClassificationModel:
+        """Read ``model.txt`` and refuse it unless its features are exactly the declared recipe's."""
+        recipe = _Recipe.from_declaration(declaration)
+        params = DirectClassificationTaskTypeParams.model_validate(declaration.task_type_params)
+        require_declared_weather(declaration, WeatherInput.FORECAST, recipe.weather_columns)
+        booster = read_booster(directory)
+        if set(booster.feature_name()) != recipe.columns():
+            raise ValueError(
+                f"Model in {directory} has features {sorted(booster.feature_name())}, but its "
+                f"declaration's recipe yields {sorted(recipe.columns())}"
+            )
+        return DirectClassificationModel(
+            booster,
+            recipe,
+            alert_probability=params.alert_probability,
+            max_lead_hours=declaration.max_horizon_hours,
         )
-        return model
-
-    def assess_health(
-        self, thresholds: DirectClassificationHealth, metrics: Mapping[str, float]
-    ) -> HealthAssessment:
-        """Healthy only while every metric reaches its floor; a missing metric warns."""
-        verdicts = []
-        for metric in METRIC_NAMES:
-            floor = getattr(thresholds, f"min_{metric}")
-            if metric not in metrics:
-                return HealthAssessment(
-                    HealthStatus.WARNING, f"No {metric} metric to compare with min_{metric}={floor}"
-                )
-            value = float(metrics[metric])
-            if value < floor:
-                return HealthAssessment(
-                    HealthStatus.WARNING, f"{metric}={value:.4g} < min_{metric}={floor}"
-                )
-            verdicts.append(f"{metric}={value:.4g} >= min_{metric}={floor}")
-        return HealthAssessment(HealthStatus.HEALTHY, "; ".join(verdicts))
 
 
 class DirectClassificationModel:
-    """Fitted LightGBM binary booster plus the recipe that shaped its rows."""
+    """Fitted LightGBM binary booster, the recipe that shaped its rows, and its operating point."""
 
     def __init__(
         self,
         booster: lgb.Booster,
+        recipe: _Recipe,
         *,
-        params: DirectClassificationParams,
-        feature_names: list[str],
-        weather_columns: list[str],
+        alert_probability: float,
+        max_lead_hours: int,
     ):
         self.booster = booster
-        self.params = params
-        self.feature_names = feature_names
-        self.weather_columns = weather_columns
+        self._recipe = recipe
+        self.alert_probability = alert_probability
+        self.max_lead_hours = max_lead_hours
+        self.feature_names: list[str] = list(booster.feature_name())
+
+    @property
+    def weather_columns(self) -> list[str]:
+        return list(self._recipe.weather_columns)
 
     @classmethod
     def fit(
@@ -210,9 +292,20 @@ class DirectClassificationModel:
         classifier.fit(rows[feature_names], rows[LABEL_COL].astype(int))
         return cls(
             classifier.booster_,
-            params=params,
-            feature_names=feature_names,
-            weather_columns=weather_columns,
+            _Recipe.from_params(params, weather_columns),
+            alert_probability=params.alert_probability,
+            max_lead_hours=HIGH_LOAD_ALERT.max_horizon_hours,
+        )
+
+    def recipe(self) -> ModelRecipe:
+        """What the model decides of its declaration: features, forecast weather, alert probability."""
+        return ModelRecipe(
+            task_type=TASK_TYPE_NAME,
+            features=self._recipe.features(),
+            weather_mode=WeatherInput.FORECAST,
+            weather_fields=self._recipe.weather_columns,
+            calendars=(TAIWAN_HOLIDAYS,) if self._recipe.day_off else (),
+            task_type_params={"alert_probability": self.alert_probability},
         )
 
     def evaluate(self, validation_rows: pd.DataFrame) -> dict[str, float]:
@@ -220,7 +313,7 @@ class DirectClassificationModel:
         if validation_rows.empty:
             return {}
         actual = validation_rows[LABEL_COL].astype(int)
-        predicted = self._probabilities(validation_rows) >= ALERT_PROBABILITY
+        predicted = self._probabilities(validation_rows) >= self.alert_probability
         return {
             "precision": float(precision_score(actual, predicted, zero_division=0)),
             "recall": float(recall_score(actual, predicted, zero_division=0)),
@@ -230,11 +323,13 @@ class DirectClassificationModel:
     def predict(self, data: PredictionData) -> pd.DataFrame:
         """One row per weather hour, in the weather's order, as the generic endpoint requires."""
         anchor = pd.Timestamp(data.anchor)
-        known = _anchor_features(self.params, _load_series(data.load_history)).loc[[anchor]]
+        load = _load_series(data.load_history)
+        known = _anchor_features(self._recipe, load).loc[[anchor]]
         if known[THRESHOLD_COL].isna().any():
+            label = HIGH_LOAD_ALERT.label
             raise ValueError(
-                f"Load history has fewer than {self.params.threshold.window_hours} hours in "
-                f"the {self.params.threshold.window_days}-day high-load threshold window "
+                f"Load history has fewer than {label.window_hours} hours in "
+                f"the {label.window_days}-day high-load threshold window "
                 f"ending at anchor {anchor.isoformat()}"
             )
         targets = pd.DatetimeIndex(pd.to_datetime(data.weather[DATETIME_COL]))
@@ -245,14 +340,14 @@ class DirectClassificationModel:
             the_one_anchor,
             targets,
             _TargetWeather(data.weather[self.weather_columns], weather_in_order),
-            self.params.day_off,
+            self._recipe.day_off,
         )
-        _require_trained_leads(rows[LEAD_HOURS_COL].to_numpy())
+        _require_trained_leads(rows[LEAD_HOURS_COL].to_numpy(), self.max_lead_hours)
         probability = self._probabilities(rows)
         return pd.DataFrame(
             {
                 DATETIME_COL: rows[DATETIME_COL],
-                LABEL_COL: [bool(value) for value in probability >= ALERT_PROBABILITY],
+                LABEL_COL: [bool(value) for value in probability >= self.alert_probability],
                 PROBABILITY_COL: probability,
                 THRESHOLD_COL: float(known[THRESHOLD_COL].iloc[0]),
             }
@@ -262,38 +357,13 @@ class DirectClassificationModel:
         return pd.Series(self.booster.predict(rows[self.feature_names]), index=rows.index)
 
     def save(self, directory: Path) -> None:
-        metadata = {
-            "params": self.params.model_dump(),
-            "max_lead_hours": MAX_LEAD_HOURS,
-            "feature_names": self.feature_names,
-            "weather_columns": self.weather_columns,
-        }
-        MODEL_FILES.save(directory, self.booster, metadata)
-
-    @classmethod
-    def load(cls, directory: Path) -> DirectClassificationModel:
-        booster, metadata = MODEL_FILES.load(directory)
-        return cls(
-            booster,
-            params=DirectClassificationParams.model_validate(metadata["params"]),
-            feature_names=metadata["feature_names"],
-            weather_columns=metadata["weather_columns"],
-        )
-
-
-def _recipe(params: DirectClassificationParams, weather: Sequence[str]) -> dict[str, object]:
-    """What decides a model's inputs and labels; list order and hyperparameters decide nothing."""
-    return {
-        "threshold": params.threshold.model_dump(),
-        "lags": sorted(params.lags),
-        "rolling_windows": sorted(params.rolling_windows),
-        "day_off": params.day_off,
-        "weather_fields": sorted(weather),
-    }
+        """Write ``model.txt`` only; the artifact writer adds the declaration beside it."""
+        directory.mkdir(parents=True, exist_ok=True)
+        self.booster.save_model(str(directory / MODEL_FILE))
 
 
 def training_rows(params: DirectClassificationParams, data: TrainingData) -> pd.DataFrame:
-    """Every (anchor, lead 1..MAX_LEAD_HOURS) pair with a covered threshold window, target and weather.
+    """Every (anchor, lead 1..the contract's maximum horizon) pair with a covered threshold window, target and weather.
 
     Columns: ``anchor``, ``datetime`` (target hour), ``lead_hours``, the anchor
     features (including ``threshold_mw``), the target hour's calendar features and
@@ -305,9 +375,11 @@ def training_rows(params: DirectClassificationParams, data: TrainingData) -> pd.
     compares it with the float64 threshold, so rounding the features never flips a label.
     """
     load = _load_series(data.load)
-    known = _anchor_features(params, load).dropna(subset=[THRESHOLD_COL])
-    anchor_position = np.repeat(np.arange(len(known)), MAX_LEAD_HOURS)
-    leads = np.tile(np.arange(1, MAX_LEAD_HOURS + 1), len(known))
+    recipe = _Recipe.from_params(params, data.weather_columns)
+    known = _anchor_features(recipe, load).dropna(subset=[THRESHOLD_COL])
+    max_lead_hours = HIGH_LOAD_ALERT.max_horizon_hours
+    anchor_position = np.repeat(np.arange(len(known)), max_lead_hours)
+    leads = np.tile(np.arange(1, max_lead_hours + 1), len(known))
     targets = pd.DatetimeIndex(known.index)[anchor_position] + pd.to_timedelta(leads, unit="h")
     weather = _by_hour(data.weather.dropna())
     weather_position = weather.index.get_indexer(targets)
@@ -336,23 +408,21 @@ def _load_series(load: pd.DataFrame) -> pd.Series:
     return _by_hour(load)[LOAD_MW_COL].astype(float).sort_index()
 
 
-def _anchor_features(params: DirectClassificationParams, load: pd.Series) -> pd.DataFrame:
+def _anchor_features(recipe: _Recipe, load: pd.Series) -> pd.DataFrame:
     """Everything known at each anchor hour; time-based windows never look past the anchor.
 
-    The threshold covers the window (anchor - window_days, anchor]; anchors with
-    fewer than ``window_hours`` load hours in that window get no threshold.
+    The threshold is the contract's label at the anchor (``HighLoadThreshold.thresholds``);
+    anchors without a complete threshold window get none.
     """
     features = pd.DataFrame({ANCHOR_LOAD_COL: load}, index=load.index)
-    for lag in params.lags:
+    for lag in recipe.lags:
         lagged = load.reindex(pd.DatetimeIndex(load.index) - pd.Timedelta(hours=lag))
-        features[f"{LOAD_MW_COL}_lag_{lag}"] = lagged.to_numpy()
-    for window in params.rolling_windows:
+        features[_lag_column(lag)] = lagged.to_numpy()
+    for window in recipe.rolling_windows:
         rolling = load.rolling(f"{window}h")
-        features[f"{LOAD_MW_COL}_rolling_mean_{window}"] = rolling.mean()
-        features[f"{LOAD_MW_COL}_rolling_std_{window}"] = rolling.std().fillna(0.0)
-    threshold_window = load.rolling(f"{params.threshold.window_hours}h")
-    covered = threshold_window.count() >= params.threshold.window_hours
-    features[THRESHOLD_COL] = threshold_window.quantile(params.threshold.quantile).where(covered)
+        features[_rolling_column("mean", window)] = rolling.mean()
+        features[_rolling_column("std", window)] = rolling.std().fillna(0.0)
+    features[THRESHOLD_COL] = HIGH_LOAD_ALERT.label.thresholds(load)
     features.index.name = ANCHOR_COL
     return features
 
@@ -400,10 +470,18 @@ def _feature(values: pd.Series, position: np.ndarray) -> np.ndarray:
     return np.take(values.to_numpy(dtype=FEATURE_DTYPE), position)
 
 
-def _require_trained_leads(leads: np.ndarray) -> None:
-    outside = leads[(leads < 1) | (leads > MAX_LEAD_HOURS)]
+def _require_trained_leads(leads: np.ndarray, max_lead_hours: int) -> None:
+    outside = leads[(leads < 1) | (leads > max_lead_hours)]
     if outside.size:
         raise ValueError(
             f"Target hours at lead {sorted({int(lead) for lead in outside})} fall outside the trained lead "
-            f"range 1..{MAX_LEAD_HOURS} hours from the anchor"
+            f"range 1..{max_lead_hours} hours from the anchor"
         )
+
+
+def _lag_column(lag: int) -> str:
+    return f"{LOAD_MW_COL}_lag_{lag}"
+
+
+def _rolling_column(statistic: str, window: int) -> str:
+    return f"{LOAD_MW_COL}_rolling_{statistic}_{window}"

@@ -1,7 +1,8 @@
 """#233: ``TimeSeriesRepository`` is a composition root, imported only where stores are wired.
 
 Its module exports nothing but the root, so every store is imported from its own module.
-In ``src`` only the entry points that build the root or hand it out import it, plus the runner
+In ``src`` only the entry points that build the root or hand it out import it (``open_freeze``
+builds it over a data freeze), plus the runner
 for the one ``TaskRuntime.from_composition_root`` factory that takes the two task stores out of it;
 the task code, the served tasks and the Data Explorer otherwise receive stores or an engine.
 """
@@ -17,6 +18,7 @@ ROOT = "TimeSeriesRepository"
 DATA_PACKAGE = "shiro_mlops.data"
 COMPOSITION_SITES = {
     "src/shiro_mlops/data/__init__.py",
+    "src/shiro_mlops/freeze.py",
     "src/shiro_mlops/pipelines/definitions.py",
     "src/shiro_mlops/pipelines/smoke_check.py",
     "src/shiro_mlops/service/api.py",

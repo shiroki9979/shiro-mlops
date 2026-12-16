@@ -13,10 +13,12 @@ from shiro_mlops.features.transformers import (
     create_lag_features,
     create_rolling_features,
 )
+from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.output_contracts import LOAD_CURVE, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    HealthStatus,
-    ModelRecipeMismatchError,
     PredictionData,
     TrainingData,
     WeatherInput,
@@ -146,25 +148,22 @@ def test_trains_and_predicts_with_a_single_weather_field(field: str) -> None:
 def test_saved_model_reloads_with_identical_predictions(trained, tmp_path: Path) -> None:
     data = _prediction_data(_training_data().load)
 
-    trained.model.save(tmp_path / "model")
-    reloaded = task_type.load(tmp_path / "model", PARAMS, WEATHER_FIELDS)
+    directory = _save_declared(trained.model, tmp_path / "model")
+    reloaded = read_artifact(directory)
 
     pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
-    assert sorted(path.name for path in (tmp_path / "model").iterdir()) == [
-        "metadata.json",
-        "model.txt",
-    ]
+    assert sorted(path.name for path in directory.iterdir()) == [DECLARATION_FILE, "model.txt"]
 
 
 def test_validation_split_after_all_rows_reports_no_metrics_so_health_warns() -> None:
     """Without validation rows, reporting zero MAPE would make an unmeasured model appear healthy."""
     after_last_row = pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
+    thresholds = LOAD_CURVE.health_model.model_validate({"max_mape": 10.0})
 
     result = task_type.train(PARAMS, _training_data(validation_start=after_last_row))
 
     assert result.metrics == {}
-    assert task_type.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
+    assert LOAD_CURVE.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
 
 
 def test_validation_split_before_all_rows_refuses_to_train() -> None:
@@ -187,30 +186,6 @@ def test_rows_beyond_a_two_hour_weather_gap_are_dropped_not_synthesized() -> Non
     result = task_type.train(PARAMS, gapped)
 
     assert result.metrics == {}
-
-
-@pytest.mark.parametrize(
-    ("mape", "expected"),
-    [(9.99, HealthStatus.HEALTHY), (10.0, HealthStatus.WARNING), (25.0, HealthStatus.WARNING)],
-)
-def test_health_compares_validation_mape_with_the_configured_ceiling(
-    mape: float, expected: HealthStatus
-) -> None:
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
-
-    assessment = task_type.assess_health(thresholds, {"mape": mape, "rmse": 1.0, "mae": 1.0})
-
-    assert assessment.status is expected
-    assert "max_mape" in assessment.reason
-
-
-def test_health_without_a_mape_metric_warns_instead_of_passing() -> None:
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
-
-    assessment = task_type.assess_health(thresholds, {"rmse": 1.0})
-
-    assert assessment.status is HealthStatus.WARNING
-    assert "mape" in assessment.reason
 
 
 DAY_OFF_DROP_MW = 4000.0
@@ -259,8 +234,7 @@ def test_day_off_recipe_survives_save_and_load(tmp_path: Path) -> None:
         anchor=load["datetime"].max(), load_history=load, weather=future_weather, horizon_hours=24
     )
 
-    trained.model.save(tmp_path)
-    reloaded = task_type.load(tmp_path, DAY_OFF_PARAMS, WEATHER_FIELDS)
+    reloaded = read_artifact(_save_declared(trained.model, tmp_path / "artifact")).model
 
     pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
 
@@ -383,63 +357,64 @@ def test_empty_weather_yields_an_empty_forecast(trained) -> None:
     assert forecast.empty
 
 
-# --- a saved model serves only the recipe it was trained with ------------------------------
+def _save_declared(model, directory: Path) -> Path:
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    platform_artifact(task, model, _training_data(), as_of=LAST_HOUR).save(directory)
+    return directory
+
+
+def _edit_declaration(directory: Path, edit) -> Declaration:
+    path = directory / DECLARATION_FILE
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    edit(raw)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return Declaration.from_json(path.read_text(encoding="utf-8"))
+
+
+def _feature(raw: dict, kind: str) -> dict:
+    return next(feature for feature in raw["features"] if feature["kind"] == kind)
 
 
 @pytest.mark.parametrize(
-    ("changed", "named"),
+    "edit",
     [
-        ({"lags": [1, 2, 24, 48]}, "lags"),
-        ({"rolling_windows": [6]}, "rolling_windows"),
-        ({"day_off": True}, "day_off"),
+        lambda raw: _feature(raw, "load_lag")["params"].update(hours=[1, 2, 24, 48]),
+        lambda raw: _feature(raw, "load_rolling")["params"].update(windows=[6]),
+        lambda raw: raw["features"].append({"kind": "day_off", "params": {}}),
+        lambda raw: _feature(raw, "weather")["params"].update(fields=["temperature"]),
     ],
 )
-def test_a_model_trained_with_another_feature_recipe_is_refused_on_load(
-    trained, tmp_path: Path, changed: dict, named: str
+def test_a_declaration_whose_recipe_disagrees_with_the_model_file_is_refused(
+    trained, tmp_path: Path, edit
 ) -> None:
-    """Lookback follows the task definition and features the model: dropping lag 168 from the
-    definition left the model reading a 168-hour lag from a 48-hour history."""
-    trained.model.save(tmp_path)
+    """Lookback follows the declared recipe: a recipe without lag 168 would read a 48-hour history."""
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(directory, edit)
 
-    with pytest.raises(ModelRecipeMismatchError, match=f"{named}.*retrain"):
-        task_type.load(tmp_path, PARAMS.model_copy(update=changed), WEATHER_FIELDS)
-
-
-def test_a_model_trained_on_other_weather_fields_is_refused_on_load(
-    trained, tmp_path: Path
-) -> None:
-    trained.model.save(tmp_path)
-
-    with pytest.raises(ModelRecipeMismatchError, match="weather_fields"):
-        task_type.load(tmp_path, PARAMS, ("temperature",))
+    with pytest.raises(ValueError, match="recipe yields"):
+        task_type.load(directory, declaration)
 
 
-def test_hyperparameters_and_list_order_do_not_stop_a_model_serving(
-    trained, tmp_path: Path
-) -> None:
-    """Only what decides the model's inputs is compared; the order of a list decides nothing."""
-    trained.model.save(tmp_path)
-    declared = PARAMS.model_copy(
-        update={
-            "lags": list(reversed(PARAMS.lags)),
-            "model": PARAMS.model.model_copy(update={"n_estimators": 999}),
-        }
+def test_a_feature_kind_the_task_type_cannot_interpret_is_refused(trained, tmp_path: Path) -> None:
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(
+        directory, lambda raw: raw["features"].append({"kind": "load_rolling_v2", "params": {}})
     )
 
-    reloaded = task_type.load(tmp_path, declared, tuple(reversed(WEATHER_FIELDS)))
+    with pytest.raises(ValueError, match="load_rolling_v2"):
+        task_type.load(directory, declaration)
 
-    assert reloaded.lags == list(PARAMS.lags)
 
-
-def test_a_model_saved_before_day_off_existed_serves_a_definition_without_it(
+def test_list_order_in_the_declaration_does_not_stop_a_model_serving(
     trained, tmp_path: Path
 ) -> None:
-    trained.model.save(tmp_path)
-    metadata_file = tmp_path / "metadata.json"
-    metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
-    del metadata["day_off"]
-    metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(
+        directory,
+        lambda raw: _feature(raw, "load_lag")["params"].update(hours=list(reversed(PARAMS.lags))),
+    )
 
-    assert task_type.load(tmp_path, PARAMS, WEATHER_FIELDS).day_off is False
-    with pytest.raises(ModelRecipeMismatchError, match="day_off"):
-        task_type.load(tmp_path, PARAMS.model_copy(update={"day_off": True}), WEATHER_FIELDS)
+    reloaded = task_type.load(directory, declaration)
+
+    assert sorted(reloaded.lags) == sorted(PARAMS.lags)
+    assert task_type.serving_requirements(declaration).lookback_hours == 168

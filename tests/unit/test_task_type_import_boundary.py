@@ -65,6 +65,13 @@ def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> Non
     assert offenders == {}
 
 
+def test_output_contracts_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
+    """Contracts score and judge models of every task type, so they share the boundary."""
+    path = SRC_DIR / "shiro_mlops" / "tasks" / "output_contracts.py"
+
+    assert _forbidden_imports(path.read_text(encoding="utf-8"), _package_of(path)) == []
+
+
 @pytest.mark.parametrize(
     "source",
     [

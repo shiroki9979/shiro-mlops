@@ -1,0 +1,61 @@
+{
+  "format_version": 1,
+  "task_id": "load_pattern_anomaly",
+  "output_contract": "anomaly_flag",
+  "task_type": "unsupervised_reconstruction",
+  "features": [
+    {
+      "kind": "load_window",
+      "params": {
+        "hours": 24
+      }
+    },
+    {
+      "kind": "weather_window",
+      "params": {
+        "fields": [
+          "temperature",
+          "relative_humidity"
+        ]
+      }
+    },
+    {
+      "kind": "weekend_window",
+      "params": {}
+    },
+    {
+      "kind": "window_end_cycle",
+      "params": {}
+    }
+  ],
+  "inputs": {
+    "series": {
+      "name": "hourly_actual_load",
+      "subject": "nationwide"
+    },
+    "weather": {
+      "mode": "observed",
+      "fields": [
+        "temperature",
+        "relative_humidity"
+      ],
+      "reference_points": [
+        {
+          "alias": "Taipei",
+          "weight": 1.0
+        }
+      ]
+    },
+    "calendars": []
+  },
+  "task_type_params": {
+    "threshold_quantile": 0.99
+  },
+  "max_horizon_hours": 168,
+  "training_cutoff": "2026-09-20T23:00:00",
+  "provenance": {
+    "origin": "platform",
+    "as_of": "2026-09-21T00:05:00",
+    "commit": null
+  }
+}

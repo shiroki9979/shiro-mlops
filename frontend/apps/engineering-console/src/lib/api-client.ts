@@ -3,6 +3,8 @@ import { ApiError, InvalidResponseError, request } from '@shiro-mlops/shared/api
 import {
   HealthResponse,
   HealthResponseSchema,
+  MonitoringResponse,
+  MonitoringResponseSchema,
   PredictionRequest,
   PredictionResponse,
   PredictionResponseSchema,
@@ -97,6 +99,10 @@ function toQuery(params: QueryParams): string {
 export const apiClient = {
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health', { method: 'GET' }, HealthResponseSchema)
+  },
+
+  async getMonitoring(): Promise<MonitoringResponse> {
+    return request<MonitoringResponse>('/monitoring', { method: 'GET' }, MonitoringResponseSchema)
   },
 
   async predict(params: PredictionRequest): Promise<PredictionResponse> {

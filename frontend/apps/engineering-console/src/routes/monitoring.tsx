@@ -1,6 +1,7 @@
 import { createRoute } from '@tanstack/react-router'
 import { rootRoute } from './__root'
 import { DataSourceStatus } from '@/components/monitoring/data-source-status'
+import { ServingModelReports } from '@/components/monitoring/serving-model-reports'
 import { Activity } from 'lucide-react'
 import { useMessages } from '@/i18n/messages'
 
@@ -26,6 +27,7 @@ function MonitoringPage() {
         </div>
       </div>
 
+      <ServingModelReports />
       <DataSourceStatus />
     </div>
   )

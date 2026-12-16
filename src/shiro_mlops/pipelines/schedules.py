@@ -1,7 +1,7 @@
 """Dagster jobs and schedules for the shared ingestion assets.
 
 Per-task training and monitoring jobs and schedules come from the asset factory
-in ``pipelines/task_pipelines.py``.
+in ``src/shiro_mlops/pipelines/task_pipelines.py``.
 """
 
 from dagster import (
@@ -84,6 +84,8 @@ def build_taipower_supply_demand_snapshot_job(
 taipower_supply_demand_snapshot_job = build_taipower_supply_demand_snapshot_job()
 
 
+# SYNC(src/shiro_mlops/deployment/host_update.py, src/shiro_mlops/pipelines/smoke_check.py): 主機更新的停機
+# 不跨過一次擷取，以 SNAPSHOT_CAPTURE_INTERVAL 重述這個 cron 的間隔
 @schedule(
     job=taipower_supply_demand_snapshot_job,
     cron_schedule="*/10 * * * *",

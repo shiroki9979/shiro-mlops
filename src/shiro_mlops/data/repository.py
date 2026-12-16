@@ -4,9 +4,13 @@ The root reads and writes nothing itself. Callers take only the store they use, 
 import each store class from that store's own module.
 """
 
+from collections.abc import Callable
+from datetime import datetime
+
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
@@ -35,6 +39,7 @@ class TimeSeriesRepository:
         engine: Engine | None = None,
         uri: str | None = None,
         auto_init: bool = True,
+        clock: Callable[[], datetime] = taiwan_now,
     ) -> None:
         """Open or adopt one engine, optionally ensure the schema, and build every store on it.
 
@@ -46,6 +51,9 @@ class TimeSeriesRepository:
             Optional database URI string.
         auto_init : bool
             Whether to ensure tables and hypertables exist on initialization. Defaults to True.
+        clock : Callable[[], datetime]
+            The Taiwan-local instant the hourly actual load and CWA weather stores stamp
+            as ``created_at``, the knowledge time of the rows they first write. Defaults to now.
         """
         if engine is not None:
             self.engine = engine
@@ -67,6 +75,6 @@ class TimeSeriesRepository:
             engine=self.engine, auto_init=False
         )
         self.issued_forecast_store = IssuedForecastRepository(engine=self.engine, auto_init=False)
-        self.hourly_actual_load_store = HourlyActualLoadStore(self.engine)
-        self.cwa_weather_store = CWAWeatherStore(self.engine)
+        self.hourly_actual_load_store = HourlyActualLoadStore(self.engine, clock=clock)
+        self.cwa_weather_store = CWAWeatherStore(self.engine, clock=clock)
         self.forecast_track_record_store = ForecastTrackRecordStore(self.engine)

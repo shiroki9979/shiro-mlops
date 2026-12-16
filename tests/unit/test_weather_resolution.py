@@ -20,14 +20,19 @@ from shiro_mlops.data.weather_resolution import (
     forecast_mode,
     resolve_weather,
 )
-from tests.helpers import canonical_observation_batch, forecast_release, township_forecast
+from tests.helpers import (
+    canonical_observation_batch,
+    fixture_clock,
+    forecast_release,
+    township_forecast,
+)
 
 TAIPEI = CWALocation("Taipei", "466920", "63000000")
 
 
 @pytest.fixture
 def store(sqlite_engine: Engine) -> CWAWeatherStore:
-    return CWAWeatherStore(sqlite_engine)
+    return CWAWeatherStore(sqlite_engine, clock=fixture_clock)
 
 
 @pytest.mark.parametrize("hour", [14, 15, 16])

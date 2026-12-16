@@ -1,7 +1,7 @@
 # ADR-0018：研究只讀凍結下來的資料副本，並以資料的取得時間判斷當時是否已知
 
 > - Created: 2026-11-25
-> - Last Updated: 2026-11-30
+> - Last Updated: 2026-12-02
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0012](0012-combine-weather-reference-points-into-weighted-weather.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -47,7 +47,7 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 ### 2.3 讀取與一致性
 
 - **唯一入口**：`src/` 提供 `open_freeze(path)`，以 `mode=ro` 開啟凍結檔並依清單驗證 SHA-256，回傳的 `TaskRuntime` 包著同一個 `TimeSeriesRepository`。`lab/` 不得以其他方式建構 repository 或讀取資料庫連線設定，也不連線正式資料庫。
-- **知悉時間在 repository 層篩選**：runner 用到的預測輸入查詢（`fetch_latest_load`、`fetch_load_range`、`fetch_cwa_forecast_rows`、`fetch_cwa_station_observations`）加上必填參數 `known_by`，篩選 `created_at ≤ known_by`。`check_task_ready`、`predict_task`、`resolve_weather` 一律傳 `known_by=as_of`；`load_training_data` 不篩。serving 與回測走同一段程式。
+- **知悉時間在 repository 層篩選**：runner 用到的預測輸入查詢（`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`、`fetch_cwa_forecast_rows`、`fetch_cwa_station_observations`）加上必填參數 `known_by`，篩選 `created_at ≤ known_by`。`check_task_ready`、`predict_task`、`resolve_weather` 一律傳 `known_by=as_of`；`load_training_data` 不篩。serving 與回測走同一段程式。
 - **標準回測**：每個起點是模擬的發布時刻 T，對齊已發布預報的排程整點。負載起點取 `known_by=T` 下最新已知的小時，天氣照 serving 規則以預報版本、預報版本回退與降級解析，提前時數從 T 起算。報告記錄每個起點的預報運行狀態。以觀測天氣回測的「氣象已知」模式保留為選用的診斷，報告須標明模式；研究報告的回測結果以標準模式為準，「氣象已知」模式的數字只作診斷。
 - **取代訓練表快照**：研究以 `open_freeze` 取得 `TaskRuntime` 後，直接呼叫 `load_training_data(as_of=…)`。`write_snapshot`、`read_snapshot`、`snapshot_path`、`variant` 與 CLI 一併移除。報告的重現紀錄改記凍結資料的 SHA-256 與訓練截止 `as_of`。
 
@@ -100,5 +100,6 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 
 - 決策經 2026-11-25 的設計討論定案（[GitHub #276](https://github.com/shiroki9979/shiro-mlops/issues/276)，地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)），事實來源為 [#273](https://github.com/shiroki9979/shiro-mlops/issues/273) 的盤點。
 - 部分取代 [ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)：「訓練表層級的不可變快照」與候選方案 B、C 的取捨由本 ADR 取代；`lab` → `shiro_mlops` 的單向相依、`uv` workspace 與搜尋／評估起點分離照舊有效。
-- 2026-11-28：M11 規格定稿，狀態由 `Proposed` 改為 `Accepted`。§3 延後的「凍結資料隨模型交付包搬運」與交付包的可服務檢查，由 [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) 決定保留規則，搬運方式的草案見[研究空間契約 §6.6](../reference/lab.md#66-交付存放與保留)。
+- 2026-11-28：M11 規格定稿，狀態由 `Proposed` 改為 `Accepted`。§3 延後的「凍結資料隨模型交付包搬運」與交付包的可服務檢查，由 [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) 決定保留規則，搬運方式見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
 - 2026-11-30：§4 增加一項單元測試：runner 以知悉時間查詢的每一張表，覆寫既有的列之後 `created_at` 不變。§3 增加一項風險：測站觀測以後到的非空值覆寫先前的空值時 `created_at` 不變，以過去時點為起點的回測會讀到當時還沒有的觀測值，結果偏樂觀。各表沒有記錄覆寫時間，過去的覆寫幅度無法量化；改由擷取端往後記錄每次覆寫的列數，累積後再評估。正文不動。
+- 2026-12-02：M11 落地後只更新指標，決策不變：§2 的負載查詢改寫成現行的方法名（`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`）；2026-11-28 條目指向的研究空間契約 §6 草案已全部落地並刪除，連結改指 ML 任務設定 §10。

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DatabaseError
 
 from shiro_mlops.core.database import (
     ensure_timescale_hypertables,
@@ -81,6 +82,40 @@ def test_timescaledb_records_every_shipped_migration_once(migrated_engine: Engin
         )
     assert recorded == [migration.id for migration in MIGRATIONS]
     assert "schema_migration" not in hypertable_names(migrated_engine)
+
+
+@pytest.mark.parametrize(
+    ("table", "statement"),
+    [
+        ("worktree_update", "UPDATE worktree_update SET detail = ''"),
+        ("worktree_update", "DELETE FROM worktree_update"),
+        ("worktree_update", "TRUNCATE worktree_update"),
+        ("activation", "UPDATE activation SET platform_commit = ''"),
+        ("activation", "DELETE FROM activation"),
+        ("activation", "TRUNCATE activation"),
+        ("servability_report", "UPDATE servability_report SET servable = FALSE"),
+        ("servability_report", "DELETE FROM servability_report"),
+        ("servability_report", "TRUNCATE servability_report"),
+        ("gate_verdict", "UPDATE gate_verdict SET verdict = 'passed'"),
+        ("gate_verdict", "DELETE FROM gate_verdict"),
+        ("gate_verdict", "TRUNCATE gate_verdict"),
+        ("model_load", "UPDATE model_load SET reason = NULL"),
+        ("model_load", "DELETE FROM model_load"),
+        ("model_load", "TRUNCATE model_load"),
+        ("model_handoff", "UPDATE model_handoff SET source_revision_on_dev = TRUE"),
+        ("model_handoff", "DELETE FROM model_handoff"),
+        ("model_handoff", "TRUNCATE model_handoff"),
+    ],
+)
+def test_timescaledb_keeps_platform_record_tables_append_only(
+    migrated_engine: Engine, table: str, statement: str
+) -> None:
+    """Statement-level triggers reject the change even when no row matches."""
+    ensure_timescale_hypertables(migrated_engine)
+
+    with pytest.raises(DatabaseError, match=f"{table} is append-only"):
+        with migrated_engine.begin() as connection:
+            connection.execute(text(statement))
 
 
 def hypertable_names(engine: Engine) -> set[str]:

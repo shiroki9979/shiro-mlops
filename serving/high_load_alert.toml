@@ -1,0 +1,4 @@
+# 期望狀態（ADR-0020 §2.4）：以 PR 修改，reconciler 核對通過才生效，不必重啟。
+# pinned_model：選填，釘選的模型版本（64 字元小寫十六進位 SHA-256）；省略時由平台模型服務。
+# auto_train：必填，false 時訓練排程略過；手動執行訓練 job 不受影響。
+auto_train = true

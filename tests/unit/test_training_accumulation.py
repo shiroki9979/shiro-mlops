@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.accumulation import AccumulationOutcome
+from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.runner import check_training_readiness
 from tests.helpers import (
@@ -33,7 +34,7 @@ def _readiness(repository: TimeSeriesRepository, *, as_of: datetime | None = Non
 def test_training_min_load_hours_defaults_to_twenty_eight_days() -> None:
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
 
-    assert task.policies.min_training_hours == TWENTY_EIGHT_DAYS_HOURS
+    assert require_training(task).policies.min_training_hours == TWENTY_EIGHT_DAYS_HOURS
 
 
 def test_empty_load_table_is_not_ready_and_discloses_the_gap(
@@ -70,7 +71,7 @@ def test_valid_hourly_observations_below_minimum_accumulation_name_the_gap(
     assert not readiness.ready
     assert readiness.reason == (
         "Insufficient hourly actual load for training: 671 valid hourly observations; "
-        "672 required (policies.min_training_hours). "
+        "672 required (training.policies.min_training_hours). "
         "1 more hour needed (at least 0.0 days of accumulation)."
     )
 

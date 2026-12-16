@@ -1,10 +1,16 @@
-.PHONY: help install dev test lint format clean compose-up compose-down smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
 RC_SESSION ?= claude-rc-$(notdir $(CURDIR))
 RC_ARGS ?=
 RC_STOP_TIMEOUT ?= 10
+
+# 正式環境只由主要 checkout（data/ 所在處）啟停與更新；開發在 git worktree 的連結工作樹（ADR-0020 §2.8）。
+# 連結工作樹的 git dir 不等於共用的 git dir。compose 的 container_name 固定，在連結工作樹執行會換掉正式環境的容器。
+REFUSE_IN_LINKED_WORKTREE = @if [ "$$(git rev-parse --path-format=absolute --git-dir)" != "$$(git rev-parse --path-format=absolute --git-common-dir)" ]; then \
+		echo "Refused: $(CURDIR) is a linked git worktree; run make $@ in the main checkout." >&2; exit 1; \
+	fi
 
 help:
 	@echo "Available commands:"
@@ -14,6 +20,8 @@ help:
 	@echo "  make frontend-test Run frontend Vitest suites and workspace tooling tests"
 	@echo "  make frontend-build Type-check and build both frontend apps"
 	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or /predict call (after frontend-build)"
+	@echo "  make published-compat-check BASE=<ref> Check the Forecast View still reads the published JSON fixtures of <ref> (CI: the PR base on PRs into main)"
+	@echo "  make branch-flow-check BASE=<sha> HEAD=<sha> HEAD_REF=<owner:branch> Judge a PR into main by the stop-loss rule at BASE, as CI's Branch Flow does (defaults: origin/main, HEAD, the current branch)"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
 	@echo "  make test          Run Python test suite with pytest"
@@ -21,7 +29,8 @@ help:
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
 	@echo "  make compose-down  Stop full local stack"
-	@echo "  make smoke-check   Verify schedules, per-task readiness, forecast issuing and the load source constraint in the Dagster container"
+	@echo "  make host-update   Move the deployment checkout to origin/main and record it (ARGS=\"--to <sha> | --force\")"
+	@echo "  make smoke-check   Verify the host checkout and image dependencies, then schedules, per-task readiness, forecast issuing and the load source constraint in the Dagster container"
 	@echo "  make frontend-smoke Verify both built apps (/, /history, /console/) and same-origin API routing through Nginx"
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
@@ -51,6 +60,12 @@ frontend-build:
 frontend-bundle-check:
 	node scripts/check_forecast_view_bundle.mjs
 
+published-compat-check:
+	scripts/check_published_compat.sh "$(BASE)"
+
+branch-flow-check:
+	scripts/ci_branch_flow.sh main "$(or $(HEAD_REF),local:$(shell git branch --show-current))" "$(or $(BASE),origin/main)" "$(or $(HEAD),HEAD)"
+
 dagster:
 	DAGSTER_HOME=.dagster_home uv run dagster dev -f src/shiro_mlops/pipelines/definitions.py
 
@@ -68,20 +83,32 @@ format:
 	uv run ruff format .
 	uv run ruff check --fix .
 
-# API 與前端映像內含原始碼；不帶 --build 時 Compose 沿用既有映像，已合併的修正不會生效。
+# 前端映像內含原始碼；API 與 Dagster 映像只含正式相依，執行掛載的工作樹。不帶 --build 時 Compose
+# 沿用既有映像：前端的修正不會生效，相依變動後 API 與 Dagster 也會因相依不一致而拒絕啟動。
 # 先以主機使用者建立 docker/docker-compose.yml 的 bind mount 來源 data/ 與 data/published/；
 # 來源不存在時，Docker 會在主機上以 root 建立。
 compose-up:
+	$(REFUSE_IN_LINKED_WORKTREE)
 	mkdir -p data/published
 	docker compose --env-file .env -f docker/docker-compose.yml up -d --build
 
 compose-down:
+	$(REFUSE_IN_LINKED_WORKTREE)
 	docker compose -f docker/docker-compose.yml down
 
+# 只改 serving/ 時直接 fast-forward；其他變更等 run 結束、停 API 與 Dagster、更新、重建並執行 smoke check。
+host-update:
+	$(REFUSE_IN_LINKED_WORKTREE)
+	uv run python -m shiro_mlops.deployment.host_update $(ARGS)
+
 # ARGS=--require-ready 會在冷啟動累積未完成時也回傳非零。
+# 主機端檢查（主要 checkout 的分支、未提交的變更、更新紀錄）在主機上執行，容器內沒有 git；任一邊失敗即回傳非零。
 smoke-check:
+	@status=0; \
+	uv run python -m shiro_mlops.deployment.host_check || status=1; \
 	docker compose -f docker/docker-compose.yml exec dagster-webserver \
-		python -m shiro_mlops.pipelines.smoke_check $(ARGS)
+		python -m shiro_mlops.pipelines.smoke_check $(ARGS) || status=1; \
+	exit $$status
 
 frontend-smoke:
 	uv run --no-project python scripts/smoke_nginx.py $(ARGS)

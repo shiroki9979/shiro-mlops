@@ -15,7 +15,7 @@ from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.definition import TaskDefinition, require_training
 
 MODEL_ARTIFACT_PATH = "model"
 RESOURCE_ALREADY_EXISTS = "RESOURCE_ALREADY_EXISTS"
@@ -30,13 +30,23 @@ class TrackedRun:
 
 
 def log_training_run(
-    task: TaskDefinition, metrics: Mapping[str, float], model_dir: Path
+    task: TaskDefinition,
+    metrics: Mapping[str, float],
+    model_dir: Path,
+    *,
+    tags: Mapping[str, str] | None = None,
 ) -> TrackedRun:
-    """Log metrics, flattened params and the native model files, then register a new version."""
+    """Log metrics, flattened params, ``tags`` and the native model files, then register a new version.
+
+    Platform training passes its gate verdict and window as ``tags`` and the core
+    metrics behind it among ``metrics``, so a version that lost the gate is marked so.
+    """
     mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
     mlflow.set_experiment(task.task_id)
     with mlflow.start_run(run_name=f"{task.task_id}_training") as run:
         mlflow.log_metrics(dict(metrics))
+        if tags:
+            mlflow.set_tags(dict(tags))
         mlflow.log_params(flatten_params(task))
         mlflow.log_artifacts(str(model_dir), artifact_path=MODEL_ARTIFACT_PATH)
         source = mlflow.get_artifact_uri(MODEL_ARTIFACT_PATH)
@@ -46,8 +56,9 @@ def log_training_run(
 
 def flatten_params(task: TaskDefinition) -> dict[str, object]:
     """MLflow params are flat key/value pairs; nested task params become dotted keys."""
-    flat: dict[str, object] = {"task_id": task.task_id, "task_type": task.task_type}
-    pending = [("", task.params.model_dump())]
+    training = require_training(task)
+    flat: dict[str, object] = {"task_id": task.task_id, "task_type": training.task_type}
+    pending = [("", training.params.model_dump())]
     while pending:
         prefix, values = pending.pop()
         for key, value in values.items():

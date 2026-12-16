@@ -19,10 +19,30 @@ const predictionPayload = (horizon_hours: number) => ({
   subject: 'nationwide',
   predictions: [
     {
-      datetime: '2026-10-26T01:00:00+08:00',
+      datetime: '2026-10-26 01:00:00',
       predicted_load_mw: 27123.4,
-      temperature: 24.5,
-      relative_humidity: 78,
+      inputs: {
+        temperature: {
+          Taipei: {
+            value: 24.5,
+            source: 'three_day',
+            dataset_id: 'F-D0047-089',
+            issued_at: '2026-10-25T23:00:00',
+            source_updated_at: '2026-10-25T23:20:00',
+            observed_at: null,
+          },
+        },
+        relative_humidity: {
+          Taipei: {
+            value: 78,
+            source: 'climatology',
+            dataset_id: null,
+            issued_at: null,
+            source_updated_at: null,
+            observed_at: null,
+          },
+        },
+      },
     },
   ],
 })
@@ -79,6 +99,7 @@ describe('Settings page', () => {
     expect(submitButton).toBeEnabled()
     const responseText = screen.getByText(/27123\.4/).textContent
     expect(responseText).toContain('"horizon_hours": 6')
+    expect(responseText).toContain('"source": "climatology"')
   })
 
   it('shows the API error when the manual prediction fails', async () => {

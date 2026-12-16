@@ -1,6 +1,7 @@
 """Offline tests for the container smoke check of schedules and downstream readiness."""
 
 import gc
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from dagster import (
 )
 from sqlalchemy import create_engine, text
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import all_assets, defs
 from shiro_mlops.pipelines.smoke_check import (
@@ -22,6 +24,7 @@ from shiro_mlops.pipelines.smoke_check import (
     FORECAST_TRACK_RECORD_SCHEDULES,
     FORECAST_VIEW_EXPORT_SCHEDULES,
     ISSUED_FORECAST_SCHEDULES,
+    PLATFORM_MODEL_CLEANUP_SCHEDULES,
     CheckStatus,
     Deployment,
     check_downstream_readiness,
@@ -36,12 +39,13 @@ from shiro_mlops.pipelines.smoke_check import (
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
 from tests.conftest import TEST_MIN_LOAD_HOURS
 from tests.helpers import (
     derived_hourly_load,
-    hand_copied_model_double,
     install_model_double,
     override_task_policies,
+    unactivated_model_double,
     write_derived_load,
 )
 
@@ -54,11 +58,12 @@ ISSUED_SCHEDULE = "issued_forecast_schedule"
 ISSUED_WAITS = 2
 TRACK_RECORD_SCHEDULE = "forecast_track_record_schedule"
 EXPORT_SCHEDULE = "forecast_view_export_schedule"
-# 擷取、預報實績與匯出排程停用時皆為 FAIL；冷啟動時一起開啟。
+# 擷取、預報實績、匯出與平台模型清理排程停用時皆為 FAIL；冷啟動時一起開啟。
 ALWAYS_ON_SCHEDULES = (
     len(EXPECTED_SCHEDULES)
     + len(FORECAST_TRACK_RECORD_SCHEDULES)
     + len(FORECAST_VIEW_EXPORT_SCHEDULES)
+    + len(PLATFORM_MODEL_CLEANUP_SCHEDULES)
 )
 ALL_SCHEDULES = frozenset(schedule.name for schedule in defs.schedules)
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
@@ -163,7 +168,7 @@ def test_cold_start_reports_waiting_readiness_without_failing(
             f"{task_id} load freshness": CheckStatus.PASS,
             f"{task_id} model": CheckStatus.WAIT,
             f"tick {TaskPipelineNames(task_id).training_schedule}": CheckStatus.WAIT,
-            f"tick {TaskPipelineNames(task_id).monitoring_schedule}": CheckStatus.WAIT,
+            f"tick {TaskPipelineNames(task_id).monitoring_schedule}": CheckStatus.PASS,
         }.items()
     }
     accumulation = next(
@@ -175,13 +180,13 @@ def test_cold_start_reports_waiting_readiness_without_failing(
 
 
 def test_recovered_stack_reports_both_ticks_triggering(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     write_derived_load(
         test_repo.engine, derived_hourly_load(min_hours, datetime(2026, 9, 26, 23, 0))
     )
     for task_id in deployed_tasks():
-        install_model_double(isolated_models_dir, task_id)
+        install_model_double(model_store, task_id)
         dagster_instance.report_runless_asset_event(
             AssetMaterialization(TaskPipelineNames(task_id).model)
         )
@@ -245,11 +250,12 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert f"[WAIT] schedule {ISSUED_SCHEDULE}" in report
     assert f"[FAIL] schedule {TRACK_RECORD_SCHEDULE}" in report
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
+    assert "[WAIT] dynamic_horizon_forecast desired state: nothing to serve" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
-    # 每個任務：兩個 job 通過、累積／模型／兩個 tick 等待、新鮮度通過、兩個排程未啟動；
+    # 每個任務：兩個 job 與監控 tick 通過、累積／模型／訓練 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
     # 發布排程停用與其 tick 各等待一項；擷取、預報實績與匯出排程未啟動；source 約束通過。
     tasks = len(deployed_tasks())
-    passed = 2 * tasks + 1
+    passed = 3 * tasks + 1
     failed = ALWAYS_ON_SCHEDULES + 2 * tasks
     waiting = 5 * tasks + ISSUED_WAITS
     assert report.splitlines()[-1] == f"Summary: {passed} pass, {waiting} wait, {failed} fail"
@@ -270,7 +276,7 @@ def test_task_scope_is_ready_while_another_task_still_accumulates(
     test_repo: TimeSeriesRepository,
     dagster_instance,
     monkeypatch: pytest.MonkeyPatch,
-    isolated_models_dir: Path,
+    model_store: ModelStore,
 ) -> None:
     """M6 acceptance: one task ready must not be blocked by another task's higher threshold."""
     override_task_policies(
@@ -279,7 +285,7 @@ def test_task_scope_is_ready_while_another_task_still_accumulates(
     write_derived_load(
         test_repo.engine, derived_hourly_load(TEST_MIN_LOAD_HOURS, datetime(2026, 9, 26, 23, 0))
     )
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -307,6 +313,7 @@ def test_task_scope_keeps_ingestion_schedules_and_drops_other_tasks() -> None:
         *(f"schedule {name}" for name in ISSUED_FORECAST_SCHEDULES),
         *(f"schedule {name}" for name in FORECAST_TRACK_RECORD_SCHEDULES),
         *(f"schedule {name}" for name in FORECAST_VIEW_EXPORT_SCHEDULES),
+        *(f"schedule {name}" for name in PLATFORM_MODEL_CLEANUP_SCHEDULES),
         f"schedule {names.training_schedule}",
         f"schedule {names.monitoring_schedule}",
     ]
@@ -332,7 +339,7 @@ def test_full_run_scoped_to_one_task_reports_only_that_task(
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     failed = ALWAYS_ON_SCHEDULES + 2
-    assert report.splitlines()[-1] == f"Summary: 3 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+    assert report.splitlines()[-1] == f"Summary: 4 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
 
 
 def test_unknown_task_is_a_usage_error_listing_deployed_tasks(
@@ -345,6 +352,22 @@ def test_unknown_task_is_a_usage_error_listing_deployed_tasks(
     error = capsys.readouterr().err
     for task_id in deployed_tasks():
         assert task_id in error
+
+
+def test_worktree_locking_other_dependencies_than_the_image_fails_before_other_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same check the API and Dagster run at startup, reported instead of raised."""
+    recorded = tmp_path / "dependencies.sha256"
+    recorded.write_text("0" * 64 + "\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "IMAGE_DEPENDENCIES_SHA256_FILE", recorded)
+
+    assert main([]) == 1
+
+    report = capsys.readouterr().out
+    assert "[FAIL] image dependencies" in report
+    assert "Rebuild the image" in report
+    assert report.splitlines()[-1] == "Summary: 0 pass, 0 wait, 1 fail"
 
 
 def test_stopped_issued_forecast_schedule_waits_until_turned_on_after_first_training() -> None:
@@ -404,9 +427,9 @@ def test_issued_forecast_tick_waits_for_the_first_model_without_launching_a_run(
 
 
 def test_issued_forecast_tick_would_issue_once_a_model_exists_without_launching_a_run(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -540,13 +563,13 @@ def test_record_without_model_directory_fails_without_require_ready(
 
 
 def test_model_directory_without_record_fails_and_keeps_load_lines_unchanged(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     """dagster_home volume removed but data/models kept: the model line names the missing record."""
     deployment = _ready_deployment(test_repo, dagster_instance)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     before = {result.name: result for result in check_downstream_readiness(deployment, scope)}
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
 
     results = {result.name: result for result in check_downstream_readiness(deployment, scope)}
 
@@ -562,12 +585,12 @@ def test_model_directory_without_record_fails_and_keeps_load_lines_unchanged(
     assert exit_code(results.values(), require_ready=False) == 1
 
 
-def test_hand_copied_model_directory_with_record_fails(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+def test_a_stored_model_no_activation_names_with_record_fails(
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
-    """A directory the model store did not install counts as no model, as loading it would fail."""
+    """Only the newest activation names the serving model; other stored files count as none."""
     deployment = _ready_deployment(test_repo, dagster_instance)
-    hand_copied_model_double(isolated_models_dir)
+    unactivated_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -580,13 +603,13 @@ def test_hand_copied_model_directory_with_record_fails(
 
 
 def test_trained_task_model_line_passes_and_waits_before_first_training(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     deployment = _ready_deployment(test_repo, dagster_instance)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
 
     untrained = _model_line(check_downstream_readiness(deployment, scope))
-    install_model_double(isolated_models_dir)
+    install_model_double(model_store)
     dagster_instance.report_runless_asset_event(
         AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
     )
@@ -600,11 +623,11 @@ def test_trained_task_model_line_passes_and_waits_before_first_training(
 
 
 def test_task_scope_reports_only_the_scoped_task_model_line(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
 ) -> None:
     other_tasks = set(deployed_tasks()) - {DYNAMIC_HORIZON_FORECAST}
     for task_id in other_tasks:
-        install_model_double(isolated_models_dir, task_id)
+        install_model_double(model_store, task_id)
 
     results = run_smoke_check(
         Deployment(defs, test_repo, dagster_instance, NOW), task_id=DYNAMIC_HORIZON_FORECAST
@@ -639,13 +662,15 @@ def test_unreadable_model_directory_fails_the_model_line_only(
 def test_failing_tick_closes_the_instance_it_opened(
     test_repo: TimeSeriesRepository,
     min_hours: int,
-    isolated_models_dir: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A tick that raises must not leave a closed instance current for later Definitions loads."""
-    lock = isolated_models_dir / f".{DYNAMIC_HORIZON_FORECAST}.lock"
-    isolated_models_dir.mkdir(parents=True)
-    lock.symlink_to(lock)
+
+    def unreadable(*_: object, **__: object) -> None:
+        raise OSError("serving state unreadable")
+
+    monkeypatch.setattr("shiro_mlops.pipelines.task_pipelines.load_serving_state", unreadable)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     (tmp_path / "instance").mkdir()
     with DagsterInstance.local_temp(tempdir=str(tmp_path / "instance")) as instance:
@@ -661,6 +686,34 @@ def test_failing_tick_closes_the_instance_it_opened(
     gc.collect()
 
     assert _scoped_definitions().resolve_asset_graph() is not None
+
+
+def test_a_task_without_training_checks_only_load_freshness_and_its_monitoring(
+    test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    """A pinned-only task has no accumulation minimum, cold-start stage or training job (#483)."""
+    task = replace(deployed_task(DYNAMIC_HORIZON_FORECAST), training=None)
+    scope = {DYNAMIC_HORIZON_FORECAST: task}
+    pipelines = build_task_pipelines(scope)
+    pinned_only = Definitions(
+        assets=all_assets,
+        jobs=[job for pipeline in pipelines for job in pipeline.jobs],
+        schedules=[schedule for pipeline in pipelines for schedule in pipeline.schedules],
+        resources=defs.resources,
+    )
+    write_derived_load(test_repo.engine, derived_hourly_load(10, datetime(2026, 9, 26, 23, 0)))
+    names = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+
+    readiness = check_downstream_readiness(
+        Deployment(pinned_only, test_repo, dagster_instance, NOW), scope
+    )
+    boundaries = check_load_consumer_boundaries(pinned_only, scope)
+
+    assert _statuses(readiness) == {
+        f"{DYNAMIC_HORIZON_FORECAST} load freshness": CheckStatus.PASS,
+        f"tick {names.monitoring_schedule}": CheckStatus.PASS,
+    }
+    assert _statuses(boundaries) == {f"job {names.monitoring_job}": CheckStatus.PASS}
 
 
 def test_fresh_database_source_constraint_passes(

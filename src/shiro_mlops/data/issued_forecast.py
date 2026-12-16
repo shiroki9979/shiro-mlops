@@ -9,13 +9,11 @@ recursion started from. Steps are every hour the model produced, unfiltered.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from shiro_mlops.core.sha256 import is_sha256
 from shiro_mlops.data.weather_resolution import ForecastMode
-
-_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -50,7 +48,7 @@ class IssuedForecast:
                 f"got {self.status!r}"
             ) from error
         object.__setattr__(self, "status", status)
-        if not _SHA256_HEX.fullmatch(self.model_sha256):
+        if not is_sha256(self.model_sha256):
             raise ValueError(
                 f"model_sha256 must be a 64-character lowercase hex digest, "
                 f"got {self.model_sha256!r}"

@@ -1,7 +1,7 @@
 # shiro-mlops
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-11-26
+> - Last Updated: 2026-12-01
 
 Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Feast, Dagster, MLflow, and LightGBM.
 
@@ -76,6 +76,7 @@ shiro-mlops/
 ├── src/shiro_mlops/
 │   ├── core/               # Config, DB, IO managers, datetime helpers
 │   ├── data/               # Taipower/CWA clients, TimescaleDB repository
+│   ├── deployment/         # Host update command and host-side smoke checks
 │   ├── features/           # Feast definitions and frozen export, storage, transformers
 │   ├── models/             # Forecast evaluation metrics shared by task types
 │   ├── pipelines/          # Dagster assets, schedules, smoke check

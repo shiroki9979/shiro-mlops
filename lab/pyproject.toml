@@ -1,7 +1,7 @@
 [project]
 name = "lab"
 version = "0.1.0"
-description = "Research workspace for shiro-mlops snapshot, rolling-origin backtest, and hyperparameter studies"
+description = "Research workspace for shiro-mlops: data-freeze reads, rolling-origin backtest, and hyperparameter studies"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [

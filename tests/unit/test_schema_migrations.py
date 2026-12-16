@@ -36,6 +36,12 @@ RECORDED_IDS = [
     "0004_drop_cwa_header_status_columns",
     "0005_add_cwa_township_forecast_location_name",
     "0006_move_unit_generation_payload_to_batch",
+    "0007_create_worktree_update",
+    "0008_create_activation",
+    "0009_create_servability_report",
+    "0010_create_gate_verdict",
+    "0011_create_model_load",
+    "0012_create_model_handoff",
 ]
 
 

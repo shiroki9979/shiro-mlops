@@ -40,12 +40,12 @@ def test_latest_observation_is_the_newest_written_hour_at_or_before_the_cutoff(
 ) -> None:
     store.write(derived_hourly_load(3, datetime(2026, 9, 5, 16)))
 
-    assert store.latest_observation(datetime(2026, 9, 5, 15)) == HourlyLoadObservation(
-        hour=datetime(2026, 9, 5, 15), load_mw=30001.0
-    )
-    assert store.latest_observation(datetime(2026, 9, 5, 18)) == HourlyLoadObservation(
-        hour=datetime(2026, 9, 5, 16), load_mw=30002.0
-    )
+    assert store.latest_observation(
+        datetime(2026, 9, 5, 15), known_by=None
+    ) == HourlyLoadObservation(hour=datetime(2026, 9, 5, 15), load_mw=30001.0)
+    assert store.latest_observation(
+        datetime(2026, 9, 5, 18), known_by=None
+    ) == HourlyLoadObservation(hour=datetime(2026, 9, 5, 16), load_mw=30002.0)
 
 
 def test_latest_observation_is_none_when_no_hour_is_derived_by_the_cutoff(
@@ -53,7 +53,7 @@ def test_latest_observation_is_none_when_no_hour_is_derived_by_the_cutoff(
 ) -> None:
     store.write(derived_hourly_load(1, datetime(2026, 9, 5, 16)))
 
-    assert store.latest_observation(datetime(2026, 9, 5, 15, 59)) is None
+    assert store.latest_observation(datetime(2026, 9, 5, 15, 59), known_by=None) is None
 
 
 def test_latest_observation_ignores_legacy_and_other_source_rows(
@@ -64,21 +64,21 @@ def test_latest_observation_ignores_legacy_and_other_source_rows(
     insert_legacy_load_row(legacy_upgraded_engine, datetime(2026, 9, 5, 17), 26500.0)
     insert_other_source_load_row(legacy_upgraded_engine, datetime(2026, 9, 5, 18), 31000.0)
 
-    assert store.latest_observation(datetime(2026, 9, 5, 18)) == HourlyLoadObservation(
-        hour=datetime(2026, 9, 5, 16), load_mw=30000.0
-    )
+    assert store.latest_observation(
+        datetime(2026, 9, 5, 18), known_by=None
+    ) == HourlyLoadObservation(hour=datetime(2026, 9, 5, 16), load_mw=30000.0)
 
 
 def test_latest_observation_reads_one_prediction_subject(store: HourlyActualLoadStore) -> None:
     store.write(derived_hourly_load(1, datetime(2026, 9, 5, 16)), subject="north")
     store.write(derived_hourly_load(1, datetime(2026, 9, 5, 15)))
 
-    assert store.latest_observation(datetime(2026, 9, 5, 18), subject="north") == (
+    assert store.latest_observation(datetime(2026, 9, 5, 18), subject="north", known_by=None) == (
         HourlyLoadObservation(hour=datetime(2026, 9, 5, 16), load_mw=30000.0)
     )
-    assert store.latest_observation(datetime(2026, 9, 5, 18)) == HourlyLoadObservation(
-        hour=datetime(2026, 9, 5, 15), load_mw=30000.0
-    )
+    assert store.latest_observation(
+        datetime(2026, 9, 5, 18), known_by=None
+    ) == HourlyLoadObservation(hour=datetime(2026, 9, 5, 15), load_mw=30000.0)
 
 
 def test_series_holds_only_derived_hours_in_a_datetime_column(
@@ -89,7 +89,7 @@ def test_series_holds_only_derived_hours_in_a_datetime_column(
     insert_legacy_load_row(legacy_upgraded_engine, datetime(2026, 9, 5, 17), 26500.0)
     insert_other_source_load_row(legacy_upgraded_engine, datetime(2026, 9, 5, 18), 31000.0)
 
-    series = store.series(start=datetime(2026, 9, 5), end=datetime(2026, 9, 6))
+    series = store.series(start=datetime(2026, 9, 5), end=datetime(2026, 9, 6), known_by=None)
 
     pd.testing.assert_frame_equal(
         series,
@@ -107,7 +107,9 @@ def test_series_window_includes_its_start_and_excludes_its_end(
 ) -> None:
     store.write(derived_hourly_load(4, datetime(2026, 9, 5, 17)))
 
-    series = store.series(start=datetime(2026, 9, 5, 15), end=datetime(2026, 9, 5, 17))
+    series = store.series(
+        start=datetime(2026, 9, 5, 15), end=datetime(2026, 9, 5, 17), known_by=None
+    )
 
     assert series["datetime"].tolist() == [
         pd.Timestamp("2026-09-05 15:00"),
@@ -122,7 +124,7 @@ def test_series_without_a_start_begins_at_the_earliest_derived_hour(
     insert_legacy_load_row(legacy_upgraded_engine, datetime(2026, 9, 1), 26500.0)
     store.write(derived_hourly_load(3, datetime(2026, 9, 5, 16)))
 
-    series = store.series(end=datetime(2026, 9, 5, 16))
+    series = store.series(end=datetime(2026, 9, 5, 16), known_by=None)
 
     assert series["datetime"].tolist() == [
         pd.Timestamp("2026-09-05 14:00"),
@@ -134,8 +136,8 @@ def test_series_reads_one_prediction_subject(store: HourlyActualLoadStore) -> No
     store.write(derived_hourly_load(1, datetime(2026, 9, 5, 16)), subject="north")
     store.write(derived_hourly_load(2, datetime(2026, 9, 5, 16)))
 
-    north = store.series(end=datetime(2026, 9, 6), subject="north")
-    nationwide = store.series(end=datetime(2026, 9, 6))
+    north = store.series(end=datetime(2026, 9, 6), subject="north", known_by=None)
+    nationwide = store.series(end=datetime(2026, 9, 6), known_by=None)
 
     assert north["datetime"].tolist() == [pd.Timestamp("2026-09-05 16:00")]
     assert nationwide["datetime"].tolist() == [
@@ -159,7 +161,9 @@ def test_series_is_oldest_first_whatever_order_the_hours_were_written(
         pd.DataFrame({"datetime": ["2026-08-20 02:00"], "load_mw": [18000.0]}), subject="south"
     )
 
-    series = store.series(start=datetime(2026, 8, 20, 1), end=datetime(2026, 8, 20, 3))
+    series = store.series(
+        start=datetime(2026, 8, 20, 1), end=datetime(2026, 8, 20, 3), known_by=None
+    )
 
     assert len(series) == 2
     assert list(series["load_mw"]) == [25200.0, 24300.0]
@@ -169,7 +173,7 @@ def test_series_is_oldest_first_whatever_order_the_hours_were_written(
 def test_an_empty_series_keeps_its_datetime_and_load_columns(
     store: HourlyActualLoadStore,
 ) -> None:
-    series = store.series(end=datetime(2026, 9, 6))
+    series = store.series(end=datetime(2026, 9, 6), known_by=None)
 
     assert series.empty
     assert list(series.columns) == ["datetime", "load_mw"]
@@ -224,9 +228,9 @@ def test_write_replaces_another_source_with_the_derived_source(
 
     store.write(derived_hourly_load(1, datetime(2026, 9, 5, 16)))
 
-    assert store.latest_observation(datetime(2026, 9, 5, 16)) == HourlyLoadObservation(
-        hour=datetime(2026, 9, 5, 16), load_mw=30000.0
-    )
+    assert store.latest_observation(
+        datetime(2026, 9, 5, 16), known_by=None
+    ) == HourlyLoadObservation(hour=datetime(2026, 9, 5, 16), load_mw=30000.0)
 
 
 def test_write_offers_no_choice_of_source(store: HourlyActualLoadStore) -> None:
@@ -252,7 +256,7 @@ def test_rewriting_a_derived_hour_updates_its_load_in_place(store: HourlyActualL
 
     store.write(pd.DataFrame({"datetime": ["2026-08-20 00:00"], "load_mw": [26800.0]}))
 
-    series = store.series(end=datetime(2026, 8, 21))
+    series = store.series(end=datetime(2026, 8, 21), known_by=None)
     assert len(series) == 2
     row_00 = series[series["datetime"] == pd.Timestamp("2026-08-20 00:00")].iloc[0]
     assert row_00["load_mw"] == pytest.approx(26800.0)

@@ -13,10 +13,14 @@ of any source so that it never overwrites one. ``source_allows_null`` reads the 
 definition, not rows, so the smoke check can tell an upgrade missing ``NOT NULL``.
 Callers pass and receive Taiwan-local hours in a ``datetime`` column;
 the stored column name ``time`` stays inside this module.
+A row's ``created_at`` is the store clock at its first write and is its knowledge time
+(知悉時間, ADR-0018): the prediction input reads take a required ``known_by`` and keep
+only rows written by then, while ``None`` reads every row, as training does.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,11 +30,13 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, NATIONWIDE_SUBJECT
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import (
     from_storage_time,
     from_storage_time_or_none,
     from_storage_time_series,
     half_open_window,
+    known_by_condition,
     to_storage_time,
     window_before,
 )
@@ -53,8 +59,8 @@ REGIONAL_SNAPSHOT_SUM_SOURCE = "regional_snapshot_sum"
 ADD_SOURCE_NOT_NULL = "ALTER TABLE raw_taipower_load ALTER COLUMN source SET NOT NULL"
 
 _INSERT_DERIVED_HOURS = """
-    INSERT INTO raw_taipower_load (time, subject, load_mw, source)
-    VALUES (:time, :subject, :load_mw, :source)
+    INSERT INTO raw_taipower_load (time, subject, load_mw, source, created_at)
+    VALUES (:time, :subject, :load_mw, :source, :created_at)
     ON CONFLICT (time, subject)
 """
 
@@ -95,8 +101,10 @@ class ScheduledDerivation:
 class HourlyActualLoadStore:
     """Derived nationwide hourly actual load persisted in ``raw_taipower_load``."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
+        """``clock`` gives the Taiwan-local instant a write stamps on the rows it creates."""
         self._engine = engine
+        self._clock = clock
         self._regional_snapshots = TaipowerRegionalSupplyDemandRepository(
             engine=engine, auto_init=False
         )
@@ -110,7 +118,7 @@ class HourlyActualLoadStore:
         derived hour the tick could have seen, capped at ``max_catchup_hours``; hours
         derived after the tick do not move it, so re-running an old tick is repeatable.
         """
-        latest = self.latest_observation(floor_to_hour(evaluated_at) - ONE_HOUR)
+        latest = self.latest_observation(floor_to_hour(evaluated_at) - ONE_HOUR, known_by=None)
         latest_hour = None if latest is None else latest.hour
         window = catch_up_window(
             evaluated_at,
@@ -156,7 +164,7 @@ class HourlyActualLoadStore:
         The insert itself skips an occupied hour, so a row another writer stores after
         ``rederive`` looked for free hours is never overwritten either.
         """
-        records = _derived_load_records(hourly_load, NATIONWIDE_SUBJECT)
+        records = self._derived_load_records(hourly_load, NATIONWIDE_SUBJECT)
         statement = text(f"{_INSERT_DERIVED_HOURS} DO NOTHING")
         with self._engine.begin() as conn:
             inserted = [conn.execute(statement, record).rowcount == 1 for record in records]
@@ -180,9 +188,9 @@ class HourlyActualLoadStore:
         """Upsert derived hours from ``datetime`` and ``load_mw`` columns; return the row count.
 
         A rewritten hour takes the new value and the derived source, so recomputing an
-        hour after late samples arrive updates it in place.
+        hour after late samples arrive updates it in place; its ``created_at`` stays.
         """
-        records = _derived_load_records(hourly_load, subject)
+        records = self._derived_load_records(hourly_load, subject)
         if not records:
             return 0
         with self._engine.begin() as conn:
@@ -199,14 +207,22 @@ class HourlyActualLoadStore:
         return len(records)
 
     def latest_observation(
-        self, at_or_before: datetime, *, subject: str = NATIONWIDE_SUBJECT
+        self,
+        at_or_before: datetime,
+        *,
+        known_by: datetime | None,
+        subject: str = NATIONWIDE_SUBJECT,
     ) -> HourlyLoadObservation | None:
-        """The newest derived hour starting at or before ``at_or_before``, or ``None``."""
+        """The newest derived hour starting at or before ``at_or_before``, or ``None``.
+
+        Only hours written by ``known_by`` count; ``None`` counts every hour.
+        """
+        known = known_by_condition(known_by)
         query = text(
-            """
+            f"""
             SELECT time, load_mw
             FROM raw_taipower_load
-            WHERE subject = :subject AND source = :source AND time <= :at_or_before
+            WHERE subject = :subject AND source = :source AND time <= :at_or_before AND {known.sql}
             ORDER BY time DESC
             LIMIT 1
             """
@@ -215,6 +231,7 @@ class HourlyActualLoadStore:
             "subject": subject,
             "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
             "at_or_before": to_storage_time(at_or_before),
+            **known.params,
         }
         with self._engine.connect() as conn:
             row = conn.execute(query, params).one_or_none()
@@ -225,21 +242,28 @@ class HourlyActualLoadStore:
         )
 
     def series(
-        self, *, start: datetime | None = None, end: datetime, subject: str = NATIONWIDE_SUBJECT
+        self,
+        *,
+        start: datetime | None = None,
+        end: datetime,
+        known_by: datetime | None,
+        subject: str = NATIONWIDE_SUBJECT,
     ) -> pd.DataFrame:
         """Derived hours in the Taiwan-local window ``[start, end)``, oldest first.
 
-        Without ``start`` the series begins at the earliest derived hour. The frame
-        holds ``datetime`` and ``load_mw``, the columns ``write`` takes.
+        Without ``start`` the series begins at the earliest derived hour. Only hours
+        written by ``known_by`` are read; ``None`` reads every hour. The frame holds
+        ``datetime`` and ``load_mw``, the columns ``write`` takes.
         """
         window = (
             window_before("time", end) if start is None else half_open_window("time", start, end)
         )
+        known = known_by_condition(known_by)
         query = text(
             f"""
             SELECT time, load_mw
             FROM raw_taipower_load
-            WHERE subject = :subject AND source = :source AND {window.sql}
+            WHERE subject = :subject AND source = :source AND {window.sql} AND {known.sql}
             ORDER BY time
             """
         )
@@ -247,6 +271,7 @@ class HourlyActualLoadStore:
             "subject": subject,
             "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
             **window.params,
+            **known.params,
         }
         with self._engine.connect() as conn:
             stored = pd.read_sql_query(query, con=conn, params=params)
@@ -288,6 +313,29 @@ class HourlyActualLoadStore:
             latest_hour=from_storage_time_or_none(row.latest_time),
         )
 
+    def _derived_load_records(
+        self, hourly_load: pd.DataFrame, subject: str
+    ) -> list[dict[str, object]]:
+        """Storage-form rows for derived hours, each carrying the derived source and write time."""
+        if DATETIME_COL not in hourly_load.columns:
+            raise KeyError(
+                f"Hourly load must hold its Taiwan-local hours in {DATETIME_COL!r}, "
+                "not the storage column 'time'"
+            )
+        created_at = to_storage_time(self._clock())
+        return [
+            {
+                "time": to_storage_time(pd.Timestamp(hour)),
+                "subject": subject,
+                "load_mw": float(load_mw),
+                "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
+                "created_at": created_at,
+            }
+            for hour, load_mw in zip(
+                hourly_load[DATETIME_COL], hourly_load[LOAD_MW_COL], strict=True
+            )
+        ]
+
     def source_allows_null(self) -> bool:
         """Whether ``source`` still accepts NULL, as on a database upgraded from before ADR-0008.
 
@@ -300,21 +348,3 @@ class HourlyActualLoadStore:
             if column["name"] == "source":
                 return bool(column["nullable"])
         raise LookupError("raw_taipower_load has no source column")
-
-
-def _derived_load_records(hourly_load: pd.DataFrame, subject: str) -> list[dict[str, object]]:
-    """Storage-form rows for derived hours, each carrying the derived source."""
-    if DATETIME_COL not in hourly_load.columns:
-        raise KeyError(
-            f"Hourly load must hold its Taiwan-local hours in {DATETIME_COL!r}, "
-            "not the storage column 'time'"
-        )
-    return [
-        {
-            "time": to_storage_time(pd.Timestamp(hour)),
-            "subject": subject,
-            "load_mw": float(load_mw),
-            "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
-        }
-        for hour, load_mw in zip(hourly_load[DATETIME_COL], hourly_load[LOAD_MW_COL], strict=True)
-    ]

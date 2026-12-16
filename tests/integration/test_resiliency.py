@@ -207,8 +207,10 @@ def _execute_without_retry_delay(job, repo: TimeSeriesRepository, source, instan
 
 def _persisted_cwa_state(repo: TimeSeriesRepository) -> tuple[pd.DataFrame, pd.DataFrame]:
     return (
-        repo.cwa_weather_store.fetch_cwa_station_observations(station_id=TAIPEI_STATION_ID),
-        repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE),
+        repo.cwa_weather_store.fetch_cwa_station_observations(
+            station_id=TAIPEI_STATION_ID, known_by=None
+        ),
+        repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE, known_by=None),
     )
 
 
@@ -238,7 +240,9 @@ def test_second_cwa_product_failure_keeps_forecast_versions_unchanged(
     dagster_instance,
 ) -> None:
     test_repo.cwa_weather_store.upsert_cwa_forecast_releases([_stale_forecast_release()])
-    before = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE)
+    before = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(
+        geocode=TAIPEI_GEOCODE, known_by=None
+    )
     source = FixtureCWASource(
         forecast_releases={
             "F-D0047-089": _forecast_release(FRESH_REQUEST_TIME, 32.0),
@@ -250,7 +254,8 @@ def test_second_cwa_product_failure_keeps_forecast_versions_unchanged(
 
     assert not result.success
     pd.testing.assert_frame_equal(
-        test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE), before
+        test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode=TAIPEI_GEOCODE, known_by=None),
+        before,
     )
 
 
@@ -266,12 +271,19 @@ def test_stale_forecast_degrades_predict_with_per_field_fallback_sources(
     body = response.json()
     assert body["status"] == "success"
     assert body["mode"] == "degraded"
-    assert [item["temperature"] for item in body["predictions"]] == list(PREVIOUS_DAY_TEMPERATURES)
+    temperatures = [item["inputs"]["temperature"]["Taipei"] for item in body["predictions"]]
+    assert [taipei["value"] for taipei in temperatures] == list(PREVIOUS_DAY_TEMPERATURES)
+    assert {taipei["source"] for taipei in temperatures} == {"previous_day_observation"}
     for item in body["predictions"]:
-        assert item["relative_humidity"] == pytest.approx(EXPECTED_CLIMATOLOGY_HUMIDITY)
-        assert item["weather_sources"] == {
-            "temperature": {"Taipei": {"source": "previous_day_observation"}},
-            "relative_humidity": {"Taipei": {"source": "climatology"}},
+        humidity = item["inputs"]["relative_humidity"]["Taipei"]
+        assert humidity["value"] == pytest.approx(EXPECTED_CLIMATOLOGY_HUMIDITY)
+        assert humidity == {
+            "value": humidity["value"],
+            "source": "climatology",
+            "dataset_id": None,
+            "issued_at": None,
+            "source_updated_at": None,
+            "observed_at": None,
         }
 
 
@@ -355,7 +367,7 @@ def test_load_anchor_lag_threshold_is_configurable(
 def test_load_anchor_lag_threshold_defaults_to_three_hours() -> None:
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
 
-    assert task.policies.stale_anchor_max_lag_hours == 3
+    assert task.stale_anchor_max_lag_hours == 3
 
 
 # --- Serving never crosses the CWA ingestion boundary ---------------------------------------

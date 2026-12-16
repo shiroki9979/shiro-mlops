@@ -73,7 +73,7 @@ uv run --package lab python lab/2026-11-17-dhf-weather-calendar/study.py --as-of
 ```
 
 - **Git revision**：`bc4fb73`。原執行於 2026-12-07 00:44（Asia/Taipei）完成；之後在同一 commit 以 `MLFLOW_TRACKING_URI` 指向暫存目錄重跑，輸出的 JSON 摘要與原執行逐欄位相同。
-- **研究腳本**：[`study.py`](study.py)（Jupytext `percent` 格式），JSON 摘要輸出到 `data/lab/dhf-weather-calendar-summary.json`（版控忽略）。
+- **研究腳本**：`study.py`（Jupytext `percent` 格式），JSON 摘要輸出到 `data/lab/dhf-weather-calendar-summary.json`（版控忽略）。
 - **預報視界 (`horizon_hours`)**：`24` 小時。
 - **最低累積**：`min_history_hours = 672`，沿用 `policies.min_training_hours`，未覆寫。
 - **起點**：取四個候選合格起點的交集，每 6 小時取一個整點；評估起點為最後 7 個日曆日，搜尋起點為更早且目標時段不重疊者。起點有效性由預測輸入關卡判定，與 serving 接受的起點相同（[研究空間 §2](../../docs/reference/lab.md#2-滾動起點回測labbacktestpy)）。
@@ -96,7 +96,7 @@ uv run --package lab python lab/2026-11-17-dhf-weather-calendar/study.py --as-of
 
 ## 4. 基線 (Baseline)
 
-`baseline` 為 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../src/shiro_mlops/tasks/dynamic_horizon_forecast.toml) 的現行設定：氣象代表點只有 `Taipei`（權重 1），`day_off = false`。
+`baseline` 為 [`src/shiro_mlops/tasks/dynamic_horizon_forecast.toml`](../../tasks/dynamic_horizon_forecast.toml) 的現行設定：氣象代表點只有 `Taipei`（權重 1），`day_off = false`。
 
 ```toml
 [params]

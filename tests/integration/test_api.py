@@ -1,5 +1,6 @@
 """Integration tests for FastAPI endpoints."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -14,30 +15,43 @@ from sqlalchemy.exc import OperationalError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
+from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, HourlyLoadObservation
+from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import app, create_app
-from shiro_mlops.service.served_tasks import MODEL_NOT_LOADED_REASON, Loaded, ServedTasks
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.service.served_tasks import (
+    MODEL_NOT_LOADED_REASON,
+    Loaded,
+    LoadFailed,
+    ServedTasks,
+    StartupLoadError,
+)
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory, save_model
+from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.monitoring import publish_report
 from shiro_mlops.tasks.runner import (
     MissingLoadHistoryError,
     StaleLoadAnchorError,
     TaskRuntime,
     WeatherUnavailableError,
-    train_task,
 )
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
+    activate,
     canonical_observation_batch,
+    declared_for,
     derived_hourly_load,
     hourly_load_with_weather,
+    install_model_double,
     override_task_policies,
     rfc3339,
     task_runtime,
+    train_declared,
     with_dynamic_horizon_lookback,
     write_derived_load,
 )
@@ -209,6 +223,36 @@ def test_api_predict_dynamic_horizon(
     assert "location" not in data
 
 
+def test_each_item_echoes_its_inputs_per_field_and_reference_point_with_value_and_source(
+    fitted_task_model: TaskModel,
+    taipower_raw_df: pd.DataFrame,
+    cwa_obs_df: pd.DataFrame,
+    cwa_forecast_df: pd.DataFrame,
+) -> None:
+    """The weather echo is one fixed-shape object: field → point → value and source."""
+    client, _ = _serve_fitted_forecaster(
+        fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
+    )
+
+    item = client.post("/predict", json={"horizon_hours": 1}).json()["predictions"][0]
+
+    assert set(item) == {"datetime", "predicted_load_mw", "inputs"}
+    assert set(item["inputs"]) == {"temperature", "relative_humidity"}
+    taipei = item["inputs"]["temperature"]["Taipei"]
+    assert set(taipei) == {
+        "value",
+        "source",
+        "dataset_id",
+        "issued_at",
+        "source_updated_at",
+        "observed_at",
+    }
+    assert isinstance(taipei["value"], float)
+    if taipei["source"] in {"three_day", "weekly"}:
+        assert taipei["dataset_id"] is not None
+    assert taipei["observed_at"] is None
+
+
 def test_api_predict_ignores_legacy_location_and_reads_nationwide_subject(
     fitted_task_model: TaskModel,
     taipower_raw_df: pd.DataFrame,
@@ -305,6 +349,7 @@ def test_task_predict_matches_the_predict_alias(
     assert task["mode"] == alias["mode"]
     assert len(task["predictions"]) == 12
     assert task["predictions"] == alias["predictions"]
+    assert task["model_sha256"] == alias["model_sha256"] == SERVED_SHA256
 
 
 def test_task_endpoints_answer_404_for_an_unknown_task() -> None:
@@ -335,11 +380,13 @@ def test_task_predict_answers_503_when_the_task_model_is_not_loaded() -> None:
         WeatherUnavailableError("Weather coverage is unavailable."),
     ],
 )
-def test_task_predict_answers_503_when_serving_inputs_are_unavailable(error: Exception) -> None:
+def test_task_predict_answers_503_when_serving_inputs_are_unavailable(
+    error: Exception, fitted_task_model: TaskModel
+) -> None:
     """The task endpoint and alias both return 503 when load history, anchor freshness, or weather is unavailable."""
     runtime = _fake_runtime()
     runtime.hourly_actual_load.latest_observation.side_effect = error
-    client = _client({DYNAMIC_HORIZON_FORECAST: MagicMock()}, runtime)
+    client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     task = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1})
     alias = client.post("/predict", json={"horizon_hours": 1})
@@ -371,13 +418,13 @@ def test_dynamic_horizon_with_a_missing_lookback_hour_answers_503(
     assert "168-hour window" in ready.json()["reason"]
 
 
-def test_unexpected_task_errors_answer_not_ready_and_500() -> None:
+def test_unexpected_task_errors_answer_not_ready_and_500(fitted_task_model: TaskModel) -> None:
     """Unexpected errors make readiness not_ready and prediction an HTTP 500 with the cause."""
     runtime = _fake_runtime()
     runtime.hourly_actual_load.latest_observation.side_effect = RuntimeError(
         "feature column mismatch"
     )
-    client = _client({DYNAMIC_HORIZON_FORECAST: MagicMock()}, runtime)
+    client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
     predict = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1})
@@ -389,7 +436,7 @@ def test_unexpected_task_errors_answer_not_ready_and_500() -> None:
 
 
 def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no_traceback(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, fitted_task_model: TaskModel
 ) -> None:
     """An outage is an expected unavailability: both endpoints say the same fixed text, and
     the database error, which names hosts and SQL, reaches only a warning in the log."""
@@ -397,7 +444,7 @@ def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no
     runtime.hourly_actual_load.latest_observation.side_effect = OperationalError(
         "SELECT 1", {}, Exception("connection refused")
     )
-    client = _client({DYNAMIC_HORIZON_FORECAST: MagicMock()}, runtime)
+    client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     with caplog.at_level("DEBUG"):
         ready = client.get("/ready")
@@ -439,10 +486,9 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
     other = replace(tasks[DYNAMIC_HORIZON_FORECAST], task_id="other_forecast")
     monkeypatch.setitem(tasks, other.task_id, other)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    saved = save_model(settings.models_dir, other.task_id, fitted_task_model)
-    corrupt = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST)
-    corrupt.mkdir(parents=True)
-    (corrupt / "metadata.json").write_text("not json", encoding="utf-8")
+    models = ModelStore(settings.models_dir, ActivationStore(test_repo.engine))
+    saved = models.save(other.task_id, declared_for(fitted_task_model, other.task_id))
+    activate(models, other.task_id, saved.sha256)
 
     with TestClient(create_app(repository=test_repo)) as client:
         health = client.get("/health").json()
@@ -460,42 +506,161 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
         "model_sha256": saved.sha256,
         "reason": None,
     }
-    failed = health["tasks"][DYNAMIC_HORIZON_FORECAST]
-    assert failed["model_sha256"] is None
-    assert failed["reason"].startswith("Model failed to load: ")
+    assert health["tasks"][DYNAMIC_HORIZON_FORECAST]["model_sha256"] is None
     assert health["tasks"][HIGH_LOAD_ALERT]["reason"] == MODEL_NOT_LOADED_REASON
 
 
-def test_a_model_that_fails_to_load_is_reported_apart_from_an_untrained_one(
-    test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
-) -> None:
+def test_a_model_that_fails_to_load_is_reported_apart_from_an_untrained_one() -> None:
     """A load failure must not pass for "not trained yet" (#204); its cause is the reason."""
-    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    hand_copied = model_directory(settings.models_dir, DYNAMIC_HORIZON_FORECAST)
-    hand_copied.mkdir(parents=True)
-    (hand_copied / "metadata.json").write_text("{}", encoding="utf-8")
-    failed = "Model failed to load: MissingModelLockError: "
+    failed = "Model failed to load: OperationalError: connection refused"
+    served = ServedTasks(
+        deployed_tasks(),
+        {DYNAMIC_HORIZON_FORECAST: LoadFailed(failed)},
+        runtime=_fake_runtime(),
+        clock=lambda: FRESH_REQUEST_TIME,
+    )
+    client = TestClient(create_app(served_tasks=served))
 
-    with TestClient(create_app(repository=test_repo)) as client:
-        ready = client.get("/ready")
-        task_ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
-        predict = client.post("/predict", json={"horizon_hours": 1})
-        task_predict = client.post(
-            f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
-        )
-        untrained_ready = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
-        untrained_predict = client.post(
-            f"/tasks/{HIGH_LOAD_ALERT}/predict", json={"horizon_hours": 1}
-        )
+    ready = client.get("/ready")
+    task_ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+    predict = client.post("/predict", json={"horizon_hours": 1})
+    task_predict = client.post(
+        f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
+    )
+    untrained_ready = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
+    untrained_predict = client.post(f"/tasks/{HIGH_LOAD_ALERT}/predict", json={"horizon_hours": 1})
 
     assert {r.status_code for r in (ready, task_ready, predict, task_predict)} == {503}
-    assert ready.json()["reason"].startswith(failed)
-    assert task_ready.json()["reason"] == ready.json()["reason"]
+    assert ready.json()["reason"] == failed
+    assert task_ready.json() == ready.json()
     assert ready.json()["model_loaded"] is False
-    assert predict.json()["detail"] == task_predict.json()["detail"] == ready.json()["reason"]
+    assert predict.json()["detail"] == task_predict.json()["detail"] == failed
     assert untrained_ready.status_code == untrained_predict.status_code == 503
     assert untrained_ready.json()["reason"] == MODEL_NOT_LOADED_REASON
     assert untrained_predict.json()["detail"] == MODEL_NOT_LOADED_REASON
+
+
+def test_startup_fails_when_the_activated_model_is_not_servable(
+    test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    """No other model serves instead; the failed attempt is recorded (ADR-0020 §2.4)."""
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+    broken = install_model_double(
+        ModelStore(settings.models_dir, ActivationStore(test_repo.engine)),
+        DYNAMIC_HORIZON_FORECAST,
+    )
+
+    with (
+        pytest.raises(StartupLoadError, match=broken.sha256),
+        TestClient(create_app(repository=test_repo)),
+    ):
+        pass
+
+    latest = ModelLoadStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST)
+    assert latest is not None
+    assert (latest.load.model_sha256, latest.load.outcome) == (broken.sha256, LoadOutcome.FAILED)
+
+
+def _serve_now(repository: TimeSeriesRepository, root: Path, monkeypatch) -> ModelStore:
+    """Fresh load and observations at the API's clock, ``root`` as DATA_DIR and repo root."""
+    last_hour = datetime(2026, 9, 20, 23, 0)
+    monkeypatch.setattr(
+        "shiro_mlops.service.api.taiwan_now",
+        lambda: pd.Timestamp(last_hour) + pd.Timedelta(minutes=30),
+    )
+    load, weather = hourly_load_with_weather(24 * 21, last_hour)
+    write_derived_load(repository.engine, load)
+    repository.cwa_weather_store.upsert_cwa_observation_batch(
+        canonical_observation_batch(weather.assign(location="Taipei"))
+    )
+    deployed_tasks()
+    (root / "serving").mkdir(parents=True)
+    for task_id in deployed_tasks():
+        (root / "serving" / f"{task_id}.toml").write_text("auto_train = true\n", "utf-8")
+    monkeypatch.setattr(settings, "REPO_ROOT", root)
+    monkeypatch.setattr(settings, "DATA_DIR", root / "data")
+    return ModelStore(settings.models_dir, ActivationStore(repository.engine))
+
+
+def test_ready_reports_a_desired_model_that_does_not_serve_and_stays_ready(
+    fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    """A pin of a SHA-256 that is not stored is rejected; the serving model keeps serving."""
+    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    serving = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(models, DYNAMIC_HORIZON_FORECAST, serving)
+    missing = "f" * 64
+    (settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(
+        f'pinned_model = "{missing}"\nauto_train = true\n', "utf-8"
+    )
+
+    with TestClient(create_app(repository=test_repo)) as client:
+        ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+        untrained = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
+
+    assert ready.status_code == 200, ready.json()
+    assert (ready.json()["desired_sha"], ready.json()["serving_sha"]) == (missing, serving)
+    assert untrained.status_code == 503
+    assert (untrained.json()["desired_sha"], untrained.json()["serving_sha"]) == (None, None)
+
+
+def test_ready_tells_an_unreadable_desired_state_from_no_desired_model(
+    fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    """An invalid desired-state file is reported, and the serving model stays ready."""
+    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    serving = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(models, DYNAMIC_HORIZON_FORECAST, serving)
+    (settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(
+        "auto_train = 1\n", "utf-8"
+    )
+
+    with TestClient(create_app(repository=test_repo)) as client:
+        ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+        untrained = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
+
+    assert ready.status_code == 200, ready.json()
+    assert ready.json()["desired_sha"] is None
+    assert ready.json()["desired_error"].startswith("ServingStateError: Invalid desired state")
+    assert (untrained.json()["desired_sha"], untrained.json()["desired_error"]) == (None, None)
+
+
+def test_a_new_activation_serves_after_the_next_poll_without_a_restart(
+    fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
+) -> None:
+    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    monkeypatch.setattr(settings, "MODEL_POLL_INTERVAL_SECONDS", 0.05)
+    old = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(models, DYNAMIC_HORIZON_FORECAST, old)
+    new = models.save(DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)).sha256
+    path = f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict"
+
+    with TestClient(create_app(repository=test_repo)) as client:
+        before = client.post(path, json={"horizon_hours": 1}).json()["model_sha256"]
+        activate(models, DYNAMIC_HORIZON_FORECAST, new)
+        deadline = time.monotonic() + 30
+        while (
+            client.get("/health").json()["tasks"][DYNAMIC_HORIZON_FORECAST]["model_sha256"] != new
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        after = client.post(path, json={"horizon_hours": 1}).json()["model_sha256"]
+
+    assert (before, after) == (old, new)
+    outcomes = [
+        (recorded.load.model_sha256, recorded.load.outcome)
+        for recorded in ModelLoadStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST)
+    ]
+    assert outcomes == [(old, LoadOutcome.LOADED), (new, LoadOutcome.LOADED)]
+
+
+def _another(model: TaskModel) -> TaskModel:
+    """``model`` with another platform commit: the same predictions, another SHA-256."""
+    assert isinstance(model, DeclaredModel)
+    provenance = model.declaration.provenance.model_copy(update={"commit": "c" * 40})
+    return replace(
+        model, declaration=model.declaration.model_copy(update={"provenance": provenance})
+    )
 
 
 def test_startup_builds_one_composition_root_for_explorer_and_served_tasks(
@@ -513,7 +678,12 @@ def test_startup_builds_one_composition_root_for_explorer_and_served_tasks(
     monkeypatch.setattr("shiro_mlops.data.repository.get_timescale_engine", open_engine)
     monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", True)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    save_model(settings.models_dir, DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    models = ModelStore(settings.models_dir, ActivationStore(sqlite_engine))
+    activate(
+        models,
+        DYNAMIC_HORIZON_FORECAST,
+        models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256,
+    )
 
     with TestClient(create_app()) as client:
         status = client.get("/data/status").json()
@@ -567,13 +737,7 @@ def test_ready_fails_on_a_readiness_state_it_does_not_project() -> None:
 
 def test_openapi_keeps_the_predict_item_contract_for_the_dynamic_horizon_task() -> None:
     """Issue #68 keeps the /predict item contract aligned with the dynamic-horizon task item."""
-    expected_fields = {
-        "datetime",
-        "predicted_load_mw",
-        "temperature",
-        "relative_humidity",
-        "weather_sources",
-    }
+    expected_fields = {"datetime", "predicted_load_mw", "inputs"}
     schemas = app.openapi()["components"]["schemas"]
 
     task_response = schemas["DynamicHorizonForecastTaskPredictionResponse"]
@@ -591,13 +755,15 @@ def _fitted_high_load_alert(
 ) -> tuple[TaskModel, pd.DataFrame]:
     """Train a high-load alert on 35 days, leaving 7 days of full threshold windows."""
     task = task or deployed_tasks()[HIGH_LOAD_ALERT]
+    training = require_training(task)
     load, weather = hourly_load_with_weather(24 * 35, last_hour.to_pydatetime())
     data = TrainingData(
         load=load,
-        weather=weather[["datetime", *task.weather.fields]],
+        weather=weather[["datetime", *training.weather.fields]],
         validation_start=last_hour + pd.Timedelta(hours=1),
     )
-    return get_task_type(task.task_type).train(task.params, data).model, load
+    model = get_task_type(training.task_type).train(training.params, data).model
+    return platform_artifact(task, model, data, as_of=last_hour.to_pydatetime()), load
 
 
 def test_high_load_alert_predicts_each_hour_with_verdict_probability_and_threshold(
@@ -622,22 +788,23 @@ def test_high_load_alert_predicts_each_hour_with_verdict_probability_and_thresho
         assert 0.0 <= item["probability"] <= 1.0
         assert item["is_high_load"] == (item["probability"] >= 0.5)
         assert "predicted_load_mw" not in item
-        assert set(item["weather_sources"]) == {"temperature", "relative_humidity"}
+        assert set(item["inputs"]) == {"temperature", "relative_humidity"}
     thresholds = {item["threshold_mw"] for item in predictions}
     assert len(thresholds) == 1
     assert load["load_mw"].min() < thresholds.pop() < load["load_mw"].max()
 
 
-def test_prediction_items_repeat_only_the_weather_fields_the_task_declares(
+def test_inputs_list_only_the_weather_fields_the_task_declares_without_changing_the_item(
     cwa_obs_df: pd.DataFrame, cwa_forecast_df: pd.DataFrame, monkeypatch
 ) -> None:
-    """Prediction items follow task weather.fields instead of fixed task-type fields."""
+    """The item keeps the contract's shape; only the inputs object follows weather.fields."""
     tasks = deployed_tasks()
     shipped = tasks[HIGH_LOAD_ALERT]
     temperature_only = replace(
-        shipped,
+        replace_training(
+            shipped, weather=replace(require_training(shipped).weather, fields=("temperature",))
+        ),
         task_id="temperature_only_alert",
-        weather=replace(shipped.weather, fields=("temperature",)),
     )
     monkeypatch.setitem(tasks, temperature_only.task_id, temperature_only)
     model, load = _fitted_high_load_alert(pd.Timestamp("2026-08-21 23:00"), temperature_only)
@@ -649,15 +816,8 @@ def test_prediction_items_repeat_only_the_weather_fields_the_task_declares(
 
     assert response.status_code == 200
     for item in response.json()["predictions"]:
-        assert set(item) == {
-            "datetime",
-            "is_high_load",
-            "probability",
-            "threshold_mw",
-            "temperature",
-            "weather_sources",
-        }
-        assert set(item["weather_sources"]) == {"temperature"}
+        assert set(item) == {"datetime", "is_high_load", "probability", "threshold_mw", "inputs"}
+        assert set(item["inputs"]) == {"temperature"}
 
 
 def test_high_load_alert_refuses_a_stale_load_anchor(
@@ -707,7 +867,7 @@ def serve_anomaly_task(test_repo, monkeypatch) -> Callable[..., TestClient]:
     )
     task = override_task_policies(monkeypatch, ANOMALY_TASK, min_training_hours=hours)
     as_of = ANOMALY_ANCHOR + pd.Timedelta(minutes=30)
-    model = train_task(task, task_runtime(test_repo), as_of=as_of).model
+    model = train_declared(task, task_runtime(test_repo), as_of=as_of)
 
     def client(request_time: pd.Timestamp = as_of) -> TestClient:
         return _client({ANOMALY_TASK: model}, task_runtime(test_repo), as_of=request_time)
@@ -737,9 +897,14 @@ def test_anomaly_task_scores_the_latest_window_end_hours(serve_anomaly_task) -> 
         "2026-09-20 23:00:00",
     ]
     assert all(
-        set(item) == {"datetime", "anomaly_score", "is_anomaly", "threshold"} for item in items
+        set(item) == {"datetime", "anomaly_score", "is_anomaly", "threshold", "inputs"}
+        for item in items
     )
     assert all(item["is_anomaly"] == (item["anomaly_score"] > item["threshold"]) for item in items)
+    at_anchor = items[-1]["inputs"]["temperature"]["Taipei"]
+    assert at_anchor["source"] == "station_observation"
+    assert at_anchor["observed_at"] == "2026-09-20T23:00:00"
+    assert at_anchor["dataset_id"] is None
 
 
 def test_anomaly_task_ready_reports_normal_mode_without_forecasts(serve_anomaly_task) -> None:
@@ -794,7 +959,13 @@ def test_openapi_describes_anomaly_predictions_and_horizon_semantics() -> None:
     item_ref = response_schema["properties"]["predictions"]["items"]["$ref"]
     item = schemas[item_ref.rsplit("/", 1)[-1]]
 
-    assert set(item["properties"]) == {"datetime", "anomaly_score", "is_anomaly", "threshold"}
+    assert set(item["properties"]) == {
+        "datetime",
+        "anomaly_score",
+        "is_anomaly",
+        "threshold",
+        "inputs",
+    }
     task_horizon = schemas["TaskPredictionRequest"]["properties"]["horizon_hours"]["description"]
     assert "observed-weather tasks" in task_horizon
     assert schemas["PredictionRequest"]["properties"]["horizon_hours"]["description"] == (
@@ -802,13 +973,37 @@ def test_openapi_describes_anomaly_predictions_and_horizon_semantics() -> None:
     )
 
 
-def test_openapi_describes_weather_sources_per_field_and_reference_point() -> None:
-    """ADR-0012: each weather field lists the source behind every weather reference point."""
-    item = app.openapi()["components"]["schemas"]["PredictionItem"]
+def test_openapi_describes_inputs_per_field_and_reference_point() -> None:
+    """ADR-0012: each weather field lists the value and source at every weather reference point."""
+    schemas = app.openapi()["components"]["schemas"]
+    item = schemas["PredictionItem"]
 
-    by_field = item["properties"]["weather_sources"]["additionalProperties"]
+    by_field = item["properties"]["inputs"]["additionalProperties"]
     by_point = by_field["additionalProperties"]
-    assert by_point["additionalProperties"] == {"type": "string"}
+    input_value = schemas[by_point["$ref"].rsplit("/", 1)[-1]]
+    assert set(input_value["required"]) == {
+        "value",
+        "source",
+        "dataset_id",
+        "issued_at",
+        "source_updated_at",
+        "observed_at",
+    }
+
+
+def test_task_responses_name_the_output_contract_their_items_follow() -> None:
+    """Every task's items come from its output contract, so contracts share one item schema."""
+    schemas = app.openapi()["components"]["schemas"]
+    items = {
+        schema["properties"]["output_contract"]["const"]: schema["properties"]["predictions"][
+            "items"
+        ]["$ref"]
+        for name, schema in schemas.items()
+        if name.endswith("TaskPredictionResponse")
+    }
+
+    assert set(items) == {"load_curve", "high_load_alert", "anomaly_flag"}
+    assert items["load_curve"].endswith("/LoadCurvePredictionItem")
 
 
 def test_openapi_describes_mode_as_the_forecast_mode_enum() -> None:
@@ -829,3 +1024,88 @@ def test_openapi_describes_mode_as_the_forecast_mode_enum() -> None:
     ready_mode = schemas["ReadyResponse"]["properties"]["mode"]
     assert ready_mode["anyOf"] == [{"$ref": forecast_mode}, {"type": "null"}]
     assert "mode" not in schemas["ReadyResponse"].get("required", [])
+
+
+def _published_report(task_id: str) -> dict:
+    return {
+        "task_id": task_id,
+        "as_of": "2026-11-30T23:30:00",
+        "status": "WARNING",
+        "warnings": [{"source": "not_loaded", "detail": "latest failure: boom"}],
+        "serving": {
+            "sha256": "b" * 64,
+            "provenance": "handoff",
+            "activation_id": 2,
+            "activated_at": "2026-11-29T23:30:00",
+            "training_cutoff": "2026-11-15T23:30:00",
+            "training_cutoff_age_hours": 360.0,
+            "pinned": True,
+            "pinned_platform": False,
+            "standby_platform_sha256": None,
+            "standby_platform_changed": None,
+        },
+        "evaluations": [
+            {
+                "target": "serving",
+                "sha256": "b" * 64,
+                "provenance": "handoff",
+                "training_cutoff": "2026-11-15T23:30:00",
+                "core_metric": "mape",
+                "core_metric_value": 5.0,
+                "health_status": "HEALTHY",
+                "health_reason": "mape=5 < max_mape=10.0",
+                "window_start": "2026-11-17T00:15:00",
+                "window_end": "2026-11-30T22:15:00",
+                "origins": 311,
+                "beats_serving": None,
+            }
+        ],
+        "desired": {
+            "pinned_model": "b" * 64,
+            "outcome": "in_effect",
+            "desired_sha256": "b" * 64,
+            "rejection": None,
+            "detail": "serves as desired",
+        },
+        "load": {
+            "activation_id": 2,
+            "loaded": False,
+            "deadline": "2026-11-29T23:40:00",
+            "latest_failure": "boom",
+        },
+        "platform_days_without_win": 0,
+        "track_record": None,
+    }
+
+
+def test_monitoring_lists_each_tasks_published_report_and_null_before_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    publish_report(settings.monitoring_dir, _published_report(DYNAMIC_HORIZON_FORECAST))
+    client = _client({}, _fake_runtime())
+
+    response = client.get("/monitoring")
+
+    assert response.status_code == 200
+    reports = {entry["task_id"]: entry for entry in response.json()["tasks"]}
+    assert set(reports) == set(deployed_tasks())
+    published = reports[DYNAMIC_HORIZON_FORECAST]["report"]
+    assert published["serving"]["pinned"] is True
+    assert published["evaluations"][0]["target"] == "serving"
+    assert published["warnings"] == [{"source": "not_loaded", "detail": "latest failure: boom"}]
+    assert reports[HIGH_LOAD_ALERT] == {"task_id": HIGH_LOAD_ALERT, "report": None, "error": None}
+
+
+def test_an_unreadable_published_report_is_reported_per_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    settings.monitoring_dir.mkdir(parents=True)
+    (settings.monitoring_dir / f"{DYNAMIC_HORIZON_FORECAST}.json").write_text("{}", "utf-8")
+
+    entries = _client({}, _fake_runtime()).get("/monitoring").json()["tasks"]
+
+    [broken] = [entry for entry in entries if entry["task_id"] == DYNAMIC_HORIZON_FORECAST]
+    assert broken["report"] is None
+    assert "task_id" in broken["error"]

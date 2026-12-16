@@ -58,10 +58,10 @@ jobs:
         # Each lab study is a script named study.py; one run per study keeps the names from clashing.
         run: |
           uv run mypy
-          for study in lab/*/study.py; do uv run mypy "$study"; done
+          for study in lab/*/study.py; do [ -e "$study" ] || continue; uv run mypy "$study"; done
 
-      - name: Check Python runs through uv, Docker images and pip installs are pinned, actions and uv are pinned, copies of a pinned version agree, tech-debt markers name an issue, comment refs resolve
-        run: uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync debt-markers comment-refs
+      - name: Check Python runs through uv, Docker images and pip installs are pinned, actions and uv are pinned, copies of a pinned version agree, tech-debt markers name an issue, comment refs resolve, lab reads data only through a data freeze
+        run: uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync debt-markers comment-refs lab-data-access lab-artifact-writes
 
       # Stands in for a push ruleset, which a public repository cannot have (ADR-0016).
       - name: Check no commit in the PR adds a file over the size limit or with a blocked extension
@@ -102,6 +102,15 @@ jobs:
 
       - name: Run frontend tests (each package and workspace tooling)
         run: pnpm run test
+
+      # The site and the exported JSON go live at different times (ADR-0020 §2.8), so a release
+      # must read what main's exporter publishes (data-contracts §6.3).
+      - name: Check the Forecast View still reads the published JSON fixtures on main
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        working-directory: .
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: make published-compat-check BASE="$BASE_SHA"
 
       - name: Build frontend
         run: pnpm run build

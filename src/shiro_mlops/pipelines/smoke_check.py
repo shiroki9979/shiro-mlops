@@ -1,4 +1,4 @@
-"""Container smoke check: schedules, per-task readiness, forecast issuing, load source constraint.
+"""Container smoke check: image dependencies, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, and the load source constraint.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -11,17 +11,25 @@ check is still waiting (for example during the cold-start accumulation, or while
 ``--task`` keeps the shared ingestion, issuing, track record, export and load source
 constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
-The check only evaluates schedule functions; it never launches a run.
+The image dependency check runs first; when the worktree locks other production
+dependencies than the image installed, it is the only check reported.
+The check only evaluates schedule functions; it never launches a run. It asks the
+API at ``API_BASE_URL`` which model each task serves and compares that with the
+newest activation.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
+from urllib.error import HTTPError
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 from dagster import DagsterInstance, Definitions, ScheduleDefinition, build_schedule_context
@@ -31,19 +39,30 @@ from dagster._core.scheduler.instigation import InstigatorType
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
+from shiro_mlops.core.image_dependencies import (
+    ImageDependenciesMismatchError,
+    verify_image_dependencies,
+)
+from shiro_mlops.data.activation_store import ActivationStore, RecordedActivation
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
+from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
     HOURLY_ACTUAL_LOAD_ASSET,
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
+from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
+from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
@@ -57,6 +76,8 @@ FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
 )
 
 
+IMAGE_DEPENDENCIES_CHECK = "image dependencies"
+API_TIMEOUT_SECONDS = 10.0
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
 REMOVE_LEGACY_ROWS_GUIDE = "docs/how-to/remove-legacy-d015046-load-rows.md"
 
@@ -143,6 +164,20 @@ FORECAST_VIEW_EXPORT_SCHEDULES: dict[str, ExpectedSchedule] = {
 }
 
 
+# SYNC(src/shiro_mlops/pipelines/platform_model_cleanup.py, docs/reference/dagster-schedules.md): 排程名稱、
+# job 與 cron 三處一起修改（文件第 13 項）
+PLATFORM_MODEL_CLEANUP_SCHEDULES: dict[str, ExpectedSchedule] = {
+    "platform_model_cleanup_schedule": ExpectedSchedule(
+        "platform_model_cleanup_job",
+        "50 3 * * *",
+        TAIWAN_TZ,
+        # WHY-NOT(status_when_stopped): 清理不依賴模型，沒有平台模型時什麼都不刪，
+        # 冷啟動時就與擷取排程一起開啟，所以停用是部署錯誤。
+        status_when_stopped=CheckStatus.FAIL,
+    ),
+}
+
+
 # WHY-NOT(_MODEL_STATUS): 兩邊都沒有模型的三個階段刻意不列出、回報 WAIT，首次訓練前本來就沒有模型，不算失敗。
 _MODEL_STATUS = {
     ColdStartStage.TRAINED: CheckStatus.PASS,
@@ -179,24 +214,27 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
         *check_schedule_configuration(deployment.defs, running, tasks),
         *check_load_consumer_boundaries(deployment.defs, tasks),
         *check_downstream_readiness(deployment, tasks),
+        *check_desired_states(deployment, tasks),
         *check_issued_forecast_ticks(deployment),
         check_load_source_constraint(deployment),
     ]
 
 
 def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule]:
-    """Ingestion, issuing, track record and export schedules from docs/reference/dagster-schedules.md plus each checked task's two schedules."""
+    """Ingestion, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
     expected = {
         **EXPECTED_SCHEDULES,
         **ISSUED_FORECAST_SCHEDULES,
         **FORECAST_TRACK_RECORD_SCHEDULES,
         **FORECAST_VIEW_EXPORT_SCHEDULES,
+        **PLATFORM_MODEL_CLEANUP_SCHEDULES,
     }
     for task in (tasks or deployed_tasks()).values():
         names = TaskPipelineNames(task.task_id)
-        expected[names.training_schedule] = ExpectedSchedule(
-            names.training_job, task.schedule.training, TAIWAN_TZ
-        )
+        if task.training is not None:
+            expected[names.training_schedule] = ExpectedSchedule(
+                names.training_job, task.training.schedule, TAIWAN_TZ
+            )
         expected[names.monitoring_schedule] = ExpectedSchedule(
             names.monitoring_job, task.schedule.monitoring, TAIWAN_TZ
         )
@@ -237,6 +275,126 @@ def check_downstream_readiness(
         for task in (tasks or deployed_tasks()).values()
         for result in _check_task_readiness(deployment, task)
     ]
+
+
+# WHY-NOT(_DESIRED_STATUS): 期望未生效（被拒）判 FAIL；尚待 reconciler 下一次核對或尚無平台模型時判 WAIT。
+_DESIRED_STATUS = {
+    ReconcileOutcome.IN_EFFECT: CheckStatus.PASS,
+    ReconcileOutcome.ACTIVATED: CheckStatus.PASS,
+    ReconcileOutcome.PENDING: CheckStatus.WAIT,
+    ReconcileOutcome.NOTHING_TO_SERVE: CheckStatus.WAIT,
+    ReconcileOutcome.REJECTED: CheckStatus.FAIL,
+}
+
+
+def check_desired_states(deployment: Deployment, tasks: Tasks | None = None) -> list[CheckResult]:
+    """Per task: whether ``serving/<task_id>.toml`` is in effect, as the reconciler would decide now.
+
+    A rejected desired state fails with the reconciler's ``reconcile-`` code; nothing
+    is written.
+    """
+    checked = tasks or deployed_tasks()
+    try:
+        reconciler = Reconciler(
+            ModelStore(
+                settings.models_dir,
+                ActivationStore(deployment.repository.engine),
+                handoffs_root=settings.handoffs_dir,
+            ),
+            GateVerdictStore(deployment.repository.engine),
+            WorktreeUpdateStore(deployment.repository.engine),
+        )
+        results = reconcile_tasks(reconciler, checked, write=False)
+    except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+        return [
+            CheckResult(
+                f"{task_id} desired state",
+                CheckStatus.FAIL,
+                f"Cannot reconcile serving/{task_id}.toml: {_summarize(error)}",
+            )
+            for task_id in sorted(checked)
+        ]
+    return [
+        CheckResult(
+            f"{result.task_id} desired state",
+            _DESIRED_STATUS[result.outcome],
+            result.summary().removeprefix(f"{result.task_id}: "),
+        )
+        for result in results
+    ]
+
+
+TaskReadiness = Callable[[str], Mapping[str, Any]]
+"""The JSON body of the API's ``/tasks/{task_id}/ready``, whatever its status code."""
+
+
+def api_task_readiness(base_url: str) -> TaskReadiness:
+    """Read ``/tasks/{task_id}/ready`` from the API at ``base_url``; a 503 still has its body."""
+
+    def readiness(task_id: str) -> Mapping[str, Any]:
+        url = f"{base_url.rstrip('/')}/tasks/{task_id}/ready"
+        try:
+            with urlopen(url, timeout=API_TIMEOUT_SECONDS) as response:
+                body = response.read()
+        except HTTPError as error:
+            if error.code != 503:
+                raise
+            body = error.read()
+        parsed: Mapping[str, Any] = json.loads(body)
+        return parsed
+
+    return readiness
+
+
+def check_serving_models(
+    deployment: Deployment, tasks: Tasks | None = None, *, readiness: TaskReadiness
+) -> list[CheckResult]:
+    """Per task: whether the API serves the model the newest activation names.
+
+    The API reports ``serving_sha`` on its readiness check. An activation it has not
+    tried to load yet waits for its next poll; one whose load failed fails with the
+    reason from ``model_load``.
+    """
+    activations = ActivationStore(deployment.repository.engine)
+    loads = ModelLoadStore(deployment.repository.engine)
+    results = []
+    for task_id in sorted(tasks or deployed_tasks()):
+        name = f"{task_id} serving model"
+        try:
+            latest = activations.latest(task_id)
+            serving = readiness(task_id).get("serving_sha")
+            status, detail = _serving_model(latest, serving, loads)
+        except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+            status = CheckStatus.FAIL
+            detail = (
+                "Cannot compare the API's serving model with the newest activation: "
+                f"{_summarize(error)}"
+            )
+        results.append(CheckResult(name, status, detail))
+    return results
+
+
+def _serving_model(
+    latest: RecordedActivation | None, serving: str | None, loads: ModelLoadStore
+) -> tuple[CheckStatus, str]:
+    if latest is None:
+        if serving is None:
+            return CheckStatus.WAIT, "no activation yet, and the API serves no model"
+        return CheckStatus.FAIL, f"the API serves {serving}, but no activation names a model"
+    if serving == latest.model_sha256:
+        return CheckStatus.PASS, f"the API serves {serving}, as activation {latest.id} names"
+    behind = (
+        f"the API serves {serving or 'no model'}; activation {latest.id} names "
+        f"{latest.model_sha256}, which"
+    )
+    attempts = [
+        recorded.load
+        for recorded in loads.history(latest.activation.task_id)
+        if recorded.load.activation_id == latest.id
+    ]
+    if not attempts:
+        return CheckStatus.WAIT, f"{behind} the API has not tried to load yet"
+    return CheckStatus.FAIL, f"{behind} failed to load: {attempts[-1].reason}"
 
 
 def check_issued_forecast_ticks(deployment: Deployment) -> list[CheckResult]:
@@ -301,7 +459,23 @@ def format_report(results: Iterable[CheckResult]) -> str:
     return "\n".join(lines)
 
 
+def check_image_dependencies() -> CheckResult:
+    """The worktree locks the production dependencies the image installed, as startup requires."""
+    try:
+        verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
+    except ImageDependenciesMismatchError as error:
+        return CheckResult(IMAGE_DEPENDENCIES_CHECK, CheckStatus.FAIL, str(error))
+    return CheckResult(
+        IMAGE_DEPENDENCIES_CHECK, CheckStatus.PASS, "worktree matches the image's dependencies"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
+    image = check_image_dependencies()
+    if image.status is CheckStatus.FAIL:
+        # WHY-NOT(format_report): 載入 definitions 時同一項檢查會拋例外，所以在載入前回報並結束。
+        print(format_report([image]))
+        return 1
     parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)
     parser.add_argument(
         "--require-ready",
@@ -323,7 +497,14 @@ def main(argv: list[str] | None = None) -> int:
     now = taiwan_now().to_pydatetime()
     with DagsterInstance.get() as instance:
         deployment = Deployment(defs, TimeSeriesRepository(auto_init=False), instance, now)
-        results = run_smoke_check(deployment, task_id=args.task)
+        tasks = None if args.task is None else {args.task: deployed_task(args.task)}
+        results = [
+            image,
+            *run_smoke_check(deployment, task_id=args.task),
+            *check_serving_models(
+                deployment, tasks, readiness=api_task_readiness(settings.API_BASE_URL)
+            ),
+        ]
     print(format_report(results))
     return exit_code(results, require_ready=args.require_ready)
 
@@ -371,16 +552,19 @@ def _check_load_consumer(defs: Definitions, job_name: str, load_reader: str) -> 
 
 
 def _load_consumer_jobs(tasks: Tasks | None = None) -> dict[str, str]:
-    """Which asset of each task job reads the raw_taipower_load table."""
+    """Which asset of each task job reads the raw_taipower_load table; a task without ``[training]`` has no training job."""
     jobs: dict[str, str] = {}
-    for task_id in tasks or deployed_tasks():
+    for task_id, task in (tasks or deployed_tasks()).items():
         names = TaskPipelineNames(task_id)
-        jobs[names.training_job] = names.features
+        if task.training is not None:
+            jobs[names.training_job] = names.features
         jobs[names.monitoring_job] = names.monitoring
     return jobs
 
 
 def _check_task_readiness(deployment: Deployment, task: TaskDefinition) -> list[CheckResult]:
+    if task.training is None:
+        return _check_pinned_only_readiness(deployment, task)
     names = TaskPipelineNames(task.task_id)
     accumulation, freshness = _readiness_check_names(task)
     model_check = f"{task.task_id} model"
@@ -389,11 +573,7 @@ def _check_task_readiness(deployment: Deployment, task: TaskDefinition) -> list[
     try:
         readiness = check_training_readiness(task, runtime)
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
-        detail = f"Cannot read raw_taipower_load: {_summarize(error)}"
-        return [
-            CheckResult(name, CheckStatus.FAIL, detail)
-            for name in (accumulation, freshness, model_check, *(f"tick {tick}" for tick in ticks))
-        ]
+        return _unreadable_load(error, (accumulation, freshness, model_check), ticks)
     return [
         CheckResult(
             accumulation,
@@ -406,6 +586,30 @@ def _check_task_readiness(deployment: Deployment, task: TaskDefinition) -> list[
     ]
 
 
+def _check_pinned_only_readiness(deployment: Deployment, task: TaskDefinition) -> list[CheckResult]:
+    """A task without ``[training]`` has no accumulation minimum, cold-start stage or training schedule."""
+    _, freshness = _readiness_check_names(task)
+    tick = TaskPipelineNames(task.task_id).monitoring_schedule
+    load = TaskRuntime.from_composition_root(deployment.repository).hourly_actual_load
+    try:
+        latest_hour = load.accumulation(subject=task.subject).latest_hour
+    except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+        return _unreadable_load(error, (freshness,), (tick,))
+    return [
+        _check_load_freshness(task, latest_hour, deployment.now),
+        _check_tick(deployment, tick),
+    ]
+
+
+def _unreadable_load(
+    error: Exception, checks: tuple[str, ...], ticks: tuple[str, ...]
+) -> list[CheckResult]:
+    """Fail every check and tick of a task whose load cannot be read."""
+    detail = f"Cannot read raw_taipower_load: {_summarize(error)}"
+    names = (*checks, *(f"tick {tick}" for tick in ticks))
+    return [CheckResult(name, CheckStatus.FAIL, detail) for name in names]
+
+
 def _check_model(
     deployment: Deployment,
     task: TaskDefinition,
@@ -415,7 +619,13 @@ def _check_model(
     """The cold-start stage the schedules read: a record/directory mismatch fails without --require-ready."""
     try:
         models = read_model_presence(
-            task.task_id, instance=deployment.instance, models_root=settings.models_dir
+            task.task_id,
+            instance=deployment.instance,
+            models=ModelStore(
+                settings.models_dir,
+                ActivationStore(deployment.repository.engine),
+                handoffs_root=settings.handoffs_dir,
+            ),
         )
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return CheckResult(
@@ -444,7 +654,7 @@ def _check_load_freshness(
         return CheckResult(
             check_name, CheckStatus.WAIT, "no derived hourly actual load persisted yet"
         )
-    max_lag_hours = task.policies.stale_anchor_max_lag_hours
+    max_lag_hours = task.stale_anchor_max_lag_hours
     max_lag = timedelta(hours=max_lag_hours)
     lag = now - latest_hour
     detail = f"latest derived hour {latest_hour.isoformat()} lags {now.isoformat()} by {lag}"

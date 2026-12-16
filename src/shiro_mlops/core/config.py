@@ -26,6 +26,26 @@ class Settings(BaseSettings):
     # Environment
     ENVIRONMENT: Literal["local", "test"] = "local"
 
+    # WHY-NOT(REPO_ROOT): relative, it resolves against the working directory, which is the repo
+    # root for local runs and tests; containers start elsewhere (Dagster in /dagster_home), so
+    # docker/docker-compose.yml sets the mounted worktree, /workspace.
+    REPO_ROOT: Path = Path(".")
+
+    @property
+    def tasks_dir(self) -> Path:
+        """Directory of the ML task configs, ``tasks/<task_id>.toml`` (ADR-0019)."""
+        return self.REPO_ROOT / "tasks"
+
+    @property
+    def serving_dir(self) -> Path:
+        """Directory of the desired-state files, ``serving/<task_id>.toml`` (ADR-0020 §2.4)."""
+        return self.REPO_ROOT / "serving"
+
+    # WHY-NOT(IMAGE_DEPENDENCIES_SHA256_FILE): None skips the startup dependency check. Only the
+    # API and Dagster images (docker/Dockerfile.api, docker/Dockerfile.dagster) set it; elsewhere
+    # the worktree's own uv sync installed the packages, so there is nothing to compare.
+    IMAGE_DEPENDENCIES_SHA256_FILE: Path | None = None
+
     # Storage paths
     DATA_DIR: Path = Path("data")
 
@@ -41,8 +61,18 @@ class Settings(BaseSettings):
 
     @property
     def models_dir(self) -> Path:
-        """Root of the per-task model directories (ADR-0010)."""
+        """Root of the platform models, ``<task_id>/<sha256>/`` under it (ADR-0020 §2.6)."""
         return self.DATA_DIR / "models"
+
+    @property
+    def handoffs_dir(self) -> Path:
+        """Root of the handoff packages, laid out as the platform models are (ADR-0020 §2.6)."""
+        return self.DATA_DIR / "handoffs"
+
+    @property
+    def monitoring_dir(self) -> Path:
+        """Directory of the latest monitoring report of each task, ``<task_id>.json``, read by the API."""
+        return self.DATA_DIR / "monitoring"
 
     @property
     def published_dir(self) -> Path:
@@ -89,6 +119,10 @@ class Settings(BaseSettings):
     # API Serving
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
+    MODEL_POLL_INTERVAL_SECONDS: float = 30.0
+    # WHY-NOT(API_BASE_URL): not 127.0.0.1; the smoke check runs in the Dagster container and
+    # reaches the API by its compose service name.
+    API_BASE_URL: str = "http://api:8000"
     DATA_EXPLORER_ENABLED: bool = False
 
     # TimescaleDB / Operational Time-Series Store
