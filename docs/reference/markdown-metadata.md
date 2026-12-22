@@ -1,7 +1,7 @@
 # Markdown 文件 metadata
 
 > - Created: 2026-11-24
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-22
 > - Related: [ADR-0016](../adr/0016-make-repository-public.md)、[GitHub #389](https://github.com/shiroki9979/shiro-mlops/issues/389)
 
 本文件規定 repo 內 Markdown 文件檔頭的格式：第一行的 H1、緊接其後的 metadata 區塊、允許的 key 與值，以及檔頭不得出現的內容。格式由 `scripts/check_conventions.py doc-metadata` 檢查，日期是否隨內容更新由 `doc-dates` 檢查，兩者都只在 CI 執行，不依賴本機 hook（公開 repo 的 fork PR 不會安裝 hook，見 [ADR-0016](../adr/0016-make-repository-public.md)）。
@@ -73,7 +73,7 @@ ADR 的 `Status` 必填，值為下列之一：
 | 值 | 意義 |
 | :--- | :--- |
 | （不設） | 文件描述現況。reference、tutorial、how-to 預設不設 |
-| `Open` | 紀錄類文件（architecture review、research）仍在進行 |
+| `Open` | 紀錄類文件（例如 research）仍在進行 |
 | `Closed` | 紀錄類文件已結案 |
 | `Obsolete` | 文件不再適用，例如已完成且不會再執行的一次性操作 |
 

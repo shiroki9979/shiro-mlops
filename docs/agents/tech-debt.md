@@ -1,7 +1,7 @@
 # Tech Debt
 
 > - Created: 2026-11-16
-> - Last Updated: 2026-11-20
+> - Last Updated: 2026-12-22
 
 How this repo records, triages, and pays down tech debt. The registry is the GitHub issue tracker (see [issue-tracker.md](issue-tracker.md)); there is no separate Markdown list to drift out of date.
 
@@ -21,7 +21,7 @@ Every debt item is one GitHub issue labelled `tech-debt`. Open it at the moment 
 
 - **In a PR**: when a change knowingly takes a shortcut, open the issue before merging and link it from the PR description.
 - **In an ADR**: when a Deferred item or a Consequence carries an ongoing cost, link the issue next to it.
-- **In an architecture review**: candidates that are not taken now become issues, with the review's suggested timing as the trigger.
+- **In an architecture review**: every candidate becomes an issue, with the review's suggested timing as the trigger, and hangs as a sub-issue off one tracking issue for that review. The tracking issue holds the review's scope, candidate table and suggested order; the review is not kept as a Markdown file.
 - **In code**: a `TODO`, `FIXME`, `HACK`, or `XXX` comment must name its issue directly after the marker, as in `TODO(#123): ...`. CI enforces this with `scripts/check_conventions.py debt-markers`; Markdown, JSON fixtures, and lockfiles are not scanned.
 
 Issue body:
@@ -40,7 +40,7 @@ What fixing it involves, and roughly how large it is.
 The concrete condition that makes it worth paying now, e.g. "next change to weather version selection".
 
 ## Source
-The PR, ADR, or review that accepted the debt.
+The PR, ADR, or review tracking issue that accepted the debt.
 ```
 
 ## Triage
@@ -52,4 +52,4 @@ Priority comes from the **Trigger**, not from a separate priority label: debt is
 ## Paying debt down
 
 - Before changing an area, search open `tech-debt` issues for it (`gh issue list --label tech-debt --state open`). If its trigger has fired, pay it in the same PR when the change stays small; otherwise open a dedicated PR.
-- Close the issue with `Closes #<n>` in the PR that pays it, and in that PR remove every `(#<n>)` marker in code and update the ADR or review that linked it.
+- Close the issue with `Closes #<n>` in the PR that pays it, and in that PR remove every `(#<n>)` marker in code and update the ADR that linked it.

@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-22
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -154,7 +154,7 @@
 原文：*Watch for silent failures.*
 
 - **要點**：ML 系統比其他系統更容易靜默失敗：被 join 的表停止更新，系統仍會調適，表現緩慢衰退；特徵的涵蓋率可能因實作變更從 90% 掉到 60%。追蹤資料的統計並偶爾人工檢視資料，可以減少這類失敗。
-- **對照（部分落實）**：專案把輸入不足設計成顯式拒絕，而不是帶著缺值推演：負載起點過舊、天氣無覆蓋、lookback 內的負載不足任務類型宣告的涵蓋，都拋出領域錯誤並對應 HTTP 503；資料庫錯誤不得轉為空資料而偽裝成資料缺口；驗證列為空時不回報指標（不以 `0.0` 佔位），缺少指標的健康判定一律為 `WARNING`（[ML 任務設定](../reference/ml-tasks.md)）。專案也實際遇過一次：lookback 內缺負載時，lag 以 NaN 交給 LightGBM，等於以 0 MW 遞迴推演，預報卻仍標為正常預報（[#226](https://github.com/shiroki9979/shiro-mlops/issues/226)，見 [2026-11-22 架構檢視](2026-11-22-architecture-review.md)候選 1），現由預測輸入關卡拒絕。
+- **對照（部分落實）**：專案把輸入不足設計成顯式拒絕，而不是帶著缺值推演：負載起點過舊、天氣無覆蓋、lookback 內的負載不足任務類型宣告的涵蓋，都拋出領域錯誤並對應 HTTP 503；資料庫錯誤不得轉為空資料而偽裝成資料缺口；驗證列為空時不回報指標（不以 `0.0` 佔位），缺少指標的健康判定一律為 `WARNING`（[ML 任務設定](../reference/ml-tasks.md)）。專案也實際遇過一次：lookback 內缺負載時，lag 以 NaN 交給 LightGBM，等於以 0 MW 遞迴推演，預報卻仍標為正常預報（[#226](https://github.com/shiroki9979/shiro-mlops/issues/226)），現由預測輸入關卡拒絕。
 
   缺的是特徵涵蓋率與分佈的持續追蹤。[GLOSSARY](../../GLOSSARY.md) 定義了特徵漂移與概念漂移，但 `{task_id}__monitoring` 只以訓練當時的驗證指標判定健康（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) §1），沒有比較近期輸入與基準分佈。訓練列因加權天氣嚴格缺值而減少多少，目前也只在研究時以 `training_row_count` 揭露（[研究空間](../reference/lab.md)）。
 
