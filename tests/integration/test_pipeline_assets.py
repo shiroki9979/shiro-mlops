@@ -62,6 +62,7 @@ from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.monitoring import read_published_report
 from shiro_mlops.tasks.servability import check_servability
+from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     REEXECUTION,
     FixtureCWASource,
@@ -780,6 +781,22 @@ def test_monitoring_before_any_activation_reports_on_the_records_alone(
     report = monitoring.output_for_node(NAMES.monitoring)
     assert (report["serving"], report["evaluations"], report["status"]) == (None, [], "HEALTHY")
     assert report["desired"]["outcome"] == "nothing_to_serve"
+
+
+def test_an_unreadable_desired_state_fails_monitoring_and_publishes_no_report(
+    test_repo: TimeSeriesRepository, dagster_instance, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report compares with the desired state, so without it there is none; the last one stays."""
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+    definitions = _task_job_definitions(test_repo, tmp_path)
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path / "repo")
+
+    with pytest.raises(ServingStateError, match=f"serving/{DYNAMIC_HORIZON_FORECAST}.toml"):
+        definitions.resolve_job_def(NAMES.monitoring_job).execute_in_process(
+            instance=dagster_instance
+        )
+
+    assert read_published_report(settings.monitoring_dir, DYNAMIC_HORIZON_FORECAST) is None
 
 
 def _task_schedule(name: str) -> ScheduleDefinition:

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -166,7 +166,12 @@ def test_an_invalid_desired_state_fails_the_smoke_check_with_its_reason(
 def test_a_delisted_task_is_no_longer_reconciled(
     test_repo: TimeSeriesRepository, repo_root: Path
 ) -> None:
-    _platform_model_that_won(test_repo)
+    """A later winner of the delisted task would be activated if the task were still reconciled."""
+    serving = _platform_model_that_won(test_repo)
+    _tick(test_repo)
+    before = _served(test_repo)
+    later = store_golden_artifact(settings.models_dir, TASK, training_cutoff="2026-09-20T02:00:00")
+    record_verdict(test_repo.engine, TASK, later, serving, at=WON_AT + timedelta(days=1))
     (repo_root / "tasks" / f"{TASK}.toml").unlink()
     (settings.serving_dir / f"{TASK}.toml").unlink()
     deployed_tasks.cache_clear()
@@ -175,4 +180,5 @@ def test_a_delisted_task_is_no_longer_reconciled(
 
     assert message
     assert TASK not in message
-    assert _served(test_repo) == []
+    assert before == [serving]
+    assert _served(test_repo) == before

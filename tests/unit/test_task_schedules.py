@@ -1,10 +1,12 @@
 """Contract tests for generated task schedules: readiness from the task definition's policies."""
 
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 from dagster import AssetMaterialization, Definitions, build_schedule_context
+from dagster._core.errors import ScheduleExecutionError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -14,6 +16,7 @@ from shiro_mlops.pipelines.schedules import CWA_INGESTION_ASSETS, TAIPOWER_REALT
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_versions import ModelVersions
+from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     ModelHost,
     derived_hourly_load,
@@ -34,12 +37,14 @@ pytestmark = pytest.mark.usefixtures("isolated_models_dir")
 
 
 def _tick(schedule_name: str, repository: TimeSeriesRepository, instance):
-    context = build_schedule_context(
+    # WHY-NOT(context): 以 with 關閉。tick 失敗時，例外的 traceback 會讓 context 活過 instance，之後才關閉就把
+    # 已失效的 instance 留在 Dagster 的全域狀態裡，同一個行程的其他測試因此失敗。
+    with build_schedule_context(
         instance=instance,
         scheduled_execution_time=TICK,
         resources={"time_series_repo": repository},
-    )
-    return _schedule(schedule_name).evaluate_tick(context)
+    ) as context:
+        return _schedule(schedule_name).evaluate_tick(context)
 
 
 def _schedule(name: str):
@@ -122,6 +127,25 @@ def test_training_skips_while_the_desired_state_turns_auto_train_off(
     assert "auto_train = false" in off.skip_message
     assert f"manual {NAMES.training_job} run still trains" in off.skip_message
     assert len(on.run_requests) == 1
+
+
+def test_an_unreadable_desired_state_fails_the_training_tick(
+    test_repo: TimeSeriesRepository,
+    dagster_instance,
+    min_hours: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether to train is unknown, so the tick neither trains nor passes for ``auto_train = false``."""
+    deployed_tasks()
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path / "repo")
+    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
+
+    with pytest.raises(ScheduleExecutionError) as failed:
+        _tick(NAMES.training_schedule, test_repo, dagster_instance)
+
+    assert isinstance(failed.value.user_exception, ServingStateError)
+    assert f"serving/{DYNAMIC_HORIZON_FORECAST}.toml" in str(failed.value.user_exception)
 
 
 @pytest.mark.parametrize("schedule_name", [NAMES.training_schedule, NAMES.monitoring_schedule])

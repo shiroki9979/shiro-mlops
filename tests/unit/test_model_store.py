@@ -22,6 +22,7 @@ from shiro_mlops.data.activation_store import (
 )
 from shiro_mlops.tasks import model_store
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     ModelSha256MismatchError,
@@ -31,7 +32,7 @@ from shiro_mlops.tasks.model_store import (
     save_model,
 )
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from tests.helpers import activation
+from tests.helpers import activation, store_golden_artifact
 
 _TASK_ID = "sample_task"
 _TASK = SimpleNamespace(task_id=_TASK_ID)
@@ -217,6 +218,23 @@ def test_a_stored_model_loads_from_a_read_only_model_root(
     loaded = load_model_with_sha256(root, _TASK, saved.sha256)
 
     assert (loaded.model.version, loaded.sha256) == ("v1", saved.sha256)
+
+
+def test_the_serving_model_loads_from_a_read_only_model_root(
+    models: ModelVersions,
+    root: Path,
+    activations: ActivationStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The load the API really does: the lock, the hash, the servability check and the model."""
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    sha256 = store_golden_artifact(root, task.task_id)
+    serving = activations.append(activation(task.task_id, sha256, at=_NOW))
+    _mount_read_only(monkeypatch, root)
+
+    loaded = models.load_serving(task, serving)
+
+    assert (loaded.sha256, loaded.activation) == (sha256, serving)
 
 
 def test_a_task_without_activations_serves_no_model_from_a_read_only_root(
