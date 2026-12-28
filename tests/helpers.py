@@ -68,6 +68,7 @@ from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationSnapshot,
     parse_unit_generation_payload,
 )
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
@@ -400,8 +401,13 @@ def write_desired_state(
 
 
 def model_versions_over(models: ModelStore, engine: Engine) -> ModelVersions:
-    """The entry to the model versions in ``models``, with the gate verdicts in ``engine``."""
-    return ModelVersions(models, GateVerdictStore(engine), serving_dir=settings.serving_dir)
+    """The entry to the model versions in ``models``, with the other records in ``engine``."""
+    return ModelVersions(
+        models,
+        GateVerdictStore(engine),
+        WorktreeUpdateStore(engine),
+        serving_dir=settings.serving_dir,
+    )
 
 
 def activate(models: ModelStore, task_id: str, sha256: str) -> None:

@@ -121,7 +121,7 @@ class ServedReadiness:
     """A task's readiness, the model it serves and the model its desired state names.
 
     ``desired_sha256`` is what the reconciler would have serve now
-    (``Reconciler.plan``); ``None`` when nothing is desired or it cannot be told.
+    (``ModelVersions.plan``); ``None`` when nothing is desired or it cannot be told.
     ``desired_error`` says why it cannot be told, so ``None`` for both means nothing is
     desired; unreachable persistence reads as ``PERSISTENCE_UNAVAILABLE_REASON``.
     """

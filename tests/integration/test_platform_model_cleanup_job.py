@@ -6,7 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from dagster import DagsterInstance, Definitions
+from dagster import DagsterInstance, Definitions, ExecuteInProcessResult
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
@@ -20,6 +20,7 @@ from shiro_mlops.pipelines.platform_model_cleanup import (
 )
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory
+from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import record_activation, store_named_model, write_desired_state
 
 TASK = DYNAMIC_HORIZON_FORECAST
@@ -41,6 +42,13 @@ def _served(repository: TimeSeriesRepository, sha256: str, *, days_ago: int) -> 
     record_activation(repository.engine, TASK, sha256, at=taiwan_now() - timedelta(days=days_ago))
 
 
+def _run_cleanup(repository: TimeSeriesRepository) -> ExecuteInProcessResult:
+    job = Definitions(
+        jobs=[platform_model_cleanup_job], resources={"time_series_repo": repository}
+    ).resolve_job_def(PLATFORM_MODEL_CLEANUP_JOB)
+    return job.execute_in_process(instance=DagsterInstance.ephemeral())
+
+
 def test_the_job_removes_a_platform_model_that_stopped_serving_30_days_ago(
     repo_root: Path, test_repo: TimeSeriesRepository
 ) -> None:
@@ -48,16 +56,30 @@ def test_the_job_removes_a_platform_model_that_stopped_serving_30_days_ago(
     current = store_named_model(settings.models_dir, TASK, "current")
     _served(test_repo, old, days_ago=100)
     _served(test_repo, current, days_ago=31)
-    job = Definitions(
-        jobs=[platform_model_cleanup_job], resources={"time_series_repo": test_repo}
-    ).resolve_job_def(PLATFORM_MODEL_CLEANUP_JOB)
 
-    result = job.execute_in_process(instance=DagsterInstance.ephemeral())
+    result = _run_cleanup(test_repo)
 
     assert result.success
     assert not model_directory(settings.models_dir, TASK, old).exists()
     assert model_directory(settings.models_dir, TASK, current).is_dir()
     assert len(ActivationStore(test_repo.engine).history(TASK)) == 2
+
+
+def test_an_invalid_desired_state_fails_the_run_before_anything_is_removed(
+    repo_root: Path, test_repo: TimeSeriesRepository
+) -> None:
+    """The file is another task's, cleaned up last; the first task's old model still stays."""
+    old = store_named_model(settings.models_dir, TASK, "old")
+    _served(test_repo, old, days_ago=100)
+    _served(test_repo, store_named_model(settings.models_dir, TASK, "current"), days_ago=31)
+    last = max(deployed_tasks())
+    (settings.serving_dir / f"{last}.toml").write_text("auto_train = 1\n", encoding="utf-8")
+
+    with pytest.raises(ServingStateError, match=f"serving/{last}.toml"):
+        _run_cleanup(test_repo)
+
+    assert last != TASK
+    assert model_directory(settings.models_dir, TASK, old).is_dir()
 
 
 def test_the_cleanup_runs_daily_in_taiwan_time() -> None:

@@ -23,7 +23,6 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import TaskDefinition
@@ -126,7 +125,6 @@ def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> PlatformRecords:
         ),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
-        worktree_updates=WorktreeUpdateStore(engine),
         servability=ServabilityReportStore(engine),
         track_record=ForecastTrackRecordStore(engine),
     )
@@ -156,9 +154,8 @@ class _Models:
 class _DoubledVersions(ModelVersions):
     """The recorded model versions, loading ``_Models``' doubles in place of stored artifacts."""
 
-    def __init__(self, records: PlatformRecords, models: _Models) -> None:
-        recorded = records.models
-        super().__init__(recorded.store, records.verdicts, serving_dir=recorded.serving_dir)
+    def __init__(self, recorded: ModelVersions, models: _Models) -> None:
+        vars(self).update(vars(recorded))
         self._models = models
 
     def load_serving(
@@ -243,7 +240,7 @@ def _monitor(
     as_of: datetime = AS_OF,
 ) -> MonitoringReport:
     desired = ServingState(TASK.task_id, pinned_model=pinned, auto_train=True)
-    doubled = replace(records, models=_DoubledVersions(records, models))
+    doubled = replace(records, models=_DoubledVersions(records.models, models))
     return monitor_serving(TASK, runtime, desired, doubled, as_of=as_of)
 
 

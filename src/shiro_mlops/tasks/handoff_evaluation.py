@@ -12,7 +12,7 @@ the ``handoff_evaluation`` sensor launches, never in the API (ADR-0020 §2.3, §
 - ``inconclusive``: a servable package whose newest verdict is ``inconclusive``, against
   the model serving at that moment. The first verdict reached on enough data is final.
 - ``stale_pin``: the desired state pins the package and its ``passed`` verdict is stale
-  (the reconciler plans ``reconcile-stale-verdict``). It is gated against the serving
+  (``ModelVersions.plan`` rejects it as ``reconcile-stale-verdict``). It is gated against the serving
   model, still strictly better or ``failed`` for good; an ``inconclusive`` against it
   makes the package pending, as above. A stale pass that is not pinned is never
   evaluated again.
@@ -47,7 +47,7 @@ from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import Contender, GateMatch, GateOutcome, gate_candidate
 from shiro_mlops.tasks.model_store import model_directory
 from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.reconciler import Reconciler, ReconcileRejection
+from shiro_mlops.tasks.reconciler import ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityReport, check_servability
 from shiro_mlops.tasks.serving_state import ServingState
@@ -150,17 +150,14 @@ class HandoffEvaluator:
     ) -> None:
         self._models = models
         self._records = records
-        self._reconciler = Reconciler(models.store, records.verdicts, records.worktree_updates)
         self._clock = clock
 
-    def due(
-        self,
-        tasks: Mapping[str, TaskDefinition],
-        states: Mapping[str, ServingState],
-        *,
-        today: date,
-    ) -> list[DueEvaluation]:
-        """Every package of a deployed task due for evaluation, in submission order; one each."""
+    def due(self, tasks: Mapping[str, TaskDefinition], *, today: date) -> list[DueEvaluation]:
+        """Every package of a deployed task due for evaluation, in submission order; one each.
+
+        Reads each task's desired state again and raises ``ServingStateError`` when one is
+        not valid.
+        """
         found: dict[tuple[str, str], DueEvaluation] = {}
         for submitted in self._records.handoffs.history():
             task_id, sha256 = submitted.handoff.task_id, submitted.handoff.model_sha256
@@ -169,8 +166,8 @@ class HandoffEvaluator:
                 if due is not None:
                     found[(task_id, sha256)] = due
         for task_id in sorted(tasks):
-            state = states.get(task_id)
-            if state is None or state.pinned_model is None:
+            state = self._models.desired_state(task_id)
+            if state.pinned_model is None:
                 continue
             key = (task_id, state.pinned_model)
             if key in found and found[key].reason is EvaluationReason.SUBMITTED:
@@ -227,7 +224,7 @@ class HandoffEvaluator:
         self, task: TaskDefinition, state: ServingState, *, today: date
     ) -> DueEvaluation | None:
         """The evaluation of the pin whose pass is stale, unless it is pending and judged today."""
-        plan = self._reconciler.plan(task, state)
+        plan = self._models.plan(task, state)
         if plan.rejection is not ReconcileRejection.STALE_VERDICT or state.pinned_model is None:
             return None
         verdicts = self._records.verdicts.for_candidate(task.task_id, state.pinned_model)

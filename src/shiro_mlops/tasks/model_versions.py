@@ -10,6 +10,12 @@ read. A caller that wants newer answers takes another snapshot.
   model. Whether its files are still stored is a separate answer; the models a task can
   be rolled back to are those for which both hold.
 
+``ModelVersions.plan`` and ``ModelVersions.reconcile`` compare a task's desired state
+(``shiro_mlops.tasks.serving_state``) with one snapshot by the rules of
+``shiro_mlops.tasks.reconciler``. Only they and ``desired_state`` read the desired-state
+files, so a file that cannot be read leaves every other answer available; it always
+raises ``ServingStateError``, and a caller that tolerates it catches that itself.
+
 A model is loaded here and nowhere else in the platform, named by what it is: the serving
 model, the platform model (both of one snapshot) or a hand-off package. Every load has
 the same strength (ADR-0020 §2.7): the directory is stored, hashes to its name and passes
@@ -33,11 +39,14 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import ActivationStore, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, RecordedGateVerdict
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import read_artifact
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.model_store import LoadedModel, ModelStore, shared_lock, verified_directory
 from shiro_mlops.tasks.platform_model import PlatformModel, platform_model
+from shiro_mlops.tasks.reconciler import Reconciler, Reconciliation
 from shiro_mlops.tasks.servability import ServabilityReport, check_servability
+from shiro_mlops.tasks.serving_state import ServingState, load_serving_state
 
 _RecordT = TypeVar("_RecordT")
 
@@ -140,14 +149,22 @@ class TaskModelVersions:
 class ModelVersions:
     """The entry to every task's model versions; open it with ``open_model_versions``.
 
-    ``store`` is for the callers that still reconcile, write or adopt through
-    ``ModelStore``. ``serving_dir`` holds the desired-state files; no snapshot reads them.
+    ``store`` is for the callers that still write or adopt through ``ModelStore``.
+    ``serving_dir`` holds the desired-state files; no snapshot reads them.
     """
 
-    def __init__(self, store: ModelStore, verdicts: GateVerdictStore, *, serving_dir: Path) -> None:
+    def __init__(
+        self,
+        store: ModelStore,
+        verdicts: GateVerdictStore,
+        worktree_updates: WorktreeUpdateStore,
+        *,
+        serving_dir: Path,
+    ) -> None:
         self.store = store
-        self.serving_dir = serving_dir
+        self._serving_dir = serving_dir
         self._verdicts = verdicts
+        self._reconciler = Reconciler(store, worktree_updates)
 
     def snapshot(self, task_id: str) -> TaskModelVersions:
         """Read the task's stored directories, activations and gate verdicts, each once."""
@@ -164,6 +181,26 @@ class ModelVersions:
             verdicts=self._verdicts.history(task_id),
             stored=stored,
         )
+
+    def desired_state(self, task_id: str) -> ServingState:
+        """Read ``<serving_dir>/<task_id>.toml`` again; raise ``ServingStateError`` when it is not a valid one."""
+        return load_serving_state(self._serving_dir, task_id)
+
+    def plan(self, task: TaskDefinition, desired: ServingState | None = None) -> Reconciliation:
+        """Decide which model the task should serve, and write nothing.
+
+        ``pending`` is what ``reconcile`` would activate. A caller that also reports the
+        desired state passes the one it read; otherwise its file is read now.
+        """
+        # WHY-NOT(desired_state): 先讀期望狀態檔再讀紀錄；兩者都讀不到時，就緒檢查的 desired_error 才會
+        # 指出檔案的問題，而不是固定的 Persistence unavailable。
+        asked = desired or self.desired_state(task.task_id)
+        return self._reconciler.plan(task, asked, self.snapshot(task.task_id))
+
+    def reconcile(self, task: TaskDefinition) -> Reconciliation:
+        """Decide as ``plan`` does, and write the activation when the desired model is verified."""
+        desired = self.desired_state(task.task_id)
+        return self._reconciler.reconcile(task, desired, self.snapshot(task.task_id))
 
     def load_serving(
         self, task: TaskDefinition, versions: TaskModelVersions
@@ -213,5 +250,6 @@ def open_model_versions(
     return ModelVersions(
         ModelStore(models_root, ActivationStore(engine), handoffs_root=handoffs_root),
         GateVerdictStore(engine),
+        WorktreeUpdateStore(engine),
         serving_dir=serving_dir,
     )
