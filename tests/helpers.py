@@ -4,8 +4,9 @@ import dataclasses
 import json
 import math
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -30,13 +31,25 @@ from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.core.storage_time import to_storage_time
-from shiro_mlops.data.activation_store import Activation, ActivationBasis, Provenance
+from shiro_mlops.data.activation_store import (
+    Activation,
+    ActivationBasis,
+    ActivationStore,
+    Provenance,
+    RecordedActivation,
+)
 from shiro_mlops.data.cwa_client import (
     DEFAULT_CWA_LOCATIONS,
     CWAForecastRelease,
     CWAObservationBatch,
     CWAStationObservation,
     CWATownshipForecast,
+)
+from shiro_mlops.data.gate_verdict_store import (
+    GateVerdict,
+    GateVerdictStore,
+    RecordedGateVerdict,
+    Verdict,
 )
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -61,7 +74,7 @@ from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.declaration import DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore, SavedModel
+from shiro_mlops.tasks.model_store import ModelStore, SavedModel, store_directory
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -281,19 +294,95 @@ def declared_for(model: TaskModel, task_id: str) -> TaskModel:
     )
 
 
+def store_named_model(root: Path, task_id: str, name: str) -> str:
+    """Store a model directory whose only file says ``name``; return its SHA-256.
+
+    It cannot be loaded: for tests that only ask which directories are stored.
+    """
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "model"
+        source.mkdir()
+        (source / "model.txt").write_text(name, encoding="utf-8")
+        return store_directory(root, task_id, source).sha256
+
+
+def gate_verdict(
+    task_id: str,
+    candidate: str,
+    opponent: str | None = None,
+    verdict: Verdict = Verdict.PASSED,
+    *,
+    provenance: Provenance = Provenance.PLATFORM,
+    at: datetime,
+    **fields: Any,
+) -> GateVerdict:
+    """A gate verdict on ``candidate``; ``fields`` overrides any column the test is about."""
+    values: dict[str, Any] = {
+        "task_id": task_id,
+        "candidate_sha256": candidate,
+        "candidate_provenance": provenance,
+        "opponent_sha256": opponent,
+        "verdict": verdict,
+        "scorer_version": 1,
+        "core_metric": "mape",
+        "tolerance": 0.05 if provenance is Provenance.PLATFORM else None,
+        "candidate_core_metric": 5.0,
+        "opponent_core_metric": None if opponent is None else 5.1,
+        "naive_core_metric": 8.0,
+        "window_start": at - timedelta(days=14),
+        "window_end": at,
+        "report": {"reason": "fixture"},
+        "evaluated_at": at,
+    }
+    return GateVerdict(**{**values, **fields})
+
+
+def activation(
+    task_id: str,
+    sha256: str,
+    *,
+    provenance: Provenance = Provenance.PLATFORM,
+    basis: ActivationBasis | None = None,
+    basis_record_id: int | None = None,
+    at: datetime,
+) -> Activation:
+    """An activation of ``sha256``; its basis is ``gate`` with a record id, else ``grandfathered``."""
+    if basis is None:
+        basis = ActivationBasis.GRANDFATHERED if basis_record_id is None else ActivationBasis.GATE
+    return Activation(
+        task_id=task_id,
+        model_sha256=sha256,
+        provenance=provenance,
+        basis=basis,
+        basis_record_id=basis_record_id,
+        platform_commit=None,
+        activated_at=at,
+    )
+
+
+def record_verdict(engine: Engine, *args: Any, **kwargs: Any) -> RecordedGateVerdict:
+    """Write a gate verdict; the arguments after ``engine`` are ``gate_verdict``'s."""
+    return GateVerdictStore(engine).append(gate_verdict(*args, **kwargs))
+
+
+def record_activation(engine: Engine, *args: Any, **kwargs: Any) -> RecordedActivation:
+    """Write an activation; the arguments after ``engine`` are ``activation``'s."""
+    return ActivationStore(engine).append(activation(*args, **kwargs))
+
+
+def write_desired_state(
+    serving_dir: Path, task_id: str, *, pinned: str | None = None, auto_train: bool = True
+) -> None:
+    """Write ``<serving_dir>/<task_id>.toml``, creating the directory."""
+    lines = [f'pinned_model = "{pinned}"'] if pinned else []
+    lines.append(f"auto_train = {str(auto_train).lower()}")
+    serving_dir.mkdir(parents=True, exist_ok=True)
+    (serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def activate(models: ModelStore, task_id: str, sha256: str) -> None:
     """Make ``sha256`` the task's serving model, as adopting a model of the earlier layout does."""
-    models.activations.append(
-        Activation(
-            task_id=task_id,
-            model_sha256=sha256,
-            provenance=Provenance.PLATFORM,
-            basis=ActivationBasis.GRANDFATHERED,
-            basis_record_id=None,
-            platform_commit=None,
-            activated_at=fixture_clock(),
-        )
-    )
+    models.activations.append(activation(task_id, sha256, at=fixture_clock()))
 
 
 def install_model_double(models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:

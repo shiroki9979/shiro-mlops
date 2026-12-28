@@ -16,7 +16,7 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
-from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_store
+from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler, Reconciliation
@@ -30,7 +30,7 @@ RECONCILE_INTERVAL_SECONDS = 30
 def platform_reconciler(engine: Engine) -> Reconciler:
     """The reconciler over the platform's model store, hand-off packages and records."""
     return Reconciler(
-        platform_model_store(engine), GateVerdictStore(engine), WorktreeUpdateStore(engine)
+        platform_model_versions(engine).store, GateVerdictStore(engine), WorktreeUpdateStore(engine)
     )
 
 

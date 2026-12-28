@@ -59,6 +59,7 @@ from shiro_mlops.tasks.model_store import (
     ModelStore,
     load_model_with_sha256,
 )
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.output_contracts import (
     LOAD_CURVE,
     ORIGIN_COL,
@@ -66,7 +67,6 @@ from shiro_mlops.tasks.output_contracts import (
     HealthStatus,
     get_output_contract,
 )
-from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
@@ -110,7 +110,7 @@ class MonitoringWarning:
 class PlatformRecords:
     """The records and stores monitoring reads; ``track_record`` only for the task that issues forecasts."""
 
-    models: ModelStore
+    models: ModelVersions
     verdicts: GateVerdictStore
     loads: ModelLoadStore
     worktree_updates: WorktreeUpdateStore
@@ -291,12 +291,18 @@ def monitor_serving(
     another one adds a second.
     """
     report = _record_report(task, desired, records, as_of)
-    activation = records.models.activations.latest(task.task_id)
-    if activation is None:
+    versions = records.models.snapshot(task.task_id)
+    if versions.serving is None:
         return report
-    load = load_model or _stored(task, records.models)
+    load = load_model or _stored(task, records.models.store)
     return _with_serving_model(
-        report, activation, _Replay(task, runtime, as_of), desired, records, load
+        report,
+        versions.serving,
+        versions.platform_sha256,
+        _Replay(task, runtime, as_of),
+        desired,
+        records,
+        load,
     )
 
 
@@ -347,6 +353,7 @@ class _Replay:
 def _with_serving_model(
     report: MonitoringReport,
     activation: RecordedActivation,
+    platform_sha256: str | None,
     replay: _Replay,
     desired: ServingState,
     records: PlatformRecords,
@@ -359,9 +366,6 @@ def _with_serving_model(
     serving = Contender(activation.model_sha256, load(provenance, activation.model_sha256))
     serving_evaluation = replay.evaluate(
         EvaluationTarget.SERVING, provenance, serving, against=None
-    )
-    platform_sha256 = platform_model_sha256(
-        task_id, activations=records.models.activations, verdicts=records.verdicts
     )
     platform_evaluations, unevaluated = _platform_evaluation(
         replay, desired, serving, platform_sha256, load
@@ -386,7 +390,7 @@ def _with_serving_model(
 
 
 def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecords) -> DesiredState:
-    plan = Reconciler(records.models, records.verdicts, records.worktree_updates).plan(
+    plan = Reconciler(records.models.store, records.verdicts, records.worktree_updates).plan(
         task, desired
     )
     return DesiredState(

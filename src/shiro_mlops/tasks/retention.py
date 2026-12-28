@@ -23,10 +23,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from shiro_mlops.data.activation_store import RecordedActivation
-from shiro_mlops.data.gate_verdict_store import GateVerdictStore
-from shiro_mlops.tasks.model_store import ModelStore
-from shiro_mlops.tasks.platform_model import platform_model_sha256
+from shiro_mlops.data.activation_store import Provenance, RecordedActivation
+from shiro_mlops.tasks.model_versions import ModelVersions, TaskModelVersions
 from shiro_mlops.tasks.serving_state import ServingState
 
 # SYNC(docs/reference/ml-tasks.md): 保留天數寫在 ml-tasks.md 的平台模型保留一節
@@ -48,53 +46,35 @@ class PlatformModelCleanup:
 
 @dataclass(frozen=True)
 class TaskRetention:
-    """One task's stored platform models and the records retention reads to decide which stay."""
+    """One task's model versions and the desired state retention reads to decide which stay."""
 
     task_id: str
-    models: ModelStore
-    verdicts: GateVerdictStore
+    models: ModelVersions
     desired: ServingState
 
-    def records(self) -> RetentionRecords:
-        """Read the task's activations once; the protected set is derived from that read."""
-        history = self.models.activations.history(self.task_id)
-        platform = platform_model_sha256(
-            self.task_id, activations=self.models.activations, verdicts=self.verdicts
+    def protects(self, versions: TaskModelVersions, sha256: str) -> bool:
+        """Whether ``sha256`` is the platform model, the serving model or the pinned model."""
+        return sha256 in (
+            versions.platform_sha256,
+            versions.serving_sha256,
+            self.desired.pinned_model,
         )
-        serving = history[-1].model_sha256 if history else None
-        return RetentionRecords(history, frozenset({platform, serving, self.desired.pinned_model}))
-
-
-@dataclass(frozen=True)
-class RetentionRecords:
-    """The activations as read once, and the SHA-256s never removed.
-
-    ``protected`` holds the platform model, the serving model and the pinned model;
-    ``None`` stands for any of them that does not exist.
-    """
-
-    history: tuple[RecordedActivation, ...]
-    protected: frozenset[str | None]
-
-    def served(self, sha256: str) -> bool:
-        return any(recorded.model_sha256 == sha256 for recorded in self.history)
 
 
 def clean_platform_models(
     task: TaskRetention, *, now: datetime, retention: timedelta = PLATFORM_MODEL_RETENTION
 ) -> PlatformModelCleanup:
     """Remove the task's stored platform models that retention no longer keeps."""
-    # WHY-NOT(stored_sha256s): 先列出目錄再讀紀錄；訓練先寫判定才存放，因此讀紀錄時一定看得到列出的每一份的判定。
-    stored = task.models.stored_sha256s(task.task_id)
-    records = task.records()
+    versions = task.models.snapshot(task.task_id)
+    stored = versions.stored_sha256s(Provenance.PLATFORM)
     removed = []
     for sha256 in stored:
-        if sha256 in records.protected:
+        if task.protects(versions, sha256):
             continue
-        stopped = _stopped_serving_at(records.history, sha256)
+        stopped = _stopped_serving_at(versions.history, sha256)
         if stopped is not None and now - stopped < retention:
             continue
-        task.models.remove(task.task_id, sha256)
+        task.models.store.remove(task.task_id, sha256)
         removed.append(sha256)
     kept = tuple(sha256 for sha256 in stored if sha256 not in removed)
     return PlatformModelCleanup(task.task_id, removed=tuple(removed), kept=kept)
@@ -107,10 +87,10 @@ def remove_replaced_platform_model(task: TaskRetention, replaced_sha256: str) ->
     model with any activation served and waits for ``clean_platform_models``; one that
     is still the platform model, serving or pinned is kept.
     """
-    records = task.records()
-    if records.served(replaced_sha256) or replaced_sha256 in records.protected:
+    versions = task.models.snapshot(task.task_id)
+    if versions.served(replaced_sha256) or task.protects(versions, replaced_sha256):
         return False
-    task.models.remove(task.task_id, replaced_sha256)
+    task.models.store.remove(task.task_id, replaced_sha256)
     return True
 
 

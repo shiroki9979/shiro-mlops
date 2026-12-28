@@ -22,20 +22,17 @@ from typing import Any
 import pytest
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.data.activation_store import (
-    Activation,
-    ActivationBasis,
-    ActivationStore,
-    Provenance,
-)
-from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
+from shiro_mlops.data.activation_store import Provenance
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.handoff import HandoffHost, HandoffRefusedError, main
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore, model_directory, model_directory_sha256
+from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.tasks.model_versions import open_model_versions
+from tests.helpers import record_activation, record_verdict
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
 TASK = DYNAMIC_HORIZON_FORECAST
@@ -115,11 +112,11 @@ class Host:
         return directory
 
     def desk(self, now: datetime = NOW) -> HandoffHost:
-        models = ModelStore(
-            self.data / "models",
-            ActivationStore(self.engine),
+        models = open_model_versions(
+            self.engine,
+            models_root=self.data / "models",
             handoffs_root=self.data / "handoffs",
-            clock=lambda: now,
+            serving_dir=self.checkout / "serving",
         )
         return HandoffHost(
             checkout=GitCheckout(self.checkout),
@@ -216,38 +213,27 @@ def test_submitting_the_same_bytes_again_keeps_one_copy_and_records_both(host: H
 def _verdict(
     host: Host, candidate: str, verdict: Verdict, *, opponent: str | None, at: datetime
 ) -> int:
-    return (
-        GateVerdictStore(host.engine)
-        .append(
-            GateVerdict(
-                task_id=TASK,
-                candidate_sha256=candidate,
-                candidate_provenance=Provenance.HANDOFF,
-                opponent_sha256=opponent,
-                verdict=verdict,
-                scorer_version=1,
-                core_metric="mape",
-                tolerance=None,
-                candidate_core_metric=4.9,
-                opponent_core_metric=5.1,
-                naive_core_metric=8.0,
-                window_start=T0,
-                window_end=T0 + timedelta(days=14),
-                report={
-                    "reason": "fixture",
-                    "origins": 336,
-                    "candidate": {"rejected_origins": []},
-                    "opponent": {
-                        "rejected_origins": [
-                            {"origin": "2026-11-03T05:15:00", "reason": "weather missing"}
-                        ]
-                    },
-                },
-                evaluated_at=at,
-            )
-        )
-        .id
-    )
+    return record_verdict(
+        host.engine,
+        TASK,
+        candidate,
+        opponent,
+        verdict,
+        provenance=Provenance.HANDOFF,
+        at=at,
+        candidate_core_metric=4.9,
+        opponent_core_metric=5.1,
+        window_start=T0,
+        window_end=T0 + timedelta(days=14),
+        report={
+            "reason": "fixture",
+            "origins": 336,
+            "candidate": {"rejected_origins": []},
+            "opponent": {
+                "rejected_origins": [{"origin": "2026-11-03T05:15:00", "reason": "weather missing"}]
+            },
+        },
+    ).id
 
 
 def _servable(host: Host, sha256: str) -> None:
@@ -266,16 +252,13 @@ def _activate(host: Host, sha256: str, provenance: Provenance, *, hours: int) ->
     passed = None
     if provenance is Provenance.HANDOFF:
         passed = _verdict(host, sha256, Verdict.PASSED, opponent=None, at=T0)
-    ActivationStore(host.engine).append(
-        Activation(
-            task_id=TASK,
-            model_sha256=sha256,
-            provenance=provenance,
-            basis=ActivationBasis.GRANDFATHERED if passed is None else ActivationBasis.GATE,
-            basis_record_id=passed,
-            platform_commit=None,
-            activated_at=T0 + timedelta(hours=hours),
-        )
+    record_activation(
+        host.engine,
+        TASK,
+        sha256,
+        provenance=provenance,
+        basis_record_id=passed,
+        at=T0 + timedelta(hours=hours),
     )
 
 

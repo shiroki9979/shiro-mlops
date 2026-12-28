@@ -37,7 +37,7 @@ from pydantic import ValidationError
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.datetime_utils import taiwan_now
-from shiro_mlops.data.activation_store import ActivationStore, Provenance
+from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, RecordedGateVerdict
 from shiro_mlops.data.handoff_store import HandoffStore, RecordedHandoff
 from shiro_mlops.data.servability_report_store import (
@@ -50,12 +50,8 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration, Handoff
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.handoff_evaluation import awaiting_verdict, pending_since
-from shiro_mlops.tasks.model_store import (
-    ModelStore,
-    delete_model,
-    model_directory,
-    store_directory,
-)
+from shiro_mlops.tasks.model_store import delete_model, model_directory, store_directory
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 
 CLI_DESCRIPTION = (
     "Submit, report on and delete hand-off packages (ADR-0020) in the main checkout's "
@@ -143,7 +139,7 @@ class HandoffHost:
 
     checkout: GitCheckout
     freezes_dir: Path
-    models: ModelStore
+    models: ModelVersions
     handoffs: HandoffStore
     reports: ServabilityReportStore
     verdicts: GateVerdictStore
@@ -160,10 +156,11 @@ class HandoffHost:
         return cls(
             checkout=checkout,
             freezes_dir=main / settings.DATA_DIR / FREEZES_SUBDIR,
-            models=ModelStore(
-                main / settings.models_dir,
-                ActivationStore(engine),
+            models=open_model_versions(
+                engine,
+                models_root=main / settings.models_dir,
                 handoffs_root=main / settings.handoffs_dir,
+                serving_dir=main / settings.serving_dir,
             ),
             handoffs=HandoffStore(engine),
             reports=ServabilityReportStore(engine),
@@ -173,7 +170,7 @@ class HandoffHost:
 
     @property
     def handoffs_root(self) -> Path:
-        return self.models.root_for(Provenance.HANDOFF)
+        return self.models.store.root_for(Provenance.HANDOFF)
 
     def submit(self, directory: Path) -> SubmittedHandoff:
         """Check the freeze, record the ancestry check, store the package and record the submission."""
@@ -197,35 +194,24 @@ class HandoffHost:
         checks = self.reports.for_model(task_id, sha256)
         verdicts = self.verdicts.for_candidate(task_id, sha256)
         since = pending_since(verdicts)
-        history = self.models.activations.history(task_id)
-        serving = self.models.activations.latest(task_id)
+        versions = self.models.snapshot(task_id)
         return HandoffStatus(
             task_id=task_id,
             model_sha256=sha256,
-            stored=model_directory(self.handoffs_root, task_id, sha256).is_dir(),
+            stored=versions.is_stored(sha256, Provenance.HANDOFF),
             submissions=submissions,
             servability=checks[-1] if checks else None,
             verdict=verdicts[-1] if verdicts else None,
             pending_days=None if since is None else (self.clock() - since).days,
             awaiting_verdict=awaiting_verdict(submissions, checks, verdicts),
-            ever_activated=any(recorded.model_sha256 == sha256 for recorded in history),
-            serving_sha256=None if serving is None else serving.model_sha256,
-            rollback_sha256s=self.rollback_targets(task_id),
+            ever_activated=versions.served(sha256),
+            serving_sha256=versions.serving_sha256,
+            rollback_sha256s=versions.rollback_sha256s,
         )
-
-    def rollback_targets(self, task_id: str) -> tuple[str, ...]:
-        """Every SHA-256 the task activated before whose artifact is still stored, first activation first."""
-        targets: list[str] = []
-        for recorded in self.models.activations.history(task_id):
-            sha256 = recorded.model_sha256
-            root = self.models.root_for(recorded.activation.provenance)
-            if sha256 not in targets and model_directory(root, task_id, sha256).is_dir():
-                targets.append(sha256)
-        return tuple(targets)
 
     def serving(self, task_id: str) -> str | None:
         """The SHA-256 the task's newest activation names; ``None`` before its first."""
-        return self.models.active_sha256(task_id)
+        return self.models.snapshot(task_id).serving_sha256
 
     def delete(self, sha256: str) -> Path:
         """Delete a package that never served and awaits no verdict; return where it was."""

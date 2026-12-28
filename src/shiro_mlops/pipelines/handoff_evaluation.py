@@ -36,7 +36,7 @@ from shiro_mlops.pipelines.execution_origin import (
     run_as_of,
     sensor_evaluation_time,
 )
-from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_store
+from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.handoff_evaluation import (
     EvaluationReason,
@@ -64,7 +64,7 @@ def platform_handoff_evaluator(
     ``clock`` stamps the verdicts its runs record.
     """
     return HandoffEvaluator(
-        platform_model_store(engine),
+        platform_model_versions(engine).store,
         HandoffRecords(
             handoffs=HandoffStore(engine),
             reports=ServabilityReportStore(engine),

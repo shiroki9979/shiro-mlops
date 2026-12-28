@@ -265,9 +265,11 @@ class ModelStore:
         """Store a model beside the task's earlier ones; see ``save_model``."""
         return save_model(self.root, task_id, model)
 
-    def stored_sha256s(self, task_id: str) -> tuple[str, ...]:
-        """The SHA-256 names of the task's stored platform models, sorted."""
-        directory = task_directory(self.root, task_id)
+    def stored_sha256s(
+        self, task_id: str, provenance: Provenance = Provenance.PLATFORM
+    ) -> tuple[str, ...]:
+        """The SHA-256 names of the task's stored models of one provenance, sorted."""
+        directory = task_directory(self.root_for(provenance), task_id)
         if not directory.is_dir():
             return ()
         return tuple(

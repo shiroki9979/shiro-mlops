@@ -16,15 +16,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from shiro_mlops.data.activation_store import (
-    Activation,
-    ActivationBasis,
-    ActivationStore,
-    Provenance,
-    RecordedActivation,
-)
+from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
-from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -33,7 +27,8 @@ from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import ModelNotStoredError, ModelStore
+from shiro_mlops.tasks.model_store import ModelNotStoredError
+from shiro_mlops.tasks.model_versions import open_model_versions
 from shiro_mlops.tasks.monitoring import (
     API_LOAD_TIMEOUT,
     EvaluationTarget,
@@ -46,7 +41,13 @@ from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
 from shiro_mlops.tasks.types.base import PredictionData
-from tests.helpers import canonical_observation_batch, task_runtime, write_derived_load
+from tests.helpers import (
+    activation,
+    canonical_observation_batch,
+    gate_verdict,
+    task_runtime,
+    write_derived_load,
+)
 
 ARTIFACTS = Path(__file__).parents[1] / "fixtures" / "artifacts"
 LAST_HOUR = datetime(2026, 11, 30, 23, 0)
@@ -108,7 +109,12 @@ def runtime(test_repo: TimeSeriesRepository, actual: pd.DataFrame) -> TaskRuntim
 def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> PlatformRecords:
     engine = test_repo.engine
     return PlatformRecords(
-        models=ModelStore(tmp_path / "models", ActivationStore(engine)),
+        models=open_model_versions(
+            engine,
+            models_root=tmp_path / "models",
+            handoffs_root=tmp_path / "handoffs",
+            serving_dir=tmp_path / "serving",
+        ),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         worktree_updates=WorktreeUpdateStore(engine),
@@ -152,23 +158,18 @@ def _activate(
     loaded: bool = True,
 ) -> RecordedActivation:
     """Write an activation; ``loaded`` also records the API's successful load of it."""
-    basis = (
-        ActivationBasis.GRANDFATHERED if provenance is Provenance.PLATFORM else ActivationBasis.GATE
-    )
-    activation = records.models.activations.append(
-        Activation(
-            task_id=TASK.task_id,
-            model_sha256=sha256,
+    recorded = records.models.store.activations.append(
+        activation(
+            TASK.task_id,
+            sha256,
             provenance=provenance,
-            basis=basis,
-            basis_record_id=None if basis is ActivationBasis.GRANDFATHERED else 1,
-            platform_commit=None,
-            activated_at=at,
+            basis_record_id=None if provenance is Provenance.PLATFORM else 1,
+            at=at,
         )
     )
     if loaded:
-        _record_load(records, activation, reason=None, at=at + timedelta(seconds=30))
-    return activation
+        _record_load(records, recorded, reason=None, at=at + timedelta(seconds=30))
+    return recorded
 
 
 def _record_load(
@@ -196,23 +197,7 @@ def _verdict(
     provenance: Provenance = Provenance.PLATFORM,
 ) -> int:
     return records.verdicts.append(
-        GateVerdict(
-            task_id=TASK.task_id,
-            candidate_sha256=candidate,
-            candidate_provenance=provenance,
-            opponent_sha256=opponent,
-            verdict=verdict,
-            scorer_version=1,
-            core_metric="mape",
-            tolerance=0.05 if provenance is Provenance.PLATFORM else None,
-            candidate_core_metric=None,
-            opponent_core_metric=None,
-            naive_core_metric=None,
-            window_start=None,
-            window_end=None,
-            report={},
-            evaluated_at=at,
-        )
+        gate_verdict(TASK.task_id, candidate, opponent, verdict, provenance=provenance, at=at)
     ).id
 
 

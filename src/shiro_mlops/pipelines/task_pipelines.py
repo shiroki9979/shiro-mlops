@@ -41,7 +41,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
-from shiro_mlops.data.activation_store import ActivationStore, Provenance
+from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.gate_verdict_store import (
     GateVerdict,
@@ -62,11 +62,8 @@ from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import Contender, GateMatch, gate_candidate
-from shiro_mlops.tasks.model_store import (
-    ModelStore,
-    load_model_with_sha256,
-    model_directory_sha256,
-)
+from shiro_mlops.tasks.model_store import load_model_with_sha256, model_directory_sha256
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.retention import TaskRetention, remove_replaced_platform_model
@@ -257,19 +254,22 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
     return model
 
 
-def platform_model_store(engine: Engine) -> ModelStore:
-    """The model store on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
+def platform_model_versions(engine: Engine) -> ModelVersions:
+    """The model versions on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
 
-    Every Dagster reader and writer of models opens the store here, so the first one
+    Every Dagster reader and writer of models opens them here, so the first one
     after the upgrade adopts each deployed task's model (``ModelStore.adopt_existing``);
     later calls find nothing to adopt. The API mounts the models read-only and never
     adopts.
     """
-    models = ModelStore(
-        settings.models_dir, ActivationStore(engine), handoffs_root=settings.handoffs_dir
+    models = open_model_versions(
+        engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
     )
     for task_id in sorted(deployed_tasks()):
-        models.adopt_existing(task_id)
+        models.store.adopt_existing(task_id)
     return models
 
 
@@ -339,16 +339,16 @@ def gate_platform_result(
     platform model serve when nothing is pinned, and leaves it standing by while
     something is.
     """
-    models = platform_model_store(engine)
+    models = platform_model_versions(engine)
     verdicts = GateVerdictStore(engine)
     opponent_sha256 = platform_model_sha256(
-        task.task_id, activations=models.activations, verdicts=verdicts
+        task.task_id, activations=models.store.activations, verdicts=verdicts
     )
     opponent = (
         None
         if opponent_sha256 is None
         else Contender(
-            opponent_sha256, load_model_with_sha256(models.root, task, opponent_sha256).model
+            opponent_sha256, load_model_with_sha256(models.store.root, task, opponent_sha256).model
         )
     )
     outcome = gate_candidate(
@@ -356,20 +356,18 @@ def gate_platform_result(
     )
     if outcome.recorded.verdict.verdict is not Verdict.PASSED:
         return GatedResult(outcome.recorded, installed=None)
-    saved = models.save(task.task_id, candidate.model)
+    saved = models.store.save(task.task_id, candidate.model)
     if saved.sha256 != candidate.sha256:
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
     if opponent_sha256 is None:
         return GatedResult(outcome.recorded, installed=saved.directory)
-    replaced = _remove_replaced(task.task_id, opponent_sha256, models=models, verdicts=verdicts)
+    replaced = _remove_replaced(task.task_id, opponent_sha256, models)
     return GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
 
 
-def _remove_replaced(
-    task_id: str, replaced_sha256: str, *, models: ModelStore, verdicts: GateVerdictStore
-) -> ReplacedModel:
+def _remove_replaced(task_id: str, replaced_sha256: str, models: ModelVersions) -> ReplacedModel:
     """Remove the replaced platform model if it never served and is not pinned.
 
     The winner is already stored, so an unreadable ``serving/<task_id>.toml`` does not
@@ -381,7 +379,7 @@ def _remove_replaced(
     except ServingStateError as error:
         return ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
     removed = remove_replaced_platform_model(
-        TaskRetention(task_id, models, verdicts, desired), replaced_sha256
+        TaskRetention(task_id, models, desired), replaced_sha256
     )
     return ReplacedModel(replaced_sha256, removed=removed)
 
@@ -503,7 +501,7 @@ def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
     # issues forecasts; issuing imports this module, so its constant cannot be imported here.
     issues_forecasts = task.task_id == DYNAMIC_HORIZON_FORECAST
     return PlatformRecords(
-        models=platform_model_store(engine),
+        models=platform_model_versions(engine),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         worktree_updates=WorktreeUpdateStore(engine),
