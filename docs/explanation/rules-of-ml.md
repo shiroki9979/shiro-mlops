@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-22
+> - Last Updated: 2026-12-28
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -145,9 +145,9 @@
 原文：*Detect problems before exporting models.*
 
 - **要點**：匯出到 serving 的模型出問題，就是使用者看得到的問題。匯出前做健全性檢查，例如確認保留資料上的表現合理；對資料仍有疑慮就不要匯出。未匯出模型的問題寄信即可，面對使用者的模型出問題可能要呼叫值班。
-- **對照（缺口）**：`{task_id}__model` 訓練完成後即存入模型存放並寫一筆生效紀錄（[task_pipelines.py](../../src/shiro_mlops/pipelines/task_pipelines.py)），已發布預報每個 tick 重新載入最新一筆生效紀錄指到的模型，下一次發布就使用它；健康判定在之後的 `{task_id}__monitoring` 執行，`WARNING` 只回報、不阻擋安裝（[Dagster 排程](../reference/dagster-schedules.md)）。已有的防線是：輸入配方不符時拒絕載入，高負載預警的訓練標籤只有單一類別時拒絕訓練。
+- **對照（已落實）**：`{task_id}__model` 訓練的結果要先通過可服務檢查，再通過評估閘門（在最近的真實資料上不劣於目前的平台模型，還沒有平台模型時和輸出契約的 naive 基準比），才存入模型存放並成為平台模型；沒通過時平台模型不變（[ML 任務設定 §8.4](../reference/ml-tasks.md#84-平台模型與平台訓練)、[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門)）。訓練不寫生效紀錄：reconciler 核對通過才讓模型生效，已發布預報與 API 只使用最新一筆生效紀錄指到的模型，載入前再做一次可服務檢查。
 
-  補這個缺口時要與 [ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 區分。該 ADR 決定健康檢查為 `WARNING` 時照常發布，理由是暫停發布會讓預報實績避開表現差的期間。安裝關卡處理的是另一件事：新訓練的模型未通過檢查時，保留前一版繼續當現役模型，發布本身不中斷。
+  這和 [ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 的決定並存。該 ADR 決定健康檢查為 `WARNING` 時照常發布，理由是暫停發布會讓預報實績避開表現差的期間。閘門處理的是另一件事：新訓練的模型未通過時，前一版繼續當現役模型，發布本身不中斷。閘門比的是相對於對手的表現；`{task_id}__monitoring` 以絕對門檻判定的健康只回報，不阻擋模型生效（[Dagster 排程](../reference/dagster-schedules.md)）。
 
 #### Rule 10：留意靜默失敗
 
@@ -266,7 +266,7 @@
 原文：*Measure the delta between models.*
 
 - **要點**：在任何人看到新模型之前，最容易也最有用的量測是新結果與正式結果差多少。差異很小，不用實驗也知道變化不大；差異很大，就要確認變化是好的，並檢視差異最大的案例。同時要確認系統穩定：模型與自己比較，差異應該很低，理想上為零。
-- **對照（缺口）**：平台模型每日重新訓練後直接取代前一版（Rule 9），沒有比較新舊模型對同一負載起點的預報差多少。已有的基礎：固定 seed 使相同資料得到相同模型，自我比較的差異為零；每份已發布預報都記下 `model_sha256`，事後可依模型版本切分預報實績（[資料契約](../reference/data-contracts.md)），但依版本的分析屬工程主控台，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 列為延後。最小的做法是安裝前以新舊模型對最新的負載起點各推演 168 小時，記錄兩條曲線的差異。
+- **對照（缺口）**：每日重新訓練的結果通過評估閘門後取代前一版平台模型（Rule 9）；閘門比較雙方的核心指標，沒有比較新舊模型對同一負載起點的預報差多少。已有的基礎：固定 seed 使相同資料得到相同模型，自我比較的差異為零；每份已發布預報都記下 `model_sha256`，事後可依模型版本切分預報實績（[資料契約](../reference/data-contracts.md)），但依版本的分析屬工程主控台，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 列為延後。最小的做法是安裝前以新舊模型對最新的負載起點各推演 168 小時，記錄兩條曲線的差異。
 
 #### Rule 25：選模型時，實用表現勝過預測力
 
@@ -427,7 +427,6 @@
 | :--- | :--- | :--- |
 | 1、39 | 沒有啟發式比較基準（例如季節性天真預報），採用判定答不出比簡單做法好多少 | [ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 延後「比較基準」 |
 | 8 | 沒有量測模型時效：模型舊了多久會變差多少 | 無 |
-| 9 | 新訓練的模型不經檢查就成為現役模型 | 無；與 ADR-0013 的「照常發布」不衝突 |
 | 10 | 沒有特徵涵蓋率與分佈的持續監控 | GLOSSARY 定義了特徵漂移與概念漂移 |
 | 14 | 沒有偏差（平均誤差）與機率校準的檢查 | 無 |
 | 24 | 沒有量測新舊模型的預報差異 | ADR-0013 延後依模型版本的分析 |
