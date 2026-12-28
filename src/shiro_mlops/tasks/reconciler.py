@@ -28,8 +28,9 @@ state writes nothing: the serving model keeps serving and the rejection's code s
 why (``ReconcileRejection``).
 
 ``shiro_mlops.tasks.model_versions.ModelVersions`` is the entry: its ``plan`` and
-``reconcile`` read the desired state and one snapshot of the task's model versions, and
-``Reconciler`` decides from those. No other module constructs a ``Reconciler``.
+``reconcile`` read the desired state and one snapshot of the task's model versions,
+``Reconciler`` decides from those, and ``reconcile`` writes the activation decided. No
+other module constructs a ``Reconciler``, which writes nothing.
 """
 
 from __future__ import annotations
@@ -38,20 +39,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
 
 from shiro_mlops.data.activation_store import ActivationBasis, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import RecordedGateVerdict, Verdict
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import standing_verdict
 from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.servability import check_servability
 from shiro_mlops.tasks.serving_state import ServingState, pinned_only_problem
-
-if TYPE_CHECKING:
-    from shiro_mlops.tasks.model_versions import TaskModelVersions
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 
 class ReconcileRejection(StrEnum):
@@ -105,11 +102,45 @@ class Reconciliation:
 
 
 @dataclass(frozen=True)
-class _Target:
+class ActivationTarget:
+    """The model a desired state asks for and what its activation is based on.
+
+    ``Reconciler.decide`` returns one only once it is verified and not serving yet.
+    """
+
     sha256: str
     provenance: Provenance
     basis: ActivationBasis
     basis_record_id: int | None
+
+    def pending(self, versions: TaskModelVersions) -> Reconciliation:
+        """The plan to activate it in place of the serving model of ``versions``."""
+        return Reconciliation(
+            versions.task_id,
+            ReconcileOutcome.PENDING,
+            desired_sha256=self.sha256,
+            serving_sha256=versions.serving_sha256,
+            detail=self._replacement(versions),
+        )
+
+    def activated(
+        self, versions: TaskModelVersions, activation: RecordedActivation
+    ) -> Reconciliation:
+        """That it replaced the serving model of ``versions`` by ``activation``."""
+        return Reconciliation(
+            versions.task_id,
+            ReconcileOutcome.ACTIVATED,
+            desired_sha256=self.sha256,
+            serving_sha256=self.sha256,
+            detail=f"{self._replacement(versions)}; activation {activation.id} written",
+            activation=activation,
+        )
+
+    def _replacement(self, versions: TaskModelVersions) -> str:
+        return (
+            f"{self.provenance.value} model {self.sha256} is verified and replaces "
+            f"{versions.serving_sha256 or 'nothing'}"
+        )
 
 
 @dataclass(frozen=True)
@@ -118,83 +149,20 @@ class _NoPass:
     detail: str
 
 
-class WriteActivation(Protocol):
-    """Append one activation, stamped with the time it is written."""
-
-    def __call__(
-        self,
-        task_id: str,
-        sha256: str,
-        *,
-        provenance: Provenance,
-        basis: ActivationBasis,
-        basis_record_id: int | None = None,
-        platform_commit: str | None = None,
-    ) -> RecordedActivation: ...
-
-
 class Reconciler:
-    """Decide a task's activation from its desired state and one snapshot of its model versions.
+    """Decide which model a task should serve from its desired state and one snapshot; write nothing.
 
     ``directory_of`` says where the model of a task, a SHA-256 and a provenance is stored,
-    to be hashed and checked; ``activate`` writes the activation.
+    to be hashed and checked.
     """
 
-    def __init__(
-        self,
-        directory_of: Callable[[str, str, Provenance], Path],
-        activate: WriteActivation,
-        worktree_updates: WorktreeUpdateStore,
-    ) -> None:
+    def __init__(self, directory_of: Callable[[str, str, Provenance], Path]) -> None:
         self._directory_of = directory_of
-        self._activate = activate
-        self._worktree_updates = worktree_updates
 
-    def plan(
+    def decide(
         self, task: TaskDefinition, desired: ServingState, versions: TaskModelVersions
-    ) -> Reconciliation:
-        """Decide without writing; ``pending`` is what ``reconcile`` would activate."""
-        decided = self._decide(task, desired, versions)
-        if isinstance(decided, Reconciliation):
-            return decided
-        return Reconciliation(
-            task.task_id,
-            ReconcileOutcome.PENDING,
-            desired_sha256=decided.sha256,
-            serving_sha256=versions.serving_sha256,
-            detail=_replacement(decided, versions.serving_sha256),
-        )
-
-    def reconcile(
-        self, task: TaskDefinition, desired: ServingState, versions: TaskModelVersions
-    ) -> Reconciliation:
-        """Decide, and write the activation when the desired model is verified and not serving."""
-        decided = self._decide(task, desired, versions)
-        if isinstance(decided, Reconciliation):
-            return decided
-        activation = self._activate(
-            task.task_id,
-            decided.sha256,
-            provenance=decided.provenance,
-            basis=decided.basis,
-            basis_record_id=decided.basis_record_id,
-            platform_commit=self._worktree_updates.latest_commit(),
-        )
-        return Reconciliation(
-            task.task_id,
-            ReconcileOutcome.ACTIVATED,
-            desired_sha256=decided.sha256,
-            serving_sha256=decided.sha256,
-            detail=(
-                f"{_replacement(decided, versions.serving_sha256)}; "
-                f"activation {activation.id} written"
-            ),
-            activation=activation,
-        )
-
-    def _decide(
-        self, task: TaskDefinition, desired: ServingState, versions: TaskModelVersions
-    ) -> _Target | Reconciliation:
+    ) -> ActivationTarget | Reconciliation:
+        """The verified model to activate, or the finished reconciliation when nothing is activated."""
         if desired.pinned_model is not None:
             return self._pinned_target(task, desired.pinned_model, versions)
         if task.training is None:
@@ -213,7 +181,7 @@ class Reconciler:
 
     def _platform_target(
         self, task: TaskDefinition, versions: TaskModelVersions
-    ) -> _Target | Reconciliation:
+    ) -> ActivationTarget | Reconciliation:
         platform = versions.platform
         if platform is None:
             return Reconciliation(
@@ -223,31 +191,31 @@ class Reconciler:
                 serving_sha256=versions.serving_sha256,
                 detail="nothing is pinned and no training result has become the platform model",
             )
-        target = _Target(
+        target = ActivationTarget(
             platform.sha256, Provenance.PLATFORM, platform.basis, platform.basis_record_id
         )
         return self._verified(task, target, versions, needs_pass=False)
 
     def _pinned_target(
         self, task: TaskDefinition, pinned: str, versions: TaskModelVersions
-    ) -> _Target | Reconciliation:
+    ) -> ActivationTarget | Reconciliation:
         served = versions.latest_activation(pinned)
         if served is not None:
-            target = _Target(
+            target = ActivationTarget(
                 pinned, served.activation.provenance, ActivationBasis.ROLLBACK, served.id
             )
             return self._verified(task, target, versions, needs_pass=False)
-        target = _Target(pinned, Provenance.HANDOFF, ActivationBasis.GATE, None)
+        target = ActivationTarget(pinned, Provenance.HANDOFF, ActivationBasis.GATE, None)
         return self._verified(task, target, versions, needs_pass=True)
 
     def _verified(
         self,
         task: TaskDefinition,
-        target: _Target,
+        target: ActivationTarget,
         versions: TaskModelVersions,
         *,
         needs_pass: bool,
-    ) -> _Target | Reconciliation:
+    ) -> ActivationTarget | Reconciliation:
         """Stored, hashing to its name, holding a pass where needed, servable; in that order."""
         serving_sha256 = versions.serving_sha256
 
@@ -282,14 +250,14 @@ class Reconciler:
             found = _holding_pass(task, target.sha256, versions)
             if isinstance(found, _NoPass):
                 return rejected(found.rejection, found.detail)
-            target = _Target(target.sha256, target.provenance, target.basis, found.id)
+            target = ActivationTarget(target.sha256, target.provenance, target.basis, found.id)
         report = check_servability(directory, task)
         if not report.servable:
             return rejected(ReconcileRejection.NOT_SERVABLE, report.to_text().replace("\n", " "))
         return target
 
 
-def _not_stored(target: _Target, versions: TaskModelVersions) -> str:
+def _not_stored(target: ActivationTarget, versions: TaskModelVersions) -> str:
     detail = f"no {target.provenance.value} model {target.sha256} is stored for the task"
     if target.basis is ActivationBasis.ROLLBACK and target.provenance is Provenance.PLATFORM:
         return f"{detail}; the platform model cleanup removed it after it stopped serving"
@@ -337,11 +305,4 @@ def _holding_pass(
     return _NoPass(
         ReconcileRejection.NO_PASSING_VERDICT,
         f"{candidate} has no passing verdict against {opponent}{latest}",
-    )
-
-
-def _replacement(target: _Target, serving_sha256: str | None) -> str:
-    return (
-        f"{target.provenance.value} model {target.sha256} is verified and replaces "
-        f"{serving_sha256 or 'nothing'}"
     )

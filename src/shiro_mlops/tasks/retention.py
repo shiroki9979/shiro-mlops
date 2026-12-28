@@ -25,13 +25,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
 
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.tasks.serving_state import ServingState
-
-if TYPE_CHECKING:
-    from shiro_mlops.tasks.model_versions import TaskModelVersions
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 # SYNC(docs/reference/ml-tasks.md): 保留天數寫在 ml-tasks.md 的平台模型保留一節
 PLATFORM_MODEL_RETENTION = timedelta(days=30)

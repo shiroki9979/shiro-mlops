@@ -37,14 +37,9 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.definition import TaskDefinition
 
 
-def task_directory(root: Path, task_id: str) -> Path:
-    """The directory holding every stored model of one task."""
-    return root / task_id
-
-
 def model_directory(root: Path, task_id: str, sha256: str) -> Path:
     """The directory of one stored model, named by the hash of its files."""
-    return task_directory(root, task_id) / sha256
+    return root / task_id / sha256
 
 
 def model_directory_sha256(directory: Path) -> str:
@@ -77,7 +72,11 @@ class ArtifactTaskMismatchError(ValueError):
     """The artifact in a task's model directory declares another ML task."""
 
 
-class ModelSha256MismatchError(ValueError):
+class ModelLoadError(Exception):
+    """A stored model cannot be loaded; each reason has its own subclass."""
+
+
+class ModelSha256MismatchError(ModelLoadError):
     """The model directory's hash is not its name, so its files are not parsed."""
 
     def __init__(self, directory: Path, *, actual: str, expected: str) -> None:
@@ -88,7 +87,7 @@ class ModelSha256MismatchError(ValueError):
         self.expected = expected
 
 
-class ModelNotStoredError(LookupError):
+class ModelNotStoredError(ModelLoadError):
     """No directory of the task is named by the requested SHA-256."""
 
 
@@ -187,7 +186,8 @@ def load_model_with_sha256(root: Path, task: TaskDefinition, sha256: str) -> Loa
     hash to its name.
     """
     with shared_lock(root, task.task_id):
-        return _load(root, task, sha256)
+        directory = verified_directory(root, task.task_id, sha256)
+        return LoadedModel(model=_read_model(directory, task), sha256=sha256)
 
 
 def verified_directory(root: Path, task_id: str, sha256: str) -> Path:
@@ -203,11 +203,6 @@ def verified_directory(root: Path, task_id: str, sha256: str) -> Path:
     if actual != sha256:
         raise ModelSha256MismatchError(directory, actual=actual, expected=sha256)
     return directory
-
-
-def _load(root: Path, task: TaskDefinition, sha256: str) -> LoadedModel:
-    directory = verified_directory(root, task.task_id, sha256)
-    return LoadedModel(model=_read_model(directory, task), sha256=sha256)
 
 
 def _read_model(directory: Path, task: TaskDefinition) -> DeclaredModel:
@@ -239,7 +234,7 @@ class ModelStore:
 
     def task_directory(self, task_id: str, provenance: Provenance) -> Path:
         """The directory holding the task's stored models of one provenance."""
-        return task_directory(self._roots[provenance], task_id)
+        return self._roots[provenance] / task_id
 
     def directory(self, task_id: str, sha256: str, provenance: Provenance) -> Path:
         """Where one model is stored, whether or not it is there."""
@@ -294,7 +289,7 @@ class ModelStore:
         finishes on the next call, which calls ``register`` again.
         """
         root = self._roots[Provenance.PLATFORM]
-        current = task_directory(root, task_id)
+        current = self.task_directory(task_id, Provenance.PLATFORM)
         aside = root / f".{task_id}.adopting"
         if not aside.is_dir() and not (current / DECLARATION_FILE).is_file():
             return None

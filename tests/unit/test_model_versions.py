@@ -28,12 +28,14 @@ from shiro_mlops.data.gate_verdict_store import (
     RecordedGateVerdict,
 )
 from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.model_versions import ModelVersions, TaskModelVersions, open_model_versions
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.platform_model import PlatformModel
 from shiro_mlops.tasks.serving_state import ServingState, ServingStateError
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 from tests.helpers import (
     activation,
     gate_verdict,
+    model_versions_in,
     record_activation,
     record_verdict,
     store_named_model,
@@ -164,12 +166,7 @@ def test_a_model_that_served_and_was_cleaned_up_still_served_but_is_no_rollback(
 
 def _opened(engine: Engine, tmp_path: Path) -> ModelVersions:
     """Its desired-state directory never exists: no snapshot reads one."""
-    return open_model_versions(
-        engine,
-        models_root=tmp_path / "models",
-        handoffs_root=tmp_path / "handoffs",
-        serving_dir=tmp_path / "serving",
-    )
+    return model_versions_in(engine, tmp_path)
 
 
 def test_a_task_nothing_was_ever_stored_or_recorded_for_has_an_empty_snapshot(

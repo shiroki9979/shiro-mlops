@@ -4,6 +4,7 @@ import dataclasses
 import json
 import math
 import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,7 +31,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
-from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.core.storage_time import to_storage_time
 from shiro_mlops.data.activation_store import (
@@ -387,6 +388,19 @@ def record_verdict(engine: Engine, *args: Any, **kwargs: Any) -> RecordedGateVer
 def record_activation(engine: Engine, *args: Any, **kwargs: Any) -> RecordedActivation:
     """Write an activation; the arguments after ``engine`` are ``activation``'s."""
     return ActivationStore(engine).append(activation(*args, **kwargs))
+
+
+def model_versions_in(
+    engine: Engine, directory: Path, *, clock: Callable[[], datetime] = taiwan_now
+) -> ModelVersions:
+    """The model versions on ``directory``'s ``models``, ``handoffs`` and ``serving``, none of them created."""
+    return open_model_versions(
+        engine,
+        models_root=directory / "models",
+        handoffs_root=directory / "handoffs",
+        serving_dir=directory / "serving",
+        clock=clock,
+    )
 
 
 def write_desired_state(

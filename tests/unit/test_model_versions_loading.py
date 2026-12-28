@@ -21,20 +21,21 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import (
-    LoadedModel,
-    ModelNotStoredError,
-    ModelSha256MismatchError,
-    model_directory,
-)
+from shiro_mlops.tasks.model_store import LoadedModel, model_directory
 from shiro_mlops.tasks.model_versions import (
     ModelNotServableError,
+    ModelNotStoredError,
+    ModelSha256MismatchError,
     ModelVersions,
-    open_model_versions,
 )
 from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.types.recursive_regression import RecursiveRegression
-from tests.helpers import record_activation, record_verdict, store_golden_artifact
+from tests.helpers import (
+    model_versions_in,
+    record_activation,
+    record_verdict,
+    store_golden_artifact,
+)
 
 TASK = deployed_task(DYNAMIC_HORIZON_FORECAST)
 NOW = datetime(2026, 12, 1, 0, 0)
@@ -42,12 +43,7 @@ NOW = datetime(2026, 12, 1, 0, 0)
 
 @pytest.fixture
 def models(sqlite_engine: Engine, tmp_path: Path) -> ModelVersions:
-    return open_model_versions(
-        sqlite_engine,
-        models_root=tmp_path / "models",
-        handoffs_root=tmp_path / "handoffs",
-        serving_dir=tmp_path / "serving",
-    )
+    return model_versions_in(sqlite_engine, tmp_path)
 
 
 def _store(root: Path, **declared: object) -> str:

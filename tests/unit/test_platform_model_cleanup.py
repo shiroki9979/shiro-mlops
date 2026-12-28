@@ -19,9 +19,9 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
 from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.serving_state import ServingState
-from tests.helpers import record_activation, record_verdict, store_named_model
+from tests.helpers import model_versions_in, record_activation, record_verdict, store_named_model
 
 TASK = "sample_task"
 NOW = datetime(2026, 12, 1, 3, 0)
@@ -39,12 +39,7 @@ class Host:
 
 @pytest.fixture
 def versions(tmp_path: Path, sqlite_engine: Engine) -> ModelVersions:
-    return open_model_versions(
-        sqlite_engine,
-        models_root=tmp_path / "models",
-        handoffs_root=tmp_path / "handoffs",
-        serving_dir=tmp_path / "serving",
-    )
+    return model_versions_in(sqlite_engine, tmp_path)
 
 
 @pytest.fixture

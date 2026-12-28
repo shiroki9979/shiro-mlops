@@ -1,14 +1,10 @@
 """Every model version of an ML task: which one serves, which is the platform model, which served and which are stored.
 
 ``ModelVersions.snapshot`` reads one task's stored directories, activations and gate
-verdicts once and returns a ``TaskModelVersions``, whose answers all come from that
-read. A caller that wants newer answers takes another snapshot.
-
-- The serving model (現役模型) is the one the newest activation names.
-- The platform model (平台模型) is derived by ``shiro_mlops.tasks.platform_model``.
-- Having served is a matter of records alone (ADR-0020 §2.5): any activation names the
-  model. Whether its files are still stored is a separate answer; the models a task can
-  be rolled back to are those for which both hold.
+verdicts once and returns a ``TaskModelVersions``
+(``shiro_mlops.tasks.task_model_versions``), whose answers all come from that read. A
+caller that wants newer answers takes another snapshot; one that only wants the serving
+model asks for ``serving_activation`` and reads that one record.
 
 ``ModelVersions.plan`` and ``ModelVersions.reconcile`` compare a task's desired state
 (``shiro_mlops.tasks.serving_state``) with one snapshot by the rules of
@@ -17,11 +13,12 @@ files, so a file that cannot be read leaves every other answer available; it alw
 raises ``ServingStateError``, and a caller that tolerates it catches that itself.
 
 A model is loaded here and nowhere else in the platform, named by what it is: the serving
-model, the platform model (both of one snapshot) or a hand-off package. Every load has
-the same strength (ADR-0020 §2.7): the directory is stored, hashes to its name and passes
-the servability check of the platform as it is now, and only then is it loaded. The check
-of a load writes no ``servability_report`` and does not judge the ancestry rule
-(``source_revision_on_dev``); only a hand-off's recorded check does.
+model (by its activation), the platform model (of a snapshot) or a hand-off package.
+Every load has the same strength (ADR-0020 §2.7): the directory is stored, hashes to its
+name and passes the servability check of the platform as it is now, and only then is it
+loaded; otherwise the load raises a ``ModelLoadError``. The check of a load writes no
+``servability_report`` and does not judge the ancestry rule (``source_revision_on_dev``);
+only a hand-off's recorded check does.
 
 Dagster, the API, the smoke check and the hand-off CLI each open their ``ModelVersions``
 with ``open_model_versions`` and their own paths. Opening adopts nothing: moving a model
@@ -42,7 +39,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Generic, TypeVar, cast
 
 from sqlalchemy.engine import Engine
 
@@ -54,12 +50,14 @@ from shiro_mlops.data.activation_store import (
     Provenance,
     RecordedActivation,
 )
-from shiro_mlops.data.gate_verdict_store import GateVerdictStore, RecordedGateVerdict
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.model_store import LoadedModel, ModelStore, SavedModel
-from shiro_mlops.tasks.platform_model import PlatformModel, platform_model
+from shiro_mlops.tasks.model_store import ModelLoadError as ModelLoadError
+from shiro_mlops.tasks.model_store import ModelNotStoredError as ModelNotStoredError
+from shiro_mlops.tasks.model_store import ModelSha256MismatchError as ModelSha256MismatchError
 from shiro_mlops.tasks.reconciler import Reconciler, Reconciliation
 from shiro_mlops.tasks.retention import (
     PLATFORM_MODEL_RETENTION,
@@ -69,11 +67,10 @@ from shiro_mlops.tasks.retention import (
 )
 from shiro_mlops.tasks.servability import ServabilityReport, check_servability
 from shiro_mlops.tasks.serving_state import ServingState, load_serving_state
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
-_RecordT = TypeVar("_RecordT")
 
-
-class ModelNotServableError(ValueError):
+class ModelNotServableError(ModelLoadError):
     """The stored model fails the servability check, so it is not loaded; ``report`` is that check's."""
 
     def __init__(self, task_id: str, sha256: str, report: ServabilityReport) -> None:
@@ -90,86 +87,6 @@ class LoadedServingModel(LoadedModel):
     """The loaded serving model and the activation that names it."""
 
     activation: RecordedActivation
-
-
-@dataclass(frozen=True)
-class _AlreadyRead(Generic[_RecordT]):
-    """One task's records as read, answering ``history`` in place of the store they came from."""
-
-    records: tuple[_RecordT, ...]
-
-    def history(self, task_id: str) -> tuple[_RecordT, ...]:
-        return self.records
-
-
-@dataclass(frozen=True)
-class TaskModelVersions:
-    """One task's model versions as of one read; the answers derive from the fields alone.
-
-    ``history`` and ``verdicts`` are the task's activations and gate verdicts, oldest
-    first. ``stored`` names each stored directory by its provenance and SHA-256.
-    """
-
-    task_id: str
-    history: tuple[RecordedActivation, ...]
-    verdicts: tuple[RecordedGateVerdict, ...]
-    stored: frozenset[tuple[Provenance, str]]
-
-    @property
-    def serving(self) -> RecordedActivation | None:
-        """The newest activation: the serving model's SHA-256, provenance and record; ``None`` before any."""
-        return self.history[-1] if self.history else None
-
-    @property
-    def serving_sha256(self) -> str | None:
-        serving = self.serving
-        return None if serving is None else serving.model_sha256
-
-    @property
-    def platform(self) -> PlatformModel | None:
-        """The platform model and the record that made it one; ``None`` before it has one (cold start)."""
-        # WHY-NOT(cast): platform_model asks its stores only for ``history``; handing it the records
-        # already read keeps this answer from the same read as the others, without a second query.
-        return platform_model(
-            self.task_id,
-            activations=cast(ActivationStore, _AlreadyRead(self.history)),
-            verdicts=cast(GateVerdictStore, _AlreadyRead(self.verdicts)),
-        )
-
-    @property
-    def platform_sha256(self) -> str | None:
-        platform = self.platform
-        return None if platform is None else platform.sha256
-
-    def latest_activation(self, sha256: str) -> RecordedActivation | None:
-        """The newest activation of ``sha256``: what a rollback to it refers to; ``None`` if it never served."""
-        for recorded in reversed(self.history):
-            if recorded.model_sha256 == sha256:
-                return recorded
-        return None
-
-    def served(self, sha256: str) -> bool:
-        """Whether any activation names ``sha256``, stored or not."""
-        return self.latest_activation(sha256) is not None
-
-    def is_stored(self, sha256: str, provenance: Provenance) -> bool:
-        """Whether the directory of ``sha256`` is in the store of its provenance; its hash is not checked."""
-        return (provenance, sha256) in self.stored
-
-    def stored_sha256s(self, provenance: Provenance) -> tuple[str, ...]:
-        """The SHA-256s stored under one provenance, sorted."""
-        return tuple(sorted(sha256 for stored_as, sha256 in self.stored if stored_as is provenance))
-
-    @property
-    def rollback_sha256s(self) -> tuple[str, ...]:
-        """Every SHA-256 that served and is still stored, first activation first, the serving model included."""
-        return tuple(
-            dict.fromkeys(
-                recorded.model_sha256
-                for recorded in self.history
-                if self.is_stored(recorded.model_sha256, recorded.activation.provenance)
-            )
-        )
 
 
 class ModelVersions:
@@ -194,7 +111,8 @@ class ModelVersions:
         self._serving_dir = serving_dir
         self._clock = clock
         self._verdicts = verdicts
-        self._reconciler = Reconciler(store.directory, self._activate, worktree_updates)
+        self._worktree_updates = worktree_updates
+        self._reconciler = Reconciler(store.directory)
 
     def snapshot(self, task_id: str) -> TaskModelVersions:
         """Read the task's stored directories, activations and gate verdicts, each once."""
@@ -233,19 +151,33 @@ class ModelVersions:
         # WHY-NOT(desired_state): 先讀期望狀態檔再讀紀錄；兩者都讀不到時，就緒檢查的 desired_error 才會
         # 指出檔案的問題，而不是固定的 Persistence unavailable。
         asked = desired or self.desired_state(task.task_id)
-        return self._reconciler.plan(task, asked, self.snapshot(task.task_id))
+        versions = self.snapshot(task.task_id)
+        decided = self._reconciler.decide(task, asked, versions)
+        return decided if isinstance(decided, Reconciliation) else decided.pending(versions)
 
     def reconcile(self, task: TaskDefinition) -> Reconciliation:
         """Decide as ``plan`` does, and write the activation when the desired model is verified."""
         desired = self.desired_state(task.task_id)
-        return self._reconciler.reconcile(task, desired, self.snapshot(task.task_id))
+        versions = self.snapshot(task.task_id)
+        decided = self._reconciler.decide(task, desired, versions)
+        if isinstance(decided, Reconciliation):
+            return decided
+        activation = self._activate(
+            task.task_id,
+            decided.sha256,
+            provenance=decided.provenance,
+            basis=decided.basis,
+            basis_record_id=decided.basis_record_id,
+            platform_commit=self._worktree_updates.latest_commit(),
+        )
+        return decided.activated(versions, activation)
 
     def load_serving(self, task: TaskDefinition, serving: RecordedActivation) -> LoadedServingModel:
         """Load the serving model ``serving`` names: a snapshot's ``serving`` or ``serving_activation``.
 
-        Needs no gate verdict. Raises ``ModelNotStoredError``, ``ModelSha256MismatchError``
-        or ``ModelNotServableError``, as the other two loads do, and ``ValueError`` for an
-        activation of another task.
+        Needs no gate verdict. Raises a ``ModelLoadError``, as the other two loads do:
+        ``ModelNotStoredError``, ``ModelSha256MismatchError`` or ``ModelNotServableError``;
+        and ``ValueError`` for an activation of another task.
         """
         _require_same_task(task, serving.activation.task_id)
         loaded = self._load(task, serving.model_sha256, serving.activation.provenance)
@@ -264,8 +196,8 @@ class ModelVersions:
         return self._load(task, sha256, Provenance.HANDOFF)
 
     def _load(self, task: TaskDefinition, sha256: str, provenance: Provenance) -> LoadedModel:
-        # WHY-NOT(reading): 檢查到載入持同一把鎖；分開持鎖時，保留清理可能在兩者之間刪掉目錄，
-        # 接軌已寫生效紀錄而檔案尚未就位時也會誤判為不在存放區。
+        # WHY-NOT(reading): 找目錄、檢查與載入持同一把鎖。不持鎖，接軌已寫生效紀錄而檔案尚未就位時會誤判為
+        # 不在存放區；檢查與載入分開持鎖，保留清理可能在兩者之間刪掉目錄。
         with self._store.reading(task.task_id, provenance):
             directory = self._store.verified_directory(task.task_id, sha256, provenance)
             report = check_servability(directory, task, expected_sha256=sha256)
@@ -296,6 +228,10 @@ class ModelVersions:
                     task_id, serving.model_sha256, serving.activation.provenance
                 ).is_dir()
             )
+
+    def handoff_is_stored(self, task_id: str, sha256: str) -> bool:
+        """Whether a hand-off package is stored; reads no record and compares no hash."""
+        return self._store.directory(task_id, sha256, Provenance.HANDOFF).is_dir()
 
     def platform_models_directory(self, task_id: str) -> Path:
         """Where the task's platform models are stored, to name in a message to a person."""

@@ -51,12 +51,10 @@ from shiro_mlops.tasks.gate import (
     GateMatch,
     evaluate_gate,
 )
-from shiro_mlops.tasks.model_store import ModelNotStoredError, ModelSha256MismatchError
 from shiro_mlops.tasks.model_versions import (
     LoadedServingModel,
-    ModelNotServableError,
+    ModelLoadError,
     ModelVersions,
-    TaskModelVersions,
 )
 from shiro_mlops.tasks.output_contracts import (
     LOAD_CURVE,
@@ -68,6 +66,7 @@ from shiro_mlops.tasks.output_contracts import (
 from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 API_LOAD_TIMEOUT = timedelta(minutes=10)
 """How long after an activation the API may take to load it before monitoring warns.
@@ -443,7 +442,7 @@ def _platform_evaluation(
         return (), ()
     try:
         loaded = models.load_platform(replay.task, versions)
-    except (ModelNotStoredError, ModelSha256MismatchError, ModelNotServableError) as error:
+    except ModelLoadError as error:
         return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
     if loaded is None:
         raise RuntimeError(f"{platform_sha256} is the platform model but was not loaded")

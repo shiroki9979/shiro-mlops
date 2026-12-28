@@ -33,8 +33,12 @@ from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import UnknownTaskError
-from shiro_mlops.tasks.model_store import ModelNotStoredError, ModelSha256MismatchError
-from shiro_mlops.tasks.model_versions import ModelNotServableError, ModelVersions
+from shiro_mlops.tasks.model_versions import (
+    ModelNotServableError,
+    ModelNotStoredError,
+    ModelSha256MismatchError,
+    ModelVersions,
+)
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,

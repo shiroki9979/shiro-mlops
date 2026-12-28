@@ -35,11 +35,12 @@ from shiro_mlops.data.worktree_update_store import (
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection, Reconciliation
 from shiro_mlops.tasks.serving_state import ServingState, ServingStateError
 from tests.helpers import (
     fixture_clock,
+    model_versions_in,
     record_activation,
     record_verdict,
     store_golden_artifact,
@@ -60,12 +61,7 @@ class Host:
 
     @property
     def models(self) -> ModelVersions:
-        return open_model_versions(
-            self.engine,
-            models_root=self.data / "models",
-            handoffs_root=self.data / "handoffs",
-            serving_dir=self.data / "serving",
-        )
+        return model_versions_in(self.engine, self.data)
 
     @property
     def history(self) -> tuple[RecordedActivation, ...]:

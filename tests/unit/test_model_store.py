@@ -31,8 +31,8 @@ from shiro_mlops.tasks.model_store import (
     model_directory_sha256,
     save_model,
 )
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from tests.helpers import activation, store_golden_artifact
+from shiro_mlops.tasks.model_versions import ModelVersions
+from tests.helpers import activation, model_versions_in, store_golden_artifact
 
 _TASK_ID = "sample_task"
 _TASK = SimpleNamespace(task_id=_TASK_ID)
@@ -53,13 +53,7 @@ def activations(sqlite_engine: Engine) -> ActivationStore:
 
 @pytest.fixture
 def models(root: Path, tmp_path: Path, sqlite_engine: Engine) -> ModelVersions:
-    return open_model_versions(
-        sqlite_engine,
-        models_root=root,
-        handoffs_root=tmp_path / "handoffs",
-        serving_dir=tmp_path / "serving",
-        clock=lambda: _NOW,
-    )
+    return model_versions_in(sqlite_engine, tmp_path, clock=lambda: _NOW)
 
 
 class _RecordingModel:

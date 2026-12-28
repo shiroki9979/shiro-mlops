@@ -24,12 +24,8 @@ from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_model_presence
 from shiro_mlops.pipelines.task_pipelines import latest_recorded_model
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import (
-    LoadedModel,
-    ModelNotStoredError,
-    ModelSha256MismatchError,
-)
-from shiro_mlops.tasks.model_versions import ModelNotServableError, ModelVersions
+from shiro_mlops.tasks.model_store import LoadedModel
+from shiro_mlops.tasks.model_versions import ModelLoadError, ModelNotStoredError, ModelVersions
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     PredictionOutcome,
@@ -130,7 +126,7 @@ def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel
                 return models.load_serving(deployed_task(ISSUED_FORECAST_TASK), serving)
             except ModelNotStoredError:
                 pass
-            except (ModelSha256MismatchError, ModelNotServableError) as error:
+            except ModelLoadError as error:
                 return ModelUnavailable(str(error))
         decision = issuing_decision(instance, models=models)
     return ModelUnavailable(

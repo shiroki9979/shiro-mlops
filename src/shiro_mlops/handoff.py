@@ -234,9 +234,7 @@ class HandoffHost:
             {
                 f"{s.handoff.task_id}/{s.handoff.model_sha256}"
                 for s in self.handoffs.referencing_freeze(sha256)
-                if self.models.snapshot(s.handoff.task_id).is_stored(
-                    s.handoff.model_sha256, Provenance.HANDOFF
-                )
+                if self.models.handoff_is_stored(s.handoff.task_id, s.handoff.model_sha256)
             }
         )
         if kept:

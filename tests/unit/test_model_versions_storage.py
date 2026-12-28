@@ -19,9 +19,8 @@ from shiro_mlops.tasks.model_store import SavedModel, model_directory_sha256
 from shiro_mlops.tasks.model_versions import (
     ModelVersions,
     ServedHandoffError,
-    open_model_versions,
 )
-from tests.helpers import record_activation, record_verdict, store_named_model
+from tests.helpers import model_versions_in, record_activation, record_verdict, store_named_model
 
 TASK = "sample_task"
 NOW = datetime(2026, 12, 1, 0, 0)
@@ -29,12 +28,7 @@ NOW = datetime(2026, 12, 1, 0, 0)
 
 @pytest.fixture
 def models(sqlite_engine: Engine, tmp_path: Path) -> ModelVersions:
-    return open_model_versions(
-        sqlite_engine,
-        models_root=tmp_path / "models",
-        handoffs_root=tmp_path / "handoffs",
-        serving_dir=tmp_path / "serving",
-    )
+    return model_versions_in(sqlite_engine, tmp_path)
 
 
 class _FileModel:

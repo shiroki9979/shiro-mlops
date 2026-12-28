@@ -36,7 +36,8 @@ from shiro_mlops.tasks.model_store import (
     model_directory,
     model_directory_sha256,
 )
-from shiro_mlops.tasks.model_versions import ModelVersions, TaskModelVersions
+from shiro_mlops.tasks.model_versions import ModelVersions
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 from tests.helpers import gate_verdict
 
 TASK = deployed_task(DYNAMIC_HORIZON_FORECAST)

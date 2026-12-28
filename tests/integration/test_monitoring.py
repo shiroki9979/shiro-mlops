@@ -33,8 +33,6 @@ from shiro_mlops.tasks.model_versions import (
     LoadedServingModel,
     ModelNotServableError,
     ModelVersions,
-    TaskModelVersions,
-    open_model_versions,
 )
 from shiro_mlops.tasks.monitoring import (
     API_LOAD_TIMEOUT,
@@ -49,10 +47,12 @@ from shiro_mlops.tasks.reconciler import Reconciliation
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 from shiro_mlops.tasks.types.base import PredictionData
 from tests.helpers import (
     canonical_observation_batch,
     gate_verdict,
+    model_versions_in,
     record_activation,
     store_golden_artifact,
     task_runtime,
@@ -127,12 +127,7 @@ def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> _HostRecords:
     engine = test_repo.engine
     return _HostRecords(
         engine=engine,
-        models=open_model_versions(
-            engine,
-            models_root=tmp_path / "models",
-            handoffs_root=tmp_path / "handoffs",
-            serving_dir=tmp_path / "serving",
-        ),
+        models=model_versions_in(engine, tmp_path),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         servability=ServabilityReportStore(engine),
