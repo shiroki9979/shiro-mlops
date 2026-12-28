@@ -34,11 +34,7 @@ from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import UnknownTaskError
 from shiro_mlops.tasks.model_store import ModelNotStoredError, ModelSha256MismatchError
-from shiro_mlops.tasks.model_versions import (
-    ModelNotServableError,
-    ModelVersions,
-    TaskModelVersions,
-)
+from shiro_mlops.tasks.model_versions import ModelNotServableError, ModelVersions
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     InputsUnavailable,
@@ -143,17 +139,15 @@ class ActivatedModels:
         self._models = models
         self._loads = loads
 
-    def snapshot(self, task_id: str) -> TaskModelVersions:
-        return self._models.snapshot(task_id)
+    def latest(self, task_id: str) -> RecordedActivation | None:
+        return self._models.serving_activation(task_id)
 
-    def load(self, task: TaskDefinition, versions: TaskModelVersions) -> Loaded | str:
-        """The serving model of ``versions``, or why it is not served; writes no record."""
+    def load(self, task: TaskDefinition, activation: RecordedActivation) -> Loaded | str:
+        """The model ``activation`` names, or why it is not served; writes no record."""
         try:
-            loaded = self._models.load_serving(task, versions)
+            loaded = self._models.load_serving(task, activation)
         except Exception as error:  # WHY-NOT(Exception): 任何載入例外都只讓這次嘗試失敗
             return _load_failure(error)
-        if loaded is None:
-            return "no activation names a model"
         return Loaded(loaded.model, loaded.sha256)
 
     def record(self, task_id: str, activation: RecordedActivation, *, reason: str | None) -> None:
@@ -210,15 +204,14 @@ class ServedTasks:
         failures = []
         for task_id, task in tasks.items():
             try:
-                versions = activated.snapshot(task_id)
+                activation = activated.latest(task_id)
             except Exception as error:
                 logger.exception("Could not read the %s activation.", task_id)
                 states[task_id] = LoadFailed(f"Model failed to load: {_describe(error)}")
                 continue
-            activation = versions.serving
             if activation is None:
                 continue
-            loaded = activated.load(task, versions)
+            loaded = activated.load(task, activation)
             activated.record(
                 task_id, activation, reason=loaded if isinstance(loaded, str) else None
             )
@@ -248,14 +241,13 @@ class ServedTasks:
                 logger.exception("Could not refresh the %s model.", task_id)
 
     def _refresh(self, task_id: str, task: TaskDefinition, activated: ActivatedModels) -> None:
-        versions = activated.snapshot(task_id)
-        activation = versions.serving
+        activation = activated.latest(task_id)
         current = self._models.get(task_id)
         if activation is None or (
             isinstance(current, Loaded) and current.sha256 == activation.model_sha256
         ):
             return
-        loaded = activated.load(task, versions)
+        loaded = activated.load(task, activation)
         if isinstance(loaded, str):
             failure = (activation.model_sha256, loaded)
             if self._failures.get(task_id) != failure:
@@ -361,8 +353,9 @@ def _load_failure(error: Exception) -> str:
             return str(error)
         case ModelNotServableError(report=report):
             return _not_servable(report.violations)
-        case ModelSha256MismatchError():
-            return _not_servable([Violation(ServabilityRule.SHA256_MISMATCH, "", str(error))])
+        case ModelSha256MismatchError(actual=actual, expected=expected):
+            message = f"directory hash is {actual}, expected {expected}"
+            return _not_servable([Violation(ServabilityRule.SHA256_MISMATCH, "", message)])
         case _:
             return f"{type(error).__name__}: {error}"
 

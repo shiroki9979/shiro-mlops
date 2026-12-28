@@ -11,6 +11,7 @@ import shutil
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -62,8 +63,7 @@ def _serving(engine: Engine, sha256: str, provenance: Provenance) -> RecordedAct
 
 def _load_serving(models: ModelVersions, engine: Engine, sha256: str) -> LoadedModel | None:
     """The serving model is a hand-off package here, so it is looked for by its provenance."""
-    _serving(engine, sha256, Provenance.HANDOFF)
-    return models.load_serving(TASK, models.snapshot(TASK.task_id))
+    return models.load_serving(TASK, _serving(engine, sha256, Provenance.HANDOFF))
 
 
 def _load_platform(models: ModelVersions, engine: Engine, sha256: str) -> LoadedModel | None:
@@ -159,9 +159,10 @@ def test_the_serving_model_comes_with_the_activation_that_names_it(
     _serving(sqlite_engine, earlier, Provenance.PLATFORM)
     activation = _serving(sqlite_engine, _store(tmp_path / "handoffs"), Provenance.HANDOFF)
 
-    loaded = models.load_serving(TASK, models.snapshot(TASK.task_id))
+    named = models.serving_activation(TASK.task_id)
+    assert named == models.snapshot(TASK.task_id).serving == activation
+    loaded = models.load_serving(TASK, named)
 
-    assert loaded is not None
     assert loaded.activation == activation
     assert loaded.sha256 == activation.model_sha256
 
@@ -176,10 +177,11 @@ def test_the_model_loaded_is_the_one_the_snapshot_names_not_a_newer_one(
     record_verdict(sqlite_engine, TASK.task_id, new, old, at=NOW)
     _serving(sqlite_engine, new, Provenance.PLATFORM)
 
-    serving = models.load_serving(TASK, versions)
+    assert versions.serving is not None
+    serving = models.load_serving(TASK, versions.serving)
     platform = models.load_platform(TASK, versions)
 
-    assert serving is not None and platform is not None
+    assert platform is not None
     assert (serving.sha256, platform.sha256) == (old, old)
 
 
@@ -189,13 +191,29 @@ def test_a_task_without_a_serving_or_a_platform_model_has_nothing_to_load(
     _store(tmp_path / "models")
     versions = models.snapshot(TASK.task_id)
 
-    assert models.load_serving(TASK, versions) is None
+    assert versions.serving is None
+    assert models.serving_activation(TASK.task_id) is None
     assert models.load_platform(TASK, versions) is None
 
 
+def test_the_model_versions_of_another_task_are_not_loaded(
+    models: ModelVersions, sqlite_engine: Engine, tmp_path: Path
+) -> None:
+    """Its artifact would be looked for in the wrong task's store; the caller mixed two tasks up."""
+    sha256 = _store(tmp_path / "models")
+    activation = _serving(sqlite_engine, sha256, Provenance.PLATFORM)
+    versions = models.snapshot(TASK.task_id)
+    other = replace(TASK, task_id="other_forecast")
+
+    with pytest.raises(ValueError, match=f"{TASK.task_id}.*other_forecast"):
+        models.load_serving(other, activation)
+    with pytest.raises(ValueError, match=f"{TASK.task_id}.*other_forecast"):
+        models.load_platform(other, versions)
+
+
 def _loaded_sha256(models: ModelVersions) -> str | None:
-    loaded = models.load_serving(TASK, models.snapshot(TASK.task_id))
-    return None if loaded is None else loaded.sha256
+    serving = models.serving_activation(TASK.task_id)
+    return None if serving is None else models.load_serving(TASK, serving).sha256
 
 
 def _is_stored(models: ModelVersions) -> bool:

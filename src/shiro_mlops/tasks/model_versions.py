@@ -212,6 +212,14 @@ class ModelVersions:
             stored=stored,
         )
 
+    def serving_activation(self, task_id: str) -> RecordedActivation | None:
+        """The newest activation, which names the serving model; ``None`` before any.
+
+        The one record a caller that only wants the serving model reads: no verdict, no
+        directory and no earlier activation.
+        """
+        return self._activations.latest(task_id)
+
     def desired_state(self, task_id: str) -> ServingState:
         """Read ``<serving_dir>/<task_id>.toml`` again; raise ``ServingStateError`` when it is not a valid one."""
         return load_serving_state(self._serving_dir, task_id)
@@ -232,17 +240,14 @@ class ModelVersions:
         desired = self.desired_state(task.task_id)
         return self._reconciler.reconcile(task, desired, self.snapshot(task.task_id))
 
-    def load_serving(
-        self, task: TaskDefinition, versions: TaskModelVersions
-    ) -> LoadedServingModel | None:
-        """Load the serving model of ``versions``, a snapshot of ``task``; ``None`` before any activation.
+    def load_serving(self, task: TaskDefinition, serving: RecordedActivation) -> LoadedServingModel:
+        """Load the serving model ``serving`` names: a snapshot's ``serving`` or ``serving_activation``.
 
-        Raises ``ModelNotStoredError``, ``ModelSha256MismatchError`` or
-        ``ModelNotServableError``, as the other two loads do.
+        Needs no gate verdict. Raises ``ModelNotStoredError``, ``ModelSha256MismatchError``
+        or ``ModelNotServableError``, as the other two loads do, and ``ValueError`` for an
+        activation of another task.
         """
-        serving = versions.serving
-        if serving is None:
-            return None
+        _require_same_task(task, serving.activation.task_id)
         loaded = self._load(task, serving.model_sha256, serving.activation.provenance)
         return LoadedServingModel(loaded.model, loaded.sha256, serving)
 
@@ -250,6 +255,7 @@ class ModelVersions:
         self, task: TaskDefinition, versions: TaskModelVersions
     ) -> LoadedModel | None:
         """Load the platform model of ``versions``, a snapshot of ``task``; ``None`` before it has one."""
+        _require_same_task(task, versions.task_id)
         sha256 = versions.platform_sha256
         return None if sha256 is None else self._load(task, sha256, Provenance.PLATFORM)
 
@@ -396,6 +402,11 @@ class ModelVersions:
                 activated_at=self._clock(),
             )
         )
+
+
+def _require_same_task(task: TaskDefinition, task_id: str) -> None:
+    if task_id != task.task_id:
+        raise ValueError(f"the model versions of {task_id} cannot load a model of {task.task_id}")
 
 
 def open_model_versions(

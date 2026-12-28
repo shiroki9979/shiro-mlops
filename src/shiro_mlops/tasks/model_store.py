@@ -80,6 +80,13 @@ class ArtifactTaskMismatchError(ValueError):
 class ModelSha256MismatchError(ValueError):
     """The model directory's hash is not its name, so its files are not parsed."""
 
+    def __init__(self, directory: Path, *, actual: str, expected: str) -> None:
+        super().__init__(
+            f"Model in {directory} hashes to {actual}, not its name {expected}; it is not servable"
+        )
+        self.actual = actual
+        self.expected = expected
+
 
 class ModelNotStoredError(LookupError):
     """No directory of the task is named by the requested SHA-256."""
@@ -194,9 +201,7 @@ def verified_directory(root: Path, task_id: str, sha256: str) -> Path:
         raise ModelNotStoredError(f"model {sha256} is not stored in {directory.parent}")
     actual = model_directory_sha256(directory)
     if actual != sha256:
-        raise ModelSha256MismatchError(
-            f"Model in {directory} hashes to {actual}, not its name {sha256}; it is not servable"
-        )
+        raise ModelSha256MismatchError(directory, actual=actual, expected=sha256)
     return directory
 
 

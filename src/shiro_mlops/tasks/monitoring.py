@@ -286,9 +286,9 @@ def monitor_serving(
     """
     report = _record_report(task, desired, records, as_of)
     versions = records.models.snapshot(task.task_id)
-    serving = records.models.load_serving(task, versions)
-    if serving is None:
+    if versions.serving is None:
         return report
+    serving = records.models.load_serving(task, versions.serving)
     return _with_serving_model(
         report, serving, versions, _Replay(task, runtime, as_of), desired, records
     )
@@ -446,7 +446,7 @@ def _platform_evaluation(
     except (ModelNotStoredError, ModelSha256MismatchError, ModelNotServableError) as error:
         return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
     if loaded is None:
-        return (), ()
+        raise RuntimeError(f"{platform_sha256} is the platform model but was not loaded")
     platform = Contender(loaded.sha256, loaded.model)
     evaluation = replay.evaluate(
         EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, against=serving

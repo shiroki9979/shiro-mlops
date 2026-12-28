@@ -360,7 +360,7 @@ def check_serving_models(
     for task_id in sorted(tasks or deployed_tasks()):
         name = f"{task_id} serving model"
         try:
-            latest = models.snapshot(task_id).serving
+            latest = models.serving_activation(task_id)
             serving = readiness(task_id).get("serving_sha")
             status, detail = _serving_model(latest, serving, loads)
         except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查

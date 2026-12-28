@@ -45,6 +45,7 @@ from shiro_mlops.tasks.monitoring import (
     monitor_serving,
 )
 from shiro_mlops.tasks.output_contracts import HealthStatus
+from shiro_mlops.tasks.reconciler import Reconciliation
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingState
@@ -160,27 +161,27 @@ class _Models:
         return DeclaredModel(_ScaledActual(self._series, factor), declaration)
 
 
-class _DoubledVersions(ModelVersions):
-    """The recorded model versions, loading ``_Models``' doubles in place of stored artifacts."""
+@dataclass(frozen=True)
+class _DoubledVersions:
+    """What monitoring asks of ``ModelVersions``: every answer is ``recorded``'s, only the files are doubles."""
 
-    def __init__(self, recorded: ModelVersions, models: _Models) -> None:
-        vars(self).update(vars(recorded))
-        self._models = models
+    recorded: ModelVersions
+    doubles: _Models
 
-    def load_serving(
-        self, task: TaskDefinition, versions: TaskModelVersions
-    ) -> LoadedServingModel | None:
-        serving = versions.serving
-        if serving is None:
-            return None
+    def snapshot(self, task_id: str) -> TaskModelVersions:
+        return self.recorded.snapshot(task_id)
+
+    def plan(self, task: TaskDefinition, desired: ServingState) -> Reconciliation:
+        return self.recorded.plan(task, desired)
+
+    def load_serving(self, task: TaskDefinition, serving: RecordedActivation) -> LoadedServingModel:
         sha256 = serving.model_sha256
-        return LoadedServingModel(self._models.load(sha256), sha256, serving)
+        return LoadedServingModel(self.doubles.load(sha256), sha256, serving)
 
-    def load_platform(
-        self, task: TaskDefinition, versions: TaskModelVersions
-    ) -> LoadedModel | None:
+    def load_platform(self, task: TaskDefinition, versions: TaskModelVersions) -> LoadedModel:
         sha256 = versions.platform_sha256
-        return None if sha256 is None else LoadedModel(self._models.load(sha256), sha256)
+        assert sha256 is not None, "monitoring loads a platform model only when there is one"
+        return LoadedModel(self.doubles.load(sha256), sha256)
 
 
 @pytest.fixture

@@ -259,7 +259,8 @@ class HandoffEvaluator:
         not servable) raises before any verdict.
         """
         candidate = self._models.load_handoff(task, sha256)
-        serving = self._models.load_serving(task, self._models.snapshot(task.task_id))
+        activation = self._models.serving_activation(task.task_id)
+        serving = None if activation is None else self._models.load_serving(task, activation)
         match = GateMatch(
             task,
             Contender(candidate.sha256, candidate.model),

@@ -1,20 +1,25 @@
 """The API process's deployed tasks: model state, readiness and prediction through one module."""
 
+import errno
+import os
 import shutil
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import MAX_HORIZON_HOURS
-from shiro_mlops.data.activation_store import ActivationStore
+from shiro_mlops.data.activation_store import ActivationStore, RecordedActivation
 from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
@@ -37,6 +42,7 @@ from shiro_mlops.service.served_tasks import (
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskError, deployed_task
+from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingStateError
 from shiro_mlops.tasks.types.base import TaskModel
@@ -157,14 +163,14 @@ def test_unreadable_activations_leave_only_their_own_task_unserved(
         other.task_id, declared_for(fitted_task_model, other.task_id)
     )
     activate(model_host, other.task_id, saved.sha256)
-    read = ActivationStore.history
+    read = ActivationStore.latest
 
-    def refuse_the_broken_task(store: ActivationStore, task_id: str) -> tuple:
+    def refuse_the_broken_task(store: ActivationStore, task_id: str) -> RecordedActivation | None:
         if task_id == broken.task_id:
             raise OperationalError("SELECT", {}, Exception("connection refused"))
         return read(store, task_id)
 
-    monkeypatch.setattr(ActivationStore, "history", refuse_the_broken_task)
+    monkeypatch.setattr(ActivationStore, "latest", refuse_the_broken_task)
 
     served = ServedTasks.load(
         {broken.task_id: broken, other.task_id: other},
@@ -493,6 +499,104 @@ def test_startup_fails_when_the_newest_activation_names_an_unservable_model(
     assert _outcomes(loads) == [(broken.sha256, LoadOutcome.FAILED)]
 
 
+def _make_unreadable(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Refuse to look into ``directory`` as missing permissions do, even for root users."""
+
+    def refusing(read: Callable[[Path], object]) -> Callable[[Path], object]:
+        def refuse(path: Path) -> object:
+            if path.is_relative_to(directory):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            return read(path)
+
+        return refuse
+
+    for name in ("is_dir", "iterdir"):
+        monkeypatch.setattr(Path, name, refusing(getattr(Path, name)))
+
+
+def _drop_gate_verdicts(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE gate_verdict"))
+
+
+def test_startup_fails_when_the_activated_models_directory_cannot_be_read(
+    model_host: ModelHost,
+    serving_repo: TimeSeriesRepository,
+    fitted_task_model: TaskModel,
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The activation was read, so this is a failed load, not an unreadable activation."""
+    saved = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    loads = ModelLoadStore(sqlite_engine)
+    _make_unreadable(monkeypatch, settings.models_dir / DYNAMIC_HORIZON_FORECAST)
+
+    with pytest.raises(StartupLoadError, match=f"{saved.sha256}: PermissionError: "):
+        _load(model_host, serving_repo, loads)
+
+    assert _outcomes(loads) == [(saved.sha256, LoadOutcome.FAILED)]
+
+
+def test_unreadable_gate_verdicts_stop_neither_startup_nor_a_hot_swap(
+    model_host: ModelHost,
+    serving_repo: TimeSeriesRepository,
+    fitted_task_model: TaskModel,
+    sqlite_engine: Engine,
+) -> None:
+    """Only the newest activation says which model serves; no verdict is needed to load it."""
+    old = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    new = model_host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)
+    )
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, old.sha256)
+    _drop_gate_verdicts(sqlite_engine)
+    loads = ModelLoadStore(sqlite_engine)
+
+    served = _load(model_host, serving_repo, loads)
+    started_with = served.served_models()[DYNAMIC_HORIZON_FORECAST].state
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, new.sha256)
+    served.refresh()
+    swapped_to = served.served_models()[DYNAMIC_HORIZON_FORECAST].state
+
+    assert isinstance(started_with, Loaded) and isinstance(swapped_to, Loaded)
+    assert (started_with.sha256, swapped_to.sha256) == (old.sha256, new.sha256)
+    assert _outcomes(loads) == [
+        (old.sha256, LoadOutcome.LOADED),
+        (new.sha256, LoadOutcome.LOADED),
+    ]
+
+
+def test_an_idle_poll_reads_only_the_newest_activation(
+    model_host: ModelHost,
+    serving_repo: TimeSeriesRepository,
+    fitted_task_model: TaskModel,
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It runs every 30 seconds: no verdict, no directory and no activation history is read."""
+    saved = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    served = _load(model_host, serving_repo)
+    _drop_gate_verdicts(sqlite_engine)
+    _make_unreadable(monkeypatch, settings.DATA_DIR)
+    statements: list[str] = []
+    event.listen(
+        sqlite_engine,
+        "before_cursor_execute",
+        lambda _conn, _cursor, statement, *_rest: statements.append(statement),
+    )
+
+    with caplog.at_level("INFO", logger="shiro_mlops.service.served_tasks"):
+        served.refresh()
+
+    assert caplog.records == []
+    [statement] = statements
+    assert "FROM activation" in statement
+    assert "LIMIT" in statement
+
+
 def test_a_missing_or_damaged_model_is_recorded_with_its_reason(
     model_host: ModelHost, serving_repo: TimeSeriesRepository, sqlite_engine: Engine
 ) -> None:
@@ -501,14 +605,17 @@ def test_a_missing_or_damaged_model_is_recorded_with_its_reason(
     served = _load(model_host, serving_repo, loads)
     saved = install_model_double(model_host)
     (saved.directory / "model.txt").write_text("tampered", encoding="utf-8")
+    tampered_sha256 = model_directory_sha256(saved.directory)
     served.refresh()
     shutil.rmtree(saved.directory)
     served.refresh()
 
     damaged, missing = [r.load.reason for r in loads.history(DYNAMIC_HORIZON_FORECAST)]
 
-    assert damaged is not None
-    assert damaged.startswith("not servable: servability-sha256-mismatch at <artifact>: ")
+    assert damaged == (
+        "not servable: servability-sha256-mismatch at <artifact>: "
+        f"directory hash is {tampered_sha256}, expected {saved.sha256}"
+    )
     assert missing == f"model {saved.sha256} is not stored in {saved.directory.parent}"
 
 

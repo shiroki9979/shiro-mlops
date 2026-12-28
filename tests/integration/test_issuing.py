@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import MAX_HORIZON_HOURS
+from shiro_mlops.data.activation_store import RecordedActivation
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -27,8 +28,9 @@ from shiro_mlops.pipelines.task_pipelines import (
     MODEL_SHA256_METADATA,
     TaskPipelineNames,
 )
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.model_store import SavedModel
+from shiro_mlops.tasks.model_store import ModelNotStoredError, SavedModel
 from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.servability import ServabilityRule
 from tests.helpers import (
@@ -260,7 +262,11 @@ def test_model_that_cannot_be_loaded_while_the_directory_still_holds_one_waits_f
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Training replaced the directory between the two reads: there is no skip reason to borrow."""
-    monkeypatch.setattr(ModelVersions, "load_serving", lambda *_args, **_kwargs: None)
+
+    def gone(_models: ModelVersions, _task: TaskDefinition, serving: RecordedActivation) -> None:
+        raise ModelNotStoredError(f"model {serving.model_sha256} is not stored")
+
+    monkeypatch.setattr(ModelVersions, "load_serving", gone)
 
     outcome = _issue(repo, dagster_instance, model_host)
 

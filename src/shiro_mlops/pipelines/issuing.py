@@ -124,16 +124,14 @@ def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel
     """
     decision = issuing_decision(instance, models=models)
     if decision.runs:
-        try:
-            loaded = models.load_serving(
-                deployed_task(ISSUED_FORECAST_TASK), models.snapshot(ISSUED_FORECAST_TASK)
-            )
-        except (ModelSha256MismatchError, ModelNotServableError) as error:
-            return ModelUnavailable(str(error))
-        except ModelNotStoredError:
-            loaded = None
-        if loaded is not None:
-            return loaded
+        serving = models.serving_activation(ISSUED_FORECAST_TASK)
+        if serving is not None:
+            try:
+                return models.load_serving(deployed_task(ISSUED_FORECAST_TASK), serving)
+            except ModelNotStoredError:
+                pass
+            except (ModelSha256MismatchError, ModelNotServableError) as error:
+                return ModelUnavailable(str(error))
         decision = issuing_decision(instance, models=models)
     return ModelUnavailable(
         decision.skip_reason

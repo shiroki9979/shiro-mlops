@@ -210,7 +210,8 @@ class HandoffHost:
 
     def serving(self, task_id: str) -> str | None:
         """The SHA-256 the task's newest activation names; ``None`` before its first."""
-        return self.models.snapshot(task_id).serving_sha256
+        serving = self.models.serving_activation(task_id)
+        return None if serving is None else serving.model_sha256
 
     def delete(self, sha256: str) -> Path:
         """Delete a package that never served and awaits no verdict; return where it was."""
