@@ -43,7 +43,6 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import (
@@ -67,7 +66,7 @@ from shiro_mlops.tasks.output_contracts import (
     HealthStatus,
     get_output_contract,
 )
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler, ReconcileRejection
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
 
@@ -113,7 +112,6 @@ class PlatformRecords:
     models: ModelVersions
     verdicts: GateVerdictStore
     loads: ModelLoadStore
-    worktree_updates: WorktreeUpdateStore
     servability: ServabilityReportStore
     track_record: ForecastTrackRecordStore | None = None
 
@@ -172,7 +170,7 @@ class ServingModel:
 
 @dataclass(frozen=True)
 class DesiredState:
-    """The reconciler's plan for the desired state, as ``Reconciler.plan`` decides it."""
+    """The reconciler's plan for the desired state, as ``ModelVersions.plan`` decides it."""
 
     pinned_model: str | None
     outcome: ReconcileOutcome
@@ -390,9 +388,7 @@ def _with_serving_model(
 
 
 def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecords) -> DesiredState:
-    plan = Reconciler(records.models.store, records.verdicts, records.worktree_updates).plan(
-        task, desired
-    )
+    plan = records.models.plan(task, desired)
     return DesiredState(
         pinned_model=desired.pinned_model,
         outcome=plan.outcome,

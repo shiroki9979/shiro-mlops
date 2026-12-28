@@ -670,7 +670,7 @@ def test_failing_tick_closes_the_instance_it_opened(
     def unreadable(*_: object, **__: object) -> None:
         raise OSError("serving state unreadable")
 
-    monkeypatch.setattr("shiro_mlops.pipelines.task_pipelines.load_serving_state", unreadable)
+    monkeypatch.setattr("shiro_mlops.tasks.model_versions.load_serving_state", unreadable)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     (tmp_path / "instance").mkdir()
     with DagsterInstance.local_temp(tempdir=str(tmp_path / "instance")) as instance:

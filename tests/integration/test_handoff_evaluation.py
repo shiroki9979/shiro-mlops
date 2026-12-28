@@ -44,6 +44,7 @@ from shiro_mlops.tasks.model_store import model_directory, model_directory_sha25
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
+from shiro_mlops.tasks.serving_state import ServingStateError
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
 TASK = DYNAMIC_HORIZON_FORECAST
@@ -263,6 +264,16 @@ def test_a_submission_is_checked_then_gated_against_the_serving_model_in_one_run
     assert _verdicts(engine, sha256) == [(Verdict.INCONCLUSIVE, serving)]
     assert request.tags[pipeline.HANDOFF_REASON_TAG] == "submitted"
     assert _tick(test_repo) == []
+
+
+def test_an_invalid_desired_state_fails_the_tick_though_a_submission_is_due(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    _submit(test_repo.engine)
+    (settings.serving_dir / f"{TASK}.toml").write_text("auto_train = 1\n", encoding="utf-8")
+
+    with pytest.raises(ServingStateError, match=f"serving/{TASK}.toml"):
+        _tick(test_repo)
 
 
 def test_a_source_revision_not_on_dev_is_not_servable_and_never_gated(

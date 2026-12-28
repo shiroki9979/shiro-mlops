@@ -2,7 +2,9 @@
 
 ``TaskModelVersions`` derives every answer from the records it is given, so those tests
 use no database; ``open_model_versions`` is tested on SQLite and a temporary directory.
-Expected values come from #533 and ADR-0020 §2.4 to §2.6.
+Expected values come from #533, #534 and ADR-0020 §2.4 to §2.6. What
+``ModelVersions.plan`` and ``reconcile`` decide is tested in
+``tests/unit/test_model_versions_reconciliation.py``.
 """
 
 from __future__ import annotations
@@ -28,12 +30,14 @@ from shiro_mlops.data.gate_verdict_store import (
 from shiro_mlops.tasks.model_store import model_directory
 from shiro_mlops.tasks.model_versions import ModelVersions, TaskModelVersions, open_model_versions
 from shiro_mlops.tasks.platform_model import PlatformModel
+from shiro_mlops.tasks.serving_state import ServingState, ServingStateError
 from tests.helpers import (
     activation,
     gate_verdict,
     record_activation,
     record_verdict,
     store_named_model,
+    write_desired_state,
 )
 
 TASK = "sample_task"
@@ -246,3 +250,38 @@ def test_a_model_stored_while_the_records_are_read_is_not_listed_without_its_ver
 
     assert versions.platform is None
     assert versions.stored_sha256s(Provenance.PLATFORM) == ()
+
+
+def test_the_desired_state_is_read_again_each_time_it_is_asked_for(
+    sqlite_engine: Engine, tmp_path: Path
+) -> None:
+    models = _opened(sqlite_engine, tmp_path)
+    write_desired_state(tmp_path / "serving", TASK, pinned=A)
+    pinned = models.desired_state(TASK)
+    write_desired_state(tmp_path / "serving", TASK, auto_train=False)
+
+    assert pinned == ServingState(TASK, pinned_model=A, auto_train=True)
+    assert models.desired_state(TASK) == ServingState(TASK, pinned_model=None, auto_train=False)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "pinned_model = \n", "auto_train = 'yes'\n"],
+    ids=["missing", "not TOML", "breaks the schema"],
+)
+def test_an_unreadable_desired_state_fails_only_the_questions_that_need_it(
+    sqlite_engine: Engine, tmp_path: Path, content: str | None
+) -> None:
+    models = _opened(sqlite_engine, tmp_path)
+    serving = store_named_model(tmp_path / "models", TASK, "serving")
+    won = record_verdict(sqlite_engine, TASK, serving, at=_at(1))
+    record_activation(sqlite_engine, TASK, serving, basis_record_id=won.id, at=_at(2))
+    if content is not None:
+        write_desired_state(tmp_path / "serving", TASK)
+        (tmp_path / "serving" / f"{TASK}.toml").write_text(content, encoding="utf-8")
+
+    versions = models.snapshot(TASK)
+
+    assert (versions.serving_sha256, versions.platform_sha256) == (serving, serving)
+    with pytest.raises(ServingStateError, match=f"serving/{TASK}.toml"):
+        models.desired_state(TASK)

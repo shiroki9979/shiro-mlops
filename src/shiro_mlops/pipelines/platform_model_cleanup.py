@@ -17,13 +17,11 @@ from dagster import (
     schedule,
 )
 
-from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.retention import TaskRetention, clean_platform_models
-from shiro_mlops.tasks.serving_state import load_serving_state
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與
 # cron 由 smoke_check.PLATFORM_MODEL_CLEANUP_SCHEDULES 重述，連同文件第 13 項一起修改
@@ -39,7 +37,7 @@ def clean_platform_models_op(context: OpExecutionContext) -> None:
     engine = getattr(context.resources, TIME_SERIES_REPO).engine
     models = platform_model_versions(engine)
     tasks = deployed_tasks()
-    desired = {task_id: load_serving_state(settings.serving_dir, task_id) for task_id in tasks}
+    desired = {task_id: models.desired_state(task_id) for task_id in tasks}
     now = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
     for task_id in sorted(tasks):
         cleanup = clean_platform_models(TaskRetention(task_id, models, desired[task_id]), now=now)

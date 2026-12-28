@@ -48,11 +48,12 @@ from shiro_mlops.pipelines.assets import (
     raw_cwa_station_observation,
     raw_cwa_township_forecast,
 )
-from shiro_mlops.pipelines.serving_reconciler import platform_reconciler, reconcile_tasks
+from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
 from shiro_mlops.pipelines.task_pipelines import (
     TaskPipelineNames,
     build_task_pipeline,
     build_task_pipelines,
+    platform_model_versions,
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
@@ -694,7 +695,7 @@ def test_monitoring_replays_the_activated_platform_model_and_publishes_its_repor
     )
     winner = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
     reconcile_tasks(
-        platform_reconciler(test_repo.engine),
+        platform_model_versions(test_repo.engine),
         {DYNAMIC_HORIZON_FORECAST: deployed_tasks()[DYNAMIC_HORIZON_FORECAST]},
         write=True,
     )

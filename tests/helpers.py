@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import math
+import shutil
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -71,7 +72,7 @@ from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
-from shiro_mlops.tasks.declaration import DeclaredReferencePoint
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import ModelStore, SavedModel, store_directory
@@ -303,6 +304,22 @@ def store_named_model(root: Path, task_id: str, name: str) -> str:
         source = Path(directory) / "model"
         source.mkdir()
         (source / "model.txt").write_text(name, encoding="utf-8")
+        return store_directory(root, task_id, source).sha256
+
+
+def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:
+    """Store a copy of the golden ``recursive_regression`` artifact; return its SHA-256.
+
+    ``declared`` replaces top-level fields of its declaration, which also makes copies
+    distinct. Unless it breaks a rule, the copy is servable for ``dynamic_horizon_forecast``.
+    """
+    golden = FIXTURES_DIR / "artifacts" / "recursive_regression" / "format_v1"
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "artifact"
+        shutil.copytree(golden, source)
+        path = source / DECLARATION_FILE
+        declaration = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**declaration, **declared}), encoding="utf-8")
         return store_directory(root, task_id, source).sha256
 
 

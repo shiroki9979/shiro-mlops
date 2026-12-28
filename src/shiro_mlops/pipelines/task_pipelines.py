@@ -76,7 +76,7 @@ from shiro_mlops.tasks.runner import (
     training_table,
 )
 from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import ServingStateError, load_serving_state
+from shiro_mlops.tasks.serving_state import ServingStateError
 
 TIME_SERIES_REPO = "time_series_repo"
 # 目標序列來源對應其推算資產，僅供 lineage；訓練只讀該資產寫入的資料表。
@@ -262,15 +262,20 @@ def platform_model_versions(engine: Engine) -> ModelVersions:
     later calls find nothing to adopt. The API mounts the models read-only and never
     adopts.
     """
-    models = open_model_versions(
+    models = _open_without_adopting(engine)
+    for task_id in sorted(deployed_tasks()):
+        models.store.adopt_existing(task_id)
+    return models
+
+
+def _open_without_adopting(engine: Engine) -> ModelVersions:
+    """The same model versions for a caller that asks only for a desired state; touches no database."""
+    return open_model_versions(
         engine,
         models_root=settings.models_dir,
         handoffs_root=settings.handoffs_dir,
         serving_dir=settings.serving_dir,
     )
-    for task_id in sorted(deployed_tasks()):
-        models.store.adopt_existing(task_id)
-    return models
 
 
 def _require_servable(engine: Engine, task: TaskDefinition, directory: Path, sha256: str) -> None:
@@ -375,7 +380,7 @@ def _remove_replaced(task_id: str, replaced_sha256: str, models: ModelVersions) 
     fails on the same file until it is fixed.
     """
     try:
-        desired = load_serving_state(settings.serving_dir, task_id)
+        desired = models.desired_state(task_id)
     except ServingStateError as error:
         return ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
     removed = remove_replaced_platform_model(
@@ -480,11 +485,12 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
     )
     def monitoring(context: AssetExecutionContext) -> dict[str, Any]:
         engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        records = _platform_records(engine, task)
         report = monitor_serving(
             task,
             _runtime(context),
-            load_serving_state(settings.serving_dir, task.task_id),
-            _platform_records(engine, task),
+            records.models.desired_state(task.task_id),
+            records,
             as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
         )
         for warning in report.warnings:
@@ -504,7 +510,6 @@ def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
         models=platform_model_versions(engine),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
-        worktree_updates=WorktreeUpdateStore(engine),
         servability=ServabilityReportStore(engine),
         track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
     )
@@ -562,7 +567,8 @@ def _training_schedule(
         required_resource_keys={TIME_SERIES_REPO},
     )
     def training_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-        if not load_serving_state(settings.serving_dir, names.task_id).auto_train:
+        engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        if not _open_without_adopting(engine).desired_state(names.task_id).auto_train:
             return SkipReason(
                 f"auto_train = false in serving/{names.task_id}.toml; scheduled training is "
                 f"off, and a manual {names.training_job} run still trains."

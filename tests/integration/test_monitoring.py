@@ -23,7 +23,6 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
@@ -117,7 +116,6 @@ def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> PlatformRecords:
         ),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
-        worktree_updates=WorktreeUpdateStore(engine),
         servability=ServabilityReportStore(engine),
         track_record=ForecastTrackRecordStore(engine),
     )
