@@ -124,7 +124,12 @@ def isolated_models_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 @pytest.fixture
 def model_store(isolated_models_dir: Path, sqlite_engine: Engine) -> ModelStore:
     """The model store on the isolated model root, reading activations from the test database."""
-    return ModelStore(isolated_models_dir, ActivationStore(sqlite_engine), clock=fixture_clock)
+    return ModelStore(
+        isolated_models_dir,
+        ActivationStore(sqlite_engine),
+        handoffs_root=settings.handoffs_dir,
+        clock=fixture_clock,
+    )
 
 
 @pytest.fixture

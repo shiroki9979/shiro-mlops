@@ -106,7 +106,7 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
         store=repository.issued_forecast_store,
         runtime=TaskRuntime.from_composition_root(repository),
         instance=context.instance,
-        models=platform_model_versions(repository.engine).store,
+        models=platform_model_versions(repository.engine),
     )
     match outcome:
         case Issued(forecast=forecast):

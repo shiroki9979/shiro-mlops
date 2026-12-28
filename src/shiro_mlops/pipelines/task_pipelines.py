@@ -62,10 +62,9 @@ from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import Contender, GateMatch, gate_candidate
-from shiro_mlops.tasks.model_store import load_model_with_sha256, model_directory_sha256
+from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
-from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.retention import TaskRetention, remove_replaced_platform_model
 from shiro_mlops.tasks.runner import (
     TaskNotReady,
@@ -332,6 +331,8 @@ def gate_platform_result(
 ) -> GatedResult:
     """Gate the result against the platform model (the naive baseline before one exists).
 
+    A platform model that does not load (``ModelVersions.load_platform``: not stored,
+    another hash or not servable) fails the run before any verdict.
     Only a ``passed`` result is stored, and its verdict makes it the platform model;
     ``failed`` and ``inconclusive`` leave the platform model as it was. The platform
     model a winner replaces is removed at once if it never served (``_remove_replaced``).
@@ -341,16 +342,8 @@ def gate_platform_result(
     """
     models = platform_model_versions(engine)
     verdicts = GateVerdictStore(engine)
-    opponent_sha256 = platform_model_sha256(
-        task.task_id, activations=models.store.activations, verdicts=verdicts
-    )
-    opponent = (
-        None
-        if opponent_sha256 is None
-        else Contender(
-            opponent_sha256, load_model_with_sha256(models.store.root, task, opponent_sha256).model
-        )
-    )
+    platform = models.load_platform(task, models.snapshot(task.task_id))
+    opponent = None if platform is None else Contender(platform.sha256, platform.model)
     outcome = gate_candidate(
         GateMatch(task, candidate, opponent, Provenance.PLATFORM, as_of=as_of), runtime, verdicts
     )
@@ -361,9 +354,9 @@ def gate_platform_result(
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
-    if opponent_sha256 is None:
+    if opponent is None:
         return GatedResult(outcome.recorded, installed=saved.directory)
-    replaced = _remove_replaced(task.task_id, opponent_sha256, models)
+    replaced = _remove_replaced(task.task_id, opponent.sha256, models)
     return GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
 
 

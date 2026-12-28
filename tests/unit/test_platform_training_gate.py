@@ -24,6 +24,7 @@ from shiro_mlops.data.gate_verdict_store import (
 )
 from shiro_mlops.pipelines import task_pipelines
 from shiro_mlops.pipelines.task_pipelines import GatedResult, gate_platform_result
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.gate import Contender, GateOutcome
 from shiro_mlops.tasks.model_store import (
@@ -32,6 +33,7 @@ from shiro_mlops.tasks.model_store import (
     model_directory,
     model_directory_sha256,
 )
+from shiro_mlops.tasks.model_versions import ModelVersions, TaskModelVersions
 
 TASK = deployed_task(DYNAMIC_HORIZON_FORECAST)
 AS_OF = datetime(2026, 12, 1, 0, 0)
@@ -98,12 +100,16 @@ def stub_gate(monkeypatch: pytest.MonkeyPatch) -> list[Verdict]:
         return GateOutcome(recorded, evaluated=True)
 
     monkeypatch.setattr(task_pipelines, "gate_candidate", gate)
-    monkeypatch.setattr(
-        task_pipelines,
-        "load_model_with_sha256",
-        lambda root, task, sha256: LoadedModel(_FileModel("loaded"), sha256),  # type: ignore[arg-type]
-    )
+    monkeypatch.setattr(ModelVersions, "load_platform", _load_stand_in)
     return queued
+
+
+def _load_stand_in(
+    models: ModelVersions, task: TaskDefinition, versions: TaskModelVersions
+) -> LoadedModel | None:
+    """The stand-in models hold no artifact, so none is checked or read."""
+    sha256 = versions.platform_sha256
+    return None if sha256 is None else LoadedModel(_FileModel("loaded"), sha256)  # type: ignore[arg-type]
 
 
 def _gate(engine: Engine, candidate: Contender) -> GatedResult:

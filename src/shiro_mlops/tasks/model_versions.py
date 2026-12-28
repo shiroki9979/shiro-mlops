@@ -10,6 +10,13 @@ read. A caller that wants newer answers takes another snapshot.
   model. Whether its files are still stored is a separate answer; the models a task can
   be rolled back to are those for which both hold.
 
+A model is loaded here and nowhere else in the platform, named by what it is: the serving
+model, the platform model (both of one snapshot) or a hand-off package. Every load has
+the same strength (ADR-0020 §2.7): the directory is stored, hashes to its name and passes
+the servability check of the platform as it is now, and only then is it loaded. The check
+of a load writes no ``servability_report`` and does not judge the ancestry rule
+(``source_revision_on_dev``); only a hand-off's recorded check does.
+
 Dagster, the API, the smoke check and the hand-off CLI each open their ``ModelVersions``
 with ``open_model_versions`` and their own paths. Opening adopts nothing: moving a model
 of the earlier layout (``ModelStore.adopt_existing``) is a separate step only the
@@ -26,10 +33,28 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import ActivationStore, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, RecordedGateVerdict
-from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.artifact import read_artifact
+from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.tasks.model_store import LoadedModel, ModelStore, shared_lock, verified_directory
 from shiro_mlops.tasks.platform_model import PlatformModel, platform_model
+from shiro_mlops.tasks.servability import ServabilityReport, check_servability
 
 _RecordT = TypeVar("_RecordT")
+
+
+class ModelNotServableError(ValueError):
+    """The stored model fails the servability check, so it is not loaded; ``report`` is that check's."""
+
+    def __init__(self, task_id: str, sha256: str, report: ServabilityReport) -> None:
+        super().__init__(f"model {sha256} of {task_id} is {report.to_text()}")
+        self.report = report
+
+
+@dataclass(frozen=True)
+class LoadedServingModel(LoadedModel):
+    """The loaded serving model and the activation that names it."""
+
+    activation: RecordedActivation
 
 
 @dataclass(frozen=True)
@@ -115,7 +140,7 @@ class TaskModelVersions:
 class ModelVersions:
     """The entry to every task's model versions; open it with ``open_model_versions``.
 
-    ``store`` is for the callers that still reconcile, load, write or adopt through
+    ``store`` is for the callers that still reconcile, write or adopt through
     ``ModelStore``. ``serving_dir`` holds the desired-state files; no snapshot reads them.
     """
 
@@ -139,6 +164,42 @@ class ModelVersions:
             verdicts=self._verdicts.history(task_id),
             stored=stored,
         )
+
+    def load_serving(
+        self, task: TaskDefinition, versions: TaskModelVersions
+    ) -> LoadedServingModel | None:
+        """Load the serving model of ``versions``, a snapshot of ``task``; ``None`` before any activation.
+
+        Raises ``ModelNotStoredError``, ``ModelSha256MismatchError`` or
+        ``ModelNotServableError``, as the other two loads do.
+        """
+        serving = versions.serving
+        if serving is None:
+            return None
+        loaded = self._load(task, serving.model_sha256, serving.activation.provenance)
+        return LoadedServingModel(loaded.model, loaded.sha256, serving)
+
+    def load_platform(
+        self, task: TaskDefinition, versions: TaskModelVersions
+    ) -> LoadedModel | None:
+        """Load the platform model of ``versions``, a snapshot of ``task``; ``None`` before it has one."""
+        sha256 = versions.platform_sha256
+        return None if sha256 is None else self._load(task, sha256, Provenance.PLATFORM)
+
+    def load_handoff(self, task: TaskDefinition, sha256: str) -> LoadedModel:
+        """Load the hand-off package ``sha256`` of ``task``, whatever its records say."""
+        return self._load(task, sha256, Provenance.HANDOFF)
+
+    def _load(self, task: TaskDefinition, sha256: str, provenance: Provenance) -> LoadedModel:
+        root = self.store.root_for(provenance)
+        # WHY-NOT(shared_lock): 檢查到載入持同一把鎖；分開持鎖時，保留清理可能在兩者之間刪掉目錄，
+        # 接軌已寫生效紀錄而檔案尚未就位時也會誤判為不在存放區。
+        with shared_lock(root, task.task_id):
+            directory = verified_directory(root, task.task_id, sha256)
+            report = check_servability(directory, task, expected_sha256=sha256)
+            if not report.servable:
+                raise ModelNotServableError(task.task_id, sha256, report)
+            return LoadedModel(read_artifact(directory), sha256)
 
 
 def open_model_versions(

@@ -45,7 +45,8 @@ from shiro_mlops.data.servability_report_store import (
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import Contender, GateMatch, GateOutcome, gate_candidate
-from shiro_mlops.tasks.model_store import ModelStore, load_model_with_sha256, model_directory
+from shiro_mlops.tasks.model_store import model_directory
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.reconciler import Reconciler, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityReport, check_servability
@@ -138,18 +139,18 @@ def _judged_on(verdicts: Sequence[RecordedGateVerdict], day: date) -> bool:
 
 
 class HandoffEvaluator:
-    """Decide which packages are due and evaluate one; ``models`` needs its ``handoffs_root``."""
+    """Decide which packages are due and evaluate one."""
 
     def __init__(
         self,
-        models: ModelStore,
+        models: ModelVersions,
         records: HandoffRecords,
         *,
         clock: Callable[[], datetime] = taiwan_now,
     ) -> None:
         self._models = models
         self._records = records
-        self._reconciler = Reconciler(models, records.verdicts, records.worktree_updates)
+        self._reconciler = Reconciler(models.store, records.verdicts, records.worktree_updates)
         self._clock = clock
 
     def due(
@@ -239,7 +240,9 @@ class HandoffEvaluator:
     def _check(self, task: TaskDefinition, sha256: str) -> ServabilityReport:
         submissions = self._records.handoffs.for_model(sha256)
         on_dev = bool(submissions) and submissions[-1].handoff.source_revision_on_dev
-        directory = model_directory(self._models.root_for(Provenance.HANDOFF), task.task_id, sha256)
+        directory = model_directory(
+            self._models.store.root_for(Provenance.HANDOFF), task.task_id, sha256
+        )
         report = check_servability(
             directory, task, expected_sha256=sha256, source_revision_on_dev=lambda _: on_dev
         )
@@ -259,19 +262,19 @@ class HandoffEvaluator:
     def _gate(
         self, task: TaskDefinition, sha256: str, runtime: TaskRuntime, *, as_of: datetime
     ) -> GateOutcome:
-        """Gate the package against the model serving now, the naive baseline before any."""
-        candidate = load_model_with_sha256(
-            self._models.root_for(Provenance.HANDOFF), task, sha256
-        ).model
-        serving = self._models.activations.latest(task.task_id)
-        opponent = None
-        if serving is not None:
-            loaded = load_model_with_sha256(
-                self._models.root_for(serving.activation.provenance), task, serving.model_sha256
-            )
-            opponent = Contender(serving.model_sha256, loaded.model)
+        """Gate the package against the model serving now, the naive baseline before any.
+
+        Either side that does not load (``ModelVersions``: not stored, another hash or
+        not servable) raises before any verdict.
+        """
+        candidate = self._models.load_handoff(task, sha256)
+        serving = self._models.load_serving(task, self._models.snapshot(task.task_id))
         match = GateMatch(
-            task, Contender(sha256, candidate), opponent, Provenance.HANDOFF, as_of=as_of
+            task,
+            Contender(candidate.sha256, candidate.model),
+            None if serving is None else Contender(serving.sha256, serving.model),
+            Provenance.HANDOFF,
+            as_of=as_of,
         )
         return gate_candidate(match, runtime, self._records.verdicts, clock=self._clock)
 

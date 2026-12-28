@@ -1,5 +1,6 @@
 """The API process's deployed tasks: model state, readiness and prediction through one module."""
 
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -44,6 +45,7 @@ from tests.helpers import (
     declared_for,
     hourly_load_with_weather,
     install_model_double,
+    model_versions_over,
     task_runtime,
     unactivated_model_double,
     write_derived_load,
@@ -71,7 +73,7 @@ def _load(
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     return ServedTasks.load(
         {task.task_id: task},
-        models,
+        model_versions_over(models, repository.engine),
         loads=loads or ModelLoadStore(repository.engine),
         runtime=task_runtime(repository),
         clock=lambda: FRESH_AS_OF,
@@ -150,15 +152,18 @@ def test_unreadable_activations_leave_only_their_own_task_unserved(
     saved = model_store.save(other.task_id, declared_for(fitted_task_model, other.task_id))
     activate(model_store, other.task_id, saved.sha256)
     activations = MagicMock(wraps=model_store.activations)
-    activations.latest.side_effect = lambda task_id: (
+    activations.history.side_effect = lambda task_id: (
         _raise(OperationalError("SELECT", {}, Exception("connection refused")))
         if task_id == broken.task_id
-        else model_store.activations.latest(task_id)
+        else model_store.activations.history(task_id)
     )
 
     served = ServedTasks.load(
         {broken.task_id: broken, other.task_id: other},
-        ModelStore(model_store.root, activations),
+        model_versions_over(
+            ModelStore(model_store.root, activations, handoffs_root=model_store.handoffs_root),
+            sqlite_engine,
+        ),
         loads=ModelLoadStore(sqlite_engine),
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,
@@ -194,7 +199,7 @@ def test_a_model_is_served_by_its_declaration_when_training_params_changed(
 
     served = ServedTasks.load(
         {edited.task_id: edited},
-        model_store,
+        model_versions_over(model_store, serving_repo.engine),
         loads=ModelLoadStore(serving_repo.engine),
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,
@@ -481,6 +486,25 @@ def test_startup_fails_when_the_newest_activation_names_an_unservable_model(
     assert _outcomes(loads) == [(broken.sha256, LoadOutcome.FAILED)]
 
 
+def test_a_missing_or_damaged_model_is_recorded_with_its_reason(
+    model_store: ModelStore, serving_repo: TimeSeriesRepository, sqlite_engine: Engine
+) -> None:
+    """The reasons data-contracts.md §3.9 gives for ``model_load``."""
+    loads = ModelLoadStore(sqlite_engine)
+    served = _load(model_store, serving_repo, loads)
+    saved = install_model_double(model_store)
+    (saved.directory / "model.txt").write_text("tampered", encoding="utf-8")
+    served.refresh()
+    shutil.rmtree(saved.directory)
+    served.refresh()
+
+    damaged, missing = [r.load.reason for r in loads.history(DYNAMIC_HORIZON_FORECAST)]
+
+    assert damaged is not None
+    assert damaged.startswith("not servable: servability-sha256-mismatch at <artifact>: ")
+    assert missing == f"model {saved.sha256} is not stored in {saved.directory.parent}"
+
+
 def test_a_prediction_during_a_swap_uses_the_whole_old_model(
     model_store: ModelStore,
     serving_repo: TimeSeriesRepository,
@@ -504,7 +528,7 @@ def test_a_prediction_during_a_swap_uses_the_whole_old_model(
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     served = ServedTasks.load(
         {task.task_id: task},
-        model_store,
+        model_versions_over(model_store, serving_repo.engine),
         loads=ModelLoadStore(sqlite_engine),
         runtime=replace(runtime, hourly_actual_load=held),
         clock=lambda: FRESH_AS_OF,
@@ -620,7 +644,7 @@ def test_a_task_without_training_serves_its_activated_model_under_the_declared_t
 
     served = ServedTasks.load(
         {task.task_id: task, unserved.task_id: unserved},
-        model_store,
+        model_versions_over(model_store, serving_repo.engine),
         loads=ModelLoadStore(serving_repo.engine),
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,

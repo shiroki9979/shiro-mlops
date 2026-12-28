@@ -6,8 +6,6 @@ import io
 import os
 import shutil
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -230,22 +228,16 @@ def test_a_task_without_activations_serves_no_model_from_a_read_only_root(
     """A task never trained has no lock file either; a reader must not try to create one."""
     _mount_read_only(monkeypatch, root)
 
-    assert store.load_active(_TASK) is None
     assert not store.has_active_model(_TASK_ID)
 
 
 def test_the_serving_model_is_the_newest_activation_even_beside_newer_files(
-    store: ModelStore, activations: ActivationStore, monkeypatch: pytest.MonkeyPatch
+    store: ModelStore, activations: ActivationStore
 ) -> None:
     first = store.save(_TASK_ID, _RecordingModel("v1"))
     _activate(activations, first.sha256)
     store.save(_TASK_ID, _RecordingModel("v2"))
-    _stub_recording_task_type(monkeypatch)
 
-    loaded = store.load_active(_TASK)
-
-    assert loaded is not None
-    assert (loaded.model.version, loaded.sha256) == ("v1", first.sha256)
     assert store.active_sha256(_TASK_ID) == first.sha256
     assert store.has_active_model(_TASK_ID)
 
@@ -254,7 +246,6 @@ def test_stored_files_without_an_activation_serve_nothing(store: ModelStore) -> 
     store.save(_TASK_ID, _RecordingModel("v1"))
 
     assert store.active_sha256(_TASK_ID) is None
-    assert store.load_active(_TASK) is None
     assert not store.has_active_model(_TASK_ID)
 
 
@@ -266,8 +257,6 @@ def test_an_activation_whose_directory_is_gone_has_no_model(
     shutil.rmtree(saved.directory)
 
     assert not store.has_active_model(_TASK_ID)
-    with pytest.raises(ModelNotStoredError):
-        store.load_active(_TASK)
 
 
 def _legacy_install(root: Path, version: str, *, declared: bool = True) -> str:
@@ -355,33 +344,6 @@ def test_an_adoption_interrupted_after_registering_finishes_without_a_second_row
     assert [row.model_sha256 for row in activations.history(_TASK_ID)] == [sha256]
     assert _task_entries(root) == [sha256]
     assert store.has_active_model(_TASK_ID)
-
-
-def test_a_reader_waits_for_an_adoption_and_then_loads_the_adopted_model(
-    store: ModelStore, root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Registering and moving share one exclusive lock, so no reader sees one without the other."""
-    sha256 = _legacy_install(root, "v1")
-    _stub_recording_task_type(monkeypatch)
-    real_rename = Path.rename
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        readers = []
-
-        def read_during_the_move(self: Path, target: Path) -> Path:
-            if Path(target).name == sha256 and not readers:
-                reader = executor.submit(store.load_active, _TASK)
-                readers.append(reader)
-                with pytest.raises(FutureTimeoutError):
-                    reader.result(timeout=0.2)
-            return real_rename(self, target)
-
-        monkeypatch.setattr(Path, "rename", read_during_the_move)
-        store.adopt_existing(_TASK_ID)
-        loaded = readers[0].result()
-
-    assert loaded is not None
-    assert (loaded.model.version, loaded.sha256) == ("v1", sha256)
 
 
 def _write_files(directory: Path, files: dict[str, bytes]) -> Path:

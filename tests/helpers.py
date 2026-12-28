@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import math
+import shutil
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from dagster import (
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.core.schema_migrations import MIGRATIONS
@@ -71,10 +73,11 @@ from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
-from shiro_mlops.tasks.declaration import DeclaredReferencePoint
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import ModelStore, SavedModel, store_directory
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -306,6 +309,22 @@ def store_named_model(root: Path, task_id: str, name: str) -> str:
         return store_directory(root, task_id, source).sha256
 
 
+def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:
+    """Store a copy of the golden ``recursive_regression`` artifact; return its SHA-256.
+
+    ``declared`` replaces top-level fields of its declaration, which also makes copies
+    distinct. Unless it breaks a rule, the copy is servable for ``dynamic_horizon_forecast``.
+    """
+    golden = FIXTURES_DIR / "artifacts" / "recursive_regression" / "format_v1"
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "artifact"
+        shutil.copytree(golden, source)
+        path = source / DECLARATION_FILE
+        declaration = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**declaration, **declared}), encoding="utf-8")
+        return store_directory(root, task_id, source).sha256
+
+
 def gate_verdict(
     task_id: str,
     candidate: str,
@@ -378,6 +397,11 @@ def write_desired_state(
     lines.append(f"auto_train = {str(auto_train).lower()}")
     serving_dir.mkdir(parents=True, exist_ok=True)
     (serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def model_versions_over(models: ModelStore, engine: Engine) -> ModelVersions:
+    """The entry to the model versions in ``models``, with the gate verdicts in ``engine``."""
+    return ModelVersions(models, GateVerdictStore(engine), serving_dir=settings.serving_dir)
 
 
 def activate(models: ModelStore, task_id: str, sha256: str) -> None:

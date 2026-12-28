@@ -9,6 +9,7 @@ from dagster import AssetMaterialization, MetadataValue
 from sqlalchemy import create_engine
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.constants import MAX_HORIZON_HOURS
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -28,10 +29,14 @@ from shiro_mlops.pipelines.task_pipelines import (
 )
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.tasks.model_store import ModelStore, SavedModel
+from shiro_mlops.tasks.model_versions import ModelVersions
+from shiro_mlops.tasks.servability import ServabilityRule
 from tests.helpers import (
     activate,
     canonical_observation_batch,
     hourly_load_with_weather,
+    model_versions_over,
+    store_golden_artifact,
     task_runtime,
     train_and_install_forecast_model,
     write_derived_load,
@@ -91,7 +96,7 @@ def _issue(
         store=store or repo.issued_forecast_store,
         runtime=task_runtime(repo),
         instance=instance,
-        models=model_store,
+        models=model_versions_over(model_store, repo.engine),
     )
 
 
@@ -252,12 +257,30 @@ def test_model_that_cannot_be_loaded_while_the_directory_still_holds_one_waits_f
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Training replaced the directory between the two reads: there is no skip reason to borrow."""
-    monkeypatch.setattr(ModelStore, "load_active", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ModelVersions, "load_serving", lambda *_args, **_kwargs: None)
 
     outcome = _issue(repo, dagster_instance, model_store)
 
     assert isinstance(outcome, ModelUnavailable)
     assert "model changed while loading" in outcome.reason
+    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+
+
+def test_a_stored_model_that_is_not_servable_issues_nothing_and_says_why(
+    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore
+) -> None:
+    """Its files hash to their name and would load, but it does not cover the promised horizon."""
+    sha256 = store_golden_artifact(
+        model_store.root, DYNAMIC_HORIZON_FORECAST, max_horizon_hours=MAX_HORIZON_HOURS - 1
+    )
+    activate(model_store, DYNAMIC_HORIZON_FORECAST, sha256)
+    _record(dagster_instance)
+
+    outcome = _issue(repo, dagster_instance, model_store)
+
+    assert isinstance(outcome, ModelUnavailable)
+    assert sha256 in outcome.reason
+    assert ServabilityRule.HORIZON_TOO_SHORT.value in outcome.reason
     assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
 
 

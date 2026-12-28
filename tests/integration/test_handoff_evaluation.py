@@ -41,9 +41,11 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.tasks.model_versions import ModelNotServableError
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
+from tests.helpers import record_activation, record_verdict, store_golden_artifact
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
 TASK = DYNAMIC_HORIZON_FORECAST
@@ -339,6 +341,45 @@ def test_a_failed_verdict_is_never_evaluated_again(test_repo: TimeSeriesReposito
     _verdict(engine, sha256, None, Verdict.FAILED, at=YESTERDAY)
 
     assert _tick(test_repo) == []
+
+
+def test_a_package_the_platform_can_no_longer_serve_fails_its_reevaluation(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was servable when checked. A re-evaluation records no new check, but loading still checks."""
+    engine = test_repo.engine
+    sha256 = store_golden_artifact(settings.handoffs_dir, TASK, max_horizon_hours=24)
+    _resubmit(engine, sha256, at=YESTERDAY - timedelta(days=3))
+    _checked(engine, sha256, at=YESTERDAY - timedelta(days=3))
+    _verdict(engine, sha256, None, Verdict.INCONCLUSIVE, at=YESTERDAY - timedelta(days=3))
+    scored = _scored(monkeypatch, Verdict.PASSED)
+
+    with pytest.raises(ModelNotServableError, match=f"{sha256}(?s:.)*servability-horizon"):
+        _tick_and_run(test_repo)
+
+    assert scored.opponents == []
+    assert _verdicts(engine, sha256) == [(Verdict.INCONCLUSIVE, None)]
+    assert len(ServabilityReportStore(engine).for_model(TASK, sha256)) == 1
+
+
+def test_a_serving_model_the_platform_can_no_longer_serve_fails_the_evaluation_against_it(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The package's own check is recorded; no verdict is reached against an opponent not loaded."""
+    engine = test_repo.engine
+    serving = store_golden_artifact(settings.models_dir, TASK, max_horizon_hours=24)
+    won = record_verdict(engine, TASK, serving, at=YESTERDAY)
+    record_activation(engine, TASK, serving, basis_record_id=won.id, at=YESTERDAY)
+    sha256 = _submit(engine)
+    scored = _scored(monkeypatch, Verdict.PASSED)
+
+    with pytest.raises(ModelNotServableError, match=f"{serving}(?s:.)*servability-horizon"):
+        _tick_and_run(test_repo)
+
+    assert scored.opponents == []
+    (check,) = ServabilityReportStore(engine).for_model(TASK, sha256)
+    assert check.check.servable
+    assert _verdicts(engine, sha256) == []
 
 
 def _passed_against_a_then_b_serves(engine: Engine) -> tuple[str, str]:

@@ -115,7 +115,7 @@ def _exclusive_lock(root: Path, task_id: str) -> Iterator[None]:
 
 
 @contextmanager
-def _shared_lock(root: Path, task_id: str) -> Iterator[None]:
+def shared_lock(root: Path, task_id: str) -> Iterator[None]:
     """Hold the task's lock as a reader; holds nothing when no writer ever created the lock file.
 
     The lock file is opened read-only, since ``LOCK_SH`` needs no write access and the
@@ -198,19 +198,29 @@ def load_model_with_sha256(root: Path, task: TaskDefinition, sha256: str) -> Loa
     ``ModelSha256MismatchError``, before any file is parsed, when its files no longer
     hash to its name.
     """
-    with _shared_lock(root, task.task_id):
+    with shared_lock(root, task.task_id):
         return _load(root, task, sha256)
 
 
-def _load(root: Path, task: TaskDefinition, sha256: str) -> LoadedModel:
-    directory = model_directory(root, task.task_id, sha256)
+def verified_directory(root: Path, task_id: str, sha256: str) -> Path:
+    """The task's directory named ``sha256``, once its files hash to that name; parses none of them.
+
+    Hold ``shared_lock`` until done with the files. Raises ``ModelNotStoredError`` when no
+    such directory exists and ``ModelSha256MismatchError`` when its files hash otherwise.
+    """
+    directory = model_directory(root, task_id, sha256)
     if not directory.is_dir():
-        raise ModelNotStoredError(f"No model {sha256} is stored for task {task.task_id!r}")
+        raise ModelNotStoredError(f"model {sha256} is not stored in {directory.parent}")
     actual = model_directory_sha256(directory)
     if actual != sha256:
         raise ModelSha256MismatchError(
             f"Model in {directory} hashes to {actual}, not its name {sha256}; it is not servable"
         )
+    return directory
+
+
+def _load(root: Path, task: TaskDefinition, sha256: str) -> LoadedModel:
+    directory = verified_directory(root, task.task_id, sha256)
     return LoadedModel(model=_read_model(directory, task), sha256=sha256)
 
 
@@ -296,7 +306,7 @@ class ModelStore:
 
     def has_active_model(self, task_id: str) -> bool:
         """Whether the newest activation names a directory that is stored; loads nothing."""
-        with _shared_lock(self.root, task_id):
+        with shared_lock(self.root, task_id):
             latest = self.activations.latest(task_id)
             if latest is None:
                 return False
@@ -305,22 +315,6 @@ class ModelStore:
             except ModelNotStoredError:
                 return False
             return model_directory(root, task_id, latest.model_sha256).is_dir()
-
-    def load_active(self, task: TaskDefinition) -> LoadedModel | None:
-        """Load the model the task's newest activation names; ``None`` before its first.
-
-        The activation is read under the same shared lock as the platform models, so an
-        adoption in progress is waited for. Raises as ``load_model_with_sha256`` does
-        when the named directory is missing or does not hash to its name.
-        """
-        with _shared_lock(self.root, task.task_id):
-            latest = self.activations.latest(task.task_id)
-            if latest is None:
-                return None
-            provenance = latest.activation.provenance
-            if provenance is Provenance.PLATFORM:
-                return _load(self.root, task, latest.model_sha256)
-        return load_model_with_sha256(self.root_for(provenance), task, latest.model_sha256)
 
     def record_activation(
         self,

@@ -8,7 +8,7 @@ any window is that factor's error exactly; the dynamic horizon forecast warns fr
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -26,9 +26,16 @@ from shiro_mlops.data.servability_report_store import ServabilityCheck, Servabil
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import ModelNotStoredError
-from shiro_mlops.tasks.model_versions import open_model_versions
+from shiro_mlops.tasks.model_store import LoadedModel, ModelNotStoredError
+from shiro_mlops.tasks.model_versions import (
+    LoadedServingModel,
+    ModelNotServableError,
+    ModelVersions,
+    TaskModelVersions,
+    open_model_versions,
+)
 from shiro_mlops.tasks.monitoring import (
     API_LOAD_TIMEOUT,
     EvaluationTarget,
@@ -39,12 +46,14 @@ from shiro_mlops.tasks.monitoring import (
 )
 from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.runner import TaskRuntime
+from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingState
 from shiro_mlops.tasks.types.base import PredictionData
 from tests.helpers import (
     activation,
     canonical_observation_batch,
     gate_verdict,
+    store_golden_artifact,
     task_runtime,
     write_derived_load,
 )
@@ -133,7 +142,7 @@ class _Models:
     def store(self, sha256: str, factor: float, *, cutoff: datetime = CUTOFF) -> None:
         self._factors[sha256] = (factor, cutoff)
 
-    def __call__(self, provenance: Provenance, sha256: str) -> DeclaredModel:
+    def load(self, sha256: str) -> DeclaredModel:
         if sha256 not in self._factors:
             raise ModelNotStoredError(f"No model {sha256} is stored")
         factor, cutoff = self._factors[sha256]
@@ -142,6 +151,30 @@ class _Models:
             update={"task_id": DYNAMIC_HORIZON_FORECAST, "training_cutoff": cutoff}
         )
         return DeclaredModel(_ScaledActual(self._series, factor), declaration)
+
+
+class _DoubledVersions(ModelVersions):
+    """The recorded model versions, loading ``_Models``' doubles in place of stored artifacts."""
+
+    def __init__(self, records: PlatformRecords, models: _Models) -> None:
+        recorded = records.models
+        super().__init__(recorded.store, records.verdicts, serving_dir=recorded.serving_dir)
+        self._models = models
+
+    def load_serving(
+        self, task: TaskDefinition, versions: TaskModelVersions
+    ) -> LoadedServingModel | None:
+        serving = versions.serving
+        if serving is None:
+            return None
+        sha256 = serving.model_sha256
+        return LoadedServingModel(self._models.load(sha256), sha256, serving)
+
+    def load_platform(
+        self, task: TaskDefinition, versions: TaskModelVersions
+    ) -> LoadedModel | None:
+        sha256 = versions.platform_sha256
+        return None if sha256 is None else LoadedModel(self._models.load(sha256), sha256)
 
 
 @pytest.fixture
@@ -210,7 +243,8 @@ def _monitor(
     as_of: datetime = AS_OF,
 ) -> MonitoringReport:
     desired = ServingState(TASK.task_id, pinned_model=pinned, auto_train=True)
-    return monitor_serving(TASK, runtime, desired, records, as_of=as_of, load_model=models)
+    doubled = replace(records, models=_DoubledVersions(records, models))
+    return monitor_serving(TASK, runtime, desired, doubled, as_of=as_of)
 
 
 def _sources(report: MonitoringReport) -> set[WarningSource]:
@@ -357,6 +391,47 @@ def test_a_cleaned_up_platform_model_while_pinned_is_listed_as_not_evaluated(
     [missing] = report.unevaluated
     assert (missing.target, missing.sha256) == (EvaluationTarget.PLATFORM, PLATFORM)
     assert report.status is HealthStatus.HEALTHY
+
+
+def _store(records: PlatformRecords, provenance: Provenance, **declared: object) -> str:
+    """Store a real artifact whose cutoff leaves the replay window only a few origins."""
+    root = records.models.store.root_for(provenance)
+    cutoff = (LAST_HOUR - timedelta(hours=3)).isoformat()
+    return store_golden_artifact(root, TASK.task_id, training_cutoff=cutoff, **declared)
+
+
+def _monitor_stored(
+    runtime: TaskRuntime, records: PlatformRecords, *, pinned: str | None = None
+) -> MonitoringReport:
+    """Monitor the models really stored in ``records.models``, without a double."""
+    desired = ServingState(TASK.task_id, pinned_model=pinned, auto_train=True)
+    return monitor_serving(TASK, runtime, desired, records, as_of=AS_OF)
+
+
+def test_a_serving_model_that_is_not_servable_fails_the_run(
+    runtime: TaskRuntime, records: PlatformRecords
+) -> None:
+    """Its files hash to their name and would load; the platform as it is now cannot serve it."""
+    _activate(records, _store(records, Provenance.PLATFORM, max_horizon_hours=24))
+
+    with pytest.raises(ModelNotServableError, match=ServabilityRule.HORIZON_TOO_SHORT):
+        _monitor_stored(runtime, records)
+
+
+def test_a_standby_platform_model_that_is_not_servable_is_listed_as_not_evaluated(
+    runtime: TaskRuntime, records: PlatformRecords
+) -> None:
+    platform = _store(records, Provenance.PLATFORM, max_horizon_hours=24)
+    handoff = _store(records, Provenance.HANDOFF)
+    _activate(records, platform, at=AS_OF - timedelta(days=3))
+    _activate(records, handoff, provenance=Provenance.HANDOFF)
+
+    report = _monitor_stored(runtime, records, pinned=handoff)
+
+    assert [e.sha256 for e in report.evaluations] == [handoff]
+    [refused] = report.unevaluated
+    assert (refused.target, refused.sha256) == (EvaluationTarget.PLATFORM, platform)
+    assert ServabilityRule.HORIZON_TOO_SHORT.value in refused.reason
 
 
 def _day(days_before_as_of: int) -> datetime:

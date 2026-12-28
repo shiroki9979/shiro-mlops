@@ -59,12 +59,12 @@ _OP = "evaluate_handoff"
 def platform_handoff_evaluator(
     engine: Engine, *, clock: Callable[[], datetime] = taiwan_now
 ) -> HandoffEvaluator:
-    """The evaluator over the platform's model store, hand-off packages and records.
+    """The evaluator over the platform's model versions, hand-off packages and records.
 
     ``clock`` stamps the verdicts its runs record.
     """
     return HandoffEvaluator(
-        platform_model_versions(engine).store,
+        platform_model_versions(engine),
         HandoffRecords(
             handoffs=HandoffStore(engine),
             reports=ServabilityReportStore(engine),

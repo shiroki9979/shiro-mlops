@@ -9,7 +9,8 @@ found before forecasting or only when writing.
 
 The schedule and the issue read the same decision on whether a model can issue
 (``issuing_decision``): only the model the newest activation names counts, never the
-accumulation gate. The issue loads that model and records its SHA-256.
+accumulation gate. The issue loads that model through ``ModelVersions``, which refuses
+one the platform cannot serve, and records its SHA-256.
 """
 
 from dataclasses import dataclass
@@ -28,8 +29,8 @@ from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     ModelSha256MismatchError,
     ModelStore,
-    UndeclaredModelError,
 )
+from shiro_mlops.tasks.model_versions import ModelNotServableError, ModelVersions
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     PredictionOutcome,
@@ -59,7 +60,7 @@ class AlreadyIssued:
 @dataclass(frozen=True)
 class ModelUnavailable:
     """No model can issue: none is installed (``reason`` is the schedule's skip reason), or the
-    installed one was trained with another input recipe than the task definition declares."""
+    installed one does not hash to its name or is not servable (``reason`` says why)."""
 
     reason: str
 
@@ -80,7 +81,7 @@ def issue_forecast(
     store: IssuedForecastRepository,
     runtime: TaskRuntime,
     instance: DagsterInstance,
-    models: ModelStore,
+    models: ModelVersions,
 ) -> IssuingOutcome:
     """Forecast as of ``issued_at`` and keep it, unless that issue time is already on record."""
     if store.exists(issued_at):
@@ -116,23 +117,25 @@ def issuing_decision(instance: DagsterInstance, *, models: ModelStore) -> Schedu
     )
 
 
-def _load_model(instance: DagsterInstance, models: ModelStore) -> LoadedModel | ModelUnavailable:
+def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel | ModelUnavailable:
     """Load only when issuing may run; otherwise answer with the issuing schedule's skip reason.
 
     The decision is read again when loading finds nothing: the directory can vanish
     between the decision and the load, and the second read names what is missing now.
     """
-    decision = issuing_decision(instance, models=models)
+    decision = issuing_decision(instance, models=models.store)
     if decision.runs:
         try:
-            loaded = models.load_active(deployed_task(ISSUED_FORECAST_TASK))
-        except (UndeclaredModelError, ModelSha256MismatchError) as error:
+            loaded = models.load_serving(
+                deployed_task(ISSUED_FORECAST_TASK), models.snapshot(ISSUED_FORECAST_TASK)
+            )
+        except (ModelSha256MismatchError, ModelNotServableError) as error:
             return ModelUnavailable(str(error))
         except ModelNotStoredError:
             loaded = None
         if loaded is not None:
             return loaded
-        decision = issuing_decision(instance, models=models)
+        decision = issuing_decision(instance, models=models.store)
     return ModelUnavailable(
         decision.skip_reason
         or f"{ISSUED_FORECAST_TASK} model changed while loading; the next tick loads it again."

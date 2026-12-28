@@ -620,7 +620,7 @@ def _load_served_tasks(root: TimeSeriesRepository) -> ServedTasks:
     )
     return ServedTasks.load(
         deployed_tasks(),
-        models.store,
+        models,
         loads=ModelLoadStore(root.engine),
         runtime=TaskRuntime.from_composition_root(root),
         clock=taiwan_now,

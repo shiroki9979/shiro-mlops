@@ -72,7 +72,9 @@ from tests.helpers import (
     hourly_load_with_weather,
     insert_other_source_load_row,
     override_task_policies,
+    record_verdict,
     scheduled_run_tags,
+    store_golden_artifact,
     township_forecast,
     unfetched_source_resources,
     write_derived_load,
@@ -639,6 +641,41 @@ def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(
     assert [v["rule"] for v in report.check.violations] == ["servability-size-exceeded"]
     assert GateVerdictStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
     assert ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST) is None
+
+
+def test_a_platform_model_that_is_no_longer_servable_fails_the_run_before_the_gate(
+    test_repo: TimeSeriesRepository,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The opponent is stored, hashes to its name and would load; the result is judged against nothing."""
+    job_defs = _trainable_task_definitions(
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    )
+    opponent = store_golden_artifact(
+        settings.models_dir, DYNAMIC_HORIZON_FORECAST, max_horizon_hours=24
+    )
+    won = record_verdict(
+        test_repo.engine, DYNAMIC_HORIZON_FORECAST, opponent, at=datetime(2026, 9, 1)
+    )
+
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
+        training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
+            instance=dagster_instance, raise_on_error=False
+        )
+
+    assert not training.success
+    failure = training.failure_data_for_node(NAMES.model)
+    assert failure is not None and failure.error is not None and failure.error.cause is not None
+    assert "ModelNotServableError" in failure.error.cause.message
+    assert opponent in failure.error.cause.message
+    assert "servability-horizon-too-short" in failure.error.cause.message
+    assert GateVerdictStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == (won,)
+    stored = settings.models_dir / DYNAMIC_HORIZON_FORECAST
+    assert [path.name for path in stored.iterdir()] == [opponent]
 
 
 def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
