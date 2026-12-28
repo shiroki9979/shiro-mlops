@@ -13,8 +13,9 @@ from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_
 from shiro_mlops.pipelines.schedules import CWA_INGESTION_ASSETS, TAIPOWER_REALTIME_SNAPSHOT_ASSETS
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.model_versions import ModelVersions
 from tests.helpers import (
+    ModelHost,
     derived_hourly_load,
     install_model_double,
     selected_asset_names,
@@ -169,11 +170,11 @@ def test_monitoring_runs_every_tick_without_a_model_or_accumulation(
 
 
 def test_training_runs_whatever_the_model_state_once_accumulation_is_met(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_store: ModelStore
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
 ) -> None:
     """Retraining is the remedy for a mismatch, so the training schedule never waits on it."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(model_store)
+    install_model_double(model_host)
 
     execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
 
@@ -193,7 +194,7 @@ def test_training_reads_only_the_accumulation_gate(
     """An unreadable training record or model directory cannot break the training tick."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
     monkeypatch.setattr(dagster_instance, "get_latest_materialization_event", _unreadable)
-    monkeypatch.setattr(ModelStore, "has_active_model", _unreadable)
+    monkeypatch.setattr(ModelVersions, "serving_model_is_stored", _unreadable)
 
     execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
 

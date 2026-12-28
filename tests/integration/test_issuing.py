@@ -28,14 +28,14 @@ from shiro_mlops.pipelines.task_pipelines import (
     TaskPipelineNames,
 )
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.model_store import ModelStore, SavedModel
+from shiro_mlops.tasks.model_store import SavedModel
 from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.servability import ServabilityRule
 from tests.helpers import (
+    ModelHost,
     activate,
     canonical_observation_batch,
     hourly_load_with_weather,
-    model_versions_over,
     store_golden_artifact,
     task_runtime,
     train_and_install_forecast_model,
@@ -63,9 +63,9 @@ def repo(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
 
 
 @pytest.fixture
-def trained(repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore) -> SavedModel:
+def trained(repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost) -> SavedModel:
     """A trained model in the model directory and the materialization that recorded it in MLflow."""
-    saved = _train(repo, model_store, n_estimators=20)
+    saved = _train(repo, model_host, n_estimators=20)
     _record(
         dagster_instance,
         {MODEL_SHA256_METADATA: saved.sha256, MLFLOW_MODEL_VERSION_METADATA: MLFLOW_VERSION},
@@ -73,9 +73,9 @@ def trained(repo: TimeSeriesRepository, dagster_instance, model_store: ModelStor
     return saved
 
 
-def _train(repo: TimeSeriesRepository, model_store: ModelStore, *, n_estimators: int) -> SavedModel:
+def _train(repo: TimeSeriesRepository, model_host: ModelHost, *, n_estimators: int) -> SavedModel:
     return train_and_install_forecast_model(
-        repo, model_store, as_of=ISSUED_AT, min_training_hours=HOURS, n_estimators=n_estimators
+        repo, model_host, as_of=ISSUED_AT, min_training_hours=HOURS, n_estimators=n_estimators
     )
 
 
@@ -86,7 +86,7 @@ def _record(instance, metadata: dict | None = None) -> None:
 def _issue(
     repo: TimeSeriesRepository,
     instance,
-    model_store: ModelStore,
+    model_host: ModelHost,
     issued_at: datetime = ISSUED_AT,
     *,
     store: IssuedForecastRepository | None = None,
@@ -96,7 +96,7 @@ def _issue(
         store=store or repo.issued_forecast_store,
         runtime=task_runtime(repo),
         instance=instance,
-        models=model_versions_over(model_store, repo.engine),
+        models=model_host.versions,
     )
 
 
@@ -130,9 +130,9 @@ class _ReadsBeforeTheOtherIssueCommits(IssuedForecastRepository):
 
 
 def test_issue_keeps_the_168_hour_forecast_of_the_loaded_model(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, trained: SavedModel
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, trained: SavedModel
 ) -> None:
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
     forecast = outcome.forecast
@@ -149,38 +149,41 @@ def test_issue_keeps_the_168_hour_forecast_of_the_loaded_model(
 
 
 def test_issue_loads_the_model_the_newest_activation_names_not_the_newest_files(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, trained: SavedModel
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, trained: SavedModel
 ) -> None:
-    newer = _train(repo, model_store, n_estimators=21)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, trained.sha256)
+    newer = _train(repo, model_host, n_estimators=21)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, trained.sha256)
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
     assert newer.directory.is_dir()
     assert outcome.forecast.model_sha256 == trained.sha256
-    assert outcome.forecast.model_sha256 == model_store.active_sha256(DYNAMIC_HORIZON_FORECAST)
+    assert (
+        outcome.forecast.model_sha256
+        == model_host.versions.snapshot(DYNAMIC_HORIZON_FORECAST).serving_sha256
+    )
 
 
 def test_issue_time_on_record_is_not_forecast_again(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost
 ) -> None:
     """No model is installed: the record answers before a model is looked for."""
     repo.issued_forecast_store.insert(_earlier_issue())
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert outcome == AlreadyIssued()
     assert repo.issued_forecast_store.fetch(ISSUED_AT) == _earlier_issue()
 
 
 def test_record_written_while_forecasting_is_kept_and_reported_as_already_issued(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, trained: SavedModel
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, trained: SavedModel
 ) -> None:
     repo.issued_forecast_store.insert(_earlier_issue())
     racing_store = _ReadsBeforeTheOtherIssueCommits(engine=repo.engine, auto_init=False)
 
-    outcome = _issue(repo, dagster_instance, model_store, store=racing_store)
+    outcome = _issue(repo, dagster_instance, model_host, store=racing_store)
 
     assert outcome == AlreadyIssued()
     assert repo.issued_forecast_store.fetch(ISSUED_AT) == _earlier_issue()
@@ -209,7 +212,7 @@ def test_record_written_while_forecasting_is_kept_and_reported_as_already_issued
 def test_forecast_the_runner_cannot_produce_leaves_the_issue_time_unissued(
     repo: TimeSeriesRepository,
     dagster_instance,
-    model_store: ModelStore,
+    model_host: ModelHost,
     trained: SavedModel,
     tmp_path: Path,
     issue_from,
@@ -218,7 +221,7 @@ def test_forecast_the_runner_cannot_produce_leaves_the_issue_time_unissued(
 ) -> None:
     issuing_repo = issue_from(repo, tmp_path)
 
-    outcome = _issue(issuing_repo, dagster_instance, model_store, issued_at)
+    outcome = _issue(issuing_repo, dagster_instance, model_host, issued_at)
 
     assert isinstance(outcome, ForecastUnavailable)
     assert reason in outcome.reason
@@ -226,9 +229,9 @@ def test_forecast_the_runner_cannot_produce_leaves_the_issue_time_unissued(
 
 
 def test_no_model_on_either_side_says_there_is_no_model(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost
 ) -> None:
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, ModelUnavailable)
     assert outcome.reason.startswith(f"No {NAMES.model} materialization yet")
@@ -237,11 +240,11 @@ def test_no_model_on_either_side_says_there_is_no_model(
 
 
 def test_training_record_without_a_model_directory_names_the_mismatch(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore, trained: SavedModel
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, trained: SavedModel
 ) -> None:
     shutil.rmtree(trained.directory)
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, ModelUnavailable)
     assert "Training record and model directory disagree" in outcome.reason
@@ -252,14 +255,14 @@ def test_training_record_without_a_model_directory_names_the_mismatch(
 def test_model_that_cannot_be_loaded_while_the_directory_still_holds_one_waits_for_the_next_tick(
     repo: TimeSeriesRepository,
     dagster_instance,
-    model_store: ModelStore,
+    model_host: ModelHost,
     trained: SavedModel,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Training replaced the directory between the two reads: there is no skip reason to borrow."""
     monkeypatch.setattr(ModelVersions, "load_serving", lambda *_args, **_kwargs: None)
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, ModelUnavailable)
     assert "model changed while loading" in outcome.reason
@@ -267,16 +270,16 @@ def test_model_that_cannot_be_loaded_while_the_directory_still_holds_one_waits_f
 
 
 def test_a_stored_model_that_is_not_servable_issues_nothing_and_says_why(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost
 ) -> None:
     """Its files hash to their name and would load, but it does not cover the promised horizon."""
     sha256 = store_golden_artifact(
-        model_store.root, DYNAMIC_HORIZON_FORECAST, max_horizon_hours=MAX_HORIZON_HOURS - 1
+        settings.models_dir, DYNAMIC_HORIZON_FORECAST, max_horizon_hours=MAX_HORIZON_HOURS - 1
     )
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, sha256)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, sha256)
     _record(dagster_instance)
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, ModelUnavailable)
     assert sha256 in outcome.reason
@@ -285,12 +288,12 @@ def test_a_stored_model_that_is_not_servable_issues_nothing_and_says_why(
 
 
 def test_model_directory_without_a_training_record_issues_with_an_empty_mlflow_note(
-    repo: TimeSeriesRepository, dagster_instance, model_store: ModelStore
+    repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost
 ) -> None:
     """A rebuilt Dagster instance lost the record, but data/models still holds the trained model."""
-    saved = _train(repo, model_store, n_estimators=20)
+    saved = _train(repo, model_host, n_estimators=20)
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
     assert outcome.forecast.model_sha256 == saved.sha256
@@ -324,13 +327,13 @@ def test_model_directory_without_a_training_record_issues_with_an_empty_mlflow_n
 def test_mlflow_note_stays_empty_unless_the_latest_materialization_names_the_loaded_model(
     repo: TimeSeriesRepository,
     dagster_instance,
-    model_store: ModelStore,
+    model_host: ModelHost,
     trained: SavedModel,
     latest_metadata,
 ) -> None:
     _record(dagster_instance, latest_metadata(trained.sha256))
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
     assert outcome.forecast.model_sha256 == trained.sha256
@@ -340,7 +343,7 @@ def test_mlflow_note_stays_empty_unless_the_latest_materialization_names_the_loa
 def test_issuing_never_calls_mlflow_and_reads_the_note_from_the_materialization(
     repo: TimeSeriesRepository,
     dagster_instance,
-    model_store: ModelStore,
+    model_host: ModelHost,
     trained: SavedModel,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -351,7 +354,7 @@ def test_issuing_never_calls_mlflow_and_reads_the_note_from_the_materialization(
     monkeypatch.setattr("mlflow.set_tracking_uri", unreachable)
     monkeypatch.setattr("mlflow.MlflowClient", unreachable)
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
     assert outcome.forecast.model_sha256 == trained.sha256
@@ -365,7 +368,7 @@ def _unreadable_load_store(*_args, **_kwargs):
 def test_issuing_never_queries_the_accumulation_gate(
     repo: TimeSeriesRepository,
     dagster_instance,
-    model_store: ModelStore,
+    model_host: ModelHost,
     trained: SavedModel,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -374,7 +377,7 @@ def test_issuing_never_queries_the_accumulation_gate(
         "shiro_mlops.pipelines.cold_start.check_training_readiness", _unreadable_load_store
     )
 
-    outcome = _issue(repo, dagster_instance, model_store)
+    outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
     assert repo.issued_forecast_store.fetch(ISSUED_AT) is not None

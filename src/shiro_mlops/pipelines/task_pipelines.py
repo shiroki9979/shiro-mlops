@@ -65,7 +65,6 @@ from shiro_mlops.tasks.gate import Contender, GateMatch, gate_candidate
 from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
-from shiro_mlops.tasks.retention import TaskRetention, remove_replaced_platform_model
 from shiro_mlops.tasks.runner import (
     TaskNotReady,
     TaskRuntime,
@@ -257,13 +256,13 @@ def platform_model_versions(engine: Engine) -> ModelVersions:
     """The model versions on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
 
     Every Dagster reader and writer of models opens them here, so the first one
-    after the upgrade adopts each deployed task's model (``ModelStore.adopt_existing``);
+    after the upgrade adopts each deployed task's model (``ModelVersions.adopt_existing``);
     later calls find nothing to adopt. The API mounts the models read-only and never
     adopts.
     """
     models = _open_without_adopting(engine)
     for task_id in sorted(deployed_tasks()):
-        models.store.adopt_existing(task_id)
+        models.adopt_existing(task_id)
     return models
 
 
@@ -354,7 +353,7 @@ def gate_platform_result(
     )
     if outcome.recorded.verdict.verdict is not Verdict.PASSED:
         return GatedResult(outcome.recorded, installed=None)
-    saved = models.store.save(task.task_id, candidate.model)
+    saved = models.store_platform_model(task.task_id, candidate.model)
     if saved.sha256 != candidate.sha256:
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
@@ -376,9 +375,7 @@ def _remove_replaced(task_id: str, replaced_sha256: str, models: ModelVersions) 
         desired = models.desired_state(task_id)
     except ServingStateError as error:
         return ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
-    removed = remove_replaced_platform_model(
-        TaskRetention(task_id, models, desired), replaced_sha256
-    )
+    removed = models.remove_replaced_platform_model(task_id, replaced_sha256, desired)
     return ReplacedModel(replaced_sha256, removed=removed)
 
 

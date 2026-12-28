@@ -7,7 +7,7 @@ what it judges is covered by ``tests/unit/test_gate_judgement.py``.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.data.activation_store import ActivationStore, Provenance
+from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import (
     GateVerdict,
     GateVerdictStore,
@@ -23,17 +23,21 @@ from shiro_mlops.data.gate_verdict_store import (
     Verdict,
 )
 from shiro_mlops.pipelines import task_pipelines
-from shiro_mlops.pipelines.task_pipelines import GatedResult, gate_platform_result
+from shiro_mlops.pipelines.task_pipelines import (
+    GatedResult,
+    gate_platform_result,
+    platform_model_versions,
+)
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.gate import Contender, GateOutcome
 from shiro_mlops.tasks.model_store import (
     LoadedModel,
-    ModelStore,
     model_directory,
     model_directory_sha256,
 )
 from shiro_mlops.tasks.model_versions import ModelVersions, TaskModelVersions
+from tests.helpers import gate_verdict
 
 TASK = deployed_task(DYNAMIC_HORIZON_FORECAST)
 AS_OF = datetime(2026, 12, 1, 0, 0)
@@ -58,23 +62,7 @@ def _contender(tmp_path: Path, name: str) -> Contender:
 
 
 def _verdict(candidate: str, opponent: str | None, verdict: Verdict) -> GateVerdict:
-    return GateVerdict(
-        task_id=TASK.task_id,
-        candidate_sha256=candidate,
-        candidate_provenance=Provenance.PLATFORM,
-        opponent_sha256=opponent,
-        verdict=verdict,
-        scorer_version=1,
-        core_metric="mape",
-        tolerance=0.05,
-        candidate_core_metric=5.0,
-        opponent_core_metric=None if opponent is None else 5.1,
-        naive_core_metric=8.0,
-        window_start=AS_OF - timedelta(days=14),
-        window_end=AS_OF,
-        report={},
-        evaluated_at=AS_OF,
-    )
+    return gate_verdict(TASK.task_id, candidate, opponent, verdict, at=AS_OF)
 
 
 @pytest.fixture
@@ -175,6 +163,6 @@ def test_a_readable_desired_state_file_removes_the_replaced_model_that_never_ser
     assert gated.replaced.removed
     assert gated.replaced.kept_because is None
     assert not model_directory(settings.models_dir, TASK.task_id, first.sha256).exists()
-    assert ModelStore(settings.models_dir, ActivationStore(sqlite_engine)).stored_sha256s(
-        TASK.task_id
+    assert platform_model_versions(sqlite_engine).snapshot(TASK.task_id).stored_sha256s(
+        Provenance.PLATFORM
     ) == (gated.installed.name,)  # type: ignore[union-attr]

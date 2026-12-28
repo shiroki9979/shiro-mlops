@@ -68,7 +68,6 @@ from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationSnapshot,
     parse_unit_generation_payload,
 )
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
@@ -77,8 +76,8 @@ from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore, SavedModel, store_directory
-from shiro_mlops.tasks.model_versions import ModelVersions
+from shiro_mlops.tasks.model_store import SavedModel, store_directory
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -400,33 +399,43 @@ def write_desired_state(
     (serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def model_versions_over(models: ModelStore, engine: Engine) -> ModelVersions:
-    """The entry to the model versions in ``models``, with the other records in ``engine``."""
-    return ModelVersions(
-        models,
-        GateVerdictStore(engine),
-        WorktreeUpdateStore(engine),
+@dataclasses.dataclass(frozen=True)
+class ModelHost:
+    """The model versions on the settings' paths, and the engine their records are written to."""
+
+    versions: ModelVersions
+    engine: Engine
+
+
+def model_host_on(engine: Engine) -> ModelHost:
+    """Open the model versions a deployed entry point would, on the settings in force now."""
+    versions = open_model_versions(
+        engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
         serving_dir=settings.serving_dir,
+        clock=fixture_clock,
     )
+    return ModelHost(versions, engine)
 
 
-def activate(models: ModelStore, task_id: str, sha256: str) -> None:
+def activate(host: ModelHost, task_id: str, sha256: str) -> None:
     """Make ``sha256`` the task's serving model, as adopting a model of the earlier layout does."""
-    models.activations.append(activation(task_id, sha256, at=fixture_clock()))
+    record_activation(host.engine, task_id, sha256, at=fixture_clock())
 
 
-def install_model_double(models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:
-    """Store and activate a model, as training would, without training."""
-    saved = models.save(task_id, _ModelFilesDouble())
-    activate(models, task_id, saved.sha256)
+def install_model_double(host: ModelHost, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:
+    """Store and activate a model, as a gate win and a reconciliation would, without training."""
+    saved = unactivated_model_double(host, task_id)
+    activate(host, task_id, saved.sha256)
     return saved
 
 
 def unactivated_model_double(
-    models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST
+    host: ModelHost, task_id: str = DYNAMIC_HORIZON_FORECAST
 ) -> SavedModel:
     """Store a model directory that no activation names."""
-    return models.save(task_id, _ModelFilesDouble())
+    return host.versions.store_platform_model(task_id, _ModelFilesDouble())
 
 
 def write_derived_load(
@@ -707,7 +716,7 @@ def task_runtime(repository: TimeSeriesRepository) -> TaskRuntime:
 
 def train_and_install_forecast_model(
     repository: TimeSeriesRepository,
-    models: ModelStore,
+    host: ModelHost,
     *,
     as_of: datetime,
     min_training_hours: int,
@@ -731,8 +740,10 @@ def train_and_install_forecast_model(
     runtime = task_runtime(repository)
     data = load_training_data(task, runtime, as_of=as_of)
     model = fit_task(task, data).model
-    saved = models.save(DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of))
-    activate(models, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    saved = host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of)
+    )
+    activate(host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
     return saved
 
 

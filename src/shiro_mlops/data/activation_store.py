@@ -1,10 +1,10 @@
 """The owner of ``activation``: one row each time a task's serving model changes.
 
 The newest row of a task names the model the API serves and issued forecasts use
-(ADR-0020 §2.4); the model store finds that model's directory by the row's SHA-256
-(``shiro_mlops.tasks.model_store.ModelStore``). The table is append-only and the
-database rejects UPDATE and DELETE (migration ``0008_create_activation``), so this store
-only appends and reads.
+(ADR-0020 §2.4); ``shiro_mlops.tasks.model_versions.ModelVersions`` finds that model's
+directory by the row's SHA-256 and is the only writer of rows. The table is append-only
+and the database rejects UPDATE and DELETE (migration ``0008_create_activation``), so
+this store only appends and reads.
 
 Rows are written by the reconciler (``shiro_mlops.tasks.reconciler``) once a desired
 model is verified, and once per task by the adoption of a model of the earlier layout.

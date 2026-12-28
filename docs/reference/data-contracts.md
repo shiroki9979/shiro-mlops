@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-15
+> - Last Updated: 2026-12-28
 
 ---
 
@@ -264,9 +264,9 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
   - `activated_at` (TIMESTAMPTZ, NOT NULL)：生效時刻，經 `to_storage_time` 寫入。
   - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance` 與 `basis` 的值，以及「`basis` 為 `grandfathered` 恰好在 `basis_record_id` 為 `NULL` 時」；索引 `(task_id, id)`。`grandfathered` 只用於 `platform`，由 `Activation` 建構時檢查。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `activation is append-only`。永久保留，不受模型清理影響。
-- **讀寫**：`shiro_mlops.data.activation_store.ActivationStore`。`append(Activation)` 回傳帶 `id` 的 `RecordedActivation`；`latest(task_id)` 回傳該任務 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。帶時鐘的寫入入口是 `ModelStore.record_activation`。
+- **讀寫**：`shiro_mlops.data.activation_store.ActivationStore`。`append(Activation)` 回傳帶 `id` 的 `RecordedActivation`；`latest(task_id)` 回傳該任務 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。寫入只經 `ModelVersions`（[ML 任務設定 §4.2](ml-tasks.md#42-模型版本tasksmodel_versionspy)），以它的時鐘為生效時刻。
 - **寫入者**：
-  - 既有模型接軌：模型存放的 `ModelStore.adopt_existing`，寫 `platform`、`grandfathered`（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
+  - 既有模型接軌：`ModelVersions.adopt_existing`，寫 `platform`、`grandfathered`（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
   - reconciler：期望狀態（`serving/<task_id>.toml`）指到的模型驗證通過、而且還不是現役模型時寫一筆（[ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)）。沒有釘選時寫平台模型，出處種類 `platform`，依據沿用讓它成為平台模型的那一筆（通過的閘門判定為 `gate`）；釘選交付包時寫 `handoff`、`gate`，`basis_record_id` 為對目前現役模型仍然有效的 `passed` 判定。平台訓練本身不寫生效紀錄。
 - **已發布預報的平台版本**：已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
 

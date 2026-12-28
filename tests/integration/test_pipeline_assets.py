@@ -61,7 +61,6 @@ from shiro_mlops.tasks.definition import load_task_definitions, replace_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.servability import check_servability
 from tests.helpers import (
     REEXECUTION,
@@ -511,11 +510,7 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
     assert loser["gate_opponent_sha256"].value == winner["model_sha256"].value
     assert ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
     assert (
-        platform_model_sha256(
-            DYNAMIC_HORIZON_FORECAST,
-            activations=ActivationStore(test_repo.engine),
-            verdicts=GateVerdictStore(test_repo.engine),
-        )
+        platform_model_versions(test_repo.engine).snapshot(DYNAMIC_HORIZON_FORECAST).platform_sha256
         == winner["model_sha256"].value
     )
     stored = model_directory(

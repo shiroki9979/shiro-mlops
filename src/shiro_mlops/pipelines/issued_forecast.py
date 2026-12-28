@@ -166,7 +166,7 @@ issued_forecast_job = define_asset_job(
 )
 def issued_forecast_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
     """Each tick is its own issue time; only the model the newest activation names issues."""
-    models = platform_model_versions(getattr(context.resources, TIME_SERIES_REPO).engine).store
+    models = platform_model_versions(getattr(context.resources, TIME_SERIES_REPO).engine)
     return issuing_decision(context.instance, models=models).run_or_skip(_issue_request(context))
 
 

@@ -398,6 +398,23 @@ def test_a_package_that_served_or_awaits_a_verdict_is_not_deleted(host: Host, st
     assert _stored(host, sha256).is_dir()
 
 
+def test_the_command_refuses_a_served_package_for_having_served_even_if_it_awaits_a_verdict(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Having served never changes, so waiting for the verdict would be the wrong advice."""
+    sha256 = _submitted(host)
+    _activated(host, sha256)
+    _pending(host, sha256)
+    monkeypatch.setattr("shiro_mlops.handoff.HandoffHost.on_host", lambda: host.desk())
+
+    assert main(["delete", sha256]) == 1
+
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == f"{sha256} served {TASK}; a package that served is kept for good\n"
+    assert _stored(host, sha256).is_dir()
+
+
 def test_a_freeze_a_kept_package_was_trained_on_is_not_deleted(host: Host) -> None:
     _submitted(host)
 

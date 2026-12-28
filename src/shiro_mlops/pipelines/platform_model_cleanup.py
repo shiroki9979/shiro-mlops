@@ -1,11 +1,11 @@
 """The daily ``platform_model_cleanup_job``: remove the platform models retention no longer keeps.
 
 For every deployed ML task it reads ``serving/<task_id>.toml`` again and runs
-``shiro_mlops.tasks.retention.clean_platform_models`` (ADR-0020 §2.6). A delisted task
-is not deployed, so its stored models stay with its records. An invalid desired-state
-file fails the run before anything is removed. Retention is counted to the run's
-as_of: the tick, or the run's creation time without one (``execution_origin``).
-Removing is idempotent, so a retry or a manual run is safe.
+``ModelVersions.clean_platform_models`` (ADR-0020 §2.6). A delisted task is not
+deployed, so its stored models stay with its records. An invalid desired-state file
+fails the run before anything is removed. Retention is counted to the run's as_of: the
+tick, or the run's creation time without one (``execution_origin``). Removing is
+idempotent, so a retry or a manual run is safe.
 """
 
 from dagster import (
@@ -21,7 +21,6 @@ from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.tasks.deployed import deployed_tasks
-from shiro_mlops.tasks.retention import TaskRetention, clean_platform_models
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與
 # cron 由 smoke_check.PLATFORM_MODEL_CLEANUP_SCHEDULES 重述，連同文件第 13 項一起修改
@@ -40,7 +39,7 @@ def clean_platform_models_op(context: OpExecutionContext) -> None:
     desired = {task_id: models.desired_state(task_id) for task_id in tasks}
     now = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
     for task_id in sorted(tasks):
-        cleanup = clean_platform_models(TaskRetention(task_id, models, desired[task_id]), now=now)
+        cleanup = models.clean_platform_models(task_id, desired[task_id], now=now)
         context.log.info(cleanup.summary())
 
 

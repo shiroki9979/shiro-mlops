@@ -34,16 +34,18 @@ why (``ReconcileRejection``).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 from shiro_mlops.data.activation_store import ActivationBasis, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import RecordedGateVerdict, Verdict
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import standing_verdict
-from shiro_mlops.tasks.model_store import ModelStore, model_directory, model_directory_sha256
+from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.servability import check_servability
 from shiro_mlops.tasks.serving_state import ServingState, pinned_only_problem
@@ -116,14 +118,36 @@ class _NoPass:
     detail: str
 
 
+class WriteActivation(Protocol):
+    """Append one activation, stamped with the time it is written."""
+
+    def __call__(
+        self,
+        task_id: str,
+        sha256: str,
+        *,
+        provenance: Provenance,
+        basis: ActivationBasis,
+        basis_record_id: int | None = None,
+        platform_commit: str | None = None,
+    ) -> RecordedActivation: ...
+
+
 class Reconciler:
     """Decide a task's activation from its desired state and one snapshot of its model versions.
 
-    ``models`` finds the directories to hash and check, and writes the activations.
+    ``directory_of`` says where the model of a task, a SHA-256 and a provenance is stored,
+    to be hashed and checked; ``activate`` writes the activation.
     """
 
-    def __init__(self, models: ModelStore, worktree_updates: WorktreeUpdateStore) -> None:
-        self._models = models
+    def __init__(
+        self,
+        directory_of: Callable[[str, str, Provenance], Path],
+        activate: WriteActivation,
+        worktree_updates: WorktreeUpdateStore,
+    ) -> None:
+        self._directory_of = directory_of
+        self._activate = activate
         self._worktree_updates = worktree_updates
 
     def plan(
@@ -148,7 +172,7 @@ class Reconciler:
         decided = self._decide(task, desired, versions)
         if isinstance(decided, Reconciliation):
             return decided
-        activation = self._models.record_activation(
+        activation = self._activate(
             task.task_id,
             decided.sha256,
             provenance=decided.provenance,
@@ -247,9 +271,7 @@ class Reconciler:
             )
         if not versions.is_stored(target.sha256, target.provenance):
             return rejected(ReconcileRejection.MODEL_NOT_STORED, _not_stored(target, versions))
-        directory = model_directory(
-            self._models.root_for(target.provenance), task.task_id, target.sha256
-        )
+        directory = self._directory_of(task.task_id, target.sha256, target.provenance)
         actual = model_directory_sha256(directory)
         if actual != target.sha256:
             return rejected(

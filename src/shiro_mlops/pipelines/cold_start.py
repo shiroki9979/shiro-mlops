@@ -6,9 +6,10 @@ whether the training record (the ``{task_id}__model`` materialization) exists. S
 skip reason from here instead of probing those facts themselves, so the stage
 names in docs/reference/dagster-schedules.md hold for every schedule.
 
-Only presence counts: no model is loaded and no hash compared. Training stores and
-activates the model before it records the materialization, so comparing hashes would
-call every training run's gap between the two a mismatch.
+Only presence counts: no model is loaded and no hash compared. Training records a
+materialization whether or not its result won the gate and never makes a model serve;
+the reconciler (``shiro_mlops.tasks.reconciler``) activates a winner later, and a pinned
+model serves whatever training did. Comparing hashes would call each of those a mismatch.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dagster import AssetKey, DagsterInstance, RunRequest, SkipReason
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import AccumulationOutcome, TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.model_store import ModelStore, task_directory
+from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 
@@ -136,15 +137,15 @@ def read_training_decision(task: TaskDefinition, *, runtime: TaskRuntime) -> Sch
 
 
 def read_model_presence(
-    task_id: str, *, instance: DagsterInstance, models: ModelStore
+    task_id: str, *, instance: DagsterInstance, models: ModelVersions
 ) -> ModelPresence:
     """Probe the training record and the activated model's directory; loads no model."""
     names = TaskPipelineNames(task_id)
     return ModelPresence(
         names=names,
-        directory=task_directory(models.root, task_id),
+        directory=models.platform_models_directory(task_id),
         recorded=instance.get_latest_materialization_event(AssetKey(names.model)) is not None,
-        installed=models.has_active_model(task_id),
+        installed=models.serving_model_is_stored(task_id),
     )
 
 
@@ -153,7 +154,7 @@ def read_cold_start(
     *,
     runtime: TaskRuntime,
     instance: DagsterInstance,
-    models: ModelStore,
+    models: ModelVersions,
 ) -> ColdStart:
     """Read all three facts for one task; the gate is summarized, never the full load history."""
     return ColdStart(

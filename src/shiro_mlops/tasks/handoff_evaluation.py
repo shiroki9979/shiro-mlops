@@ -45,11 +45,10 @@ from shiro_mlops.data.servability_report_store import (
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import Contender, GateMatch, GateOutcome, gate_candidate
-from shiro_mlops.tasks.model_store import model_directory
 from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.reconciler import ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.servability import ServabilityReport, check_servability
+from shiro_mlops.tasks.servability import ServabilityReport
 from shiro_mlops.tasks.serving_state import ServingState
 
 
@@ -237,12 +236,7 @@ class HandoffEvaluator:
     def _check(self, task: TaskDefinition, sha256: str) -> ServabilityReport:
         submissions = self._records.handoffs.for_model(sha256)
         on_dev = bool(submissions) and submissions[-1].handoff.source_revision_on_dev
-        directory = model_directory(
-            self._models.store.root_for(Provenance.HANDOFF), task.task_id, sha256
-        )
-        report = check_servability(
-            directory, task, expected_sha256=sha256, source_revision_on_dev=lambda _: on_dev
-        )
+        report = self._models.check_handoff(task, sha256, source_revision_on_dev=on_dev)
         self._records.reports.record(
             task.task_id,
             sha256,

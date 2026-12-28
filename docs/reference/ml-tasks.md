@@ -139,24 +139,17 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ## 4. 模型存放（`tasks/model_store.py`）
 
-平台模型以內容定址存放：`DATA_DIR/models/<task_id>/<sha256>/`，目錄名是目錄內檔案的雜湊，同一個任務可以並存多份。哪一份是現役模型不由檔案決定，而由該任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）指出；模型存放只依它的 `model_sha256` 找目錄。它不是 model registry：沒有 alias、階段或核准狀態，MLflow 的 model version 只是訓練時的附註（[Dagster 排程 §1](dagster-schedules.md)），serving 不依它決定載入哪個模型。模型交付包的存放區 `DATA_DIR/handoffs/<task_id>/<sha256>/`（`settings.handoffs_dir`）採同一條路徑規則，由交付指令寫入（§10）；`ModelStore` 依生效紀錄的出處種類，在兩個根目錄之一找模型目錄。平台模型的保留見 §4.1；交付包只由 `delete`（§10）刪除。
+平台模型以內容定址存放：`DATA_DIR/models/<task_id>/<sha256>/`，目錄名是目錄內檔案的雜湊，同一個任務可以並存多份。哪一份是現役模型不由檔案決定，而由該任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）指出；`ModelVersions`（§4.2）依它的 `model_sha256` 與出處種類找目錄。平台（`src/`）存入、刪除、載入模型與寫生效紀錄都只經 `ModelVersions`，本節是它底下的存放格式與檔案操作；`tests/unit/test_model_store_boundary.py` 掃描 `src/`，擋下其他 module 直接使用 `ModelStore`、根目錄、生效紀錄 store 或下列路徑與寫入函式。它不是 model registry：沒有 alias、階段或核准狀態，MLflow 的 model version 只是訓練時的附註（[Dagster 排程 §1](dagster-schedules.md)），serving 不依它決定載入哪個模型。模型交付包的存放區 `DATA_DIR/handoffs/<task_id>/<sha256>/`（`settings.handoffs_dir`）採同一條路徑規則，由交付指令寫入（§10）。平台模型的保留見 §4.1；交付包只由 `delete`（§10）刪除。
 
 - **模型版本識別**：`model_directory_sha256(directory) -> str` 為模型目錄檔案內容的 SHA-256（完整 64 字元小寫十六進位），不依賴 MLflow。目錄內所有檔案（含子目錄）依相對 POSIX 路徑排序，每個檔案依序餵入 UTF-8 相對路徑、一個 NUL 位元組、檔案大小（8 位元組 big-endian）與檔案內容；因此雜湊只取決於相對路徑與內容，不受檔案時間戳、列舉順序或目錄所在位置影響，改動任一檔案內容、新增或更名檔案則雜湊改變。
 - **路徑**：`task_directory(root, task_id)` 為 `root/<task_id>`，`model_directory(root, task_id, sha256)` 為 `root/<task_id>/<sha256>`。`root` 為 `DATA_DIR/models`。
-- **鎖**：每任務檔案鎖 `root/.<task_id>.lock`。寫入端（存入、接軌）持排他鎖並在需要時建立鎖檔；讀取端持共享鎖，以唯讀模式開啟既有鎖檔、不建立鎖檔，鎖檔不存在時不加鎖（存放從未為該任務寫入），因此 `root` 可唯讀掛載（本機 compose 的 API 即唯讀掛載）。
+- **鎖**：每任務檔案鎖 `root/.<task_id>.lock`。寫入端（存入、刪除、接軌）持排他鎖並在需要時建立鎖檔；讀取端持共享鎖，以唯讀模式開啟既有鎖檔、不建立鎖檔，鎖檔不存在時不加鎖（存放從未為該任務寫入），因此 `root` 可唯讀掛載（本機 compose 的 API 即唯讀掛載）。
 - `save_model(root, task_id, model) -> SavedModel`：模型先寫入暫存目錄 `root/.<task_id>.staging-<token>`，計算雜湊後在排他鎖內以單次 rename 移到 `model_directory(root, task_id, sha256)`，回傳 `SavedModel(directory, sha256)`。先前的模型都留著；相同檔案已存在時保留既有那份、丟棄暫存。讀取端不會看到寫到一半的目錄。存入不會讓模型生效。
-- `store_directory(root, task_id, source) -> SavedModel`：把一個成品目錄複製進暫存目錄、雜湊複本，再如 `save_model` 移到定位；交付指令以它存放交付包。
-- `delete_model(root, task_id, sha256) -> Path`：在排他鎖內刪除一個模型目錄，回傳原本的位置；紀錄不動，能不能刪由呼叫端判斷。
+- `store_directory(root, task_id, source) -> SavedModel`：把一個成品目錄複製進暫存目錄、雜湊複本，再如 `save_model` 移到定位；交付包以它存放。
 - `load_model_with_sha256(root, task, sha256) -> LoadedModel`：在共享鎖內先計算 `model_directory(root, task.task_id, sha256)` 的雜湊、再解析並載入，回傳 `LoadedModel(model, sha256)`。目錄不存在時拋 `ModelNotStoredError`；雜湊不等於目錄名時拋 `ModelSha256MismatchError`，不解析任何檔案內容（視為不可服務）。它不做可服務檢查，平台（`src/`）載入模型不用它，一律經 §4.2 的載入；研究空間的 `stored_contender` 以它讀主機存放的模型（[研究空間 §2.1](lab.md#21-交付包labhandoffpy)）。
 - `load_model_with_sha256` 的載入規則：目錄含 `declaration.json` 即為成品，以 `read_artifact` 載入為 `DeclaredModel`；宣告的 `task_id` 不是受載入的任務時拋 `ArtifactTaskMismatchError`。目錄沒有宣告時拋 `UndeclaredModelError`，要求重新訓練。載入不讀任務設定的 `[training]`。
-- `ModelStore(root, activations, *, handoffs_root=None, clock=taiwan_now)`：模型存放加上生效紀錄（`ActivationStore`）。冷啟動階段經 `ModelVersions.store` 取得它（§4.2）；它不載入模型。問哪一份是現役模型、平台模型或可退回的模型時，用 `ModelVersions` 的快照，不直接讀生效紀錄。`root_for(provenance)` 是該出處種類的根目錄：`platform` 為 `root`，`handoff` 為 `handoffs_root`（`DATA_DIR/handoffs`；沒有設定時拋 `ModelNotStoredError`，該存放找不到生效的交付包）。部署的開啟點都經 `open_model_versions`（§4.2），因此都帶上 `handoffs_root`：
-  - `save(task_id, model)`：同 `save_model`。
-  - `active_sha256(task_id)`：最新一筆生效紀錄的 SHA，沒有生效紀錄時為 `None`。
-  - `has_active_model(task_id) -> bool`：最新一筆生效紀錄指到的目錄（依出處種類）是否存在，不載入模型、不計算雜湊。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
-  - `stored_sha256s(task_id, provenance=Provenance.PLATFORM)`：該任務在該出處種類的根目錄存放的模型的 SHA（目錄名為 64 字元十六進位者，排序）；`remove(task_id, sha256)` 在排他鎖內刪除一份平台模型，只由平台模型的保留（§4.1）呼叫，紀錄不動。
-  - `record_activation(task_id, sha256, *, provenance, basis, basis_record_id=None, platform_commit=None)`：以 `clock` 為生效時刻寫一筆生效紀錄並回傳 `RecordedActivation`；不檢查該 SHA 是否已存入，由呼叫端（核對，§9.2）先驗證。
-  - `adopt_existing(task_id) -> RecordedActivation | None`：既有模型接軌，見下。
-- **既有模型接軌**：內容定址之前，每個任務只有一份模型，放在 `root/<task_id>/` 本身。`adopt_existing` 在排他鎖內把它改名為 `root/.<task_id>.adopting`，任務還沒有生效紀錄時寫一筆（`platform`、`grandfathered`、`platform_commit` 為 `NULL`），再移到 `root/<task_id>/<sha256>/`；中途中斷時下一次呼叫從 `.adopting` 接著做完，不會再寫第二筆。只接軌已是成品格式（有 `declaration.json`）的模型；格式改變前保存的模型不搬也不登記，該任務視為冷啟動，下一次訓練的結果和輸出契約的 naive 基準比（§8）。已接軌、或沒有舊目錄時什麼都不做，回傳 `None`。Dagster 每次經 `platform_model_versions`（`pipelines/task_pipelines.py`）開啟 `ModelVersions`（§4.2）時，對每個已部署任務呼叫一次，因此升級後第一個讀寫模型的 run 或排程 tick 完成接軌；API 唯讀掛載模型，不接軌；接軌寫入生效紀錄後，API 在下一次輪詢載入接軌的模型（[REST API §2](rest-api.md#2-就緒狀態檢查)）。
+- `ModelStore(*, models_root, handoffs_root)`：`ModelVersions` 的內部實作，依出處種類在兩個根目錄存入、列出、驗證與刪除模型目錄，不讀寫生效紀錄；其他 module 不建構也不引用它。
+- **既有模型接軌**：內容定址之前，每個任務只有一份模型，放在 `root/<task_id>/` 本身。`ModelVersions.adopt_existing(task_id) -> RecordedActivation | None` 在排他鎖內把它改名為 `root/.<task_id>.adopting`，任務還沒有生效紀錄時寫一筆（`platform`、`grandfathered`、`platform_commit` 為 `NULL`），再移到 `root/<task_id>/<sha256>/`；中途中斷時下一次呼叫從 `.adopting` 接著做完，不會再寫第二筆。只接軌已是成品格式（有 `declaration.json`）的模型；格式改變前保存的模型不搬也不登記，該任務視為冷啟動，下一次訓練的結果和輸出契約的 naive 基準比（§8）。已接軌、或沒有舊目錄時什麼都不做，回傳 `None`。Dagster 每次經 `platform_model_versions`（`pipelines/task_pipelines.py`）開啟 `ModelVersions`（§4.2）時，對每個已部署任務呼叫一次，因此升級後第一個讀寫模型的 run 或排程 tick 完成接軌；API 唯讀掛載模型，不接軌；接軌寫入生效紀錄後，API 在下一次輪詢載入接軌的模型（[REST API §2](rest-api.md#2-就緒狀態檢查)）。
 - 模型檔只使用原生非執行格式（格式清單）：
   - `recursive_regression`：成品格式版本 1，`declaration.json`（§6）與 `model.txt`（LightGBM Booster 文字格式，以 `lgb.Booster(model_file=...)` 讀取；特徵名稱取自 Booster）。
   - `direct_classification`：成品格式版本 1，`declaration.json` 與 `model.txt`（二元分類 Booster 文字格式；估計器超參數只在這裡）。
@@ -165,10 +158,10 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ### 4.1 平台模型的保留（`tasks/retention.py`）
 
-依 [ADR-0020 §2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#26-存放與保留)。兩個進入點都收 `TaskRetention(task_id, models, desired)`：任務、`ModelVersions`（§4.2）與期望狀態。每次呼叫取一份快照，從它得出不刪的三份，不論多久沒有服務：目前的平台模型（§8.4）、現役模型（最新一筆生效紀錄）與期望狀態檔 `pinned_model` 指到的 SHA。「服務過」指該 SHA 有任何一筆生效紀錄。
+依 [ADR-0020 §2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#26-存放與保留)。保留是 `ModelVersions`（§4.2）的兩個操作，`tasks/retention.py` 是它們的判定規則。呼叫者傳入已讀到的期望狀態（`desired`），每次呼叫取一份快照，從它得出不刪的三份，不論多久沒有服務：目前的平台模型（§8.4）、現役模型（最新一筆生效紀錄）與期望狀態檔 `pinned_model` 指到的 SHA。「服務過」指該 SHA 有任何一筆生效紀錄。
 
-- `remove_replaced_platform_model(task, replaced_sha256) -> bool`：平台訓練的結果勝出、寫入判定並存入之後，對被它取代的前一個平台模型呼叫（§8.4）；它從未服務過時立即刪除並回傳 `True`，服務過的留給每日清理。
-- `clean_platform_models(task, *, now, retention=PLATFORM_MODEL_RETENTION) -> PlatformModelCleanup(task_id, removed, kept)`：由每日的 `platform_model_cleanup_job`（[Dagster 排程](dagster-schedules.md)）對每個已部署的 ML 任務呼叫，處理其餘存放的平台模型：
+- `remove_replaced_platform_model(task_id, replaced_sha256, desired) -> bool`：平台訓練的結果勝出、寫入判定並存入之後，對被它取代的前一個平台模型呼叫（§8.4）；它從未服務過時立即刪除並回傳 `True`，服務過的留給每日清理。
+- `clean_platform_models(task_id, desired, *, now, retention=PLATFORM_MODEL_RETENTION) -> PlatformModelCleanup(task_id, removed, kept)`：由每日的 `platform_model_cleanup_job`（[Dagster 排程](dagster-schedules.md)）對每個已部署的 ML 任務呼叫，處理其餘存放的平台模型：
 
 | 情形 | 處理 |
 | :--- | :--- |
@@ -192,7 +185,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `rollback_sha256s` | 可退回的 SHA：服務過，而且成品仍在存放區（依生效紀錄的出處種類），依第一次生效的順序，含目前的現役模型 |
 | `history`、`verdicts`、`stored` | 讀到的生效紀錄、閘門判定（都是由舊到新）與存放的目錄 |
 
-- **開啟**：`open_model_versions(engine, *, models_root, handoffs_root, serving_dir) -> ModelVersions`。Dagster（`platform_model_versions`）、API、smoke check 與交付指令都經它建構，各自傳入自己的路徑；`serving_dir` 是期望狀態檔的目錄。開啟不接軌：既有模型接軌（§4）是另外一步，只有 Dagster 的 `platform_model_versions` 會做。
+- **開啟**：`open_model_versions(engine, *, models_root, handoffs_root, serving_dir, clock=taiwan_now) -> ModelVersions`。Dagster（`platform_model_versions`）、API、smoke check 與交付指令都經它建構，各自傳入自己的路徑；`serving_dir` 是期望狀態檔的目錄，`clock` 是寫生效紀錄的時鐘。開啟不接軌：既有模型接軌（§4）是另外一步，只有 Dagster 的 `platform_model_versions` 會做。
 - **期望狀態與核對**：`desired_state(task_id)` 讀期望狀態檔（§9.1），`plan`、`reconcile` 把它和一份快照比對（§9.2）。只有這三個操作讀期望狀態檔；檔案讀不到時，快照與它的答案不受影響。
 - **載入**：平台載入模型只有這三個操作，以身分指名，出處種類與根目錄由 `ModelVersions` 決定。強度只有一種：成品在存放區、雜湊等於目錄名、通過可服務檢查（§7，以被指名的 SHA 為 `expected_sha256`），才載入。檢查與載入在任務的同一把共享鎖內進行。
 
@@ -215,7 +208,20 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
   | 平台訓練（§8.4） | 對手為平台模型 | run 失敗，不寫判定，結果不存入 |
 
 - **使用快照的**：交付指令的 `status`、`serving` 與 `delete`（§10.1）、平台模型的保留（§4.1）、監控讀現役與平台模型（一次監控用同一份快照）、smoke check 的 serving model 檢查。
-- `store` 是底下的 `ModelStore`（§4），供存入、刪除與接軌使用。
+- **寫入**：存放區與生效紀錄的寫入都是下列操作。生效紀錄只有 `reconcile`（§9.2）與 `adopt_existing` 會寫。
+
+  | 操作 | 行為 | 呼叫者 |
+  | :--- | :--- | :--- |
+  | `store_platform_model(task_id, model)` | 以 `save_model`（§4）存入平台訓練的結果，回傳 `SavedModel(directory, sha256)`；不會讓模型生效 | 平台訓練（§8.4） |
+  | `store_handoff(task_id, source)` | 以 `store_directory`（§4）複製交付包並重新雜湊，回傳 `SavedModel` | `submit`（§10.1） |
+  | `delete_handoff(task_id, sha256)` | 在排他鎖內刪除交付包的目錄，回傳原本的位置；紀錄不動。服務過的拋 `ServedHandoffError`；是否在等待判定由呼叫者判斷 | `delete`（§10.1） |
+  | `remove_replaced_platform_model`、`clean_platform_models` | 平台模型的保留（§4.1） | 平台訓練、`platform_model_cleanup_job` |
+  | `adopt_existing(task_id)` | 既有模型接軌（§4） | Dagster 的 `platform_model_versions` |
+
+- **不載入的查詢**：
+  - `serving_model_is_stored(task_id) -> bool`：最新一筆生效紀錄指到的目錄（依出處種類）是否存在，不載入、不計算雜湊；在任務的共享鎖內讀，接軌途中不會誤判。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
+  - `check_handoff(task, sha256, *, source_revision_on_dev) -> ServabilityReport`：交付包的可服務檢查，含祖先規則（§10.2）；不寫紀錄。
+  - `platform_models_directory(task_id) -> Path`：該任務平台模型的存放位置，只供給人看的訊息使用。
 
 ## 5. 輸出契約（`tasks/output_contracts.py`）
 
@@ -408,8 +414,8 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ### 8.4 平台模型與平台訓練
 
-- **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`，只要 SHA 時用 `platform_model_sha256`）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
-- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與存入，對手為目前的平台模型（以 `ModelVersions.load_platform` 載入，§4.2），見 [Dagster 排程](dagster-schedules.md)。平台模型不在存放區、雜湊不符或未通過可服務檢查（例如平台升級後）時，run 在評估之前失敗，不寫判定、不存入結果；之後的訓練同樣失敗，直到平台模型換成載入得了的一份，例如退回先前服務過的平台模型（§9.2）。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔只在這時讀取（它的 `pinned_model` 不刪），閘門與存入都不讀它；讀不到或不合 schema 時 run 不失敗，被取代的模型留著，log 以 warning 寫出原因與檔案，交給每日清理（[Dagster 排程](dagster-schedules.md) 的 `platform_model_cleanup_job`），清理讀不到同一個檔案時明確失敗。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
+- **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`；呼叫者讀快照的 `platform`、`platform_sha256`，§4.2）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
+- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與存入，對手為目前的平台模型（以 `ModelVersions.load_platform` 載入，§4.2），見 [Dagster 排程](dagster-schedules.md)。平台模型不在存放區、雜湊不符或未通過可服務檢查（例如平台升級後）時，run 在評估之前失敗，不寫判定、不存入結果；之後的訓練同樣失敗，直到平台模型換成載入得了的一份，例如退回先前服務過的平台模型（§9.2）。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `ModelVersions.remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔只在這時讀取（它的 `pinned_model` 不刪），閘門與存入都不讀它；讀不到或不合 schema 時 run 不失敗，被取代的模型留著，log 以 warning 寫出原因與檔案，交給每日清理（[Dagster 排程](dagster-schedules.md) 的 `platform_model_cleanup_job`），清理讀不到同一個檔案時明確失敗。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
 - **已知限制**：`unsupervised_reconstruction` 的判定門檻取自驗證期的校準日（§2），平台訓練的結果因此在評估窗的一半日期上用過資料；其餘任務類型只以驗證窗之前的資料擬合。
 
 ## 9. 期望狀態與核對（`tasks/serving_state.py`、`tasks/reconciler.py`）
@@ -489,10 +495,10 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 | 子命令 | 行為 |
 | :--- | :--- |
-| `submit <dir>` | 依序：讀宣告，必須是 `handoff` 出處而且 `task_id` 是已部署的 ML 任務；被引用的凍結檔 `DATA_DIR/lab/freezes/<frozen_at>.sqlite` 必須存在而且 SHA-256 等於宣告的 `freeze_sha256`；`git fetch origin dev` 後檢查 `source_revision` 是否為 `origin/dev` 的祖先（本機沒有這個 commit 也算不是）；以 `store_directory` 複製進 `DATA_DIR/handoffs/<task_id>/<sha256>/` 並重新雜湊；寫一筆 `model_handoff`（[資料契約 §3.10](data-contracts.md#310-交付紀錄-model_handoff)），記下祖先檢查的結果。祖先檢查未通過照樣存放與記錄，由正式的可服務檢查判 `servability-source-revision-not-on-dev`。印出存放位置與 SHA-256 |
+| `submit <dir>` | 依序：讀宣告，必須是 `handoff` 出處而且 `task_id` 是已部署的 ML 任務；被引用的凍結檔 `DATA_DIR/lab/freezes/<frozen_at>.sqlite` 必須存在而且 SHA-256 等於宣告的 `freeze_sha256`；`git fetch origin dev` 後檢查 `source_revision` 是否為 `origin/dev` 的祖先（本機沒有這個 commit 也算不是）；以 `ModelVersions.store_handoff`（§4.2）複製進 `DATA_DIR/handoffs/<task_id>/<sha256>/` 並重新雜湊；寫一筆 `model_handoff`（[資料契約 §3.10](data-contracts.md#310-交付紀錄-model_handoff)），記下祖先檢查的結果。祖先檢查未通過照樣存放與記錄，由正式的可服務檢查判 `servability-source-revision-not-on-dev`。印出存放位置與 SHA-256 |
 | `status <sha256> [--json]` | 印出人看的報告，`--json` 改印 JSON：研究出處、各次交付時刻、最新的可服務檢查（`servable`、`stage`、違規）、最新的閘門判定（值、原因、對手 SHA 或 naive 基準、評分器版本、核心指標名稱、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點）、`pending_days`、`awaiting_verdict`、`ever_activated`、現役模型 SHA，以及 `rollback_sha256s`。研究者把報告貼進釘選的 PR |
 | `serving <task_id>` | 印出該 ML 任務現役模型的 SHA-256（最新一筆生效紀錄；沒有時印空行） |
-| `delete <sha256>` | 只刪除從未生效、而且不在等待判定的交付包的成品（`delete_model`）；紀錄都保留。生效過或等待判定時拒絕 |
+| `delete <sha256>` | 只刪除從未生效、而且不在等待判定的交付包的成品；紀錄都保留。生效過的由 `ModelVersions.delete_handoff`（§4.2）拒絕，等待判定的由本指令依交付紀錄拒絕；兩者都成立時回報生效過 |
 | `delete-freeze <file>` | 刪除凍結檔與同名的 `.json` 清單；被任何保留中的交付包（成品仍在 `DATA_DIR/handoffs`）引用時拒絕 |
 
 - **等待判定**（`awaiting_verdict`）：最新一次交付之後還沒有可服務檢查；或最新的檢查可服務、但還沒有任何判定，或最新一筆判定是 `inconclusive`。不可服務的交付包不等待判定，可以刪除，修正後重新交付。

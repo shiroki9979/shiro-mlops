@@ -50,8 +50,11 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration, Handoff
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.handoff_evaluation import awaiting_verdict, pending_since
-from shiro_mlops.tasks.model_store import delete_model, model_directory, store_directory
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.model_versions import (
+    ModelVersions,
+    ServedHandoffError,
+    open_model_versions,
+)
 
 CLI_DESCRIPTION = (
     "Submit, report on and delete hand-off packages (ADR-0020) in the main checkout's "
@@ -168,16 +171,12 @@ class HandoffHost:
             tasks=deployed_tasks(),
         )
 
-    @property
-    def handoffs_root(self) -> Path:
-        return self.models.store.root_for(Provenance.HANDOFF)
-
     def submit(self, directory: Path) -> SubmittedHandoff:
         """Check the freeze, record the ancestry check, store the package and record the submission."""
         declaration, provenance = self._handoff_declaration(directory)
         self._require_freeze(provenance)
         on_dev = self._on_dev(provenance.source_revision)
-        saved = store_directory(self.handoffs_root, declaration.task_id, directory)
+        saved = self.models.store_handoff(declaration.task_id, directory)
         record = self.handoffs.record(
             declaration.task_id,
             saved.sha256,
@@ -216,15 +215,14 @@ class HandoffHost:
     def delete(self, sha256: str) -> Path:
         """Delete a package that never served and awaits no verdict; return where it was."""
         status = self.status(sha256)
-        if status.ever_activated:
-            raise HandoffRefusedError(
-                f"{sha256} served {status.task_id}; a package that served is kept for good"
-            )
-        if status.awaiting_verdict:
+        if status.awaiting_verdict and not status.ever_activated:
             raise HandoffRefusedError(
                 f"{sha256} awaits a verdict for {status.task_id}; it is kept until it has one"
             )
-        return delete_model(self.handoffs_root, status.task_id, sha256)
+        try:
+            return self.models.delete_handoff(status.task_id, sha256)
+        except ServedHandoffError as error:
+            raise HandoffRefusedError(str(error)) from error
 
     def delete_freeze(self, freeze: Path) -> None:
         """Delete a freeze and its manifest unless a kept package was trained on it."""
@@ -235,9 +233,9 @@ class HandoffHost:
             {
                 f"{s.handoff.task_id}/{s.handoff.model_sha256}"
                 for s in self.handoffs.referencing_freeze(sha256)
-                if model_directory(
-                    self.handoffs_root, s.handoff.task_id, s.handoff.model_sha256
-                ).is_dir()
+                if self.models.snapshot(s.handoff.task_id).is_stored(
+                    s.handoff.model_sha256, Provenance.HANDOFF
+                )
             }
         )
         if kept:

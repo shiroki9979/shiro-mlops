@@ -193,8 +193,21 @@ def test_a_task_without_a_serving_or_a_platform_model_has_nothing_to_load(
     assert models.load_platform(TASK, versions) is None
 
 
-def test_a_reader_waits_for_an_adoption_and_then_loads_the_adopted_model(
-    models: ModelVersions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _loaded_sha256(models: ModelVersions) -> str | None:
+    loaded = models.load_serving(TASK, models.snapshot(TASK.task_id))
+    return None if loaded is None else loaded.sha256
+
+
+def _is_stored(models: ModelVersions) -> bool:
+    return models.serving_model_is_stored(TASK.task_id)
+
+
+@pytest.mark.parametrize("read", [_loaded_sha256, _is_stored])
+def test_a_reader_waits_for_an_adoption_and_then_finds_the_adopted_model(
+    models: ModelVersions,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[ModelVersions], str | bool | None],
 ) -> None:
     """The activation is written before the files are in place; both happen under the task's lock."""
     root = tmp_path / "models"
@@ -205,22 +218,18 @@ def test_a_reader_waits_for_an_adoption_and_then_loads_the_adopted_model(
     earlier_layout.rename(root / TASK.task_id)
     real_rename = Path.rename
 
-    def read() -> LoadedModel | None:
-        return models.load_serving(TASK, models.snapshot(TASK.task_id))
-
     with ThreadPoolExecutor(max_workers=1) as executor:
         readers = []
 
         def read_during_the_move(self: Path, target: Path) -> Path:
             if Path(target).name == sha256 and not readers:
-                readers.append(executor.submit(read))
+                readers.append(executor.submit(read, models))
                 with pytest.raises(FutureTimeoutError):
                     readers[0].result(timeout=0.5)
             return real_rename(self, target)
 
         monkeypatch.setattr(Path, "rename", read_during_the_move)
-        models.store.adopt_existing(TASK.task_id)
-        loaded = readers[0].result()
+        models.adopt_existing(TASK.task_id)
+        found = readers[0].result()
 
-    assert loaded is not None
-    assert loaded.sha256 == sha256
+    assert found == (sha256 if read is _loaded_sha256 else True)

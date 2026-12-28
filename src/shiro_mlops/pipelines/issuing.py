@@ -28,7 +28,6 @@ from shiro_mlops.tasks.model_store import (
     LoadedModel,
     ModelNotStoredError,
     ModelSha256MismatchError,
-    ModelStore,
 )
 from shiro_mlops.tasks.model_versions import ModelNotServableError, ModelVersions
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
@@ -110,7 +109,7 @@ def issue_forecast(
     return Issued(forecast)
 
 
-def issuing_decision(instance: DagsterInstance, *, models: ModelStore) -> ScheduleDecision:
+def issuing_decision(instance: DagsterInstance, *, models: ModelVersions) -> ScheduleDecision:
     """Model presence only: issuing never queries the accumulation gate or the load store for it."""
     return read_model_presence(ISSUED_FORECAST_TASK, instance=instance, models=models).issuing(
         ISSUED_FORECAST_SCHEDULE
@@ -123,7 +122,7 @@ def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel
     The decision is read again when loading finds nothing: the directory can vanish
     between the decision and the load, and the second read names what is missing now.
     """
-    decision = issuing_decision(instance, models=models.store)
+    decision = issuing_decision(instance, models=models)
     if decision.runs:
         try:
             loaded = models.load_serving(
@@ -135,7 +134,7 @@ def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel
             loaded = None
         if loaded is not None:
             return loaded
-        decision = issuing_decision(instance, models=models.store)
+        decision = issuing_decision(instance, models=models)
     return ModelUnavailable(
         decision.skip_reason
         or f"{ISSUED_FORECAST_TASK} model changed while loading; the next tick loads it again."

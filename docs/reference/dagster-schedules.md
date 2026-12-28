@@ -35,7 +35,7 @@
      | 排程 | `{task_id}__monitoring_schedule` | cron 取自 `schedule.monitoring`，時區 `Asia/Taipei`；每個 tick 都執行，不看最低累積、訓練紀錄或模型目錄：還沒有生效紀錄時，報告不評估任何模型，只報期望狀態與平台訓練的紀錄 |
 
    - **邊界**：擷取資產（台電快照、逐時負載推算、CWA 觀測與預報）以資料來源為中心、跨任務共用，不隨任務生成；任務的兩個 job 皆不得選取任何擷取資產，也不得選取 `issued_forecast`（見第 6 項）、`forecast_track_record`（見第 7 項）或 `forecast_view_export`（見第 8 項）。資產只經 runner（[ML 任務設定 §3](ml-tasks.md#3-runnertasksrunnerpy)）與建在它上面的閘門及監控取門檻、資料、訓練與監控結果。
-   - **冷啟動階段（`pipelines/cold_start.py`）**：`read_cold_start` 從三個輸入判定任務的階段與原因：最低累積的結果（見下方「最低累積」）、模型目錄（最新一筆生效紀錄指到的 `DATA_DIR/models/{task_id}/<sha256>/` 是否存在，規則同 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy) 的 `ModelStore.has_active_model`；沒有生效紀錄即沒有模型）、訓練紀錄（`{task_id}__model` 有沒有 materialization）。只判斷兩邊有沒有模型：不載入模型、不比對雜湊（訓練先存入模型並寫生效紀錄、再寫 materialization，比對雜湊會把每次訓練中間的空檔判成不一致）。五個階段為封閉集合，每個都帶原因：
+   - **冷啟動階段（`pipelines/cold_start.py`）**：`read_cold_start` 從三個輸入判定任務的階段與原因：最低累積的結果（見下方「最低累積」）、模型目錄（最新一筆生效紀錄指到的 `DATA_DIR/models/{task_id}/<sha256>/` 是否存在，以 [ML 任務設定 §4.2](ml-tasks.md#42-模型版本tasksmodel_versionspy) 的 `ModelVersions.serving_model_is_stored` 判斷；沒有生效紀錄即沒有模型）、訓練紀錄（`{task_id}__model` 有沒有 materialization）。只判斷兩邊有沒有模型：不載入模型、不比對雜湊（訓練不論結果是否通過閘門都寫 materialization，也不寫生效紀錄；勝出的結果稍後才由 reconciler 讓它生效，釘選期間則一直待命，比對雜湊會把這些情形都判成不一致）。五個階段為封閉集合，每個都帶原因：
 
      | 階段 | 條件 | 原因 |
      | :--- | :--- | :--- |
@@ -149,5 +149,5 @@
     - 判定寫入後，下一次 reconciler tick（第 11 項）依它決定釘選是否生效。
 13. **`platform_model_cleanup_job`（平台模型的清理，`pipelines/platform_model_cleanup.py`）**：
     - **觸發**：`platform_model_cleanup_schedule`，cron `50 3 * * *`（`Asia/Taipei`），每日一次，避開各任務的訓練排程；新排程預設停用，須在 Dagster UI 開啟。job 只有一個 op，需要 `time_series_repo`，不讀也不寫資產。
-    - **行為**：對每個已部署的 ML 任務（依 `task_id` 排序）重讀 `serving/<task_id>.toml`，以 `clean_platform_models` 刪除保留規則不再保留的平台模型目錄：不再服務滿 30 天、或從未服務過而已被取代的；目前的平台模型、現役模型與期望狀態指到的 SHA 不刪（[ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy)）。生效紀錄、判定與報告不動，交付包不碰。每個任務在 log 寫一行 `<task_id>: removed <SHA…|nothing>; kept <n> platform model(s)`。
+    - **行為**：對每個已部署的 ML 任務（依 `task_id` 排序）重讀 `serving/<task_id>.toml`，以 `ModelVersions.clean_platform_models` 刪除保留規則不再保留的平台模型目錄：不再服務滿 30 天、或從未服務過而已被取代的；目前的平台模型、現役模型與期望狀態指到的 SHA 不刪（[ML 任務設定 §4.1](ml-tasks.md#41-平台模型的保留tasksretentionpy)）。生效紀錄、判定與報告不動，交付包不碰。每個任務在 log 寫一行 `<task_id>: removed <SHA…|nothing>; kept <n> platform model(s)`。
     - 任一份期望狀態檔無效時 run 在刪除任何目錄之前失敗。刪除是冪等的，手動執行與重試都安全。

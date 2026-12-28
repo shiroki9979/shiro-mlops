@@ -12,8 +12,6 @@ from zoneinfo import ZoneInfo
 import pytest
 from dagster import AssetMaterialization, Definitions, MetadataValue, build_schedule_context
 
-from shiro_mlops.core.config import settings
-from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.issued_forecast import (
@@ -31,10 +29,11 @@ from shiro_mlops.pipelines.task_pipelines import (
 )
 from shiro_mlops.tasks.definition import replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore, SavedModel
+from shiro_mlops.tasks.model_store import SavedModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
+    model_host_on,
     runs_start_at,
     scheduler_launch_tags,
     tick_preview_launch_tags,
@@ -83,15 +82,11 @@ def _report_model_materialization(instance, metadata: dict) -> None:
 def _train_and_save(repo: TimeSeriesRepository, *, n_estimators: int) -> SavedModel:
     return train_and_install_forecast_model(
         repo,
-        _models(repo),
+        model_host_on(repo.engine),
         as_of=ISSUED_AT,
         min_training_hours=HOURS,
         n_estimators=n_estimators,
     )
-
-
-def _models(repo: TimeSeriesRepository) -> ModelStore:
-    return ModelStore(settings.models_dir, ActivationStore(repo.engine))
 
 
 def _job(repo: TimeSeriesRepository):

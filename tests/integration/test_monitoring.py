@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
@@ -49,9 +50,9 @@ from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingState
 from shiro_mlops.tasks.types.base import PredictionData
 from tests.helpers import (
-    activation,
     canonical_observation_batch,
     gate_verdict,
+    record_activation,
     store_golden_artifact,
     task_runtime,
     write_derived_load,
@@ -113,10 +114,18 @@ def runtime(test_repo: TimeSeriesRepository, actual: pd.DataFrame) -> TaskRuntim
     return task_runtime(test_repo)
 
 
+@dataclass(frozen=True, kw_only=True)
+class _HostRecords(PlatformRecords):
+    """The records monitoring reads, and the engine the tests write them to."""
+
+    engine: Engine
+
+
 @pytest.fixture
-def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> PlatformRecords:
+def records(test_repo: TimeSeriesRepository, tmp_path: Path) -> _HostRecords:
     engine = test_repo.engine
-    return PlatformRecords(
+    return _HostRecords(
+        engine=engine,
         models=open_model_versions(
             engine,
             models_root=tmp_path / "models",
@@ -180,7 +189,7 @@ def models(actual: pd.DataFrame) -> _Models:
 
 
 def _activate(
-    records: PlatformRecords,
+    records: _HostRecords,
     sha256: str,
     *,
     provenance: Provenance = Provenance.PLATFORM,
@@ -188,14 +197,13 @@ def _activate(
     loaded: bool = True,
 ) -> RecordedActivation:
     """Write an activation; ``loaded`` also records the API's successful load of it."""
-    recorded = records.models.store.activations.append(
-        activation(
-            TASK.task_id,
-            sha256,
-            provenance=provenance,
-            basis_record_id=None if provenance is Provenance.PLATFORM else 1,
-            at=at,
-        )
+    recorded = record_activation(
+        records.engine,
+        TASK.task_id,
+        sha256,
+        provenance=provenance,
+        basis_record_id=None if provenance is Provenance.PLATFORM else 1,
+        at=at,
     )
     if loaded:
         _record_load(records, recorded, reason=None, at=at + timedelta(seconds=30))
@@ -203,7 +211,7 @@ def _activate(
 
 
 def _record_load(
-    records: PlatformRecords, activation: RecordedActivation, *, reason: str | None, at: datetime
+    records: _HostRecords, activation: RecordedActivation, *, reason: str | None, at: datetime
 ) -> None:
     records.loads.append(
         ModelLoad(
@@ -249,7 +257,7 @@ def _sources(report: MonitoringReport) -> set[WarningSource]:
 
 
 def test_the_serving_model_is_replayed_and_judged_by_the_health_thresholds(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
@@ -268,7 +276,7 @@ def test_the_serving_model_is_replayed_and_judged_by_the_health_thresholds(
 
 
 def test_an_unhealthy_serving_model_warns(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.2)
     _activate(records, PLATFORM)
@@ -281,7 +289,7 @@ def test_an_unhealthy_serving_model_warns(
 
 
 def test_the_age_of_the_serving_models_training_cutoff_is_always_reported(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
@@ -295,7 +303,7 @@ def test_the_age_of_the_serving_models_training_cutoff_is_always_reported(
 
 
 def test_while_pinned_the_report_evaluates_the_serving_and_the_platform_model_each_named(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.03)
     models.store(HANDOFF, 1.05)
@@ -324,7 +332,7 @@ def test_while_pinned_the_report_evaluates_the_serving_and_the_platform_model_ea
 
 
 def test_a_platform_model_that_has_not_beaten_the_pinned_hand_off_says_so(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.08)
     models.store(HANDOFF, 1.05)
@@ -338,7 +346,7 @@ def test_a_platform_model_that_has_not_beaten_the_pinned_hand_off_says_so(
 
 
 def test_an_unhealthy_platform_model_while_pinned_is_not_the_serving_models_health(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.2)
     models.store(HANDOFF, 1.05)
@@ -353,7 +361,7 @@ def test_an_unhealthy_platform_model_while_pinned_is_not_the_serving_models_heal
 
 
 def test_a_pinned_platform_model_reports_whether_the_standby_platform_model_changed(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     models.store(OTHER, 1.04)
@@ -375,7 +383,7 @@ def test_a_pinned_platform_model_reports_whether_the_standby_platform_model_chan
 
 
 def test_a_cleaned_up_platform_model_while_pinned_is_listed_as_not_evaluated(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     """Retention can delete an old platform model; the report says so instead of failing."""
     models.store(HANDOFF, 1.05)
@@ -390,15 +398,15 @@ def test_a_cleaned_up_platform_model_while_pinned_is_listed_as_not_evaluated(
     assert report.status is HealthStatus.HEALTHY
 
 
-def _store(records: PlatformRecords, provenance: Provenance, **declared: object) -> str:
+def _store(tmp_path: Path, provenance: Provenance, **declared: object) -> str:
     """Store a real artifact whose cutoff leaves the replay window only a few origins."""
-    root = records.models.store.root_for(provenance)
+    root = tmp_path / ("models" if provenance is Provenance.PLATFORM else "handoffs")
     cutoff = (LAST_HOUR - timedelta(hours=3)).isoformat()
     return store_golden_artifact(root, TASK.task_id, training_cutoff=cutoff, **declared)
 
 
 def _monitor_stored(
-    runtime: TaskRuntime, records: PlatformRecords, *, pinned: str | None = None
+    runtime: TaskRuntime, records: _HostRecords, *, pinned: str | None = None
 ) -> MonitoringReport:
     """Monitor the models really stored in ``records.models``, without a double."""
     desired = ServingState(TASK.task_id, pinned_model=pinned, auto_train=True)
@@ -406,20 +414,20 @@ def _monitor_stored(
 
 
 def test_a_serving_model_that_is_not_servable_fails_the_run(
-    runtime: TaskRuntime, records: PlatformRecords
+    runtime: TaskRuntime, records: _HostRecords, tmp_path: Path
 ) -> None:
     """Its files hash to their name and would load; the platform as it is now cannot serve it."""
-    _activate(records, _store(records, Provenance.PLATFORM, max_horizon_hours=24))
+    _activate(records, _store(tmp_path, Provenance.PLATFORM, max_horizon_hours=24))
 
     with pytest.raises(ModelNotServableError, match=ServabilityRule.HORIZON_TOO_SHORT):
         _monitor_stored(runtime, records)
 
 
 def test_a_standby_platform_model_that_is_not_servable_is_listed_as_not_evaluated(
-    runtime: TaskRuntime, records: PlatformRecords
+    runtime: TaskRuntime, records: _HostRecords, tmp_path: Path
 ) -> None:
-    platform = _store(records, Provenance.PLATFORM, max_horizon_hours=24)
-    handoff = _store(records, Provenance.HANDOFF)
+    platform = _store(tmp_path, Provenance.PLATFORM, max_horizon_hours=24)
+    handoff = _store(tmp_path, Provenance.HANDOFF)
     _activate(records, platform, at=AS_OF - timedelta(days=3))
     _activate(records, handoff, provenance=Provenance.HANDOFF)
 
@@ -436,7 +444,7 @@ def _day(days_before_as_of: int) -> datetime:
     return AS_OF - timedelta(days=days_before_as_of, hours=1)
 
 
-def _unservable(records: PlatformRecords, sha256: str, *, at: datetime) -> None:
+def _unservable(records: _HostRecords, sha256: str, *, at: datetime) -> None:
     records.servability.append(
         ServabilityCheck(
             task_id=TASK.task_id,
@@ -453,7 +461,7 @@ def _unservable(records: PlatformRecords, sha256: str, *, at: datetime) -> None:
 
 @pytest.mark.parametrize(("days", "warns"), [(2, False), (3, True)])
 def test_platform_training_without_a_win_warns_on_the_third_day(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models, days: int, warns: bool
+    runtime: TaskRuntime, records: _HostRecords, models: _Models, days: int, warns: bool
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
@@ -469,7 +477,7 @@ def test_platform_training_without_a_win_warns_on_the_third_day(
 
 
 def test_a_day_without_any_training_result_still_counts_as_a_day_without_a_win(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     """Training that failed outright leaves no result, and the platform model went another
     day without an update (spec #456: someone learns it has not been updated for days)."""
@@ -486,7 +494,7 @@ def test_a_day_without_any_training_result_still_counts_as_a_day_without_a_win(
 
 
 def test_a_win_the_day_before_as_of_ends_an_older_run_without_wins(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
@@ -501,7 +509,7 @@ def test_a_win_the_day_before_as_of_ends_an_older_run_without_wins(
 
 
 def test_the_day_of_as_of_counts_once_its_training_left_a_result_even_unservable(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     """Whether today's training should have finished cannot be told from its schedule, so
     today counts only once a result of today is recorded; one that failed the servability
@@ -523,7 +531,7 @@ def test_the_day_of_as_of_counts_once_its_training_left_a_result_even_unservable
 
 
 def test_platform_training_that_never_won_counts_from_its_first_result(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
@@ -539,7 +547,7 @@ def test_platform_training_that_never_won_counts_from_its_first_result(
 
 
 def test_days_without_a_win_end_at_as_of_and_ignore_later_records(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM, at=AS_OF - timedelta(days=4))
@@ -555,7 +563,7 @@ def test_days_without_a_win_end_at_as_of_and_ignore_later_records(
 
 
 def test_a_desired_state_that_did_not_take_effect_warns_with_the_reconcilers_reason(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     _activate(records, PLATFORM)
@@ -568,7 +576,7 @@ def test_a_desired_state_that_did_not_take_effect_warns_with_the_reconcilers_rea
 
 
 def test_an_activation_the_api_has_not_loaded_warns_only_after_the_timeout(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     activated_at = AS_OF - timedelta(minutes=1)
@@ -585,7 +593,7 @@ def test_an_activation_the_api_has_not_loaded_warns_only_after_the_timeout(
 
 
 def test_a_pin_alone_with_everything_else_normal_is_healthy(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     models.store(PLATFORM, 1.05)
     models.store(HANDOFF, 1.05)
@@ -599,7 +607,7 @@ def test_a_pin_alone_with_everything_else_normal_is_healthy(
 
 
 def test_before_any_activation_nothing_is_evaluated(
-    runtime: TaskRuntime, records: PlatformRecords, models: _Models
+    runtime: TaskRuntime, records: _HostRecords, models: _Models
 ) -> None:
     report = _monitor(runtime, records, models)
 

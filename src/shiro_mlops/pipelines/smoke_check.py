@@ -620,7 +620,7 @@ def _check_model(
         models = read_model_presence(
             task.task_id,
             instance=deployment.instance,
-            models=_model_versions(deployment).store,
+            models=_model_versions(deployment),
         )
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return CheckResult(
