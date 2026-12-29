@@ -2,8 +2,8 @@
 
 One case per registered task type: a platform-trained artifact saved and loaded predicts
 the same, writes only non-executable files, predicts the fields of the output contract
-it declares, serves with the input requirements its declaration implies, passes the
-servability check, and loads without unpickling anything: the runtime half of the trust
+it declares, serves with the input requirements its declaration implies, which its task
+definition alone already gives, passes the servability check, and loads without unpickling anything: the runtime half of the trust
 boundary (ADR-0020 §2.7) refuses ``pickle.find_class`` through an audit hook while an
 artifact loads. Production processes install no audit hook. Each task type also has a
 golden artifact under ``tests/fixtures/artifacts/<task_type>/format_v1`` that still loads
@@ -25,14 +25,21 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.tasks.artifact import (
     DeclaredModel,
     platform_artifact,
     read_artifact,
     serving_inputs,
+    task_serving_inputs,
 )
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    build_weather_spec,
+    replace_training,
+    require_training,
+)
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.runner import fit_task
@@ -228,6 +235,23 @@ def test_input_requirements_follow_the_declaration_not_the_task_definition(
     assert inputs.weather.aliases == tuple(
         point.alias for point in declared_weather.reference_points
     )
+
+
+def test_the_task_definition_alone_gives_the_inputs_its_trained_model_declares(
+    case: ConformanceCase, artifact: DeclaredModel
+) -> None:
+    weather = build_weather_spec(
+        ["Taipei", "Taichung", "Kaohsiung"],
+        [0.5, 0.2, 0.3],
+        require_training(case.task).weather.fields,
+        DEFAULT_CWA_LOCATIONS,
+    )
+    weighted = replace_training(case.task, weather=weather)
+    declared = platform_artifact(weighted, artifact.model, case.training_data, as_of=TRAINED_AS_OF)
+
+    assert task_serving_inputs(case.task) == serving_inputs(artifact)
+    assert task_serving_inputs(weighted) == serving_inputs(declared)
+    assert task_serving_inputs(weighted).weather == weather
 
 
 def _golden_predictions_path(task_type: str) -> Path:
