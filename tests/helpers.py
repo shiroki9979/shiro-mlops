@@ -73,7 +73,7 @@ from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
@@ -310,6 +310,16 @@ def store_named_model(root: Path, task_id: str, name: str) -> str:
         source.mkdir()
         (source / "model.txt").write_text(name, encoding="utf-8")
         return store_directory(root, task_id, source).sha256
+
+
+def golden_model(**declared: Any) -> DeclaredModel:
+    """The golden ``recursive_regression`` model, as training would hand it over unsaved.
+
+    ``declared`` replaces top-level fields of its declaration, as in ``store_golden_artifact``,
+    but takes the parsed values (a ``datetime``, not its text).
+    """
+    golden = read_artifact(FIXTURES_DIR / "artifacts" / "recursive_regression" / "format_v1")
+    return dataclasses.replace(golden, declaration=golden.declaration.model_copy(update=declared))
 
 
 def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:

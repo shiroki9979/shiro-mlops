@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-28
+> - Last Updated: 2026-12-29
 
 ---
 
@@ -286,7 +286,7 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
   - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance`；索引 `(task_id, model_sha256, id)`。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `servability_report is append-only`。全部保留。
 - **讀寫**：`shiro_mlops.data.servability_report_store.ServabilityReportStore`。`append(ServabilityCheck)` 回傳帶 `id` 的 `RecordedServabilityCheck`；`for_model(task_id, model_sha256)` 依 `id` 由舊到新回傳一份成品的全部檢查。
-- **目前的寫入者**：平台訓練的 `{task_id}__model`，在進閘門之前；交付包的評估 run（`handoff_evaluation_job`），每次交付之後檢查一次（[Dagster 排程](dagster-schedules.md)）。退回的檢查由它的票接上。API 載入前的檢查不寫這張表，結果與違規記在載入紀錄（§3.9）。
+- **目前的寫入者**：平台訓練的 `{task_id}__model`，在進閘門之前；交付包的評估 run（`handoff_evaluation_job`），每次交付之後檢查一次（[Dagster 排程](dagster-schedules.md)）。兩者都經 `CandidateEvaluator`（[ML 任務設定 §8.5](ml-tasks.md#85-候選模型的評估taskscandidate_evaluationpy)）寫入。退回的檢查由它的票接上。API 載入前的檢查不寫這張表，結果與違規記在載入紀錄（§3.9）。
 
 ### 3.8 閘門判定 `gate_verdict`
 
@@ -308,7 +308,7 @@ ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的�
   - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `candidate_provenance` 與 `verdict`；索引 `(task_id, candidate_sha256, id)`。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `gate_verdict is append-only`。全部保留：`inconclusive` 重評時另寫一列，不改舊列。
 - **讀寫**：`shiro_mlops.data.gate_verdict_store.GateVerdictStore`。`append(GateVerdict)` 回傳帶 `id` 的 `RecordedGateVerdict`；`get(id)`；`for_candidate(task_id, candidate_sha256)` 與 `history(task_id)` 依 `id` 由舊到新回傳。判定值為 `Verdict`（StrEnum）。
-- **寫入者**：平台訓練的 `{task_id}__model` 與交付包的評估 run（`handoff_evaluation_job`），都經 `shiro_mlops.tasks.gate.gate_candidate`（[Dagster 排程](dagster-schedules.md)）。交付包的判定 `candidate_provenance` 為 `handoff`，對手是評估當下的現役模型。
+- **寫入者**：平台訓練的 `{task_id}__model` 與交付包的評估 run（`handoff_evaluation_job`），都由 `CandidateEvaluator`（[ML 任務設定 §8.5](ml-tasks.md#85-候選模型的評估taskscandidate_evaluationpy)）經 `shiro_mlops.tasks.gate.gate_candidate` 寫入（[Dagster 排程](dagster-schedules.md)）。交付包的判定 `candidate_provenance` 為 `handoff`，對手是評估當下的現役模型。
 
 ### 3.9 載入紀錄 `model_load`
 

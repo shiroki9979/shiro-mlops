@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
-from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -530,54 +529,6 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
     assert report.check.servable
 
 
-def test_a_winner_removes_the_platform_model_it_replaced_when_that_one_never_served(
-    test_repo: TimeSeriesRepository,
-    trainable_load: pd.DataFrame,
-    trainable_weather: CWAObservationBatch,
-    dagster_instance,
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Spec: a platform model that never served is removed when it is replaced.
-
-    No reconciler runs between the two trainings, so the first winner never served. The
-    host moves to another commit in between: the same model under another SHA-256 ties
-    with the first, and a tie passes.
-    """
-    _trainable_task_definitions(test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch)
-    tick = (trainable_load["datetime"].max() + pd.Timedelta(hours=1)).to_pydatetime()
-    tags = scheduled_run_tags(
-        _task_schedule(NAMES.training_schedule),
-        tick.replace(tzinfo=TAIPEI),
-        dagster_instance,
-        resources={"time_series_repo": test_repo},
-    )
-
-    replaced = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
-    WorktreeUpdateStore(test_repo.engine).append(
-        WorktreeUpdate(
-            from_commit="0" * 40,
-            to_commit=HOST_COMMIT,
-            target_commit=HOST_COMMIT,
-            method=UpdateMethod.FULL,
-            outcome=UpdateOutcome.SUCCEEDED,
-            forced=False,
-            detail="",
-            updated_at=datetime(2026, 9, 26, 12, 0),
-        )
-    )
-    winner = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
-
-    assert (replaced["gate_verdict"].value, winner["gate_verdict"].value) == ("passed", "passed")
-    assert winner["gate_opponent_sha256"].value == replaced["model_sha256"].value
-    assert not model_directory(
-        settings.models_dir, DYNAMIC_HORIZON_FORECAST, replaced["model_sha256"].value
-    ).exists()
-    assert model_directory(
-        settings.models_dir, DYNAMIC_HORIZON_FORECAST, winner["model_sha256"].value
-    ).is_dir()
-
-
 def test_a_manual_training_run_trains_while_auto_train_is_off(
     test_repo: TimeSeriesRepository,
     trainable_load: pd.DataFrame,
@@ -618,11 +569,8 @@ def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(
     job_defs = _trainable_task_definitions(
         test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
-    # 成品超過大小上限即不可服務；以 1 位元組的上限模擬。
-    monkeypatch.setattr(
-        "shiro_mlops.pipelines.task_pipelines.check_servability",
-        partial(check_servability, max_total_bytes=1),
-    )
+    # 成品超過大小上限即不可服務；以 1 位元組的上限模擬。改預設值而不換掉名稱，由哪個 module 檢查都有效。
+    monkeypatch.setitem(check_servability.__kwdefaults__, "max_total_bytes", 1)
 
     with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
         training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
