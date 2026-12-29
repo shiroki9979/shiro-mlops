@@ -7,6 +7,7 @@ is that factor's error exactly.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
@@ -22,7 +25,14 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.gate import Contender, GateMatch, evaluate_gate, gate_candidate
+from shiro_mlops.tasks.gate import (
+    Contender,
+    ContenderScore,
+    GateEvaluation,
+    GateMatch,
+    evaluate_gate,
+    gate_candidate,
+)
 from shiro_mlops.tasks.output_contracts import LoadCurve
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import TaskRuntime
@@ -442,6 +452,120 @@ def test_origins_before_any_load_was_known_do_not_raise_the_lead_hours_required(
 
     assert evaluation.candidate.rejected
     assert evaluation.verdict is Verdict.PASSED
+
+
+def _seed_known_late(
+    test_repo: TimeSeriesRepository, late: pd.Series, known_at: Callable[[pd.Timestamp], datetime]
+) -> TaskRuntime:
+    """The trending load known in time, but the hours ``late`` marks known from ``known_at(hour)``."""
+    load, weather = _trending_load(HOURS)
+    _seed(test_repo, load[~late], weather)
+    for written_at, rows in load[late].groupby(load["datetime"][late].map(known_at)):
+        HourlyActualLoadStore(
+            test_repo.engine, clock=lambda at=written_at: at.to_pydatetime()
+        ).write(rows)
+    return task_runtime(test_repo)
+
+
+def _load_outage(test_repo: TimeSeriesRepository, start: datetime, end: datetime) -> TaskRuntime:
+    """Load from ``start`` is known only once the outage is over at ``end``, all at once."""
+    hours = _trending_load(HOURS)[0]["datetime"]
+    return _seed_known_late(test_repo, hours.between(start, end, inclusive="left"), lambda _: end)
+
+
+def _stale_refusals(side: ContenderScore) -> int:
+    return sum("Stale load anchor" in rejected.reason for rejected in side.rejected)
+
+
+@pytest.mark.parametrize(
+    ("factor", "verdict"), [(1.05, Verdict.PASSED), (1.30, Verdict.FAILED)], ids=["better", "worse"]
+)
+def test_an_outage_leaving_the_window_long_enough_does_not_change_the_verdict_against_naive(
+    test_repo: TimeSeriesRepository, actual: pd.DataFrame, factor: float, verdict: Verdict
+) -> None:
+    """A 30-hour outage: its origins past the stale lag are refused, and every day keeps others."""
+    runtime = _load_outage(test_repo, datetime(2026, 11, 19, 10), datetime(2026, 11, 20, 16))
+
+    evaluation = _evaluate(runtime, _load_curve_model(actual, A, factor), None)
+
+    assert _stale_refusals(evaluation.candidate) == len(evaluation.candidate.rejected) == 28
+    assert evaluation.verdict is verdict
+
+
+def test_a_window_of_stale_anchors_only_is_inconclusive_against_naive(
+    test_repo: TimeSeriesRepository, actual: pd.DataFrame
+) -> None:
+    """Every hour is known four hours late, so serving can predict at no origin of the window."""
+    late = actual["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
+    runtime = _seed_known_late(test_repo, late, lambda hour: hour + timedelta(hours=4))
+
+    evaluation = _evaluate(runtime, _load_curve_model(actual, A, 1.0), None)
+
+    assert evaluation.candidate.admitted_origins == 0
+    assert _stale_refusals(evaluation.candidate) == evaluation.origins > 300
+    assert evaluation.verdict is Verdict.INCONCLUSIVE
+
+
+def test_anomaly_flags_on_six_days_without_stale_anchors_are_inconclusive_against_naive(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """An outage up to November 25: 14 days of origins, but serving can predict on the last 6."""
+    runtime = _load_outage(test_repo, datetime(2026, 11, 16, 20), datetime(2026, 11, 25))
+    declaration = _declaration(
+        "unsupervised_reconstruction", LOAD_PATTERN_ANOMALY, FULL_WINDOW_CUTOFF
+    )
+    candidate = Contender(A, DeclaredModel(_DayOverDayJump(), declaration))
+    match = GateMatch(
+        deployed_task(LOAD_PATTERN_ANOMALY), candidate, None, Provenance.PLATFORM, as_of=AS_OF
+    )
+
+    evaluation = evaluate_gate(match, runtime)
+
+    assert _stale_refusals(evaluation.candidate) == 8 * 24
+    assert evaluation.verdict is Verdict.INCONCLUSIVE
+
+
+def _statements(engine: Engine, evaluate: Callable[[], GateEvaluation]) -> int:
+    """How many statements ``evaluate`` sends to the database."""
+    seen: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        evaluate()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    return len(seen)
+
+
+def test_sides_declaring_the_same_inputs_share_one_read_of_them_per_origin(
+    test_repo: TimeSeriesRepository, runtime: TaskRuntime, actual: pd.DataFrame
+) -> None:
+    """An opponent model costs no read beyond the candidate's, unless it declares other inputs."""
+    one_day_ago = AS_OF - timedelta(days=1)
+    candidate = _load_curve_model(actual, A, 1.05, cutoff=one_day_ago)
+    same_inputs = _load_curve_model(actual, B, 1.05, cutoff=one_day_ago)
+    declaration = same_inputs.model.declaration
+    weather = declaration.inputs.weather.model_copy(update={"fields": ("temperature",)})
+    other_inputs = Contender(
+        C,
+        DeclaredModel(
+            same_inputs.model.model,
+            declaration.model_copy(
+                update={"inputs": declaration.inputs.model_copy(update={"weather": weather})}
+            ),
+        ),
+    )
+
+    def reads_against(opponent: Contender | None) -> int:
+        return _statements(test_repo.engine, lambda: _evaluate(runtime, candidate, opponent))
+
+    alone = reads_against(None)
+
+    assert reads_against(same_inputs) == alone
+    assert reads_against(other_inputs) > alone
 
 
 @dataclass

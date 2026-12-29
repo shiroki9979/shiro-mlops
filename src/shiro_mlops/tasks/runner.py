@@ -309,27 +309,11 @@ def predict_task(
     ``ObservedInputsIncompleteError`` (all ``TaskUnavailableError``) instead of
     degrading where no substitute exists.
     """
-    return predict_prepared(
-        model, prepare_inputs(task, model, runtime, as_of=as_of, horizon_hours=horizon_hours)
-    )
-
-
-def prepare_inputs(
-    task: TaskDefinition,
-    model: DeclaredModel,
-    runtime: TaskRuntime,
-    *,
-    as_of: datetime,
-    horizon_hours: int | None,
-) -> PreparedInputs:
-    """Read and admit the inputs ``model`` declares, as ``predict_task`` does before predicting.
-
-    Raises what ``ServingAnchor.resolve`` and ``ServingAnchor.prepare`` raise.
-    """
     inputs = serving_inputs(model)
-    return ServingAnchor.resolve(task, runtime, as_of=as_of).prepare(
+    prepared = ServingAnchor.resolve(task, runtime, as_of=as_of).prepare(
         inputs, horizon_hours=horizon_hours
     )
+    return predict_prepared(model, prepared)
 
 
 def predict_prepared(model: DeclaredModel, prepared: PreparedInputs) -> PredictionOutcome:

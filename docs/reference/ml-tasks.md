@@ -117,7 +117,6 @@ Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件�
 | `training_table(data)`／`training_data_from_table(task, table)` | 以目標序列與觀測天氣的時間軸聯集將 `TrainingData` 攤平序列化以便跨 run 保存（包含無負載但有觀測天氣的小時），並無損還原：`load` 只保留有 `load_mw` 的列、`weather` 只保留有任一氣象欄位值的列（完全沒有觀測天氣的小時仍為缺口而非 NaN 列），`validation_start` 由還原後的目標小時以相同切分規則重算 |
 | `check_task_ready(task, model, runtime, *, as_of) -> Ready \| InputsUnavailable` | 呼叫端須提供已載入的模型；只回兩態之一。負載起點、任務類型宣告的 `history_coverage` 與完整 168 小時天氣皆可用時回 `Ready`，帶預報運行狀態 `mode`（`ForecastMode`）；`OBSERVED` 任務只需 lookback 內有測站觀測，`mode` 固定 `normal`。上述任一項不可用（`TaskUnavailableError`）時回 `InputsUnavailable`，帶拒絕訊息 `reason`、不帶 `mode`。資料庫錯誤（`SQLAlchemyError`）與其他例外原樣拋出，由 `ServedTasks` 分類（[REST API §2](rest-api.md#2-就緒狀態檢查)） |
 | `ServingAnchor.resolve(task, runtime, *, as_of) -> ServingAnchor` | 取得預報時刻 `as_of` 與當時 serving 會用的負載起點：`as_of` 以前、當時已知的最新負載小時。沒有任何負載時拋 `MissingLoadHistoryError`；落後 `as_of` 超過任務設定的 `stale_anchor_max_lag_hours` 時拋 `StaleLoadAnchorError`，剛好等於時接受。拿到物件就代表 serving 接受這個負載起點，呼叫端不必再檢查（見[預報時刻與負載起點](#預報時刻與負載起點servinganchor)） |
-| `prepare_inputs(task, model, runtime, *, as_of, horizon_hours) -> PreparedInputs` | 對模型宣告的輸入執行 `ServingAnchor.resolve(...).prepare(...)`；只供評估閘門使用（§8） |
 | `predict_prepared(model, prepared) -> PredictionOutcome` | 以準備好的輸入預測。`PreparedInputs.inputs` 是準備時的 `ServingInputs`；宣告相同輸入的模型可共用一份，遇到宣告其他輸入的模型拋 `ValueError`。評估閘門以此讓雙方在每個起點只讀一次輸入（§8） |
 | `predict_task(task, model, runtime, *, as_of, horizon_hours) -> PredictionOutcome` | 取得 `ServingAnchor`、準備模型宣告的輸入，再以 `predict_prepared` 預測。拋出 `MissingLoadHistoryError`、`StaleLoadAnchorError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError`、`ObservedInputsIncompleteError`（皆為 `TaskUnavailableError`，API 對應 HTTP 503）；資料庫錯誤（`SQLAlchemyError`）原樣拋出，不得轉為空資料而偽裝成資料缺口（API 同樣對應 503）；結果含負載起點 `load_anchor`、`mode`、預測、逐時天氣與其來源，後三者逐列對應 |
 
@@ -141,7 +140,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 ### 預報時刻與負載起點（`ServingAnchor`）
 
-`ServingAnchor` 擁有負載起點規則，`check_task_ready`、`predict_task` 與 `prepare_inputs` 都經它取得負載起點與輸入。它以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載起點，之後的讀取都以同一個 `as_of` 為知悉時間：
+`ServingAnchor` 擁有負載起點規則，`check_task_ready`、`predict_task` 與評估閘門（§8）都經它取得負載起點與輸入。它以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載起點，之後的讀取都以同一個 `as_of` 為知悉時間：
 
 | 成員 | 行為 |
 | :--- | :--- |
@@ -399,18 +398,18 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 ## 8. 評估閘門（`tasks/gate.py`）
 
-平台訓練的結果與交付包要在最近的真實資料上不劣於（交付包：嚴格優於）對手，才能取代它（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定一律由平台重算：雙方都經 runner 的標準路徑（`prepare_inputs`／`predict_prepared`，§3）在每個起點 `T` 以 `as_of=T`、輸入以 `known_by=T` 取用，由輸出契約的評分器（§5）以最終的實際負載評分；成品附帶的評估一概不採信。
+平台訓練的結果與交付包要在最近的真實資料上不劣於（交付包：嚴格優於）對手，才能取代它（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定一律由平台重算：雙方都經 runner 的標準路徑（`ServingAnchor`／`predict_prepared`，§3）在每個起點 `T` 以 `as_of=T`、輸入以 `known_by=T` 取用，由輸出契約的評分器（§5）以最終的實際負載評分；成品附帶的評估一概不採信。
 
 ### 8.1 評估窗與評分
 
 - **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
-- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有起點、每個有實際負載的目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
-- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從起點當下已知的最新負載小時（錨點，`known_by=T`）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。要求配對的提前時數是 1 到評估的起點中錨點落後最少者所能到達的最後一個。起點當下沒有任何已知負載時沒有錨點，預測輸入關卡會拒絕它，它不列入配對檢查；沒有任何有錨點的起點時配對不足。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
+- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有有負載起點的起點、serving 到得了而且有實際負載的每個目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。兩次檢查由 `pair_sufficiency(contract, last_leads, candidate, opponent, actual) -> PairSufficiency(enough_window, enough_pairs)` 一起算出，只收記憶體內的資料，對手是 naive 基準或模型的差異只在那裡分支。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
+- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從 `ServingAnchor`（§3）在 `as_of=T` 取得的負載起點（錨點）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。起點到得了的最後一個提前時數是 `last_lead_hour(max_horizon_hours)`；要求配對的提前時數是 1 到評估的起點中最遠的那一個。起點當下沒有任何已知負載，或負載起點過舊時，`ServingAnchor` 拒絕它：雙方都以同一個原因記為被拒，它不列入配對檢查；沒有任何有錨點的起點時配對不足。雙方的錨點相同，宣告相同輸入時共用一次讀取。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。`ServingAnchor` 或預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
 
 ### 8.2 勝出規則（`judge`）
 
-`judge(candidate, opponent, rule, *, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`rule` 是 `WinRule(provenance, higher_is_better, tolerance)`，核心指標的比較（第 6、7 條）由它的 `compare` 判定；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `evaluate_gate` 在評估時算出：
+`judge(candidate, opponent, rule, *, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`rule` 是 `WinRule(provenance, higher_is_better, tolerance)`，核心指標的比較（第 6、7 條）由它的 `compare` 判定；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `pair_sufficiency` 算出：
 
 1. 評估窗本身不足（`enough_window` 為否）：`inconclusive`，不論雙方通過關卡的起點數。資料不足不讓候選落敗，資料足夠後重評（例：訓練截止之後只有 10 天的起點）。
 2. 候選通過關卡的起點數少於對手：`failed`，不論核心指標，也不論共同起點上的配對是否足夠（同一組起點，比例與個數等價）。例：對手 310、候選 300，或對手 310、候選 50。對手是 naive 基準時不判。
