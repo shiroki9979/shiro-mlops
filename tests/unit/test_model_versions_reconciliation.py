@@ -40,6 +40,7 @@ from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection, R
 from shiro_mlops.tasks.serving_state import ServingState, ServingStateError
 from tests.helpers import (
     fixture_clock,
+    handoff_provenance,
     model_versions_in,
     record_activation,
     record_verdict,
@@ -93,13 +94,7 @@ class Host:
             TASK,
             training_cutoff=f"2026-09-20T{cutoff_hour:02d}:00:00",
             max_horizon_hours=max_horizon_hours,
-            provenance={
-                "origin": "handoff",
-                "freeze_sha256": "f" * 64,
-                "frozen_at": "2026-09-21T00:00:00",
-                "source_revision": "a" * 40,
-                "study_directory": "lab/2026-09-21-recipe-study",
-            },
+            provenance=handoff_provenance(),
         )
 
     def platform_win(self, candidate: str, opponent: str | None, *, hours: int) -> int:

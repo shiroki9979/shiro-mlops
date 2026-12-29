@@ -6,14 +6,14 @@ job, and their schedules in Asia/Taipei time. A task without ``[training]`` serv
 only pinned models and yields the monitoring asset, job and schedule alone: monitoring
 replays the serving model and reads the platform records, never the training result.
 Ingestion assets stay source-centric and shared,
-so no task ever triggers an external API or reads snapshot tables. Assets only
-talk to the runner; task types never see Dagster
+so no task ever triggers an external API or reads snapshot tables. The model asset
+trains through the runner and leaves judging, storing and replacing models to
+``CandidateEvaluator``; task types never see Dagster
 (tests/unit/test_task_type_import_boundary.py).
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, TypedDict
@@ -41,13 +41,10 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
-from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.gate_verdict_store import (
-    GateVerdict,
     GateVerdictStore,
     RecordedGateVerdict,
-    Verdict,
 )
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
@@ -59,10 +56,13 @@ from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.tracking import log_training_run
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.artifact import platform_artifact
+from shiro_mlops.tasks.candidate_evaluation import (
+    ReplacedModel,
+    TrainingResultEvaluation,
+    open_candidate_evaluator,
+)
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.gate import Contender, GateMatch, gate_candidate
-from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.runner import (
@@ -73,8 +73,6 @@ from shiro_mlops.tasks.runner import (
     training_data_from_table,
     training_table,
 )
-from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import ServingStateError
 
 TIME_SERIES_REPO = "time_series_repo"
 # 目標序列來源對應其推算資產，僅供 lineage；訓練只讀該資產寫入的資料表。
@@ -216,15 +214,16 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
             commit=WorktreeUpdateStore(engine).latest_commit(),
         )
         with TemporaryDirectory(prefix=f"{task.task_id}-candidate-") as staging:
-            directory = Path(staging) / "artifact"
-            candidate.save(directory)
-            sha256 = model_directory_sha256(directory)
-            _require_servable(engine, task, directory, sha256)
-            gated = gate_platform_result(
-                engine, task, Contender(sha256, candidate), _runtime(context), as_of=as_of
+            directory = Path(staging)
+            evaluator = open_candidate_evaluator(engine, platform_model_versions(engine))
+            evaluated = evaluator.evaluate_training_result(
+                task, candidate, directory, _runtime(context), as_of=as_of
             )
-            _log_replaced(context, task.task_id, gated.replaced)
-            run_id, model_version = _track(context, task, metrics, gated, directory)
+            if evaluated.gate is None:
+                raise _not_servable_failure(task, evaluated)
+            recorded = evaluated.gate.recorded
+            _log_replaced(context, task.task_id, evaluated.replaced)
+            run_id, model_version = _track(context, task, metrics, recorded, directory)
         return Output(
             value=dict(
                 TrainedModelRecord(
@@ -232,20 +231,20 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
                     metrics=metrics,
                     run_id=run_id,
                     model_version=model_version,
-                    model_path=None if gated.installed is None else str(gated.installed),
+                    model_path=None if evaluated.installed is None else str(evaluated.installed),
                     training_rows=len(features),
-                    gate_verdict=gated.verdict.verdict.value,
+                    gate_verdict=recorded.verdict.verdict.value,
                 )
             ),
             metadata={
                 **{name: MetadataValue.float(value) for name, value in metrics.items()},
-                MODEL_SHA256_METADATA: MetadataValue.text(sha256),
+                MODEL_SHA256_METADATA: MetadataValue.text(evaluated.sha256),
                 MLFLOW_MODEL_VERSION_METADATA: (
                     MetadataValue.null()
                     if model_version is None
                     else MetadataValue.text(model_version)
                 ),
-                **_gate_metadata(gated.recorded),
+                **_gate_metadata(recorded),
             },
         )
 
@@ -276,107 +275,16 @@ def _open_without_adopting(engine: Engine) -> ModelVersions:
     )
 
 
-def _require_servable(engine: Engine, task: TaskDefinition, directory: Path, sha256: str) -> None:
-    """Record the servability check of the platform's result; one that is not servable fails the run."""
-    report = check_servability(directory, task, expected_sha256=sha256)
-    ServabilityReportStore(engine).record(
-        task.task_id,
-        sha256,
-        provenance=Provenance.PLATFORM,
-        stage=report.stage.value,
-        violations=tuple(
-            {"rule": v.rule.value, "path": v.path, "message": v.message} for v in report.violations
-        ),
-        platform_commit=WorktreeUpdateStore(engine).latest_commit(),
+def _not_servable_failure(task: TaskDefinition, evaluated: TrainingResultEvaluation) -> Failure:
+    """Translate a result the servability check refused into a Dagster Failure carrying the report."""
+    report = evaluated.servability
+    return Failure(
+        description=f"{task.task_id} training result is not servable:\n{report.to_text()}",
+        metadata={
+            MODEL_SHA256_METADATA: MetadataValue.text(evaluated.sha256),
+            "servability_rules": MetadataValue.text(", ".join(rule.value for rule in report.rules)),
+        },
     )
-    if not report.servable:
-        raise Failure(
-            description=f"{task.task_id} training result is not servable:\n{report.to_text()}",
-            metadata={
-                MODEL_SHA256_METADATA: MetadataValue.text(sha256),
-                "servability_rules": MetadataValue.text(
-                    ", ".join(rule.value for rule in report.rules)
-                ),
-            },
-        )
-
-
-@dataclass(frozen=True)
-class ReplacedModel:
-    """The platform model a winner replaced, and whether it was removed at once."""
-
-    sha256: str
-    removed: bool
-    kept_because: str | None = None
-    """Why removal was left to the daily cleanup without checking: the desired state is unreadable."""
-
-
-@dataclass(frozen=True)
-class GatedResult:
-    """The gate verdict on a platform training result, and where it was installed if it won."""
-
-    recorded: RecordedGateVerdict
-    installed: Path | None
-    replaced: ReplacedModel | None = None
-    """The platform model the winner replaced; ``None`` when it lost or replaced none."""
-
-    @property
-    def verdict(self) -> GateVerdict:
-        return self.recorded.verdict
-
-
-def gate_platform_result(
-    engine: Engine,
-    task: TaskDefinition,
-    candidate: Contender,
-    runtime: TaskRuntime,
-    *,
-    as_of: datetime,
-) -> GatedResult:
-    """Gate the result against the platform model (the naive baseline before one exists).
-
-    A platform model that does not load (``ModelVersions.load_platform``: not stored,
-    another hash or not servable) fails the run before any verdict.
-    Only a ``passed`` result is stored, and its verdict makes it the platform model;
-    ``failed`` and ``inconclusive`` leave the platform model as it was. The platform
-    model a winner replaces is removed at once if it never served (``_remove_replaced``).
-    No activation is written here: the reconciler (``serving_reconciler``) makes the
-    platform model serve when nothing is pinned, and leaves it standing by while
-    something is.
-    """
-    models = platform_model_versions(engine)
-    verdicts = GateVerdictStore(engine)
-    platform = models.load_platform(task, models.snapshot(task.task_id))
-    opponent = None if platform is None else Contender(platform.sha256, platform.model)
-    outcome = gate_candidate(
-        GateMatch(task, candidate, opponent, Provenance.PLATFORM, as_of=as_of), runtime, verdicts
-    )
-    if outcome.recorded.verdict.verdict is not Verdict.PASSED:
-        return GatedResult(outcome.recorded, installed=None)
-    saved = models.store_platform_model(task.task_id, candidate.model)
-    if saved.sha256 != candidate.sha256:
-        raise RuntimeError(
-            f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
-        )
-    if opponent is None:
-        return GatedResult(outcome.recorded, installed=saved.directory)
-    replaced = _remove_replaced(task.task_id, opponent.sha256, models)
-    return GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
-
-
-def _remove_replaced(task_id: str, replaced_sha256: str, models: ModelVersions) -> ReplacedModel:
-    """Remove the replaced platform model if it never served and is not pinned.
-
-    The winner is already stored, so an unreadable ``serving/<task_id>.toml`` does not
-    fail the run: the replaced model stays for ``platform_model_cleanup_job``, which
-    fails on the same file until it is fixed.
-    """
-    try:
-        desired = models.desired_state(task_id)
-    except ServingStateError as error:
-        return ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
-    removed = models.remove_replaced_platform_model(task_id, replaced_sha256, desired)
-    return ReplacedModel(replaced_sha256, removed=removed)
 
 
 def _log_replaced(
@@ -509,11 +417,11 @@ def _track(
     context: AssetExecutionContext,
     task: TaskDefinition,
     metrics: dict[str, float],
-    gated: GatedResult,
+    recorded: RecordedGateVerdict,
     model_dir: Path,
 ) -> tuple[str, str | None]:
     """MLflow outages must not discard a trained model; the gap is logged and marked."""
-    verdict = gated.verdict
+    verdict = recorded.verdict
     gate_metrics = {
         f"gate_{side}_{verdict.core_metric}": value
         for side, value in (
@@ -525,7 +433,7 @@ def _track(
     }
     gate_tags = {
         GATE_VERDICT_METADATA: verdict.verdict.value,
-        "gate_verdict_id": str(gated.recorded.id),
+        "gate_verdict_id": str(recorded.id),
         "gate_window_start": ""
         if verdict.window_start is None
         else verdict.window_start.isoformat(),

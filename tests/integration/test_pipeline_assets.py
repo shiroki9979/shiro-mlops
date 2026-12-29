@@ -1,5 +1,6 @@
 """Integration tests for Dagster ingestion assets and database persistence."""
 
+import logging
 from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -32,7 +33,7 @@ from shiro_mlops.data.cwa_weather_store import (
     ForecastReleaseWrite,
     ObservationBatchWrite,
 )
-from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore
+from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import (
@@ -42,6 +43,7 @@ from shiro_mlops.data.worktree_update_store import (
     WorktreeUpdateStore,
 )
 from shiro_mlops.pipelines import assets as assets_module
+from shiro_mlops.pipelines import task_pipelines
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
     feast_feature_export,
@@ -56,6 +58,7 @@ from shiro_mlops.pipelines.task_pipelines import (
     platform_model_versions,
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
+from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
@@ -66,6 +69,7 @@ from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     REEXECUTION,
     FixtureCWASource,
+    ScoringStandIn,
     canonical_observation_batch,
     derived_hourly_load,
     derived_load_series,
@@ -79,6 +83,7 @@ from tests.helpers import (
     township_forecast,
     unfetched_source_resources,
     write_derived_load,
+    write_desired_state,
 )
 from tests.scenarios.cwa_overwrite_counts import OVERWRITE_SCENARIOS
 
@@ -530,54 +535,6 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
     assert report.check.servable
 
 
-def test_a_winner_removes_the_platform_model_it_replaced_when_that_one_never_served(
-    test_repo: TimeSeriesRepository,
-    trainable_load: pd.DataFrame,
-    trainable_weather: CWAObservationBatch,
-    dagster_instance,
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Spec: a platform model that never served is removed when it is replaced.
-
-    No reconciler runs between the two trainings, so the first winner never served. The
-    host moves to another commit in between: the same model under another SHA-256 ties
-    with the first, and a tie passes.
-    """
-    _trainable_task_definitions(test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch)
-    tick = (trainable_load["datetime"].max() + pd.Timedelta(hours=1)).to_pydatetime()
-    tags = scheduled_run_tags(
-        _task_schedule(NAMES.training_schedule),
-        tick.replace(tzinfo=TAIPEI),
-        dagster_instance,
-        resources={"time_series_repo": test_repo},
-    )
-
-    replaced = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
-    WorktreeUpdateStore(test_repo.engine).append(
-        WorktreeUpdate(
-            from_commit="0" * 40,
-            to_commit=HOST_COMMIT,
-            target_commit=HOST_COMMIT,
-            method=UpdateMethod.FULL,
-            outcome=UpdateOutcome.SUCCEEDED,
-            forced=False,
-            detail="",
-            updated_at=datetime(2026, 9, 26, 12, 0),
-        )
-    )
-    winner = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
-
-    assert (replaced["gate_verdict"].value, winner["gate_verdict"].value) == ("passed", "passed")
-    assert winner["gate_opponent_sha256"].value == replaced["model_sha256"].value
-    assert not model_directory(
-        settings.models_dir, DYNAMIC_HORIZON_FORECAST, replaced["model_sha256"].value
-    ).exists()
-    assert model_directory(
-        settings.models_dir, DYNAMIC_HORIZON_FORECAST, winner["model_sha256"].value
-    ).is_dir()
-
-
 def test_a_manual_training_run_trains_while_auto_train_is_off(
     test_repo: TimeSeriesRepository,
     trainable_load: pd.DataFrame,
@@ -618,11 +575,8 @@ def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(
     job_defs = _trainable_task_definitions(
         test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
-    # 成品超過大小上限即不可服務；以 1 位元組的上限模擬。
-    monkeypatch.setattr(
-        "shiro_mlops.pipelines.task_pipelines.check_servability",
-        partial(check_servability, max_total_bytes=1),
-    )
+    # 成品超過大小上限即不可服務；以 1 位元組的上限模擬。改預設值而不換掉名稱，由哪個 module 檢查都有效。
+    monkeypatch.setitem(check_servability.__kwdefaults__, "max_total_bytes", 1)
 
     with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
         training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
@@ -636,8 +590,104 @@ def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(
     (report,) = ServabilityReportStore(test_repo.engine).for_model(DYNAMIC_HORIZON_FORECAST, sha256)
     assert not report.check.servable
     assert [v["rule"] for v in report.check.violations] == ["servability-size-exceeded"]
+    assert failure.user_failure_data.metadata["servability_rules"] == MetadataValue.text(
+        "servability-size-exceeded"
+    )
+    assert failure.user_failure_data.description == (
+        f"{DYNAMIC_HORIZON_FORECAST} training result is not servable:\n"
+        f"not servable (last stage run: {report.check.stage})\n"
+        f"- servability-size-exceeded at <artifact>: {report.check.violations[0]['message']}"
+    )
     assert GateVerdictStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
     assert ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST) is None
+
+
+def _train_a_winner_over_a_platform_model(
+    job_defs: Definitions,
+    engine: Engine,
+    instance: DagsterInstance,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, dict[int, list[str]]]:
+    """Train once with the gate's scoring stood in; the replaced model and the run's log by level.
+
+    The stored platform model never served, so only the desired state decides whether it
+    is removed. Monitoring is left out: it fails by itself on an invalid desired state.
+    """
+    replaced = store_golden_artifact(settings.models_dir, DYNAMIC_HORIZON_FORECAST)
+    record_verdict(engine, DYNAMIC_HORIZON_FORECAST, replaced, at=datetime(2026, 9, 1))
+    scoring = ScoringStandIn(Verdict.PASSED)
+    monkeypatch.setattr(
+        task_pipelines,
+        "open_candidate_evaluator",
+        partial(open_candidate_evaluator, evaluate=scoring),
+    )
+
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
+        training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
+            instance=instance, asset_selection=[AssetKey(NAMES.features), AssetKey(NAMES.model)]
+        )
+
+    assert training.success
+    assert scoring.opponents == [replaced]
+    logged: dict[int, list[str]] = {logging.INFO: [], logging.WARNING: []}
+    for entry in instance.all_logs(training.run_id):
+        if entry.dagster_event is None and entry.level in logged:
+            logged[entry.level].append(entry.user_message)
+    return replaced, logged
+
+
+def test_a_training_run_logs_the_platform_model_it_replaced_and_removed(
+    test_repo: TimeSeriesRepository,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_defs = _trainable_task_definitions(
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    )
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path / "repo")
+    write_desired_state(settings.serving_dir, DYNAMIC_HORIZON_FORECAST)
+
+    replaced, logged = _train_a_winner_over_a_platform_model(
+        job_defs, test_repo.engine, dagster_instance, monkeypatch
+    )
+
+    assert (
+        f"{DYNAMIC_HORIZON_FORECAST}: removed the replaced platform model {replaced}, "
+        "which never served"
+    ) in logged[logging.INFO]
+    assert logged[logging.WARNING] == []
+
+
+def test_a_training_run_warns_why_the_platform_model_it_replaced_was_kept(
+    test_repo: TimeSeriesRepository,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invalid desired state does not fail the run; its log says what to fix."""
+    job_defs = _trainable_task_definitions(
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    )
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path / "repo")
+    settings.serving_dir.mkdir(parents=True)
+    desired_state = settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml"
+    desired_state.write_text("auto_train = 'yes'\n", encoding="utf-8")
+
+    replaced, logged = _train_a_winner_over_a_platform_model(
+        job_defs, test_repo.engine, dagster_instance, monkeypatch
+    )
+
+    (warning,) = logged[logging.WARNING]
+    assert warning.startswith(
+        f"{DYNAMIC_HORIZON_FORECAST}: kept the replaced platform model {replaced} "
+        "for platform_model_cleanup_job: "
+    )
+    assert f"serving/{DYNAMIC_HORIZON_FORECAST}.toml" in warning
 
 
 def test_a_platform_model_that_is_no_longer_servable_fails_the_run_before_the_gate(

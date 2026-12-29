@@ -6,14 +6,12 @@ exception: nothing a task type, the API or a Dagster step imports may load it, s
 is checked on the modules a fresh interpreter ends up with.
 """
 
-import ast
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-from tests.source_scan import SRC_DIR, scan_sources
+from tests.source_scan import SRC_DIR, forbidden_imports, package_of, scan_sources
 
 TASK_TYPES_DIR = SRC_DIR / "shiro_mlops" / "tasks" / "types"
 FORBIDDEN_PREFIXES = (
@@ -25,41 +23,10 @@ FORBIDDEN_PREFIXES = (
 )
 
 
-def _is_forbidden(module: str) -> bool:
-    return any(module == prefix or module.startswith(f"{prefix}.") for prefix in FORBIDDEN_PREFIXES)
-
-
-def _resolve_relative(module: str | None, level: int, package: str) -> str:
-    base = package.split(".")
-    if level > 1:
-        base = base[: -(level - 1)]
-    return ".".join([*base, module] if module else base)
-
-
-def _forbidden_imports(source: str, package: str) -> list[str]:
-    """Return the forbidden modules ``source`` imports directly, resolved against ``package``."""
-    found: list[str] = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            found.extend(alias.name for alias in node.names if _is_forbidden(alias.name))
-        elif isinstance(node, ast.ImportFrom):
-            module = (
-                _resolve_relative(node.module, node.level, package)
-                if node.level
-                else node.module or ""
-            )
-            candidates = [module, *(f"{module}.{alias.name}" for alias in node.names)]
-            found.extend(candidate for candidate in candidates if _is_forbidden(candidate))
-    return found
-
-
-def _package_of(path: Path) -> str:
-    return ".".join(path.parent.relative_to(SRC_DIR).parts)
-
-
 def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
     offenders = scan_sources(
-        TASK_TYPES_DIR, lambda path, source: _forbidden_imports(source, _package_of(path))
+        TASK_TYPES_DIR,
+        lambda path, source: forbidden_imports(source, package_of(path), FORBIDDEN_PREFIXES),
     )
 
     assert offenders == {}
@@ -68,8 +35,9 @@ def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> Non
 def test_output_contracts_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
     """Contracts score and judge models of every task type, so they share the boundary."""
     path = SRC_DIR / "shiro_mlops" / "tasks" / "output_contracts.py"
+    source = path.read_text(encoding="utf-8")
 
-    assert _forbidden_imports(path.read_text(encoding="utf-8"), _package_of(path)) == []
+    assert forbidden_imports(source, package_of(path), FORBIDDEN_PREFIXES) == []
 
 
 @pytest.mark.parametrize(
@@ -91,7 +59,7 @@ def test_output_contracts_never_import_data_layer_sqlalchemy_dagster_or_feast() 
     ],
 )
 def test_scan_rejects_forbidden_direct_import(source: str) -> None:
-    assert _forbidden_imports(source, "shiro_mlops.tasks.types") != []
+    assert forbidden_imports(source, "shiro_mlops.tasks.types", FORBIDDEN_PREFIXES) != []
 
 
 @pytest.mark.parametrize(
@@ -109,7 +77,7 @@ def test_scan_rejects_forbidden_direct_import(source: str) -> None:
     ],
 )
 def test_scan_allows_imports_outside_the_boundary(source: str) -> None:
-    assert _forbidden_imports(source, "shiro_mlops.tasks.types") == []
+    assert forbidden_imports(source, "shiro_mlops.tasks.types", FORBIDDEN_PREFIXES) == []
 
 
 @pytest.mark.parametrize(

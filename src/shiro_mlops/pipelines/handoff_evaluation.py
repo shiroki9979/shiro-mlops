@@ -29,14 +29,15 @@ from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.execution_origin import (
     WithoutTick,
     run_as_of,
     sensor_evaluation_time,
 )
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
+from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
 from shiro_mlops.tasks.deployed import deployed_tasks
+from shiro_mlops.tasks.gate import GateScoring, evaluate_gate
 from shiro_mlops.tasks.handoff_evaluation import (
     EvaluationReason,
     HandoffEvaluator,
@@ -55,21 +56,24 @@ _OP = "evaluate_handoff"
 
 
 def platform_handoff_evaluator(
-    engine: Engine, *, clock: Callable[[], datetime] = taiwan_now
+    engine: Engine,
+    *,
+    clock: Callable[[], datetime] = taiwan_now,
+    evaluate: GateScoring = evaluate_gate,
 ) -> HandoffEvaluator:
     """The evaluator over the platform's model versions, hand-off packages and records.
 
-    ``clock`` stamps the verdicts its runs record.
+    ``clock`` stamps the verdicts its runs record; ``evaluate`` scores the gate's matches.
     """
+    models = platform_model_versions(engine)
     return HandoffEvaluator(
-        platform_model_versions(engine),
+        models,
+        open_candidate_evaluator(engine, models, clock=clock, evaluate=evaluate),
         HandoffRecords(
             handoffs=HandoffStore(engine),
             reports=ServabilityReportStore(engine),
             verdicts=GateVerdictStore(engine),
-            worktree_updates=WorktreeUpdateStore(engine),
         ),
-        clock=clock,
     )
 
 

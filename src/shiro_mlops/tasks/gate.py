@@ -380,6 +380,10 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
     )
 
 
+GateScoring = Callable[[GateMatch, TaskRuntime], GateEvaluation]
+"""Scores a match and judges it, writing nothing; ``evaluate_gate`` is the platform's."""
+
+
 @dataclass(frozen=True)
 class GateOutcome:
     """The verdict that stands for a candidate and opponent, and whether this call evaluated it."""
@@ -429,12 +433,13 @@ def gate_candidate(
     verdicts: GateVerdictStore,
     *,
     clock: Callable[[], datetime] = taiwan_now,
+    evaluate: GateScoring = evaluate_gate,
 ) -> GateOutcome:
     """The standing verdict on the match's candidate against its opponent, evaluating if needed.
 
     A ``failed`` verdict, or a ``passed`` one against the same opponent and scorer
     version, is returned without evaluating. Otherwise, ``inconclusive`` included, the
-    candidate is evaluated and the new verdict appended, stamped by ``clock``.
+    candidate is evaluated with ``evaluate`` and the new verdict appended, stamped by ``clock``.
     """
     task, opponent = match.task, match.opponent
     contract = get_output_contract(task.output_contract)
@@ -445,7 +450,7 @@ def gate_candidate(
     )
     if standing is not None:
         return GateOutcome(recorded=standing, evaluated=False)
-    evaluation = evaluate_gate(match, runtime)
+    evaluation = evaluate(match, runtime)
     recorded = verdicts.append(evaluation.to_verdict(task.task_id, evaluated_at=clock()))
     return GateOutcome(recorded=recorded, evaluated=True)
 

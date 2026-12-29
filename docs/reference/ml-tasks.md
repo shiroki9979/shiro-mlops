@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-28
+> - Last Updated: 2026-12-29
 
 ---
 
@@ -407,7 +407,7 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | :--- | :--- |
 | `GateMatch(task, candidate, opponent, provenance, as_of)` | 一次比較的雙方與條件：`candidate`／`opponent` 為 `Contender(sha256, model)`，`opponent` 為 `None` 時對手是 naive 基準（冷啟動）；`provenance` 是候選的出處種類，決定勝出規則（§8.2）；評估窗以 `as_of` 為終點 |
 | `evaluate_gate(match, runtime) -> GateEvaluation` | 評估一場 `GateMatch` 一次，不寫紀錄；閘門、監控與研究空間的預覽都經這個入口。結果含判定與原因、核心指標名稱、評分器版本、容忍幅度（交付包為 `None`）、評估窗的第一與最後起點與起點數、雙方的 `ContenderScore`（`score`、`admitted_origins`、`rejected`），以及 naive 基準的 `Score`（有對手時仍列出，不參與判定）；`to_verdict(task_id, evaluated_at=...)` 轉為 `gate_verdict` 的一列 |
-| `gate_candidate(match, runtime, verdicts, *, clock=taiwan_now) -> GateOutcome(recorded, evaluated)` | 先以 `standing_verdict` 找現有判定：候選已有 `failed` 時直接回傳，不論對手是誰都不再評估；同一對手與評分器版本已有 `passed` 時沿用。否則評估並寫入一筆新判定（`inconclusive` 每次都重評、另寫一列）。`evaluated` 表示這次是否評估 |
+| `gate_candidate(match, runtime, verdicts, *, clock=taiwan_now, evaluate=evaluate_gate) -> GateOutcome(recorded, evaluated)` | 先以 `standing_verdict` 找現有判定：候選已有 `failed` 時直接回傳，不論對手是誰都不再評估；同一對手與評分器版本已有 `passed` 時沿用。否則評估並寫入一筆新判定（`inconclusive` 每次都重評、另寫一列）。`evaluated` 表示這次是否評估；`evaluate`（`GateScoring`）是評分函式，沿用既有判定時不會呼叫 |
 | `standing_verdict(verdicts, *, opponent_sha256, scorer_version)` | 一個候選的判定（由舊到新）中仍然算數的那一筆：最早的 `failed`，否則最新一筆對 `opponent_sha256` 與 `scorer_version` 仍然有效的 `passed`；都沒有時為 `None` |
 | `verdict_holds(verdict, *, opponent_sha256, scorer_version)` | `passed` 的判定是否仍可讓候選取代 `opponent_sha256`：對手與評分器版本都要相同，否則視同過時，要對目前的對手重評（釘選的交付包由 §10.2 的 sensor 觸發） |
 
@@ -416,8 +416,26 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 ### 8.4 平台模型與平台訓練
 
 - **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`；呼叫者讀快照的 `platform`、`platform_sha256`，§4.2）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
-- **平台訓練**：`{task_id}__model` 依序做可服務檢查、閘門與存入，對手為目前的平台模型（以 `ModelVersions.load_platform` 載入，§4.2），見 [Dagster 排程](dagster-schedules.md)。平台模型不在存放區、雜湊不符或未通過可服務檢查（例如平台升級後）時，run 在評估之前失敗，不寫判定、不存入結果；之後的訓練同樣失敗，直到退回先前服務過、而且仍可服務的平台模型（§9.2）；還在用第一份平台模型的任務沒有退回目標，要讓那一份重新可服務（例如修正平台的變更）。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `ModelVersions.remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔只在這時讀取（它的 `pinned_model` 不刪），閘門與存入都不讀它；讀不到或不合 schema 時 run 不失敗，被取代的模型留著，log 以 warning 寫出原因與檔案，交給每日清理（[Dagster 排程](dagster-schedules.md) 的 `platform_model_cleanup_job`），清理讀不到同一個檔案時明確失敗。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
+- **平台訓練**：`{task_id}__model` 訓練後，把結果交給 `CandidateEvaluator.evaluate_training_result`（§8.5）依序做可服務檢查、閘門與存入，對手為目前的平台模型（以 `ModelVersions.load_platform` 載入，§4.2）；資產自己只負責訓練、編排與呈現，見 [Dagster 排程](dagster-schedules.md)。平台模型不在存放區、雜湊不符或未通過可服務檢查（例如平台升級後）時，run 在評估之前失敗，不寫判定、不存入結果；之後的訓練同樣失敗，直到退回先前服務過、而且仍可服務的平台模型（§9.2）；還在用第一份平台模型的任務沒有退回目標，要讓那一份重新可服務（例如修正平台的變更）。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `ModelVersions.remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔只在這時讀取（它的 `pinned_model` 不刪），閘門與存入都不讀它；讀不到或不合 schema 時 run 不失敗，被取代的模型留著，原因與檔案隨結果回傳（`replaced.kept_because`），由資產以 warning 寫進 log，交給每日清理（[Dagster 排程](dagster-schedules.md) 的 `platform_model_cleanup_job`），清理讀不到同一個檔案時明確失敗。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
 - **已知限制**：`unsupervised_reconstruction` 的判定門檻取自驗證期的校準日（§2），平台訓練的結果因此在評估窗的一半日期上用過資料；其餘任務類型只以驗證窗之前的資料擬合。
+
+### 8.5 候選模型的評估（`tasks/candidate_evaluation.py`）
+
+`CandidateEvaluator` 擁有候選模型的把關順序：可服務檢查並記錄 → 載入候選與對手 → 進閘門並寫入判定。它不判斷何時該評估，也不認識 Dagster、MLflow 與全域設定。兩種出處的候選都經它評估：平台訓練的結果由 `{task_id}__model` 觸發（§8.4），模型交付包由 `HandoffEvaluator` 觸發（§10.2）。
+
+以 `open_candidate_evaluator(engine, models, *, clock=taiwan_now, evaluate=evaluate_gate) -> CandidateEvaluator` 建構。`models` 是呼叫者開啟的 `ModelVersions`（§4.2），所以開啟它不會接軌既有模型。`clock` 只決定閘門判定的時刻，可服務檢查的時刻由 `ServabilityReportStore` 決定；`evaluate` 是評分函式，原樣交給 `gate_candidate`（§8.3）。
+
+| 操作 | 做什麼 | 對手 |
+| :--- | :--- | :--- |
+| `evaluate_training_result(task, model, directory, runtime, *, as_of) -> TrainingResultEvaluation(sha256, servability, gate, installed, replaced)` | 把 `model`（`DeclaredModel`）寫入 `directory`、計算雜湊，在這個目錄上以 `check_servability`（§7）檢查，報告寫入 `servability_report`；可服務才進閘門，否則 `gate` 為 `None`。`passed` 才存入模型存放（`installed` 為存放的目錄，否則 `None`），再處理被取代的平台模型 | 平台模型 |
+| `evaluate_handoff(task, sha256, runtime, *, source_revision_on_dev, as_of) -> CheckedHandoff(servability, gate)` | 以 `ModelVersions.check_handoff`（§4.2）檢查，報告寫入 `servability_report`；可服務而且這份交付包在這個任務還沒有任何判定時進閘門，否則 `gate` 為 `None`。祖先規則依呼叫者傳入的 `source_revision_on_dev` 判定 | 現役模型 |
+| `reevaluate_handoff(task, sha256, runtime, *, as_of) -> GateOutcome` | 只進閘門，不另寫檢查紀錄 | 現役模型 |
+
+- 現役模型取自最新一筆生效紀錄，依它的出處種類載入；平台模型取自快照（§4.2）。沒有對手時和 naive 基準比。
+- `directory` 是呼叫者給的空目錄，存續由呼叫者管理；不論判定，成品都留在裡面，平台訓練之後從同一個目錄記錄到 MLflow。
+- `replaced` 為 `ReplacedModel(sha256, removed, kept_because)`，沒有勝出或沒有取代任何平台模型時為 `None`。`removed` 表示已立即刪除（§4.1）；期望狀態檔讀不到時 `removed` 為 `False`，`kept_because` 是原因，服務過或被釘選而保留時 `kept_because` 為 `None`。
+- 平台訓練結果的順序：寫檢查紀錄 → 載入對手 → 寫判定 → 存入 → 讀期望狀態檔 → 刪除被取代者。
+- 不可服務不是例外：報告在回傳值裡。候選或對手載入不了時拋 `ModelLoadError`（§4.2），不寫判定；`evaluate_training_result` 與 `evaluate_handoff` 這時已經寫下檢查紀錄。
 
 ## 9. 期望狀態與核對（`tasks/serving_state.py`、`tasks/reconciler.py`）
 
@@ -508,7 +526,12 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ### 10.2 評估（`HandoffEvaluator`）
 
-`HandoffEvaluator(models, records, *, clock)`：`models` 是 `ModelVersions`（§4.2），`records` 是 `HandoffRecords(handoffs, reports, verdicts, worktree_updates)`。`due(tasks, *, today) -> list[DueEvaluation]` 重讀各任務的期望狀態、判定哪些交付包要評估，`evaluate(task, sha256, reason, runtime, *, as_of) -> HandoffEvaluation(servability, gate)` 執行一次並寫紀錄。對手一律是評估當下的現役模型（最新一筆生效紀錄，依出處種類載入），沒有時是 naive 基準；判定以 `gate_candidate`（§8.3）寫入，`provenance` 為 `handoff`，必須嚴格優於。
+`HandoffEvaluator(models, candidates, records)`：`models` 是 `ModelVersions`（§4.2），`candidates` 是 `CandidateEvaluator`（§8.5），`records` 是 `HandoffRecords(handoffs, reports, verdicts)`。
+
+- `due(tasks, *, today) -> list[DueEvaluation]` 重讀各任務的期望狀態、判定哪些交付包要評估。
+- `evaluate(task, sha256, reason, runtime, *, as_of) -> HandoffEvaluation(servability, gate)` 依原因委派給 `CandidateEvaluator`，檢查紀錄與判定都由它寫入：`submitted` 用 `evaluate_handoff`，`inconclusive` 與 `stale_pin` 用 `reevaluate_handoff`。原因是 `inconclusive`、但最新一筆判定已經不是 `inconclusive` 時不做事，兩個欄位都是 `None`。
+
+對手一律是評估當下的現役模型，沒有時是 naive 基準；判定的 `provenance` 為 `handoff`，必須嚴格優於。
 
 進閘門之前，候選與對手都經 §4.2 載入，所以候選在 `submitted` 的 run 裡檢查兩次：一次是寫入 `servability_report` 的正式檢查，一次是載入時的檢查。任一方載入不了時 run 失敗，不寫判定：重評隔天再到期；`submitted` 的正式檢查已經寫入，不會自動再到期，排除原因後重新執行該 run，或再提交一次相同的交付包。
 

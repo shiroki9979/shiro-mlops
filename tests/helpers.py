@@ -54,6 +54,7 @@ from shiro_mlops.data.gate_verdict_store import (
     RecordedGateVerdict,
     Verdict,
 )
+from shiro_mlops.data.handoff_store import HandoffStore, RecordedHandoff
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import (
@@ -69,16 +70,24 @@ from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationSnapshot,
     parse_unit_generation_payload,
 )
+from shiro_mlops.data.worktree_update_store import (
+    UpdateMethod,
+    UpdateOutcome,
+    WorktreeUpdate,
+    WorktreeUpdateStore,
+)
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import SavedModel, store_directory
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -310,6 +319,16 @@ def store_named_model(root: Path, task_id: str, name: str) -> str:
         return store_directory(root, task_id, source).sha256
 
 
+def golden_model(**declared: Any) -> DeclaredModel:
+    """The golden ``recursive_regression`` model, as training would hand it over unsaved.
+
+    ``declared`` replaces top-level fields of its declaration, as in ``store_golden_artifact``,
+    but takes the parsed values (a ``datetime``, not its text).
+    """
+    golden = read_artifact(FIXTURES_DIR / "artifacts" / "recursive_regression" / "format_v1")
+    return dataclasses.replace(golden, declaration=golden.declaration.model_copy(update=declared))
+
+
 def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:
     """Store a copy of the golden ``recursive_regression`` artifact; return its SHA-256.
 
@@ -324,6 +343,18 @@ def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:
         declaration = json.loads(path.read_text(encoding="utf-8"))
         path.write_text(json.dumps({**declaration, **declared}), encoding="utf-8")
         return store_directory(root, task_id, source).sha256
+
+
+def handoff_provenance(**fields: str) -> dict[str, str]:
+    """The provenance a hand-off package declares; ``fields`` overrides any the test is about."""
+    return {
+        "origin": "handoff",
+        "freeze_sha256": "f" * 64,
+        "frozen_at": "2026-09-21T00:00:00",
+        "source_revision": "a" * 40,
+        "study_directory": "lab/2026-09-21-recipe-study",
+        **fields,
+    }
 
 
 def gate_verdict(
@@ -357,6 +388,44 @@ def gate_verdict(
     return GateVerdict(**{**values, **fields})
 
 
+@dataclasses.dataclass
+class ScoringStandIn:
+    """Stands in for ``evaluate_gate``: reaches ``verdict`` and records each opponent it was asked about.
+
+    A test that uses one asserts on ``opponents``: an injection that stopped working would
+    otherwise leave the real scoring in place unnoticed.
+    """
+
+    verdict: Verdict
+    opponents: list[str | None] = dataclasses.field(default_factory=list)
+
+    def __call__(self, match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+        opponent = match.opponent
+        self.opponents.append(None if opponent is None else opponent.sha256)
+
+        def side(contender: Contender, metric: float) -> ContenderScore:
+            return ContenderScore(
+                contender.sha256, Score(metric), admitted_origins=336, rejected=()
+            )
+
+        return GateEvaluation(
+            verdict=self.verdict,
+            reason="stand-in",
+            provenance=match.provenance,
+            core_metric="mape",
+            scorer_version=1,
+            tolerance=match.task.gate.tolerance
+            if match.provenance is Provenance.PLATFORM
+            else None,
+            window_start=match.as_of - timedelta(days=14),
+            window_end=match.as_of,
+            origins=336,
+            candidate=side(match.candidate, 4.9),
+            opponent=None if opponent is None else side(opponent, 5.1),
+            naive=Score(8.0),
+        )
+
+
 def activation(
     task_id: str,
     sha256: str,
@@ -388,6 +457,36 @@ def record_verdict(engine: Engine, *args: Any, **kwargs: Any) -> RecordedGateVer
 def record_activation(engine: Engine, *args: Any, **kwargs: Any) -> RecordedActivation:
     """Write an activation; the arguments after ``engine`` are ``activation``'s."""
     return ActivationStore(engine).append(activation(*args, **kwargs))
+
+
+def record_submission(
+    engine: Engine, task_id: str, sha256: str, *, on_dev: bool = True, at: datetime
+) -> RecordedHandoff:
+    """Write the record ``submit`` leaves of a package that declares ``handoff_provenance()``."""
+    provenance = handoff_provenance()
+    return HandoffStore(engine, clock=lambda: at).record(
+        task_id,
+        sha256,
+        source_revision=provenance["source_revision"],
+        freeze_sha256=provenance["freeze_sha256"],
+        source_revision_on_dev=on_dev,
+    )
+
+
+def record_worktree_update(engine: Engine, commit: str, *, at: datetime) -> None:
+    """Record that a full update moved the host to ``commit``."""
+    WorktreeUpdateStore(engine).append(
+        WorktreeUpdate(
+            from_commit="0" * 40,
+            to_commit=commit,
+            target_commit=commit,
+            method=UpdateMethod.FULL,
+            outcome=UpdateOutcome.SUCCEEDED,
+            forced=False,
+            detail="",
+            updated_at=at,
+        )
+    )
 
 
 def model_versions_in(
