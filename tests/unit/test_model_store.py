@@ -240,6 +240,22 @@ def test_a_task_without_activations_serves_no_model_from_a_read_only_root(
     assert not models.serving_model_is_stored(_TASK_ID)
 
 
+@pytest.mark.parametrize("trained", [True, False], ids=["trained", "never trained"])
+def test_a_snapshot_is_taken_from_a_read_only_model_root(
+    models: ModelVersions, root: Path, monkeypatch: pytest.MonkeyPatch, trained: bool
+) -> None:
+    """The snapshot holds the lock as a reader: it opens the file read-only and never creates it."""
+    stored = (
+        {(Provenance.PLATFORM, models.store_platform_model(_TASK_ID, _RecordingModel("v1")).sha256)}
+        if trained
+        else set()
+    )
+    _mount_read_only(monkeypatch, root)
+
+    assert models.snapshot(_TASK_ID).stored == stored
+    assert (root / f".{_TASK_ID}.lock").exists() is trained
+
+
 def test_the_serving_model_is_the_newest_activation_even_beside_newer_files(
     models: ModelVersions, activations: ActivationStore
 ) -> None:

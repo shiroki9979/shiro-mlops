@@ -115,20 +115,27 @@ class ModelVersions:
         self._reconciler = Reconciler(store.directory)
 
     def snapshot(self, task_id: str) -> TaskModelVersions:
-        """Read the task's stored directories, activations and gate verdicts, each once."""
-        # WHY-NOT(stored): 先列出目錄再讀紀錄；訓練先寫判定才存放，因此讀紀錄時一定看得到列出的每一份的判定。
-        # 反過來讀，保留清理會把剛存放的平台模型當成從未服務過的舊模型刪掉。
-        stored = frozenset(
-            (provenance, sha256)
-            for provenance in Provenance
-            for sha256 in self._store.stored_sha256s(task_id, provenance)
-        )
-        return TaskModelVersions(
-            task_id,
-            history=self._activations.history(task_id),
-            verdicts=self._verdicts.history(task_id),
-            stored=stored,
-        )
+        """Read the task's stored directories, activations and gate verdicts, each once.
+
+        Waits for a writer of the task's platform models, so no answer falls between an
+        adoption's activation and the move of its files.
+        """
+        # WHY-NOT(reading): 目錄與紀錄在平台模型的共享鎖內讀。接軌先寫生效紀錄、再把目錄移到定位，兩步都在
+        # 排他鎖內；不持鎖就讀，會把接軌中的模型誤判為不在存放區。同一行程持排他鎖時呼叫會自我死結。
+        with self._store.reading(task_id, Provenance.PLATFORM):
+            # WHY-NOT(stored): 先列出目錄再讀紀錄；訓練先寫判定才存放，因此讀紀錄時一定看得到列出的每一份的判定。
+            # 反過來讀，還沒有鎖檔的任務不會等第一次存放，保留清理會把剛存放的平台模型當成從未服務過的舊模型刪掉。
+            stored = frozenset(
+                (provenance, sha256)
+                for provenance in Provenance
+                for sha256 in self._store.stored_sha256s(task_id, provenance)
+            )
+            return TaskModelVersions(
+                task_id,
+                history=self._activations.history(task_id),
+                verdicts=self._verdicts.history(task_id),
+                stored=stored,
+            )
 
     def serving_activation(self, task_id: str) -> RecordedActivation | None:
         """The newest activation, which names the serving model; ``None`` before any.
@@ -218,7 +225,7 @@ class ModelVersions:
 
     def serving_model_is_stored(self, task_id: str) -> bool:
         """Whether the newest activation names a stored directory; loads nothing and compares no hash."""
-        # WHY-NOT(reading): 不用快照。接軌先寫生效紀錄、再把目錄移到定位，兩步都在這把鎖內；
+        # WHY-NOT(reading): 接軌先寫生效紀錄、再把目錄移到定位，兩步都在這把鎖內；
         # 不持鎖就讀，會把接軌中的模型誤判為不在存放區。
         with self._store.reading(task_id, Provenance.PLATFORM):
             serving = self._activations.latest(task_id)
