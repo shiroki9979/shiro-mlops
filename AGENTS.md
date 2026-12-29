@@ -52,6 +52,10 @@ uv run pytest tests/unit/test_task_definition.py -v
 # Run the whole offline test suite in parallel, as CI does: once before pushing, one run at a time per machine
 make test
 
+# Before claiming a gate change keeps behaviour, compare its reports with a base commit's (about 2 minutes)
+# and paste the output into the PR; ARGS="--every-hour" evaluates every hourly origin
+make compare-reports BASE=<commit>
+
 # Sync and test the lab research workspace
 uv sync --package lab
 uv run --package lab pytest lab/tests -v
