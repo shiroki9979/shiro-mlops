@@ -156,7 +156,6 @@ LAB_ARTIFACT_WRITE_MODULE = "shiro_mlops.tasks.declaration"
 LAB_ARTIFACT_WRITE_NAMES = frozenset({"save_model", "store_directory", "DECLARATION_FILE"})
 LAB_ARTIFACT_WRITE_METHOD = "save"
 LAB_DECLARATION_FILE = "declaration.json"
-CHECKS_REQUIRING_BASE = ("doc-dates", "comment-kinds", "blob-limits")
 
 # Single source for terminology: banned term -> preferred replacement.
 BANNED_TERMS = {
@@ -476,28 +475,24 @@ class CommittedFile:
 HitT = TypeVar("HitT", SourceLine, UnpinnedInstall)
 
 
-# Check name -> runner; the single list of checks the CLI accepts.
-CHECKS: dict[str, Callable[[argparse.Namespace], list[Violation]]] = {
-    "python-uv": lambda args: check_python_uv(REPO_ROOT),
-    "docker-pins": lambda args: check_docker_pins(REPO_ROOT),
-    "action-pins": lambda args: check_action_pins(REPO_ROOT),
-    "pin-sync": lambda args: check_pin_sync(REPO_ROOT),
-    "terms": lambda args: check_terms(REPO_ROOT),
-    "doc-dates": lambda args: check_doc_dates(GitRange(REPO_ROOT, args.base, args.head)),
-    "doc-metadata": lambda args: check_doc_metadata(REPO_ROOT),
-    "debt-markers": lambda args: check_debt_markers(REPO_ROOT),
-    "comment-refs": lambda args: check_comment_refs(REPO_ROOT),
-    "comment-kinds": lambda args: check_comment_kinds(GitRange(REPO_ROOT, args.base, args.head)),
-    "lab-data-access": lambda args: check_lab_data_access(REPO_ROOT),
-    "lab-artifact-writes": lambda args: check_lab_artifact_writes(REPO_ROOT),
-    "blob-limits": lambda args: check_blob_limits(GitRange(REPO_ROOT, args.base, args.head)),
-}
+@dataclass(frozen=True)
+class RepoCheck:
+    """A check that needs only the repository root."""
+
+    run: Callable[[Path], list[Violation]]
 
 
-def main(argv: list[str] | None = None) -> int:
+@dataclass(frozen=True)
+class RangeCheck:
+    """A check over the commits between --base and --head, so it cannot run without --base."""
+
+    run: Callable[[GitRange], list[Violation]]
+
+
+def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     args = parse_args(argv)
     try:
-        violations = run_checks(args)
+        violations = run_checks(args, repo_root)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Convention check could not run: {describe(error)}", file=sys.stderr)
         return 2
@@ -511,26 +506,37 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "checks", nargs="*", metavar="check", help=f"any of {', '.join(CHECKS)} (default: all)"
     )
-    range_checks = ", ".join(CHECKS_REQUIRING_BASE)
+    range_checks = [name for name, check in CHECKS.items() if isinstance(check, RangeCheck)]
+    range_names = ", ".join(range_checks)
     parser.add_argument(
-        "--base", help=f"base ref for {range_checks}, e.g. origin/dev or a PR base SHA"
+        "--base", help=f"base ref for {range_names}, e.g. origin/dev or a PR base SHA"
     )
     parser.add_argument(
-        "--head", default="HEAD", help=f"head ref for {range_checks} (default: HEAD)"
+        "--head", default="HEAD", help=f"head ref for {range_names} (default: HEAD)"
     )
     args = parser.parse_args(argv)
     for name in args.checks:
         if name not in CHECKS:
             parser.error(f"unknown check {name!r} (choose from {', '.join(CHECKS)})")
     args.checks = args.checks or list(CHECKS)
-    for name in CHECKS_REQUIRING_BASE:
+    for name in range_checks:
         if name in args.checks and not args.base:
             parser.error(f"{name} requires --base")
     return args
 
 
-def run_checks(args: argparse.Namespace) -> list[Violation]:
-    return [violation for name in args.checks for violation in CHECKS[name](args)]
+def run_checks(args: argparse.Namespace, repo_root: Path) -> list[Violation]:
+    return [
+        violation for name in args.checks for violation in run_check(CHECKS[name], args, repo_root)
+    ]
+
+
+def run_check(
+    check: RepoCheck | RangeCheck, args: argparse.Namespace, repo_root: Path
+) -> list[Violation]:
+    if isinstance(check, RangeCheck):
+        return check.run(GitRange(repo_root, args.base, args.head))
+    return check.run(repo_root)
 
 
 def report(violations: list[Violation]) -> int:
@@ -2274,6 +2280,24 @@ def git(repo_root: Path, *args: str, stdin: str | None = None) -> str:
 
 def relative(path: Path, repo_root: Path) -> str:
     return path.relative_to(repo_root).as_posix()
+
+
+CHECKS: dict[str, RepoCheck | RangeCheck] = {
+    "python-uv": RepoCheck(check_python_uv),
+    "docker-pins": RepoCheck(check_docker_pins),
+    "action-pins": RepoCheck(check_action_pins),
+    "pin-sync": RepoCheck(check_pin_sync),
+    "terms": RepoCheck(check_terms),
+    "doc-dates": RangeCheck(check_doc_dates),
+    "doc-metadata": RepoCheck(check_doc_metadata),
+    "debt-markers": RepoCheck(check_debt_markers),
+    "comment-refs": RepoCheck(check_comment_refs),
+    "comment-kinds": RangeCheck(check_comment_kinds),
+    "lab-data-access": RepoCheck(check_lab_data_access),
+    "lab-artifact-writes": RepoCheck(check_lab_artifact_writes),
+    "blob-limits": RangeCheck(check_blob_limits),
+}
+"""The only registry of checks, in the order the CLI lists and runs them."""
 
 
 if __name__ == "__main__":
