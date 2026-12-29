@@ -1,6 +1,7 @@
 """Unit tests for Taipower power supply-demand snapshot parsing and slotting."""
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from shiro_mlops.data.taipower_supply_demand import (
     parse_roc_datetime,
     parse_supply_demand_payload,
 )
+from tests.helpers import supply_demand_snapshot
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -182,3 +184,21 @@ def test_supply_demand_snapshot_dataclass_rejects_invalid_values() -> None:
             real_hr_peak_time=None,
             raw_payload={},
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("curr_load_wan_kw", float("inf")),
+        ("curr_load_wan_kw", None),
+        ("curr_util_rate_pct", float("nan")),
+        ("curr_util_rate_pct", float("inf")),
+        ("curr_util_rate_pct", None),
+    ],
+)
+def test_supply_demand_snapshot_dataclass_rejects_unusable_required_values(
+    field: str, bad_value: float | None
+) -> None:
+    """目前用電量與使用率為必填：dataclass 建構時應拒絕空值與非有限浮點數。"""
+    with pytest.raises(ValueError, match=field):
+        replace(supply_demand_snapshot(), **{field: bad_value})

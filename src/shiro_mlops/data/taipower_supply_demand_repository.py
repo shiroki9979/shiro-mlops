@@ -1,7 +1,6 @@
 """Repository managing persistence and queries for Taipower supply-demand snapshots."""
 
 import logging
-import math
 from datetime import date, datetime
 
 import pandas as pd
@@ -46,23 +45,6 @@ class TaipowerSupplyDemandRepository:
 
     def upsert(self, snapshot: TaipowerSupplyDemandSnapshot) -> int:
         """Upsert a Taipower supply-demand snapshot keyed by observed_at."""
-        if (
-            snapshot.curr_load_wan_kw is None
-            or pd.isna(snapshot.curr_load_wan_kw)
-            or math.isnan(snapshot.curr_load_wan_kw)
-            or math.isinf(snapshot.curr_load_wan_kw)
-        ):
-            raise ValueError(f"Invalid curr_load_wan_kw in snapshot: {snapshot.curr_load_wan_kw!r}")
-        if (
-            snapshot.curr_util_rate_pct is None
-            or pd.isna(snapshot.curr_util_rate_pct)
-            or math.isnan(snapshot.curr_util_rate_pct)
-            or math.isinf(snapshot.curr_util_rate_pct)
-        ):
-            raise ValueError(
-                f"Invalid curr_util_rate_pct in snapshot: {snapshot.curr_util_rate_pct!r}"
-            )
-
         record = {
             "observed_at": to_storage_time(snapshot.observed_at),
             "source_publish_time": to_storage_time_or_none(snapshot.source_publish_time),
