@@ -97,16 +97,24 @@ class SeriesOptions:
     columns; without options the dataset's grouping is fixed to `group_columns`.
     `default_fields` names the fields charted when a request names none (all if empty).
 
+    `fields` and `group_options` are the only source of the values the endpoint accepts and
+    OpenAPI lists. `description` is the endpoint's OpenAPI description; `fields_description`
+    and `group_by_description` describe those two parameters' values there.
+
     Without `gap_fill` a series carries only points that have a value, and a series with
     none is left out. `instant_group_columns` are group columns holding instants, reported
     as RFC 3339 +08:00 like point times. `rows_share_time` marks datasets where one series
     may hold several rows at a timestamp, each carrying a different subset of the fields;
-    `raw` then keeps each field's value. Contradictory flags make the `Dataset` declaring
-    them raise `ValueError` (see `series_flag_conflicts`).
+    `raw` then keeps each field's value. Contradictory flags and undeclared defaults make
+    the `Dataset` declaring them raise `ValueError` (see `series_flag_conflicts` and
+    `undeclared_series_defaults`).
     """
 
     fields: Mapping[str, SeriesField]
     group_columns: tuple[str, ...]
+    description: str
+    fields_description: str = ""
+    group_by_description: str = ""
     filters: SeriesFilters | None = None
     gap_fill: bool = True
     slot_lag: timedelta = timedelta(0)
@@ -120,6 +128,13 @@ class SeriesOptions:
     )
     instant_group_columns: frozenset[str] = frozenset()
     rows_share_time: bool = False
+
+    @property
+    def default_group_by(self) -> str:
+        """The `group_by` value that asks for `group_columns`, what a request naming none gets."""
+        return next(
+            name for name, columns in self.group_options.items() if columns == self.group_columns
+        )
 
 
 def series_flag_conflicts(options: SeriesOptions) -> list[str]:
@@ -135,6 +150,17 @@ def series_flag_conflicts(options: SeriesOptions) -> list[str]:
             "and a member sum already does"
         )
     return conflicts
+
+
+def undeclared_series_defaults(options: SeriesOptions) -> list[str]:
+    """Defaults a request naming none would get, but the options do not offer by name."""
+    problems = []
+    unknown = [name for name in options.default_fields if name not in options.fields]
+    if unknown:
+        problems.append(f"default_fields must be declared fields, not {', '.join(unknown)}")
+    if options.group_options and options.group_columns not in options.group_options.values():
+        problems.append("group_options must offer the default grouping, group_columns")
+    return problems
 
 
 def series_request_params(dataset: Dataset, options: SeriesOptions) -> frozenset[str]:

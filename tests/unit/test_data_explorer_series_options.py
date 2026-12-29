@@ -16,6 +16,7 @@ def _dataset(**flags: bool) -> Dataset:
     options = SeriesOptions(
         fields={"version_count": SeriesField(sql="1", unit="count")},
         group_columns=("status",),
+        description="Forecast versions per status.",
         **flags,
     )
     return replace(CWA_FORECAST_AUDITS, series=options)

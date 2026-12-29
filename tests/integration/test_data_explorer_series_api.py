@@ -8,6 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.service.data_explorer.datasets import DATASETS, Dataset
+from shiro_mlops.service.data_explorer.series import series_request_params
 from tests.helpers import rfc3339, write_derived_load
 from tests.scenarios.data_explorer_audit_series import (
     AUDIT_SERIES_SCENARIOS,
@@ -188,48 +190,21 @@ def test_audit_status_scenarios_on_sqlite(scenario, test_repo: TimeSeriesReposit
     scenario(test_repo)
 
 
-SERIES_PATHS_WITH_FIELDS = [
-    "/data/power/load/series",
-    "/data/power/supply-demand/series",
-    "/data/power/regional/series",
-    "/data/power/units/series",
-    "/data/weather/observations/series",
-    "/data/weather/forecasts/series",
-]
-COUNT_SERIES_PATHS = ["/data/audits/cwa-observations/series", "/data/audits/cwa-forecasts/series"]
-
-
-@pytest.mark.parametrize("path", SERIES_PATHS_WITH_FIELDS)
-def test_declared_series_options_sent_empty_read_as_not_given(series_client_for, path) -> None:
+@pytest.mark.parametrize("dataset", DATASETS.values(), ids=lambda dataset: dataset.id)
+def test_every_series_reads_its_declared_parameters_sent_empty_as_not_given(
+    series_client_for, dataset: Dataset
+) -> None:
     """A form that clears a select sends `bucket=`; the contract reads it as the default."""
     client, _repo = series_client_for
+    path = f"{dataset.api_path}/series"
     window = _window(datetime(2026, 9, 1), datetime(2026, 9, 2))
+    assert dataset.series is not None
+    options = series_request_params(dataset, dataset.series) - window.keys()
 
-    with_empty = client.get(path, params={**window, "bucket": "", "agg": "", "fields": ""})
-    without = client.get(path, params=window)
+    with_empty = client.get(path, params={**window, **dict.fromkeys(options, "")})
 
     assert with_empty.status_code == 200, with_empty.json()
-    assert with_empty.json() == without.json()
-
-
-@pytest.mark.parametrize("path", COUNT_SERIES_PATHS)
-def test_an_empty_bucket_reads_as_not_given_on_count_series(series_client_for, path) -> None:
-    client, _repo = series_client_for
-    window = _window(datetime(2026, 9, 1), datetime(2026, 9, 2))
-
-    response = client.get(path, params={**window, "bucket": ""})
-
-    assert response.status_code == 200, response.json()
-    assert response.json()["bucket"] == client.get(path, params=window).json()["bucket"]
-
-
-def test_an_empty_group_by_reads_as_not_given(series_client_for) -> None:
-    client, _repo = series_client_for
-    window = _window(datetime(2026, 9, 1), datetime(2026, 9, 2))
-
-    response = client.get("/data/power/units/series", params={**window, "group_by": ""})
-
-    assert response.status_code == 200, response.json()
+    assert with_empty.json() == client.get(path, params=window).json()
 
 
 @pytest.mark.parametrize(
@@ -245,3 +220,35 @@ def test_a_declared_series_option_with_an_unknown_value_is_still_rejected(
 
     assert response.status_code == 422
     assert isinstance(response.json()["detail"], list)
+
+
+@pytest.mark.parametrize("value", ["maybe", "2", " true"])
+def test_the_forecast_series_refuses_an_unreadable_all_vintages(
+    series_client_for, value: str
+) -> None:
+    client, _repo = series_client_for
+
+    response = client.get("/data/weather/forecasts/series", params={"all_vintages": value})
+
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], list)
+
+
+COUNT_SERIES = ("cwa_observation_audits", "cwa_forecast_audits")
+UNDECLARED_OPTIONS = [
+    *((dataset_id, "group_by") for dataset_id in DATASETS if dataset_id != "unit_generation"),
+    *((dataset_id, option) for dataset_id in COUNT_SERIES for option in ("fields", "agg")),
+]
+
+
+@pytest.mark.parametrize(("dataset_id", "option"), UNDECLARED_OPTIONS)
+def test_a_series_refuses_the_options_its_dataset_does_not_declare(
+    series_client_for, dataset_id: str, option: str
+) -> None:
+    """計數型 series 不接受 fields 與 agg；只有機組發電可以切換分組。"""
+    client, _repo = series_client_for
+
+    response = client.get(f"{DATASETS[dataset_id].api_path}/series", params={option: "max"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == f"unsupported series parameters: {option}"

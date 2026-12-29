@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
-from enum import StrEnum
 from typing import Any, NamedTuple
 
 from shiro_mlops.core.config import settings
@@ -45,34 +44,29 @@ OBSERVATION_FETCH_GRACE = timedelta(minutes=20)
 the hour's observations are stored by twenty past."""
 
 
-class ObservationSeriesField(StrEnum):
-    """Numeric observation fields a series request may name.
-
-    Wind direction is left out: an average of compass bearings is not a direction.
-    """
-
-    TEMPERATURE_C = "temperature_c"
-    RELATIVE_HUMIDITY_PCT = "relative_humidity_pct"
-    AIR_PRESSURE_HPA = "air_pressure_hpa"
-    PRECIPITATION_MM = "precipitation_mm"
-    WIND_SPEED_M_S = "wind_speed_m_s"
-
-
 OBSERVATION_FIELD_UNITS = {
-    ObservationSeriesField.TEMPERATURE_C: "°C",
-    ObservationSeriesField.RELATIVE_HUMIDITY_PCT: "%",
-    ObservationSeriesField.AIR_PRESSURE_HPA: "hPa",
-    ObservationSeriesField.PRECIPITATION_MM: "mm",
-    ObservationSeriesField.WIND_SPEED_M_S: "m/s",
+    "temperature_c": "°C",
+    "relative_humidity_pct": "%",
+    "air_pressure_hpa": "hPa",
+    "precipitation_mm": "mm",
+    "wind_speed_m_s": "m/s",
 }
 
 OBSERVATION_SERIES = SeriesOptions(
     fields={
-        field.value: SeriesField(sql=field.value, unit=unit)
-        for field, unit in OBSERVATION_FIELD_UNITS.items()
+        field: SeriesField(sql=field, unit=unit) for field, unit in OBSERVATION_FIELD_UNITS.items()
     },
     group_columns=("station_id",),
-    default_fields=(ObservationSeriesField.TEMPERATURE_C.value,),
+    description="""Chart series of CWA station observations, one per station and field.
+
+    Stations are never combined, so `group_by` is rejected with 422. `fields` defaults to
+    `temperature_c`; hours without an observation up to now appear as `null` points.
+    """,
+    fields_description="""Numeric observation fields a series request may name.
+
+    Wind direction is left out: an average of compass bearings is not a direction.
+    """,
+    default_fields=("temperature_c",),
 )
 """Stations are never combined, so there is no `group_by`: one series per station."""
 
@@ -249,24 +243,13 @@ class LatestForecastVersion:
         return replace(options, filters=_pinned_forecast_series_filters), pinned
 
 
-class ForecastSeriesField(StrEnum):
-    """Numeric township forecast fields a series request may name."""
-
-    TEMPERATURE_C = "temperature_c"
-    APPARENT_TEMPERATURE_C = "apparent_temperature_c"
-    DEW_POINT_C = "dew_point_c"
-    RELATIVE_HUMIDITY_PCT = "relative_humidity_pct"
-    PROBABILITY_OF_PRECIPITATION_PCT = "probability_of_precipitation_pct"
-    WIND_SPEED_M_S = "wind_speed_m_s"
-
-
 FORECAST_FIELD_UNITS = {
-    ForecastSeriesField.TEMPERATURE_C: "°C",
-    ForecastSeriesField.APPARENT_TEMPERATURE_C: "°C",
-    ForecastSeriesField.DEW_POINT_C: "°C",
-    ForecastSeriesField.RELATIVE_HUMIDITY_PCT: "%",
-    ForecastSeriesField.PROBABILITY_OF_PRECIPITATION_PCT: "%",
-    ForecastSeriesField.WIND_SPEED_M_S: "m/s",
+    "temperature_c": "°C",
+    "apparent_temperature_c": "°C",
+    "dew_point_c": "°C",
+    "relative_humidity_pct": "%",
+    "probability_of_precipitation_pct": "%",
+    "wind_speed_m_s": "m/s",
 }
 FORECAST_VINTAGE_COLUMNS = ("geocode", "dataset_id", "issued_at")
 SERIES_PREFERRED_FORECAST_DATASET_ID = "F-D0047-089"
@@ -305,13 +288,21 @@ def _unplanned_forecast_filters(
 
 FORECAST_SERIES = SeriesOptions(
     fields={
-        field.value: SeriesField(sql=field.value, unit=unit)
-        for field, unit in FORECAST_FIELD_UNITS.items()
+        field: SeriesField(sql=field, unit=unit) for field, unit in FORECAST_FIELD_UNITS.items()
     },
     group_columns=("geocode",),
+    description="""Chart series of CWA township forecasts on `valid_from`, one per geocode.
+
+    Like the list, the latest release is shown unless a version is named; with
+    `all_vintages=true` or a version filter each issue (`dataset_id`, `issued_at`, using its
+    newest correction unless `source_updated_at` is given) is a separate series per geocode.
+    Forecasts are not gap-filled: only points with a value are returned. `fields` defaults
+    to `temperature_c`.
+    """,
+    fields_description="Numeric township forecast fields a series request may name.",
     filters=_unplanned_forecast_filters,
     gap_fill=False,
-    default_fields=(ForecastSeriesField.TEMPERATURE_C.value,),
+    default_fields=("temperature_c",),
     instant_group_columns=frozenset({"issued_at"}),
     rows_share_time=True,
 )

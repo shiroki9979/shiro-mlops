@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from enum import StrEnum
 from typing import Any
 
 from shiro_mlops.data.hourly_actual_load_store import REGIONAL_SNAPSHOT_SUM_SOURCE
@@ -52,15 +51,16 @@ LOAD_DERIVATION_GRACE = timedelta(minutes=10)
 stored the ended hour by ten past."""
 
 
-class HourlyLoadSeriesField(StrEnum):
-    """Hourly load fields a series request may name."""
-
-    LOAD_MW = "load_mw"
-
-
 HOURLY_LOAD_SERIES = SeriesOptions(
-    fields={HourlyLoadSeriesField.LOAD_MW.value: SeriesField(sql="load_mw", unit=POWER_UNIT)},
+    fields={"load_mw": SeriesField(sql="load_mw", unit=POWER_UNIT)},
     group_columns=("subject",),
+    description="""Chart series of hourly load per subject over an exact closed window of up to 92 days.
+
+    `bucket=auto` picks the finest of raw, 1h and 1d that keeps every series within 1,200
+    points and all series within 10,000 points; an explicit bucket over those limits is
+    rejected with 422 and a machine-readable `suggested_bucket`.
+    """,
+    fields_description="Hourly load fields a series request may name.",
     slot_lag=LOAD_HOUR_DUE_AFTER,
 )
 
@@ -69,85 +69,82 @@ def _power(wan_kw_column: str) -> SeriesField:
     return SeriesField(sql=f"{wan_kw_column} * {WAN_KW_TO_MW}", unit=POWER_UNIT)
 
 
+def _national_field(name: str) -> SeriesField:
+    if name.endswith("_pct"):
+        return SeriesField(sql=name, unit=PERCENT_UNIT)
+    return _power(name.removesuffix("_mw") + "_wan_kw")
+
+
 # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): NATIONAL_FIELD_OPTIONS, fields and units.
-class NationalSeriesField(StrEnum):
-    """National supply-demand power (MW) and percentage fields a series request may name."""
-
-    CURR_LOAD_MW = "curr_load_mw"
-    REAL_HR_MAXI_SPLY_CAPACITY_MW = "real_hr_maxi_sply_capacity_mw"
-    CURR_UTIL_RATE_PCT = "curr_util_rate_pct"
-    FORE_MAXI_SPLY_CAPACITY_MW = "fore_maxi_sply_capacity_mw"
-    FORE_PEAK_DEMA_LOAD_MW = "fore_peak_dema_load_mw"
-    FORE_PEAK_RESV_CAPACITY_MW = "fore_peak_resv_capacity_mw"
-    FORE_PEAK_RESV_RATE_PCT = "fore_peak_resv_rate_pct"
-    YDAY_MAXI_SPLY_CAPACITY_MW = "yday_maxi_sply_capacity_mw"
-    YDAY_PEAK_DEMA_LOAD_MW = "yday_peak_dema_load_mw"
-    YDAY_PEAK_RESV_CAPACITY_MW = "yday_peak_resv_capacity_mw"
-    YDAY_PEAK_RESV_RATE_PCT = "yday_peak_resv_rate_pct"
-
-
-def _national_field(name: NationalSeriesField) -> SeriesField:
-    if name.value.endswith("_pct"):
-        return SeriesField(sql=name.value, unit=PERCENT_UNIT)
-    return _power(name.value.removesuffix("_mw") + "_wan_kw")
-
-
-NATIONAL_SERIES_DEFAULT_FIELDS = (
-    NationalSeriesField.CURR_LOAD_MW,
-    NationalSeriesField.REAL_HR_MAXI_SPLY_CAPACITY_MW,
-)
-
 NATIONAL_SERIES = SeriesOptions(
-    fields={name.value: _national_field(name) for name in NationalSeriesField},
-    default_fields=tuple(name.value for name in NATIONAL_SERIES_DEFAULT_FIELDS),
+    fields={
+        name: _national_field(name)
+        for name in (
+            "curr_load_mw",
+            "real_hr_maxi_sply_capacity_mw",
+            "curr_util_rate_pct",
+            "fore_maxi_sply_capacity_mw",
+            "fore_peak_dema_load_mw",
+            "fore_peak_resv_capacity_mw",
+            "fore_peak_resv_rate_pct",
+            "yday_maxi_sply_capacity_mw",
+            "yday_peak_dema_load_mw",
+            "yday_peak_resv_capacity_mw",
+            "yday_peak_resv_rate_pct",
+        )
+    },
+    default_fields=("curr_load_mw", "real_hr_maxi_sply_capacity_mw"),
     group_columns=(),
+    description="""Ungrouped national supply-demand series in MW or percent over a closed window.
+
+    `fields` defaults to `curr_load_mw` and `real_hr_maxi_sply_capacity_mw`, whose distance
+    is the supply margin. Bucket, aggregation and point limits follow the shared series
+    contract.
+    """,
+    fields_description=(
+        "National supply-demand power (MW) and percentage fields a series request may name."
+    ),
 )
 
 
 # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): REGIONAL_FIELD_OPTIONS, fields and units.
-class RegionalSeriesField(StrEnum):
-    """Regional supply-demand power fields a series request may name."""
-
-    LOAD_MW = "load_mw"
-    GENERATION_MW = "generation_mw"
-
-
 REGIONAL_SERIES = SeriesOptions(
     fields={
-        RegionalSeriesField.LOAD_MW.value: _power("load_wan_kw"),
-        RegionalSeriesField.GENERATION_MW.value: _power("generation_wan_kw"),
+        "load_mw": _power("load_wan_kw"),
+        "generation_mw": _power("generation_wan_kw"),
     },
-    default_fields=(RegionalSeriesField.LOAD_MW.value,),
+    default_fields=("load_mw",),
     group_columns=("region",),
+    description="""Regional supply-demand series in MW, one series per region and field.
+
+    Always grouped by `region`; there is no four-region total. `fields` defaults to
+    `load_mw`. A region absent from a bucket yields a `null` point in that region's series.
+    """,
+    fields_description="Regional supply-demand power fields a series request may name.",
 )
-
-
-class UnitSeriesField(StrEnum):
-    """Additive unit-generation power fields a series request may name."""
-
-    NET_GENERATION_MW = "net_generation_mw"
-    CAPACITY_MW = "capacity_mw"
-
-
-# SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): unit_generation groupOptions, default first.
-class UnitGroupBy(StrEnum):
-    """Unit-generation series grouping: per unit type, or one total over every member."""
-
-    UNIT_TYPE = "unit_type"
-    NONE = "none"
 
 
 UNIT_GENERATION_SERIES = SeriesOptions(
     fields={
-        UnitSeriesField.NET_GENERATION_MW.value: SeriesField(
-            sql="net_generation_mw", unit=POWER_UNIT
-        ),
-        UnitSeriesField.CAPACITY_MW.value: SeriesField(sql="capacity_mw", unit=POWER_UNIT),
+        "net_generation_mw": SeriesField(sql="net_generation_mw", unit=POWER_UNIT),
+        "capacity_mw": SeriesField(sql="capacity_mw", unit=POWER_UNIT),
     },
     group_columns=("unit_type",),
+    description="""Chart series of unit generation per unit type, or as one total, over up to 92 days.
+
+    Members sharing a timestamp are summed first (NULL members are skipped, not read as 0),
+    then the time aggregation runs over those totals: `1h` `max` is the highest 10-minute
+    total within the hour. `unit_type` and `unit_name` narrow the summed members;
+    `group_by=none` returns one series for every remaining member.
+    """,
+    fields_description="Additive unit-generation power fields a series request may name.",
+    group_by_description=(
+        "Unit-generation series grouping: per unit type, or one total over every member."
+    ),
     member_sum=True,
-    default_fields=(UnitSeriesField.NET_GENERATION_MW.value,),
-    group_options={UnitGroupBy.UNIT_TYPE.value: ("unit_type",), UnitGroupBy.NONE.value: ()},
+    default_fields=("net_generation_mw",),
+    # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): unit_generation groupOptions, default first.
+    group_options={"unit_type": ("unit_type",), "none": ()},
 )
 
 

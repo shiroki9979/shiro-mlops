@@ -2,8 +2,8 @@
 
 A dataset states its relation, time column, keyset sort, filters, projection, gap and status
 policies once; the list, cursor, series and status seams derive their SQL, bound filters,
-accepted parameters and missing slots from it, and the list endpoint its path and OpenAPI
-parameters, so a filter declared here cannot be silently dropped by one of them.
+accepted parameters and missing slots from it, and the list and series endpoints their paths
+and OpenAPI parameters, so a filter declared here cannot be silently dropped by one of them.
 """
 
 from __future__ import annotations
@@ -14,7 +14,11 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
-from shiro_mlops.service.data_explorer.series import SeriesOptions, series_flag_conflicts
+from shiro_mlops.service.data_explorer.series import (
+    SeriesOptions,
+    series_flag_conflicts,
+    undeclared_series_defaults,
+)
 from shiro_mlops.service.data_explorer.timefmt import parse_request_storage_time
 from shiro_mlops.service.data_explorer.values import parse_flag
 
@@ -251,7 +255,8 @@ class Dataset:
 
     `href` is the console page `GET /data/status` links to, without the console's base path;
     `api_path` is the list endpoint, which the console page need not mirror: both CWA audits
-    share one page. `list_description` is that endpoint's OpenAPI description.
+    share one page. The series endpoint is `api_path` plus `/series`. `list_description` is the
+    list endpoint's OpenAPI description.
 
     `relation` is what every list, series and gap read selects from: a table name, or a
     parenthesised derived relation with an alias when a column is judged rather than
@@ -405,6 +410,7 @@ def _declaration_problems(dataset: Dataset) -> list[str]:
         )
     if dataset.series is not None:
         problems.extend(series_flag_conflicts(dataset.series))
+        problems.extend(undeclared_series_defaults(dataset.series))
         if (
             dataset.gaps is not None
             and dataset.series.gap_fill

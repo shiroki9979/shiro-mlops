@@ -256,7 +256,7 @@ Data Explorer 圖表使用的有界序列查詢。與 list endpoints 相同，�
 
 ### 5.1 共用參數
 
-每個 series endpoint 的路徑為對應 list 路徑再加 `/series`。
+每個 series endpoint 的路徑為對應 list 路徑再加 `/series`，接受的參數、列舉值與預設值由資料集宣告推導（[data-explorer.md](data-explorer.md) §5）。
 
 | 參數 | 型別 | 預設 | 說明 |
 | --- | --- | --- | --- |
