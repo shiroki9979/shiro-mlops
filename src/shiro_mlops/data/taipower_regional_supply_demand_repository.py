@@ -4,7 +4,6 @@ import logging
 from datetime import datetime
 from typing import Any
 
-import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -74,11 +73,6 @@ class TaipowerRegionalSupplyDemandRepository:
 
         records = []
         for snapshot in snapshots:
-            if snapshot.region not in REGIONAL_SUPPLY_DEMAND_REGIONS:
-                raise ValueError(f"Invalid region in snapshot: {snapshot.region!r}")
-            if snapshot.load_wan_kw is None or pd.isna(snapshot.load_wan_kw):
-                raise ValueError(f"Invalid load_wan_kw in snapshot: {snapshot.load_wan_kw!r}")
-
             records.append(
                 {
                     "observed_at": to_storage_time(snapshot.observed_at),

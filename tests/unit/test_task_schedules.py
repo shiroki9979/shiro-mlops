@@ -8,6 +8,7 @@ import pytest
 from dagster import Definitions, build_schedule_context
 from dagster._core.errors import ScheduleExecutionError
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -92,6 +93,34 @@ def test_training_skips_with_accumulation_reason_during_cold_start(
     assert execution.run_requests == []
     assert "23 valid hourly observations" in execution.skip_message
     assert "24 required" in execution.skip_message
+
+
+def test_training_skips_while_legacy_rows_remain_although_accumulation_is_met(
+    legacy_upgraded_engine: Engine, dagster_instance, min_hours: int
+) -> None:
+    write_derived_load(legacy_upgraded_engine, derived_hourly_load(min_hours, LAST_HOUR))
+
+    execution = _tick(
+        NAMES.training_schedule,
+        TimeSeriesRepository(engine=legacy_upgraded_engine),
+        dagster_instance,
+    )
+
+    assert execution.run_requests == []
+    assert "legacy rows" in execution.skip_message
+
+
+def test_training_skips_when_accumulation_falls_short_again_while_a_model_serves(
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
+) -> None:
+    """For example after ``min_training_hours`` is raised: the stage stays serving, training skips."""
+    write_derived_load(test_repo.engine, derived_hourly_load(min_hours - 1, LAST_HOUR))
+    install_model_double(model_host)
+
+    execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
+
+    assert execution.run_requests == []
+    assert "23 valid hourly observations" in execution.skip_message
 
 
 def test_training_triggers_once_accumulation_is_sufficient(
@@ -195,7 +224,7 @@ def test_monitoring_runs_every_tick_without_a_model_or_accumulation(
 def test_training_runs_whatever_the_model_state_once_accumulation_is_met(
     test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
 ) -> None:
-    """The training schedule reads the accumulation gate alone, so a serving model does not stop it."""
+    """The training schedule reads the minimum accumulation alone, so a serving model does not stop it."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
     install_model_double(model_host)
 
@@ -204,7 +233,7 @@ def test_training_runs_whatever_the_model_state_once_accumulation_is_met(
     assert len(execution.run_requests) == 1
 
 
-def test_training_reads_only_the_accumulation_gate(
+def test_training_reads_only_the_minimum_accumulation(
     test_repo: TimeSeriesRepository,
     dagster_instance,
     min_hours: int,

@@ -92,7 +92,7 @@ def test_upsert_excludes_corrupted_rows(
 def test_standalone_taipower_regional_supply_demand_repository_lifecycle(
     sqlite_engine: Engine,
 ) -> None:
-    """獨立 TaipowerRegionalSupplyDemandRepository 應可獨立初始化、驗證、冪等 upsert 與 fetch。"""
+    """獨立 TaipowerRegionalSupplyDemandRepository 應可獨立初始化、冪等 upsert 與 fetch。"""
     repo = TaipowerRegionalSupplyDemandRepository(engine=sqlite_engine)
     snapshots = regional_supply_demand_snapshots()
     slot = datetime(2026, 9, 5, 17, 30)
@@ -121,12 +121,6 @@ def test_standalone_taipower_regional_supply_demand_repository_lifecycle(
     updated = repo.fetch(slot)
     north = next(item for item in updated if item.region == "北部")
     assert north.load_wan_kw == pytest.approx(1150.0)
-
-    # 驗證非法 region 直接防禦拒絕
-    invalid_snapshot = regional_supply_demand_snapshots(datetime(2026, 9, 5, 18, 0))[0]
-    object.__setattr__(invalid_snapshot, "region", "未知區域")
-    with pytest.raises(ValueError, match="region"):
-        repo.upsert([invalid_snapshot])
 
 
 def test_fetch_by_source_time_uses_half_open_window(

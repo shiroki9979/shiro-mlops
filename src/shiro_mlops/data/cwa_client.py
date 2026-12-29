@@ -580,8 +580,9 @@ class CWASource(Protocol):
 class CWAClient:
     """HTTP adapter for the Central Weather Administration (CWA) OpenData API."""
 
-    def __init__(self, api_key: str = "") -> None:
+    def __init__(self, api_key: str = "", *, transport: httpx.BaseTransport | None = None) -> None:
         self.api_key = api_key
+        self._transport = transport
         self.obs_url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0001-001"
         self.forecast_urls = {
             "F-D0047-089": f"{_CWA_FORECAST_FILE_API}/F-D0047-089",
@@ -614,7 +615,7 @@ class CWAClient:
 
     def _fetch_json(self, url: str) -> Any:
         """Fetch one CWA source payload through the canonical ingestion boundary."""
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, transport=self._transport) as client:
             response = client.get(url, params={"Authorization": self.api_key})
             # WHY-NOT(status_code): raise_for_status() is avoided because its message carries
             # the request URL, and the membership key travels in that URL's query string.
@@ -627,7 +628,9 @@ class CWAClient:
     def _fetch_forecast_file(self, url: str) -> str:
         """Fetch a versioned CWA forecast file without forwarding credentials to storage."""
         file_api_url = self._validated_forecast_file_api_url(url)
-        with httpx.Client(timeout=_CWA_FORECAST_FILE_TIMEOUT_SECONDS) as client:
+        with httpx.Client(
+            timeout=_CWA_FORECAST_FILE_TIMEOUT_SECONDS, transport=self._transport
+        ) as client:
             redirect = client.get(
                 file_api_url, params={"Authorization": self.api_key}, follow_redirects=False
             )

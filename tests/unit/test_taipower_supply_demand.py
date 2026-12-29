@@ -1,6 +1,7 @@
 """Unit tests for Taipower power supply-demand snapshot parsing and slotting."""
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from shiro_mlops.data.taipower_supply_demand import (
     parse_roc_datetime,
     parse_supply_demand_payload,
 )
+from tests.helpers import supply_demand_snapshot
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -156,29 +158,20 @@ def test_parse_supply_demand_payload_rejects_complex_structure_in_str_fields() -
         parse_supply_demand_payload(payload, observed_at=datetime(2026, 9, 5, 17, 30))
 
 
-def test_supply_demand_snapshot_dataclass_rejects_invalid_values() -> None:
-    """TaipowerSupplyDemandSnapshot dataclass 應拒絕非有限浮點數。"""
-    from shiro_mlops.data.taipower_supply_demand import TaipowerSupplyDemandSnapshot
-
-    with pytest.raises(ValueError, match="curr_load_wan_kw"):
-        TaipowerSupplyDemandSnapshot(
-            observed_at=datetime(2026, 9, 5, 17, 30),
-            curr_load_wan_kw=float("nan"),
-            curr_util_rate_pct=70.0,
-            source_publish_time=None,
-            fore_maxi_sply_capacity_wan_kw=None,
-            fore_peak_dema_load_wan_kw=None,
-            fore_peak_resv_capacity_wan_kw=None,
-            fore_peak_resv_rate_pct=None,
-            fore_peak_resv_indicator=None,
-            fore_peak_hour_range=None,
-            yday_date=None,
-            yday_maxi_sply_capacity_wan_kw=None,
-            yday_peak_dema_load_wan_kw=None,
-            yday_peak_resv_capacity_wan_kw=None,
-            yday_peak_resv_rate_pct=None,
-            yday_peak_resv_indicator=None,
-            real_hr_maxi_sply_capacity_wan_kw=None,
-            real_hr_peak_time=None,
-            raw_payload={},
-        )
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("curr_load_wan_kw", float("nan")),
+        ("curr_load_wan_kw", float("inf")),
+        ("curr_load_wan_kw", None),
+        ("curr_util_rate_pct", float("nan")),
+        ("curr_util_rate_pct", float("inf")),
+        ("curr_util_rate_pct", None),
+    ],
+)
+def test_supply_demand_snapshot_dataclass_rejects_unusable_required_values(
+    field: str, bad_value: float | None
+) -> None:
+    """目前用電量與使用率為必填：dataclass 建構時應拒絕空值與非有限浮點數。"""
+    with pytest.raises(ValueError, match=field):
+        replace(supply_demand_snapshot(), **{field: bad_value})
