@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 from sqlalchemy import event
@@ -23,7 +22,6 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.gate import (
     Contender,
@@ -37,80 +35,51 @@ from shiro_mlops.tasks.output_contracts import LoadCurve
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.types.base import PredictionData
-from tests.helpers import (
-    canonical_observation_batch,
-    fixture_clock,
-    task_runtime,
-    write_derived_load,
+from tests.helpers import fixture_clock, task_runtime
+from tests.scenarios.gate_builders import (
+    ARTIFACTS,
+    AS_OF,
+    FULL_WINDOW_CUTOFF,
+    HIGH_LOAD_ALERT,
+    HOURS_COVERING_THE_ALERT_LOOKBACK,
+    LAST_HOUR,
+    LOAD_PATTERN_ANOMALY,
+    SCHEDULED_WRITE_DELAY,
+    DayOverDayJump,
+    NeverHighLoad,
+    ScaledActual,
+    declaration_for,
+    seed_load,
+    seed_weather,
+    trending_load,
 )
 
-ARTIFACTS = Path(__file__).parents[1] / "fixtures" / "artifacts"
-HIGH_LOAD_ALERT = "high_load_alert"
-LOAD_PATTERN_ANOMALY = "load_pattern_anomaly"
-LAST_HOUR = datetime(2026, 11, 30, 23, 0)
-AS_OF = LAST_HOUR + timedelta(minutes=30)
 HOURS = 24 * 40
-FULL_WINDOW_CUTOFF = AS_OF - timedelta(days=15)
 TEN_DAY_CUTOFF = datetime(2026, 11, 20, 23, 0)
 A, B, C = "a" * 64, "b" * 64, "c" * 64
 
 
-def _trending_load(hours: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """A daily pattern on a rising trend, so the week-ago naive baseline misses by about 8%."""
-    times = pd.date_range(end=LAST_HOUR, periods=hours, freq="h")
-    daily = np.sin(2 * np.pi * times.hour / 24.0)
-    load = pd.DataFrame(
-        {"datetime": times, "load_mw": 30000.0 + 3000.0 * daily + 20.0 * np.arange(hours)}
-    )
-    weather = pd.DataFrame(
-        {"datetime": times, "temperature": 28.0 + 4.0 * daily, "relative_humidity": 75.0}
-    )
-    return load, weather
-
-
 def _seed(repository: TimeSeriesRepository, load: pd.DataFrame, weather: pd.DataFrame) -> None:
-    write_derived_load(repository.engine, load)
-    repository.cwa_weather_store.upsert_cwa_observation_batch(
-        canonical_observation_batch(weather.assign(location="Taipei"))
-    )
+    seed_load(repository, load)
+    seed_weather(repository, weather)
 
 
 @pytest.fixture
 def actual() -> pd.DataFrame:
-    return _trending_load(HOURS)[0]
+    return trending_load(HOURS)[0]
 
 
 @pytest.fixture
 def runtime(test_repo: TimeSeriesRepository, actual: pd.DataFrame) -> TaskRuntime:
-    _seed(test_repo, actual, _trending_load(HOURS)[1])
+    _seed(test_repo, actual, trending_load(HOURS)[1])
     return task_runtime(test_repo)
 
 
 @dataclass(frozen=True)
-class _ScaledActual:
-    """Predicts the persisted actual load of each weather hour times ``factor``."""
-
-    actual: pd.Series
-    factor: float
-
-    def predict(self, data: PredictionData) -> pd.DataFrame:
-        hours = pd.DatetimeIndex(pd.to_datetime(data.weather["datetime"]))
-        return pd.DataFrame(
-            {
-                "datetime": hours,
-                "predicted_load_mw": self.actual.reindex(hours).to_numpy() * self.factor,
-            }
-        )
-
-    def save(self, directory: Path) -> None:
-        raise AssertionError("the gate never saves a model")
-
-
-@dataclass(frozen=True)
 class _RefusedBefore:
-    """A ``_ScaledActual`` the prediction input gate refuses at every anchor before ``admitted_from``."""
+    """A ``ScaledActual`` the prediction input gate refuses at every anchor before ``admitted_from``."""
 
-    scaled: _ScaledActual
+    scaled: ScaledActual
     admitted_from: datetime
 
     def predict(self, data: PredictionData) -> pd.DataFrame:
@@ -122,57 +91,12 @@ class _RefusedBefore:
         raise AssertionError("the gate never saves a model")
 
 
-@dataclass(frozen=True)
-class _NeverHighLoad:
-    """Never alerts: every hour is predicted below the threshold."""
-
-    def predict(self, data: PredictionData) -> pd.DataFrame:
-        hours = pd.DatetimeIndex(pd.to_datetime(data.weather["datetime"]))
-        return pd.DataFrame(
-            {
-                "datetime": hours,
-                "is_high_load": False,
-                "probability": 0.0,
-                "threshold_mw": 30000.0,
-            }
-        )
-
-    def save(self, directory: Path) -> None:
-        raise AssertionError("the gate never saves a model")
-
-
-@dataclass(frozen=True)
-class _DayOverDayJump:
-    """Flags the window ending at the anchor when its load moved over 5% from a day earlier."""
-
-    def predict(self, data: PredictionData) -> pd.DataFrame:
-        load = data.load_history.sort_values("datetime")["load_mw"].to_numpy()
-        jump = abs(load[-1] / load[-25] - 1.0)
-        return pd.DataFrame(
-            {
-                "datetime": [data.anchor],
-                "anomaly_score": [jump],
-                "is_anomaly": [jump > 0.05],
-                "threshold": [0.05],
-            }
-        )
-
-    def save(self, directory: Path) -> None:
-        raise AssertionError("the gate never saves a model")
-
-
-def _declaration(task_type: str, task_id: str, cutoff: datetime) -> Declaration:
-    golden = ARTIFACTS / task_type / "format_v1" / DECLARATION_FILE
-    declaration = Declaration.from_json(golden.read_text(encoding="utf-8"))
-    return declaration.model_copy(update={"task_id": task_id, "training_cutoff": cutoff})
-
-
 def _load_curve_model(
     actual: pd.DataFrame, sha256: str, factor: float, *, cutoff: datetime = FULL_WINDOW_CUTOFF
 ) -> Contender:
     series = actual.set_index("datetime")["load_mw"]
-    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, cutoff)
-    return Contender(sha256, DeclaredModel(_ScaledActual(series, factor), declaration))
+    declaration = declaration_for("recursive_regression", DYNAMIC_HORIZON_FORECAST, cutoff)
+    return Contender(sha256, DeclaredModel(ScaledActual(series, factor), declaration))
 
 
 def _evaluate(
@@ -273,8 +197,8 @@ def test_a_window_without_any_high_load_hour_is_inconclusive_not_failed(
     candidate = Contender(
         A,
         DeclaredModel(
-            _NeverHighLoad(),
-            _declaration("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF),
+            NeverHighLoad(),
+            declaration_for("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF),
         ),
     )
 
@@ -293,8 +217,10 @@ def test_anomaly_flags_are_scored_on_windows_with_injected_anomalies(
     candidate = Contender(
         A,
         DeclaredModel(
-            _DayOverDayJump(),
-            _declaration("unsupervised_reconstruction", LOAD_PATTERN_ANOMALY, FULL_WINDOW_CUTOFF),
+            DayOverDayJump(),
+            declaration_for(
+                "unsupervised_reconstruction", LOAD_PATTERN_ANOMALY, FULL_WINDOW_CUTOFF
+            ),
         ),
     )
 
@@ -364,8 +290,10 @@ def test_too_few_days_both_models_were_admitted_at_is_inconclusive(
 ) -> None:
     """The opponent is admitted only on the last 5 days: 5 days of common pairs is inconclusive."""
     series = actual.set_index("datetime")["load_mw"]
-    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
-    refused = _RefusedBefore(_ScaledActual(series, 1.10), AS_OF - timedelta(days=5))
+    declaration = declaration_for(
+        "recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF
+    )
+    refused = _RefusedBefore(ScaledActual(series, 1.10), AS_OF - timedelta(days=5))
     opponent = Contender(B, DeclaredModel(refused, declaration))
 
     evaluation = _evaluate(runtime, _load_curve_model(actual, A, 1.0), opponent)
@@ -381,8 +309,8 @@ def test_ten_days_of_origins_are_inconclusive_even_for_a_candidate_admitted_at_f
     """Spec #479: 10 days after the training cutoffs is inconclusive; lower availability
     cannot fail a candidate before the window could judge it (ADR-0020 §2.3)."""
     series = actual.set_index("datetime")["load_mw"]
-    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, TEN_DAY_CUTOFF)
-    refused = _RefusedBefore(_ScaledActual(series, 1.0), TEN_DAY_CUTOFF + timedelta(days=2))
+    declaration = declaration_for("recursive_regression", DYNAMIC_HORIZON_FORECAST, TEN_DAY_CUTOFF)
+    refused = _RefusedBefore(ScaledActual(series, 1.0), TEN_DAY_CUTOFF + timedelta(days=2))
     candidate = Contender(A, DeclaredModel(refused, declaration))
 
     evaluation = _evaluate(runtime, candidate, _load_curve_model(actual, B, 1.05))
@@ -398,8 +326,10 @@ def test_a_candidate_admitted_on_far_fewer_days_of_a_full_window_fails(
     """Spec #479: lower availability loses once the window could judge; here the common
     origins span only the last 2 days, yet the verdict is ``failed``, not inconclusive."""
     series = actual.set_index("datetime")["load_mw"]
-    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
-    refused = _RefusedBefore(_ScaledActual(series, 1.0), AS_OF - timedelta(days=2))
+    declaration = declaration_for(
+        "recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF
+    )
+    refused = _RefusedBefore(ScaledActual(series, 1.0), AS_OF - timedelta(days=2))
     candidate = Contender(A, DeclaredModel(refused, declaration))
 
     evaluation = _evaluate(runtime, candidate, _load_curve_model(actual, B, 1.05))
@@ -407,15 +337,12 @@ def test_a_candidate_admitted_on_far_fewer_days_of_a_full_window_fails(
     assert evaluation.verdict is Verdict.FAILED
 
 
-SCHEDULED_WRITE_DELAY = timedelta(hours=1, minutes=5)
-
-
 def _written_on_schedule(test_repo: TimeSeriesRepository, hours: int) -> TaskRuntime:
     """``hours`` of load written as the derivation schedule writes it: hour ``hh`` is known from ``(hh+1):05``.
 
     At an issue time ``hh:15`` the newest known load hour is therefore ``hh-1``, not ``hh``.
     """
-    load, weather = _trending_load(hours)
+    load, weather = trending_load(hours)
     in_window = load["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
     _seed(test_repo, load[~in_window], weather)
     for row in load[in_window].itertuples(index=False):
@@ -437,9 +364,7 @@ def test_origins_before_any_load_was_known_do_not_raise_the_lead_hours_required(
     """Load back-filled a day into the window: the origins before it have no anchor, so
     serving reaches no lead hour from them, and the 13 days after still decide the verdict."""
     backfilled_at = AS_OF - timedelta(days=13)
-    test_repo.cwa_weather_store.upsert_cwa_observation_batch(
-        canonical_observation_batch(_trending_load(HOURS)[1].assign(location="Taipei"))
-    )
+    seed_weather(test_repo, trending_load(HOURS)[1])
     backfilled = actual["datetime"] + SCHEDULED_WRITE_DELAY <= pd.Timestamp(backfilled_at)
     HourlyActualLoadStore(test_repo.engine, clock=lambda: backfilled_at).write(actual[backfilled])
     for row in actual[~backfilled].itertuples(index=False):
@@ -458,7 +383,7 @@ def _seed_known_late(
     test_repo: TimeSeriesRepository, late: pd.Series, known_at: Callable[[pd.Timestamp], datetime]
 ) -> TaskRuntime:
     """The trending load known in time, but the hours ``late`` marks known from ``known_at(hour)``."""
-    load, weather = _trending_load(HOURS)
+    load, weather = trending_load(HOURS)
     _seed(test_repo, load[~late], weather)
     for written_at, rows in load[late].groupby(load["datetime"][late].map(known_at)):
         HourlyActualLoadStore(
@@ -469,7 +394,7 @@ def _seed_known_late(
 
 def _load_outage(test_repo: TimeSeriesRepository, start: datetime, end: datetime) -> TaskRuntime:
     """Load from ``start`` is known only once the outage is over at ``end``, all at once."""
-    hours = _trending_load(HOURS)[0]["datetime"]
+    hours = trending_load(HOURS)[0]["datetime"]
     return _seed_known_late(test_repo, hours.between(start, end, inclusive="left"), lambda _: end)
 
 
@@ -511,10 +436,10 @@ def test_anomaly_flags_on_six_days_without_stale_anchors_are_inconclusive_agains
 ) -> None:
     """An outage up to November 25: 14 days of origins, but serving can predict on the last 6."""
     runtime = _load_outage(test_repo, datetime(2026, 11, 16, 20), datetime(2026, 11, 25))
-    declaration = _declaration(
+    declaration = declaration_for(
         "unsupervised_reconstruction", LOAD_PATTERN_ANOMALY, FULL_WINDOW_CUTOFF
     )
-    candidate = Contender(A, DeclaredModel(_DayOverDayJump(), declaration))
+    candidate = Contender(A, DeclaredModel(DayOverDayJump(), declaration))
     match = GateMatch(
         deployed_task(LOAD_PATTERN_ANOMALY), candidate, None, Provenance.PLATFORM, as_of=AS_OF
     )
@@ -570,9 +495,9 @@ def test_sides_declaring_the_same_inputs_share_one_read_of_them_per_origin(
 
 @dataclass
 class _RecordingHours:
-    """A ``_ScaledActual`` that records how many hours each prediction held."""
+    """A ``ScaledActual`` that records how many hours each prediction held."""
 
-    scaled: _ScaledActual
+    scaled: ScaledActual
     hours: list[int] = field(default_factory=list)
 
     def predict(self, data: PredictionData) -> pd.DataFrame:
@@ -591,8 +516,10 @@ def test_load_known_an_hour_late_is_predicted_as_serving_would_and_judged_on_tho
     hour one behind the issue time's the last lead hour is never served: the gate asks
     no model for more, and judges on the lead hours serving produces."""
     series = actual.set_index("datetime")["load_mw"]
-    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
-    recording = _RecordingHours(_ScaledActual(series, 1.052))
+    declaration = declaration_for(
+        "recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF
+    )
+    recording = _RecordingHours(ScaledActual(series, 1.052))
 
     evaluation = _evaluate(
         runtime_written_on_schedule,
@@ -608,9 +535,6 @@ def test_load_known_an_hour_late_is_predicted_as_serving_would_and_judged_on_tho
     assert evaluation.verdict is Verdict.PASSED
 
 
-HOURS_COVERING_THE_ALERT_LOOKBACK = 24 * 50
-
-
 def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_late(
     test_repo: TimeSeriesRepository,
 ) -> None:
@@ -623,7 +547,7 @@ def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_lat
     """
     runtime = _written_on_schedule(test_repo, HOURS_COVERING_THE_ALERT_LOOKBACK)
     golden = read_artifact(ARTIFACTS / "direct_classification" / "format_v1")
-    declaration = _declaration("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF)
+    declaration = declaration_for("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF)
     candidate = Contender(A, DeclaredModel(golden.model, declaration))
     match = GateMatch(
         deployed_task(HIGH_LOAD_ALERT), candidate, None, Provenance.PLATFORM, as_of=AS_OF
@@ -639,9 +563,9 @@ def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_lat
 
 @dataclass(frozen=True)
 class _FirstDayOnly:
-    """A ``_ScaledActual`` that predicts only the 24 hours after the anchor, whatever was asked."""
+    """A ``ScaledActual`` that predicts only the 24 hours after the anchor, whatever was asked."""
 
-    scaled: _ScaledActual
+    scaled: ScaledActual
 
     def predict(self, data: PredictionData) -> pd.DataFrame:
         return self.scaled.predict(data).head(24)
@@ -657,8 +581,10 @@ def test_a_lead_hour_either_side_left_unpaired_is_inconclusive(
     """Spec #479: every lead hour needs 7 days of pairs; target hours with actual load
     are not pairs until the model predicts them."""
     series = actual.set_index("datetime")["load_mw"]
-    declaration = _declaration("recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF)
-    short = Contender(A, DeclaredModel(_FirstDayOnly(_ScaledActual(series, 1.0)), declaration))
+    declaration = declaration_for(
+        "recursive_regression", DYNAMIC_HORIZON_FORECAST, FULL_WINDOW_CUTOFF
+    )
+    short = Contender(A, DeclaredModel(_FirstDayOnly(ScaledActual(series, 1.0)), declaration))
     full = _load_curve_model(actual, B, 1.05)
     candidate, opponent = (short, full) if short_side == "candidate" else (full, short)
 
