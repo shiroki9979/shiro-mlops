@@ -1,6 +1,7 @@
 """Pytest shared fixtures."""
 
 import json
+import os
 import sqlite3
 from collections.abc import Generator
 from datetime import datetime, timedelta
@@ -36,6 +37,17 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SQLITE_TEST_SCHEMA = SQLITE_DEFAULT_SCHEMA
 # 以一日門檻取代 672 小時預設，讓排程與 smoke check 測試不需建立 28 日資料。
 TEST_MIN_LOAD_HOURS = 24
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Give each worker of a parallel run one maths thread; workers inherit the environment.
+
+    LightGBM and BLAS otherwise start a thread per core in every worker, and the workers
+    fight over the CPU until the run takes many times longer.
+    """
+    if config.getoption("numprocesses", None):
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 
 SQLITE_DATETIME_ADAPTER_KEY = (datetime, sqlite3.PrepareProtocol)
