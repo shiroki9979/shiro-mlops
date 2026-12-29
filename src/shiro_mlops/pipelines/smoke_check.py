@@ -7,7 +7,7 @@ TimescaleDB connection are the deployed ones::
 
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
-``issued_forecast_schedule`` stays off until the first successful training run).
+``issued_forecast_schedule`` stays off until a model serves).
 ``--task`` keeps the shared ingestion, issuing, track record, export and load source
 constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
@@ -126,10 +126,10 @@ ISSUED_FORECAST_SCHEDULES: dict[str, ExpectedSchedule] = {
         "issued_forecast_job",
         "15 * * * *",
         TAIWAN_TZ,
-        # WHY-NOT(status_when_stopped): 冷啟動期間刻意停用、首次訓練成功後才開啟，停用不算 FAIL；
+        # WHY-NOT(status_when_stopped): 冷啟動期間刻意停用、有現役模型後才開啟，停用不算 FAIL；
         # 但未開啟的每一小時都不會留下已發布預報且無法回補，所以回報 WAIT 讓 --require-ready 擋下。
         status_when_stopped=CheckStatus.WAIT,
-        turn_on_after="the first successful training run",
+        turn_on_after="a model serves",
     ),
 }
 

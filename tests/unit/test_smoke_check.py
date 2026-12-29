@@ -369,7 +369,7 @@ def test_worktree_locking_other_dependencies_than_the_image_fails_before_other_c
     assert report.splitlines()[-1] == "Summary: 0 pass, 0 wait, 1 fail"
 
 
-def test_stopped_issued_forecast_schedule_waits_until_turned_on_after_first_training() -> None:
+def test_stopped_issued_forecast_schedule_waits_until_turned_on_once_a_model_serves() -> None:
     """冷啟動期間發布排程刻意停用：回報 WAIT 並說明何時開啟，只在 --require-ready 時擋下。"""
     results = check_schedule_configuration(defs, running=ALL_SCHEDULES - {ISSUED_SCHEDULE})
 
@@ -378,7 +378,7 @@ def test_stopped_issued_forecast_schedule_waits_until_turned_on_after_first_trai
         (f"schedule {ISSUED_SCHEDULE}", CheckStatus.WAIT)
     ]
     assert "not running" in not_passing[0].detail
-    assert "first successful training" in not_passing[0].detail
+    assert not_passing[0].detail.endswith("turn it on in the Dagster UI after a model serves")
     assert exit_code(results, require_ready=False) == 0
     assert exit_code(results, require_ready=True) == 1
 
@@ -413,7 +413,7 @@ def _issued_tick(results):
     return next(result for result in results if result.name == f"tick {ISSUED_SCHEDULE}")
 
 
-def test_issued_forecast_tick_waits_for_the_first_model_without_launching_a_run(
+def test_issued_forecast_tick_waits_until_a_model_serves_without_launching_a_run(
     test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
 ) -> None:
     results = run_smoke_check(Deployment(defs, test_repo, dagster_instance, NOW))
@@ -425,7 +425,7 @@ def test_issued_forecast_tick_waits_for_the_first_model_without_launching_a_run(
     assert dagster_instance.get_runs() == []
 
 
-def test_issued_forecast_tick_would_issue_once_a_model_exists_without_launching_a_run(
+def test_issued_forecast_tick_would_issue_once_a_model_serves_without_launching_a_run(
     test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
 ) -> None:
     install_model_double(model_host)
