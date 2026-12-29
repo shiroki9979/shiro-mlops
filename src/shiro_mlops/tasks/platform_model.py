@@ -82,11 +82,3 @@ def platform_model(
         if not is_verdict or opponent == (None if current is None else current.sha256):
             current = candidate
     return current
-
-
-def platform_model_sha256(
-    task_id: str, *, activations: ActivationStore, verdicts: GateVerdictStore
-) -> str | None:
-    """The SHA-256 of the task's platform model; ``None`` before it has one (cold start)."""
-    found = platform_model(task_id, activations=activations, verdicts=verdicts)
-    return None if found is None else found.sha256

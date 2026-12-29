@@ -1,17 +1,25 @@
 """The API process's deployed tasks: model state, readiness and prediction through one module."""
 
+import errno
+import os
+import shutil
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import MAX_HORIZON_HOURS
+from shiro_mlops.data.activation_store import ActivationStore, RecordedActivation
 from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
@@ -34,11 +42,12 @@ from shiro_mlops.service.served_tasks import (
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskError, deployed_task
-from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingStateError
 from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
+    ModelHost,
     activate,
     canonical_observation_batch,
     declared_for,
@@ -66,12 +75,12 @@ def serving_repo(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
 
 
 def _load(
-    models: ModelStore, repository: TimeSeriesRepository, loads: ModelLoadStore | None = None
+    host: ModelHost, repository: TimeSeriesRepository, loads: ModelLoadStore | None = None
 ) -> ServedTasks:
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     return ServedTasks.load(
         {task.task_id: task},
-        models,
+        host.versions,
         loads=loads or ModelLoadStore(repository.engine),
         runtime=task_runtime(repository),
         clock=lambda: FRESH_AS_OF,
@@ -107,24 +116,26 @@ def test_a_loaded_model_is_ready_and_predicts_the_requested_horizon(
 
 
 def test_startup_loads_the_model_the_newest_activation_names(
-    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
+    model_host: ModelHost, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
     """Another stored model, even one saved later, does not serve without an activation (#478)."""
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    active = model_store.save(task.task_id, fitted_task_model)
-    activate(model_store, task.task_id, active.sha256)
-    unactivated_model_double(model_store, task.task_id)
+    active = model_host.versions.store_platform_model(task.task_id, fitted_task_model)
+    activate(model_host, task.task_id, active.sha256)
+    unactivated_model_double(model_host, task.task_id)
 
-    state = _load(model_store, serving_repo).served_models()[task.task_id].state
+    state = _load(model_host, serving_repo).served_models()[task.task_id].state
 
     assert isinstance(state, Loaded)
-    assert state.sha256 == active.sha256 == model_store.active_sha256(task.task_id)
+    assert (
+        state.sha256 == active.sha256 == model_host.versions.snapshot(task.task_id).serving_sha256
+    )
 
 
 def test_an_untrained_task_is_not_ready_and_refuses_to_predict(
-    model_store: ModelStore, serving_repo: TimeSeriesRepository
+    model_host: ModelHost, serving_repo: TimeSeriesRepository
 ) -> None:
-    served = _load(model_store, serving_repo)
+    served = _load(model_host, serving_repo)
 
     readiness = served.readiness(DYNAMIC_HORIZON_FORECAST)
     with pytest.raises(ServingUnavailableError, match=UNTRAINED_REASON):
@@ -139,26 +150,31 @@ def test_an_untrained_task_is_not_ready_and_refuses_to_predict(
 
 
 def test_unreadable_activations_leave_only_their_own_task_unserved(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A load failure must not pass for "not trained yet" (#204) nor stop other tasks loading."""
     broken = deployed_task(DYNAMIC_HORIZON_FORECAST)
     other = replace(broken, task_id="other_forecast")
-    saved = model_store.save(other.task_id, declared_for(fitted_task_model, other.task_id))
-    activate(model_store, other.task_id, saved.sha256)
-    activations = MagicMock(wraps=model_store.activations)
-    activations.latest.side_effect = lambda task_id: (
-        _raise(OperationalError("SELECT", {}, Exception("connection refused")))
-        if task_id == broken.task_id
-        else model_store.activations.latest(task_id)
+    saved = model_host.versions.store_platform_model(
+        other.task_id, declared_for(fitted_task_model, other.task_id)
     )
+    activate(model_host, other.task_id, saved.sha256)
+    read = ActivationStore.latest
+
+    def refuse_the_broken_task(store: ActivationStore, task_id: str) -> RecordedActivation | None:
+        if task_id == broken.task_id:
+            raise OperationalError("SELECT", {}, Exception("connection refused"))
+        return read(store, task_id)
+
+    monkeypatch.setattr(ActivationStore, "latest", refuse_the_broken_task)
 
     served = ServedTasks.load(
         {broken.task_id: broken, other.task_id: other},
-        ModelStore(model_store.root, activations),
+        model_host.versions,
         loads=ModelLoadStore(sqlite_engine),
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,
@@ -177,24 +193,20 @@ def test_unreadable_activations_leave_only_their_own_task_unserved(
     assert loaded.sha256 == saved.sha256
 
 
-def _raise(error: Exception) -> None:
-    raise error
-
-
 def test_a_model_is_served_by_its_declaration_when_training_params_changed(
-    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
+    model_host: ModelHost, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
     """Editing the lags in ``[training.params]`` no longer refuses the model (ADR-0019 §2.5)."""
     shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
-    saved = model_store.save(shipped.task_id, fitted_task_model)
-    activate(model_store, shipped.task_id, saved.sha256)
+    saved = model_host.versions.store_platform_model(shipped.task_id, fitted_task_model)
+    activate(model_host, shipped.task_id, saved.sha256)
     edited = replace_training(
         shipped, params=require_training(shipped).params.model_copy(update={"lags": [1]})
     )
 
     served = ServedTasks.load(
         {edited.task_id: edited},
-        model_store,
+        model_host.versions,
         loads=ModelLoadStore(serving_repo.engine),
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,
@@ -320,9 +332,9 @@ def test_unexpected_errors_fail_with_their_traceback_logged(
 
 
 def test_an_unknown_task_is_not_mistaken_for_an_untrained_one(
-    model_store: ModelStore, test_repo: TimeSeriesRepository
+    model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
-    served = _load(model_store, test_repo)
+    served = _load(model_host, test_repo)
 
     assert served.task(DYNAMIC_HORIZON_FORECAST).task_id == DYNAMIC_HORIZON_FORECAST
     for call in (
@@ -351,19 +363,19 @@ def _outcomes(loads: ModelLoadStore) -> list[tuple[str, LoadOutcome]]:
 
 
 def test_startup_records_the_load_of_the_activated_model(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
-    saved = model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    saved = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
     loads = ModelLoadStore(sqlite_engine)
 
-    _load(model_store, serving_repo, loads)
+    _load(model_host, serving_repo, loads)
 
     [recorded] = loads.history(DYNAMIC_HORIZON_FORECAST)
-    activation = model_store.activations.latest(DYNAMIC_HORIZON_FORECAST)
+    activation = ActivationStore(sqlite_engine).latest(DYNAMIC_HORIZON_FORECAST)
     assert activation is not None
     assert recorded.load.outcome is LoadOutcome.LOADED
     assert recorded.load.model_sha256 == saved.sha256
@@ -371,17 +383,19 @@ def test_startup_records_the_load_of_the_activated_model(
 
 
 def test_a_new_activation_serves_after_the_next_refresh_without_a_restart(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
-    old = model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, old.sha256)
+    old = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, old.sha256)
     loads = ModelLoadStore(sqlite_engine)
-    served = _load(model_store, serving_repo, loads)
-    new = model_store.save(DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model))
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, new.sha256)
+    served = _load(model_host, serving_repo, loads)
+    new = model_host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)
+    )
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, new.sha256)
 
     before = served.predict(DYNAMIC_HORIZON_FORECAST, horizon_hours=3)
     served.refresh()
@@ -396,14 +410,14 @@ def test_a_new_activation_serves_after_the_next_refresh_without_a_restart(
 
 
 def test_a_first_activation_serves_a_task_that_started_untrained(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
-    served = _load(model_store, serving_repo, ModelLoadStore(sqlite_engine))
-    saved = model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    served = _load(model_host, serving_repo, ModelLoadStore(sqlite_engine))
+    saved = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
 
     served.refresh()
 
@@ -411,16 +425,16 @@ def test_a_first_activation_serves_a_task_that_started_untrained(
 
 
 def test_an_unservable_new_model_leaves_the_old_one_serving_and_is_recorded_once(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
-    old = model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, old.sha256)
+    old = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, old.sha256)
     loads = ModelLoadStore(sqlite_engine)
-    served = _load(model_store, serving_repo, loads)
-    broken = install_model_double(model_store)
+    served = _load(model_host, serving_repo, loads)
+    broken = install_model_double(model_host)
 
     served.refresh()
     served.refresh()
@@ -437,19 +451,21 @@ def test_an_unservable_new_model_leaves_the_old_one_serving_and_is_recorded_once
 
 
 def test_a_model_stored_after_its_activation_loads_on_a_later_refresh(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
     """Each refresh retries; only a changed reason or the retry that succeeds is recorded."""
     loads = ModelLoadStore(sqlite_engine)
-    served = _load(model_store, serving_repo, loads)
-    sha256 = model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
-    stored = model_store.root / DYNAMIC_HORIZON_FORECAST / sha256
+    served = _load(model_host, serving_repo, loads)
+    sha256 = model_host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, fitted_task_model
+    ).sha256
+    stored = settings.models_dir / DYNAMIC_HORIZON_FORECAST / sha256
     aside = stored.with_name("aside")
     stored.rename(aside)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, sha256)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, sha256)
 
     served.refresh()
     served.refresh()
@@ -461,35 +477,157 @@ def test_a_model_stored_after_its_activation_loads_on_a_later_refresh(
 
 
 def test_startup_fails_when_the_newest_activation_names_an_unservable_model(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
     """No other model is served instead, not even the one activated before (ADR-0020 §2.4)."""
     activate(
-        model_store,
+        model_host,
         DYNAMIC_HORIZON_FORECAST,
-        model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256,
+        model_host.versions.store_platform_model(
+            DYNAMIC_HORIZON_FORECAST, fitted_task_model
+        ).sha256,
     )
-    broken = install_model_double(model_store)
+    broken = install_model_double(model_host)
     loads = ModelLoadStore(sqlite_engine)
 
     with pytest.raises(StartupLoadError, match=f"{DYNAMIC_HORIZON_FORECAST}: {broken.sha256}"):
-        _load(model_store, serving_repo, loads)
+        _load(model_host, serving_repo, loads)
 
     assert _outcomes(loads) == [(broken.sha256, LoadOutcome.FAILED)]
 
 
+def _make_unreadable(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Refuse to look into ``directory`` as missing permissions do, even for root users."""
+
+    def refusing(read: Callable[[Path], object]) -> Callable[[Path], object]:
+        def refuse(path: Path) -> object:
+            if path.is_relative_to(directory):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            return read(path)
+
+        return refuse
+
+    for name in ("is_dir", "iterdir"):
+        monkeypatch.setattr(Path, name, refusing(getattr(Path, name)))
+
+
+def _drop_gate_verdicts(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE gate_verdict"))
+
+
+def test_startup_fails_when_the_activated_models_directory_cannot_be_read(
+    model_host: ModelHost,
+    serving_repo: TimeSeriesRepository,
+    fitted_task_model: TaskModel,
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The activation was read, so this is a failed load, not an unreadable activation."""
+    saved = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    loads = ModelLoadStore(sqlite_engine)
+    _make_unreadable(monkeypatch, settings.models_dir / DYNAMIC_HORIZON_FORECAST)
+
+    with pytest.raises(StartupLoadError, match=f"{saved.sha256}: PermissionError: "):
+        _load(model_host, serving_repo, loads)
+
+    assert _outcomes(loads) == [(saved.sha256, LoadOutcome.FAILED)]
+
+
+def test_unreadable_gate_verdicts_stop_neither_startup_nor_a_hot_swap(
+    model_host: ModelHost,
+    serving_repo: TimeSeriesRepository,
+    fitted_task_model: TaskModel,
+    sqlite_engine: Engine,
+) -> None:
+    """Only the newest activation says which model serves; no verdict is needed to load it."""
+    old = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    new = model_host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)
+    )
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, old.sha256)
+    _drop_gate_verdicts(sqlite_engine)
+    loads = ModelLoadStore(sqlite_engine)
+
+    served = _load(model_host, serving_repo, loads)
+    started_with = served.served_models()[DYNAMIC_HORIZON_FORECAST].state
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, new.sha256)
+    served.refresh()
+    swapped_to = served.served_models()[DYNAMIC_HORIZON_FORECAST].state
+
+    assert isinstance(started_with, Loaded) and isinstance(swapped_to, Loaded)
+    assert (started_with.sha256, swapped_to.sha256) == (old.sha256, new.sha256)
+    assert _outcomes(loads) == [
+        (old.sha256, LoadOutcome.LOADED),
+        (new.sha256, LoadOutcome.LOADED),
+    ]
+
+
+def test_an_idle_poll_reads_only_the_newest_activation(
+    model_host: ModelHost,
+    serving_repo: TimeSeriesRepository,
+    fitted_task_model: TaskModel,
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It runs every 30 seconds: no verdict, no directory and no activation history is read."""
+    saved = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    served = _load(model_host, serving_repo)
+    _drop_gate_verdicts(sqlite_engine)
+    _make_unreadable(monkeypatch, settings.DATA_DIR)
+    statements: list[str] = []
+    event.listen(
+        sqlite_engine,
+        "before_cursor_execute",
+        lambda _conn, _cursor, statement, *_rest: statements.append(statement),
+    )
+
+    with caplog.at_level("INFO", logger="shiro_mlops.service.served_tasks"):
+        served.refresh()
+
+    assert caplog.records == []
+    [statement] = statements
+    assert "FROM activation" in statement
+    assert "LIMIT" in statement
+
+
+def test_a_missing_or_damaged_model_is_recorded_with_its_reason(
+    model_host: ModelHost, serving_repo: TimeSeriesRepository, sqlite_engine: Engine
+) -> None:
+    """The reasons data-contracts.md §3.9 gives for ``model_load``."""
+    loads = ModelLoadStore(sqlite_engine)
+    served = _load(model_host, serving_repo, loads)
+    saved = install_model_double(model_host)
+    (saved.directory / "model.txt").write_text("tampered", encoding="utf-8")
+    tampered_sha256 = model_directory_sha256(saved.directory)
+    served.refresh()
+    shutil.rmtree(saved.directory)
+    served.refresh()
+
+    damaged, missing = [r.load.reason for r in loads.history(DYNAMIC_HORIZON_FORECAST)]
+
+    assert damaged == (
+        "not servable: servability-sha256-mismatch at <artifact>: "
+        f"directory hash is {tampered_sha256}, expected {saved.sha256}"
+    )
+    assert missing == f"model {saved.sha256} is not stored in {saved.directory.parent}"
+
+
 def test_a_prediction_during_a_swap_uses_the_whole_old_model(
-    model_store: ModelStore,
+    model_host: ModelHost,
     serving_repo: TimeSeriesRepository,
     fitted_task_model: TaskModel,
     sqlite_engine: Engine,
 ) -> None:
     """A request started before the swap finishes on the old model and reports its SHA-256."""
-    old = model_store.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
-    activate(model_store, DYNAMIC_HORIZON_FORECAST, old.sha256)
+    old = model_host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model)
+    activate(model_host, DYNAMIC_HORIZON_FORECAST, old.sha256)
     reading, release = threading.Event(), threading.Event()
     runtime = task_runtime(serving_repo)
     store = runtime.hourly_actual_load
@@ -504,13 +642,13 @@ def test_a_prediction_during_a_swap_uses_the_whole_old_model(
     task = deployed_task(DYNAMIC_HORIZON_FORECAST)
     served = ServedTasks.load(
         {task.task_id: task},
-        model_store,
+        model_host.versions,
         loads=ModelLoadStore(sqlite_engine),
         runtime=replace(runtime, hourly_actual_load=held),
         clock=lambda: FRESH_AS_OF,
     )
-    new = model_store.save(task.task_id, _another(fitted_task_model))
-    activate(model_store, task.task_id, new.sha256)
+    new = model_host.versions.store_platform_model(task.task_id, _another(fitted_task_model))
+    activate(model_host, task.task_id, new.sha256)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         during = pool.submit(served.predict, task.task_id, horizon_hours=3)
@@ -610,17 +748,17 @@ def test_no_desired_model_is_not_an_error(serving_repo: TimeSeriesRepository) ->
 
 
 def test_a_task_without_training_serves_its_activated_model_under_the_declared_task_type(
-    model_store: ModelStore, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
+    model_host: ModelHost, serving_repo: TimeSeriesRepository, fitted_task_model: TaskModel
 ) -> None:
     """Only a pin serves such a task (ADR-0020 §2.5), so its model's declaration names the type."""
     task = replace(deployed_task(DYNAMIC_HORIZON_FORECAST), training=None)
-    saved = model_store.save(task.task_id, fitted_task_model)
-    activate(model_store, task.task_id, saved.sha256)
+    saved = model_host.versions.store_platform_model(task.task_id, fitted_task_model)
+    activate(model_host, task.task_id, saved.sha256)
     unserved = replace(task, task_id="unserved_forecast")
 
     served = ServedTasks.load(
         {task.task_id: task, unserved.task_id: unserved},
-        model_store,
+        model_host.versions,
         loads=ModelLoadStore(serving_repo.engine),
         runtime=task_runtime(serving_repo),
         clock=lambda: FRESH_AS_OF,

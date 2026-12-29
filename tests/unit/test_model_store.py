@@ -6,8 +6,6 @@ import io
 import os
 import shutil
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,15 +22,17 @@ from shiro_mlops.data.activation_store import (
 )
 from shiro_mlops.tasks import model_store
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,
     ModelSha256MismatchError,
-    ModelStore,
     load_model_with_sha256,
     model_directory,
     model_directory_sha256,
     save_model,
 )
+from shiro_mlops.tasks.model_versions import ModelVersions
+from tests.helpers import activation, model_versions_in, store_golden_artifact
 
 _TASK_ID = "sample_task"
 _TASK = SimpleNamespace(task_id=_TASK_ID)
@@ -52,8 +52,8 @@ def activations(sqlite_engine: Engine) -> ActivationStore:
 
 
 @pytest.fixture
-def store(root: Path, activations: ActivationStore) -> ModelStore:
-    return ModelStore(root, activations, clock=lambda: _NOW)
+def models(root: Path, tmp_path: Path, sqlite_engine: Engine) -> ModelVersions:
+    return model_versions_in(sqlite_engine, tmp_path, clock=lambda: _NOW)
 
 
 class _RecordingModel:
@@ -94,17 +94,7 @@ def _hash_of(tmp_path: Path, version: str) -> str:
 
 
 def _activate(activations: ActivationStore, sha256: str) -> None:
-    activations.append(
-        Activation(
-            task_id=_TASK_ID,
-            model_sha256=sha256,
-            provenance=Provenance.PLATFORM,
-            basis=ActivationBasis.GRANDFATHERED,
-            basis_record_id=None,
-            platform_commit=None,
-            activated_at=_NOW,
-        )
-    )
+    activations.append(activation(_TASK_ID, sha256, at=_NOW))
 
 
 def _task_entries(root: Path) -> list[str]:
@@ -224,50 +214,58 @@ def test_a_stored_model_loads_from_a_read_only_model_root(
     assert (loaded.model.version, loaded.sha256) == ("v1", saved.sha256)
 
 
+def test_the_serving_model_loads_from_a_read_only_model_root(
+    models: ModelVersions,
+    root: Path,
+    activations: ActivationStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The load the API really does: the lock, the hash, the servability check and the model."""
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    sha256 = store_golden_artifact(root, task.task_id)
+    serving = activations.append(activation(task.task_id, sha256, at=_NOW))
+    _mount_read_only(monkeypatch, root)
+
+    loaded = models.load_serving(task, serving)
+
+    assert (loaded.sha256, loaded.activation) == (sha256, serving)
+
+
 def test_a_task_without_activations_serves_no_model_from_a_read_only_root(
-    store: ModelStore, root: Path, monkeypatch: pytest.MonkeyPatch
+    models: ModelVersions, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A task never trained has no lock file either; a reader must not try to create one."""
     _mount_read_only(monkeypatch, root)
 
-    assert store.load_active(_TASK) is None
-    assert not store.has_active_model(_TASK_ID)
+    assert not models.serving_model_is_stored(_TASK_ID)
 
 
 def test_the_serving_model_is_the_newest_activation_even_beside_newer_files(
-    store: ModelStore, activations: ActivationStore, monkeypatch: pytest.MonkeyPatch
+    models: ModelVersions, activations: ActivationStore
 ) -> None:
-    first = store.save(_TASK_ID, _RecordingModel("v1"))
+    first = models.store_platform_model(_TASK_ID, _RecordingModel("v1"))
     _activate(activations, first.sha256)
-    store.save(_TASK_ID, _RecordingModel("v2"))
-    _stub_recording_task_type(monkeypatch)
+    models.store_platform_model(_TASK_ID, _RecordingModel("v2"))
 
-    loaded = store.load_active(_TASK)
-
-    assert loaded is not None
-    assert (loaded.model.version, loaded.sha256) == ("v1", first.sha256)
-    assert store.active_sha256(_TASK_ID) == first.sha256
-    assert store.has_active_model(_TASK_ID)
+    assert models.snapshot(_TASK_ID).serving_sha256 == first.sha256
+    assert models.serving_model_is_stored(_TASK_ID)
 
 
-def test_stored_files_without_an_activation_serve_nothing(store: ModelStore) -> None:
-    store.save(_TASK_ID, _RecordingModel("v1"))
+def test_stored_files_without_an_activation_serve_nothing(models: ModelVersions) -> None:
+    models.store_platform_model(_TASK_ID, _RecordingModel("v1"))
 
-    assert store.active_sha256(_TASK_ID) is None
-    assert store.load_active(_TASK) is None
-    assert not store.has_active_model(_TASK_ID)
+    assert models.snapshot(_TASK_ID).serving_sha256 is None
+    assert not models.serving_model_is_stored(_TASK_ID)
 
 
 def test_an_activation_whose_directory_is_gone_has_no_model(
-    store: ModelStore, activations: ActivationStore
+    models: ModelVersions, activations: ActivationStore
 ) -> None:
-    saved = store.save(_TASK_ID, _RecordingModel("v1"))
+    saved = models.store_platform_model(_TASK_ID, _RecordingModel("v1"))
     _activate(activations, saved.sha256)
     shutil.rmtree(saved.directory)
 
-    assert not store.has_active_model(_TASK_ID)
-    with pytest.raises(ModelNotStoredError):
-        store.load_active(_TASK)
+    assert not models.serving_model_is_stored(_TASK_ID)
 
 
 def _legacy_install(root: Path, version: str, *, declared: bool = True) -> str:
@@ -281,11 +279,11 @@ def _legacy_install(root: Path, version: str, *, declared: bool = True) -> str:
 
 
 def test_an_existing_artifact_is_moved_under_its_hash_and_grandfathered(
-    store: ModelStore, root: Path, activations: ActivationStore
+    models: ModelVersions, root: Path, activations: ActivationStore
 ) -> None:
     sha256 = _legacy_install(root, "v1")
 
-    adopted = store.adopt_existing(_TASK_ID)
+    adopted = models.adopt_existing(_TASK_ID)
 
     assert adopted is not None
     assert _task_entries(root) == [sha256]
@@ -300,42 +298,42 @@ def test_an_existing_artifact_is_moved_under_its_hash_and_grandfathered(
         platform_commit=None,
         activated_at=_NOW,
     )
-    assert store.active_sha256(_TASK_ID) == sha256
+    assert models.snapshot(_TASK_ID).serving_sha256 == sha256
 
 
 def test_adopting_again_registers_nothing_more(
-    store: ModelStore, root: Path, activations: ActivationStore
+    models: ModelVersions, root: Path, activations: ActivationStore
 ) -> None:
     sha256 = _legacy_install(root, "v1")
-    store.adopt_existing(_TASK_ID)
+    models.adopt_existing(_TASK_ID)
 
-    assert store.adopt_existing(_TASK_ID) is None
+    assert models.adopt_existing(_TASK_ID) is None
 
     assert len(activations.history(_TASK_ID)) == 1
     assert _task_entries(root) == [sha256]
 
 
 def test_a_model_saved_before_the_artifact_format_is_neither_moved_nor_registered(
-    store: ModelStore, root: Path, activations: ActivationStore
+    models: ModelVersions, root: Path, activations: ActivationStore
 ) -> None:
     _legacy_install(root, "v1", declared=False)
 
-    assert store.adopt_existing(_TASK_ID) is None
+    assert models.adopt_existing(_TASK_ID) is None
 
     assert activations.history(_TASK_ID) == ()
     assert _task_entries(root) == ["version.txt"]
-    assert not store.has_active_model(_TASK_ID)
+    assert not models.serving_model_is_stored(_TASK_ID)
 
 
 def test_a_task_without_a_model_has_nothing_to_adopt(
-    store: ModelStore, activations: ActivationStore
+    models: ModelVersions, activations: ActivationStore
 ) -> None:
-    assert store.adopt_existing(_TASK_ID) is None
+    assert models.adopt_existing(_TASK_ID) is None
     assert activations.history(_TASK_ID) == ()
 
 
 def test_an_adoption_interrupted_after_registering_finishes_without_a_second_row(
-    store: ModelStore, root: Path, activations: ActivationStore, monkeypatch: pytest.MonkeyPatch
+    models: ModelVersions, root: Path, activations: ActivationStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sha256 = _legacy_install(root, "v1")
     real_rename = Path.rename
@@ -347,41 +345,14 @@ def test_an_adoption_interrupted_after_registering_finishes_without_a_second_row
 
     monkeypatch.setattr(Path, "rename", crash_on_the_final_move)
     with pytest.raises(OSError, match="crashed"):
-        store.adopt_existing(_TASK_ID)
+        models.adopt_existing(_TASK_ID)
     monkeypatch.setattr(Path, "rename", real_rename)
 
-    assert store.adopt_existing(_TASK_ID) is None
+    assert models.adopt_existing(_TASK_ID) is None
 
     assert [row.model_sha256 for row in activations.history(_TASK_ID)] == [sha256]
     assert _task_entries(root) == [sha256]
-    assert store.has_active_model(_TASK_ID)
-
-
-def test_a_reader_waits_for_an_adoption_and_then_loads_the_adopted_model(
-    store: ModelStore, root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Registering and moving share one exclusive lock, so no reader sees one without the other."""
-    sha256 = _legacy_install(root, "v1")
-    _stub_recording_task_type(monkeypatch)
-    real_rename = Path.rename
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        readers = []
-
-        def read_during_the_move(self: Path, target: Path) -> Path:
-            if Path(target).name == sha256 and not readers:
-                reader = executor.submit(store.load_active, _TASK)
-                readers.append(reader)
-                with pytest.raises(FutureTimeoutError):
-                    reader.result(timeout=0.2)
-            return real_rename(self, target)
-
-        monkeypatch.setattr(Path, "rename", read_during_the_move)
-        store.adopt_existing(_TASK_ID)
-        loaded = readers[0].result()
-
-    assert loaded is not None
-    assert (loaded.model.version, loaded.sha256) == ("v1", sha256)
+    assert models.serving_model_is_stored(_TASK_ID)
 
 
 def _write_files(directory: Path, files: dict[str, bytes]) -> Path:

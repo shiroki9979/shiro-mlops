@@ -15,7 +15,6 @@ from sqlalchemy.exc import OperationalError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
-from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, HourlyLoadObservation
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
@@ -31,7 +30,6 @@ from shiro_mlops.service.served_tasks import (
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.monitoring import publish_report
 from shiro_mlops.tasks.runner import (
     MissingLoadHistoryError,
@@ -42,12 +40,14 @@ from shiro_mlops.tasks.runner import (
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
+    ModelHost,
     activate,
     canonical_observation_batch,
     declared_for,
     derived_hourly_load,
     hourly_load_with_weather,
     install_model_double,
+    model_host_on,
     override_task_policies,
     rfc3339,
     task_runtime,
@@ -486,9 +486,11 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
     other = replace(tasks[DYNAMIC_HORIZON_FORECAST], task_id="other_forecast")
     monkeypatch.setitem(tasks, other.task_id, other)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    models = ModelStore(settings.models_dir, ActivationStore(test_repo.engine))
-    saved = models.save(other.task_id, declared_for(fitted_task_model, other.task_id))
-    activate(models, other.task_id, saved.sha256)
+    host = model_host_on(test_repo.engine)
+    saved = host.versions.store_platform_model(
+        other.task_id, declared_for(fitted_task_model, other.task_id)
+    )
+    activate(host, other.task_id, saved.sha256)
 
     with TestClient(create_app(repository=test_repo)) as client:
         health = client.get("/health").json()
@@ -546,7 +548,7 @@ def test_startup_fails_when_the_activated_model_is_not_servable(
     """No other model serves instead; the failed attempt is recorded (ADR-0020 §2.4)."""
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
     broken = install_model_double(
-        ModelStore(settings.models_dir, ActivationStore(test_repo.engine)),
+        model_host_on(test_repo.engine),
         DYNAMIC_HORIZON_FORECAST,
     )
 
@@ -561,7 +563,7 @@ def test_startup_fails_when_the_activated_model_is_not_servable(
     assert (latest.load.model_sha256, latest.load.outcome) == (broken.sha256, LoadOutcome.FAILED)
 
 
-def _serve_now(repository: TimeSeriesRepository, root: Path, monkeypatch) -> ModelStore:
+def _serve_now(repository: TimeSeriesRepository, root: Path, monkeypatch) -> ModelHost:
     """Fresh load and observations at the API's clock, ``root`` as DATA_DIR and repo root."""
     last_hour = datetime(2026, 9, 20, 23, 0)
     monkeypatch.setattr(
@@ -579,16 +581,16 @@ def _serve_now(repository: TimeSeriesRepository, root: Path, monkeypatch) -> Mod
         (root / "serving" / f"{task_id}.toml").write_text("auto_train = true\n", "utf-8")
     monkeypatch.setattr(settings, "REPO_ROOT", root)
     monkeypatch.setattr(settings, "DATA_DIR", root / "data")
-    return ModelStore(settings.models_dir, ActivationStore(repository.engine))
+    return model_host_on(repository.engine)
 
 
 def test_ready_reports_a_desired_model_that_does_not_serve_and_stays_ready(
     fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
 ) -> None:
     """A pin of a SHA-256 that is not stored is rejected; the serving model keeps serving."""
-    models = _serve_now(test_repo, tmp_path, monkeypatch)
-    serving = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
-    activate(models, DYNAMIC_HORIZON_FORECAST, serving)
+    host = _serve_now(test_repo, tmp_path, monkeypatch)
+    serving = host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(host, DYNAMIC_HORIZON_FORECAST, serving)
     missing = "f" * 64
     (settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(
         f'pinned_model = "{missing}"\nauto_train = true\n', "utf-8"
@@ -608,9 +610,9 @@ def test_ready_tells_an_unreadable_desired_state_from_no_desired_model(
     fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
 ) -> None:
     """An invalid desired-state file is reported, and the serving model stays ready."""
-    models = _serve_now(test_repo, tmp_path, monkeypatch)
-    serving = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
-    activate(models, DYNAMIC_HORIZON_FORECAST, serving)
+    host = _serve_now(test_repo, tmp_path, monkeypatch)
+    serving = host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(host, DYNAMIC_HORIZON_FORECAST, serving)
     (settings.serving_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(
         "auto_train = 1\n", "utf-8"
     )
@@ -628,16 +630,18 @@ def test_ready_tells_an_unreadable_desired_state_from_no_desired_model(
 def test_a_new_activation_serves_after_the_next_poll_without_a_restart(
     fitted_task_model: TaskModel, test_repo: TimeSeriesRepository, tmp_path: Path, monkeypatch
 ) -> None:
-    models = _serve_now(test_repo, tmp_path, monkeypatch)
+    host = _serve_now(test_repo, tmp_path, monkeypatch)
     monkeypatch.setattr(settings, "MODEL_POLL_INTERVAL_SECONDS", 0.05)
-    old = models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
-    activate(models, DYNAMIC_HORIZON_FORECAST, old)
-    new = models.save(DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)).sha256
+    old = host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256
+    activate(host, DYNAMIC_HORIZON_FORECAST, old)
+    new = host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, _another(fitted_task_model)
+    ).sha256
     path = f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict"
 
     with TestClient(create_app(repository=test_repo)) as client:
         before = client.post(path, json={"horizon_hours": 1}).json()["model_sha256"]
-        activate(models, DYNAMIC_HORIZON_FORECAST, new)
+        activate(host, DYNAMIC_HORIZON_FORECAST, new)
         deadline = time.monotonic() + 30
         while (
             client.get("/health").json()["tasks"][DYNAMIC_HORIZON_FORECAST]["model_sha256"] != new
@@ -678,11 +682,11 @@ def test_startup_builds_one_composition_root_for_explorer_and_served_tasks(
     monkeypatch.setattr("shiro_mlops.data.repository.get_timescale_engine", open_engine)
     monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", True)
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
-    models = ModelStore(settings.models_dir, ActivationStore(sqlite_engine))
+    host = model_host_on(sqlite_engine)
     activate(
-        models,
+        host,
         DYNAMIC_HORIZON_FORECAST,
-        models.save(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256,
+        host.versions.store_platform_model(DYNAMIC_HORIZON_FORECAST, fitted_task_model).sha256,
     )
 
     with TestClient(create_app()) as client:

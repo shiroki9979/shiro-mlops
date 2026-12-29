@@ -10,13 +10,13 @@ import pytest
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import (
-    Activation,
     ActivationBasis,
     ActivationStore,
     Provenance,
 )
-from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
-from shiro_mlops.tasks.platform_model import platform_model_sha256
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
+from shiro_mlops.tasks.platform_model import platform_model
+from tests.helpers import activation, gate_verdict
 
 TASK = "sample_task"
 A, B, C, H = "a" * 64, "b" * 64, "c" * 64, "d" * 64
@@ -34,7 +34,8 @@ def verdicts(sqlite_engine: Engine) -> GateVerdictStore:
 
 
 def _platform(activations: ActivationStore, verdicts: GateVerdictStore) -> str | None:
-    return platform_model_sha256(TASK, activations=activations, verdicts=verdicts)
+    found = platform_model(TASK, activations=activations, verdicts=verdicts)
+    return None if found is None else found.sha256
 
 
 def _activate(
@@ -47,14 +48,13 @@ def _activate(
     provenance: Provenance = Provenance.PLATFORM,
 ) -> int:
     return activations.append(
-        Activation(
-            task_id=TASK,
-            model_sha256=sha256,
+        activation(
+            TASK,
+            sha256,
             provenance=provenance,
             basis=basis,
             basis_record_id=basis_record_id,
-            platform_commit=None,
-            activated_at=T0 + timedelta(hours=hours),
+            at=T0 + timedelta(hours=hours),
         )
     ).id
 
@@ -69,22 +69,13 @@ def _verdict(
     provenance: Provenance = Provenance.PLATFORM,
 ) -> int:
     return verdicts.append(
-        GateVerdict(
-            task_id=TASK,
-            candidate_sha256=candidate,
-            candidate_provenance=provenance,
-            opponent_sha256=opponent,
-            verdict=verdict,
-            scorer_version=1,
-            core_metric="mape",
-            tolerance=0.05,
-            candidate_core_metric=5.0,
-            opponent_core_metric=5.0,
-            naive_core_metric=8.0,
-            window_start=None,
-            window_end=None,
-            report={},
-            evaluated_at=T0 + timedelta(hours=hours),
+        gate_verdict(
+            TASK,
+            candidate,
+            opponent,
+            verdict,
+            provenance=provenance,
+            at=T0 + timedelta(hours=hours),
         )
     ).id
 

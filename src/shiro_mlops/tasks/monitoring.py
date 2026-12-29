@@ -27,7 +27,7 @@ import dataclasses
 import json
 import os
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -43,8 +43,6 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
-from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import (
     GATE_WINDOW,
@@ -53,11 +51,10 @@ from shiro_mlops.tasks.gate import (
     GateMatch,
     evaluate_gate,
 )
-from shiro_mlops.tasks.model_store import (
-    ModelNotStoredError,
-    ModelSha256MismatchError,
-    ModelStore,
-    load_model_with_sha256,
+from shiro_mlops.tasks.model_versions import (
+    LoadedServingModel,
+    ModelLoadError,
+    ModelVersions,
 )
 from shiro_mlops.tasks.output_contracts import (
     LOAD_CURVE,
@@ -66,10 +63,10 @@ from shiro_mlops.tasks.output_contracts import (
     HealthStatus,
     get_output_contract,
 )
-from shiro_mlops.tasks.platform_model import platform_model_sha256
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler, ReconcileRejection
+from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 API_LOAD_TIMEOUT = timedelta(minutes=10)
 """How long after an activation the API may take to load it before monitoring warns.
@@ -79,9 +76,6 @@ margin over that interval covers an API restart and a large model's load.
 """
 PLATFORM_NO_WIN_DAYS = 3
 """Calendar days without a platform training win, up to ``as_of``, that warn (``_days_without_win``)."""
-
-ModelLoader = Callable[[Provenance, str], DeclaredModel]
-"""Loads a stored model by provenance and SHA-256."""
 
 
 class EvaluationTarget(StrEnum):
@@ -110,10 +104,9 @@ class MonitoringWarning:
 class PlatformRecords:
     """The records and stores monitoring reads; ``track_record`` only for the task that issues forecasts."""
 
-    models: ModelStore
+    models: ModelVersions
     verdicts: GateVerdictStore
     loads: ModelLoadStore
-    worktree_updates: WorktreeUpdateStore
     servability: ServabilityReportStore
     track_record: ForecastTrackRecordStore | None = None
 
@@ -143,7 +136,7 @@ class ModelEvaluation:
 
 @dataclass(frozen=True)
 class UnevaluatedModel:
-    """A model the report should have evaluated but could not load, e.g. a cleaned-up platform model."""
+    """A model the report should have evaluated but could not load: cleaned up, damaged or not servable."""
 
     target: EvaluationTarget
     sha256: str
@@ -172,7 +165,7 @@ class ServingModel:
 
 @dataclass(frozen=True)
 class DesiredState:
-    """The reconciler's plan for the desired state, as ``Reconciler.plan`` decides it."""
+    """The reconciler's plan for the desired state, as ``ModelVersions.plan`` decides it."""
 
     pinned_model: str | None
     outcome: ReconcileOutcome
@@ -282,21 +275,21 @@ def monitor_serving(
     records: PlatformRecords,
     *,
     as_of: datetime,
-    load_model: ModelLoader | None = None,
 ) -> MonitoringReport:
     """Report on the serving model, the platform model while pinned, and the four warning sources.
 
-    Writes nothing. ``load_model`` defaults to the stored models in ``records.models``.
-    One gate-level evaluation replays the serving model; a pin whose platform model is
-    another one adds a second.
+    Writes nothing. A serving model that does not load raises (``ModelVersions``); a
+    standby platform model that does not is listed as not evaluated. One gate-level
+    evaluation replays the serving model; a pin whose platform model is another one adds
+    a second.
     """
     report = _record_report(task, desired, records, as_of)
-    activation = records.models.activations.latest(task.task_id)
-    if activation is None:
+    versions = records.models.snapshot(task.task_id)
+    if versions.serving is None:
         return report
-    load = load_model or _stored(task, records.models)
+    serving = records.models.load_serving(task, versions.serving)
     return _with_serving_model(
-        report, activation, _Replay(task, runtime, as_of), desired, records, load
+        report, serving, versions, _Replay(task, runtime, as_of), desired, records
     )
 
 
@@ -346,25 +339,22 @@ class _Replay:
 
 def _with_serving_model(
     report: MonitoringReport,
-    activation: RecordedActivation,
+    loaded: LoadedServingModel,
+    versions: TaskModelVersions,
     replay: _Replay,
     desired: ServingState,
     records: PlatformRecords,
-    load: ModelLoader,
 ) -> MonitoringReport:
-    """``report`` with the model ``activation`` names: its load, replay, freshness and track record."""
-    task_id, as_of = replay.task.task_id, replay.as_of
+    """``report`` with the serving model of ``versions``: its load, replay, freshness and track record."""
+    task_id, as_of, activation = replay.task.task_id, replay.as_of, loaded.activation
     api_load = _api_load(task_id, activation, records.loads)
     provenance = activation.activation.provenance
-    serving = Contender(activation.model_sha256, load(provenance, activation.model_sha256))
+    serving = Contender(loaded.sha256, loaded.model)
     serving_evaluation = replay.evaluate(
         EvaluationTarget.SERVING, provenance, serving, against=None
     )
-    platform_sha256 = platform_model_sha256(
-        task_id, activations=records.models.activations, verdicts=records.verdicts
-    )
     platform_evaluations, unevaluated = _platform_evaluation(
-        replay, desired, serving, platform_sha256, load
+        replay, desired, serving, versions, records.models
     )
     warnings = (
         *report.warnings,
@@ -375,7 +365,7 @@ def _with_serving_model(
         report,
         status=_status(warnings),
         warnings=warnings,
-        serving=_serving_model(activation, serving, desired, platform_sha256, as_of=as_of),
+        serving=_serving_model(activation, serving, desired, versions.platform_sha256, as_of=as_of),
         evaluations=(serving_evaluation, *platform_evaluations),
         unevaluated=unevaluated,
         load=api_load,
@@ -386,9 +376,7 @@ def _with_serving_model(
 
 
 def _planned(task: TaskDefinition, desired: ServingState, records: PlatformRecords) -> DesiredState:
-    plan = Reconciler(records.models, records.verdicts, records.worktree_updates).plan(
-        task, desired
-    )
+    plan = records.models.plan(task, desired)
     return DesiredState(
         pinned_model=desired.pinned_model,
         outcome=plan.outcome,
@@ -443,18 +431,22 @@ def _platform_evaluation(
     replay: _Replay,
     desired: ServingState,
     serving: Contender,
-    platform_sha256: str | None,
-    load: ModelLoader,
+    versions: TaskModelVersions,
+    models: ModelVersions,
 ) -> tuple[tuple[ModelEvaluation, ...], tuple[UnevaluatedModel, ...]]:
     """While pinned, the platform model against the serving one, or why it could not be loaded."""
+    platform_sha256 = versions.platform_sha256
     if desired.pinned_model is None or platform_sha256 is None:
         return (), ()
     if platform_sha256 == serving.sha256:
         return (), ()
     try:
-        platform = Contender(platform_sha256, load(Provenance.PLATFORM, platform_sha256))
-    except (ModelNotStoredError, ModelSha256MismatchError) as error:
+        loaded = models.load_platform(replay.task, versions)
+    except ModelLoadError as error:
         return (), (UnevaluatedModel(EvaluationTarget.PLATFORM, platform_sha256, str(error)),)
+    if loaded is None:
+        raise RuntimeError(f"{platform_sha256} is the platform model but was not loaded")
+    platform = Contender(loaded.sha256, loaded.model)
     evaluation = replay.evaluate(
         EvaluationTarget.PLATFORM, Provenance.PLATFORM, platform, against=serving
     )
@@ -491,13 +483,6 @@ def _serving_model(
 
 def _status(warnings: Sequence[MonitoringWarning]) -> HealthStatus:
     return HealthStatus.WARNING if warnings else HealthStatus.HEALTHY
-
-
-def _stored(task: TaskDefinition, models: ModelStore) -> ModelLoader:
-    def load(provenance: Provenance, sha256: str) -> DeclaredModel:
-        return load_model_with_sha256(models.root_for(provenance), task, sha256).model
-
-    return load
 
 
 def _evaluation(

@@ -15,18 +15,18 @@ from shiro_mlops.core import database
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import SQLITE_DEFAULT_SCHEMA, ensure_timescale_hypertables
 from shiro_mlops.core.storage_time import register_sqlite_datetime_adapter
-from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
+    ModelHost,
     create_legacy_load_table,
     fixture_clock,
+    model_host_on,
     override_task_policies,
     write_derived_load,
 )
@@ -122,9 +122,9 @@ def isolated_models_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 
 
 @pytest.fixture
-def model_store(isolated_models_dir: Path, sqlite_engine: Engine) -> ModelStore:
-    """The model store on the isolated model root, reading activations from the test database."""
-    return ModelStore(isolated_models_dir, ActivationStore(sqlite_engine), clock=fixture_clock)
+def model_host(isolated_models_dir: Path, sqlite_engine: Engine) -> ModelHost:
+    """The model versions on the isolated DATA_DIR, with their records in the test database."""
+    return model_host_on(sqlite_engine)
 
 
 @pytest.fixture

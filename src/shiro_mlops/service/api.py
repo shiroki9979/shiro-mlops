@@ -19,12 +19,9 @@ from shiro_mlops.core.constants import DATETIME_COL, DEFAULT_HORIZON_HOURS, MAX_
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
-from shiro_mlops.data.activation_store import ActivationStore
-from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
 from shiro_mlops.service.served_tasks import (
@@ -46,12 +43,10 @@ from shiro_mlops.tasks.deployed import (
     deployed_task,
     deployed_tasks,
 )
-from shiro_mlops.tasks.model_store import ModelStore
+from shiro_mlops.tasks.model_versions import open_model_versions
 from shiro_mlops.tasks.monitoring import read_published_report
 from shiro_mlops.tasks.output_contracts import get_output_contract
-from shiro_mlops.tasks.reconciler import Reconciler
 from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
-from shiro_mlops.tasks.serving_state import load_serving_state
 from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 
 logger = logging.getLogger(__name__)
@@ -610,21 +605,19 @@ def create_app(
 
 def _load_served_tasks(root: TimeSeriesRepository) -> ServedTasks:
     """Load every task's activated model; a model that is not servable stops startup."""
-    models = ModelStore(
-        settings.models_dir, ActivationStore(root.engine), handoffs_root=settings.handoffs_dir
+    models = open_model_versions(
+        root.engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
     )
-    reconciler = Reconciler(models, GateVerdictStore(root.engine), WorktreeUpdateStore(root.engine))
     return ServedTasks.load(
         deployed_tasks(),
         models,
         loads=ModelLoadStore(root.engine),
         runtime=TaskRuntime.from_composition_root(root),
         clock=taiwan_now,
-        desired=lambda task: (
-            reconciler.plan(
-                task, load_serving_state(settings.serving_dir, task.task_id)
-            ).desired_sha256
-        ),
+        desired=lambda task: models.plan(task).desired_sha256,
     )
 
 

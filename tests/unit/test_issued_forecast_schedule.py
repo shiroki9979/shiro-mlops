@@ -22,8 +22,7 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.model_store import ModelStore
-from tests.helpers import install_model_double, selected_asset_names, task_jobs
+from tests.helpers import ModelHost, install_model_double, selected_asset_names, task_jobs
 
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
 # 2026-11-20 02:15 UTC 即台灣 10:15，發布時刻不取整點。
@@ -47,8 +46,8 @@ def _record(instance) -> None:
     instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
 
 
-def _train(instance, models: ModelStore) -> None:
-    install_model_double(models)
+def _train(instance, host: ModelHost) -> None:
+    install_model_double(host)
     _record(instance)
 
 
@@ -70,10 +69,10 @@ def test_schedule_skips_until_the_forecast_model_has_been_trained(
 
 
 def test_schedule_tick_becomes_the_taiwan_local_issue_time(
-    dagster_instance, model_store: ModelStore, test_repo: TimeSeriesRepository
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
     """The tick reaches the asset as a run tag, never as config an operator could type in."""
-    _train(dagster_instance, model_store)
+    _train(dagster_instance, model_host)
 
     execution = _evaluate(dagster_instance, test_repo)
 
@@ -87,10 +86,10 @@ def test_schedule_tick_becomes_the_taiwan_local_issue_time(
 
 
 def test_schedule_evaluated_without_a_tick_requests_nothing(
-    dagster_instance, model_store: ModelStore, test_repo: TimeSeriesRepository
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
     """Only a scheduled tick has an issue time; a manual evaluation must not issue."""
-    _train(dagster_instance, model_store)
+    _train(dagster_instance, model_host)
 
     execution = _evaluate(dagster_instance, test_repo, tick=None)
 
@@ -110,10 +109,10 @@ def test_schedule_without_a_model_on_either_side_keeps_its_skip_message(
 
 
 def test_schedule_issues_from_the_activated_model_after_the_dagster_instance_is_rebuilt(
-    dagster_instance, model_store: ModelStore, test_repo: TimeSeriesRepository
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
     """`docker compose down -v` drops the instance but keeps data/models: every hour must still issue."""
-    install_model_double(model_store)
+    install_model_double(model_host)
 
     execution = _evaluate(dagster_instance, test_repo)
 

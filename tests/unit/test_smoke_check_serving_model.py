@@ -9,13 +9,7 @@ from typing import Any
 import pytest
 from dagster import DagsterInstance
 
-from shiro_mlops.data.activation_store import (
-    Activation,
-    ActivationBasis,
-    ActivationStore,
-    Provenance,
-    RecordedActivation,
-)
+from shiro_mlops.data.activation_store import RecordedActivation
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import defs
@@ -26,6 +20,7 @@ from shiro_mlops.pipelines.smoke_check import (
     check_serving_models,
 )
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from tests.helpers import record_activation
 
 TASK = DYNAMIC_HORIZON_FORECAST
 OLD, NEW = "a" * 64, "b" * 64
@@ -33,17 +28,7 @@ NOW = datetime(2026, 12, 2, 10, 0)
 
 
 def _activate(repository: TimeSeriesRepository, sha256: str) -> RecordedActivation:
-    return ActivationStore(repository.engine).append(
-        Activation(
-            task_id=TASK,
-            model_sha256=sha256,
-            provenance=Provenance.PLATFORM,
-            basis=ActivationBasis.GRANDFATHERED,
-            basis_record_id=None,
-            platform_commit=None,
-            activated_at=NOW,
-        )
-    )
+    return record_activation(repository.engine, TASK, sha256, at=NOW)
 
 
 def _check(repository: TimeSeriesRepository, serving_sha: str | None) -> CheckResult:

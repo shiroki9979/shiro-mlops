@@ -43,13 +43,11 @@ from shiro_mlops.core.image_dependencies import (
     ImageDependenciesMismatchError,
     verify_image_dependencies,
 )
-from shiro_mlops.data.activation_store import ActivationStore, RecordedActivation
-from shiro_mlops.data.gate_verdict_store import GateVerdictStore
+from shiro_mlops.data.activation_store import RecordedActivation
 from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
@@ -61,8 +59,8 @@ from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciler
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.reconciler import ReconcileOutcome
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
@@ -241,6 +239,16 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
     return expected
 
 
+def _model_versions(deployment: Deployment) -> ModelVersions:
+    """The model versions of the deployment; the check moves no model of the earlier layout."""
+    return open_model_versions(
+        deployment.repository.engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
+    )
+
+
 def check_schedule_configuration(
     defs: Definitions, running: frozenset[str], tasks: Tasks | None = None
 ) -> list[CheckResult]:
@@ -295,16 +303,7 @@ def check_desired_states(deployment: Deployment, tasks: Tasks | None = None) -> 
     """
     checked = tasks or deployed_tasks()
     try:
-        reconciler = Reconciler(
-            ModelStore(
-                settings.models_dir,
-                ActivationStore(deployment.repository.engine),
-                handoffs_root=settings.handoffs_dir,
-            ),
-            GateVerdictStore(deployment.repository.engine),
-            WorktreeUpdateStore(deployment.repository.engine),
-        )
-        results = reconcile_tasks(reconciler, checked, write=False)
+        results = reconcile_tasks(_model_versions(deployment), checked, write=False)
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return [
             CheckResult(
@@ -355,13 +354,13 @@ def check_serving_models(
     tried to load yet waits for its next poll; one whose load failed fails with the
     reason from ``model_load``.
     """
-    activations = ActivationStore(deployment.repository.engine)
+    models = _model_versions(deployment)
     loads = ModelLoadStore(deployment.repository.engine)
     results = []
     for task_id in sorted(tasks or deployed_tasks()):
         name = f"{task_id} serving model"
         try:
-            latest = activations.latest(task_id)
+            latest = models.serving_activation(task_id)
             serving = readiness(task_id).get("serving_sha")
             status, detail = _serving_model(latest, serving, loads)
         except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
@@ -621,11 +620,7 @@ def _check_model(
         models = read_model_presence(
             task.task_id,
             instance=deployment.instance,
-            models=ModelStore(
-                settings.models_dir,
-                ActivationStore(deployment.repository.engine),
-                handoffs_root=settings.handoffs_dir,
-            ),
+            models=_model_versions(deployment),
         )
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return CheckResult(

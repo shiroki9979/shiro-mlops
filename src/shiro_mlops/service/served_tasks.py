@@ -21,7 +21,7 @@ log. Readiness returns the verdict as a state; prediction raises it as
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Self, assert_never
 
@@ -33,11 +33,11 @@ from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.tasks.artifact import DeclaredModel
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import UnknownTaskError
-from shiro_mlops.tasks.model_store import (
+from shiro_mlops.tasks.model_versions import (
+    ModelNotServableError,
     ModelNotStoredError,
-    ModelStore,
-    load_model_with_sha256,
-    model_directory,
+    ModelSha256MismatchError,
+    ModelVersions,
 )
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
@@ -48,7 +48,7 @@ from shiro_mlops.tasks.runner import (
     check_task_ready,
     predict_task,
 )
-from shiro_mlops.tasks.servability import check_servability
+from shiro_mlops.tasks.servability import ServabilityRule, Violation
 
 MODEL_NOT_LOADED_REASON = "Model is not loaded or trained yet."
 PERSISTENCE_UNAVAILABLE_REASON = "Persistence unavailable"
@@ -121,7 +121,7 @@ class ServedReadiness:
     """A task's readiness, the model it serves and the model its desired state names.
 
     ``desired_sha256`` is what the reconciler would have serve now
-    (``Reconciler.plan``); ``None`` when nothing is desired or it cannot be told.
+    (``ModelVersions.plan``); ``None`` when nothing is desired or it cannot be told.
     ``desired_error`` says why it cannot be told, so ``None`` for both means nothing is
     desired; unreachable persistence reads as ``PERSISTENCE_UNAVAILABLE_REASON``.
     """
@@ -135,38 +135,24 @@ class ServedReadiness:
 class ActivatedModels:
     """Load the model a task's newest activation names, and record every attempt in ``model_load``.
 
-    A model loads only after its servability check passes (``check_servability``) and
-    its directory hashes to its name. The failure of an attempt is its reason text.
+    ``ModelVersions`` loads it, and checks it first; the failure of an attempt is its
+    reason text.
     """
 
-    def __init__(self, models: ModelStore, loads: ModelLoadStore) -> None:
+    def __init__(self, models: ModelVersions, loads: ModelLoadStore) -> None:
         self._models = models
         self._loads = loads
 
     def latest(self, task_id: str) -> RecordedActivation | None:
-        return self._models.activations.latest(task_id)
+        return self._models.serving_activation(task_id)
 
     def load(self, task: TaskDefinition, activation: RecordedActivation) -> Loaded | str:
-        """The loaded model, or why it is not served; writes no record."""
-        sha256 = activation.model_sha256
+        """The model ``activation`` names, or why it is not served; writes no record."""
         try:
-            root = self._models.root_for(activation.activation.provenance)
-        except ModelNotStoredError as error:
-            return str(error)
-        directory = model_directory(root, task.task_id, sha256)
-        if not directory.is_dir():
-            return f"model {sha256} is not stored in {directory.parent}"
-        report = check_servability(directory, task, expected_sha256=sha256)
-        if not report.servable:
-            return "not servable: " + "; ".join(
-                f"{v.rule.value} at {v.path or '<artifact>'}: {v.message}"
-                for v in report.violations
-            )
-        try:
-            loaded = load_model_with_sha256(root, task, sha256)
+            loaded = self._models.load_serving(task, activation)
         except Exception as error:  # WHY-NOT(Exception): 任何載入例外都只讓這次嘗試失敗
-            return f"{type(error).__name__}: {error}"
-        return Loaded(loaded.model, sha256)
+            return _load_failure(error)
+        return Loaded(loaded.model, loaded.sha256)
 
     def record(self, task_id: str, activation: RecordedActivation, *, reason: str | None) -> None:
         self._loads.record(
@@ -204,7 +190,7 @@ class ServedTasks:
     def load(
         cls,
         tasks: Mapping[str, TaskDefinition],
-        models: ModelStore,
+        models: ModelVersions,
         *,
         loads: ModelLoadStore,
         runtime: TaskRuntime,
@@ -362,6 +348,26 @@ class ServedTasks:
 
     def _state(self, task_id: str) -> ModelState:
         return self._models.get(self.task(task_id).task_id, Untrained())
+
+
+def _load_failure(error: Exception) -> str:
+    """The ``reason`` a failed load records (docs/reference/data-contracts.md §3.9)."""
+    match error:
+        case ModelNotStoredError():
+            return str(error)
+        case ModelNotServableError(report=report):
+            return _not_servable(report.violations)
+        case ModelSha256MismatchError(actual=actual, expected=expected):
+            message = f"directory hash is {actual}, expected {expected}"
+            return _not_servable([Violation(ServabilityRule.SHA256_MISMATCH, "", message)])
+        case _:
+            return f"{type(error).__name__}: {error}"
+
+
+def _not_servable(violations: Iterable[Violation]) -> str:
+    return "not servable: " + "; ".join(
+        f"{v.rule.value} at {v.path or '<artifact>'}: {v.message}" for v in violations
+    )
 
 
 def _task_type(task: TaskDefinition, state: ModelState) -> str | None:

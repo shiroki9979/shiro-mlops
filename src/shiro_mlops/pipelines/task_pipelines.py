@@ -41,7 +41,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
-from shiro_mlops.data.activation_store import ActivationStore, Provenance
+from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.gate_verdict_store import (
     GateVerdict,
@@ -62,14 +62,9 @@ from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.gate import Contender, GateMatch, gate_candidate
-from shiro_mlops.tasks.model_store import (
-    ModelStore,
-    load_model_with_sha256,
-    model_directory_sha256,
-)
+from shiro_mlops.tasks.model_store import model_directory_sha256
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
-from shiro_mlops.tasks.platform_model import platform_model_sha256
-from shiro_mlops.tasks.retention import TaskRetention, remove_replaced_platform_model
 from shiro_mlops.tasks.runner import (
     TaskNotReady,
     TaskRuntime,
@@ -79,7 +74,7 @@ from shiro_mlops.tasks.runner import (
     training_table,
 )
 from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import ServingStateError, load_serving_state
+from shiro_mlops.tasks.serving_state import ServingStateError
 
 TIME_SERIES_REPO = "time_series_repo"
 # 目標序列來源對應其推算資產，僅供 lineage；訓練只讀該資產寫入的資料表。
@@ -257,20 +252,28 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
     return model
 
 
-def platform_model_store(engine: Engine) -> ModelStore:
-    """The model store on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
+def platform_model_versions(engine: Engine) -> ModelVersions:
+    """The model versions on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
 
-    Every Dagster reader and writer of models opens the store here, so the first one
-    after the upgrade adopts each deployed task's model (``ModelStore.adopt_existing``);
+    Every Dagster reader and writer of models opens them here, so the first one
+    after the upgrade adopts each deployed task's model (``ModelVersions.adopt_existing``);
     later calls find nothing to adopt. The API mounts the models read-only and never
     adopts.
     """
-    models = ModelStore(
-        settings.models_dir, ActivationStore(engine), handoffs_root=settings.handoffs_dir
-    )
+    models = _open_without_adopting(engine)
     for task_id in sorted(deployed_tasks()):
         models.adopt_existing(task_id)
     return models
+
+
+def _open_without_adopting(engine: Engine) -> ModelVersions:
+    """The same model versions for a caller that asks only for a desired state; touches no database."""
+    return open_model_versions(
+        engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
+    )
 
 
 def _require_servable(engine: Engine, task: TaskDefinition, directory: Path, sha256: str) -> None:
@@ -332,6 +335,8 @@ def gate_platform_result(
 ) -> GatedResult:
     """Gate the result against the platform model (the naive baseline before one exists).
 
+    A platform model that does not load (``ModelVersions.load_platform``: not stored,
+    another hash or not servable) fails the run before any verdict.
     Only a ``passed`` result is stored, and its verdict makes it the platform model;
     ``failed`` and ``inconclusive`` leave the platform model as it was. The platform
     model a winner replaces is removed at once if it never served (``_remove_replaced``).
@@ -339,37 +344,27 @@ def gate_platform_result(
     platform model serve when nothing is pinned, and leaves it standing by while
     something is.
     """
-    models = platform_model_store(engine)
+    models = platform_model_versions(engine)
     verdicts = GateVerdictStore(engine)
-    opponent_sha256 = platform_model_sha256(
-        task.task_id, activations=models.activations, verdicts=verdicts
-    )
-    opponent = (
-        None
-        if opponent_sha256 is None
-        else Contender(
-            opponent_sha256, load_model_with_sha256(models.root, task, opponent_sha256).model
-        )
-    )
+    platform = models.load_platform(task, models.snapshot(task.task_id))
+    opponent = None if platform is None else Contender(platform.sha256, platform.model)
     outcome = gate_candidate(
         GateMatch(task, candidate, opponent, Provenance.PLATFORM, as_of=as_of), runtime, verdicts
     )
     if outcome.recorded.verdict.verdict is not Verdict.PASSED:
         return GatedResult(outcome.recorded, installed=None)
-    saved = models.save(task.task_id, candidate.model)
+    saved = models.store_platform_model(task.task_id, candidate.model)
     if saved.sha256 != candidate.sha256:
         raise RuntimeError(
             f"{task.task_id} result stored as {saved.sha256}, not the {candidate.sha256} the gate judged"
         )
-    if opponent_sha256 is None:
+    if opponent is None:
         return GatedResult(outcome.recorded, installed=saved.directory)
-    replaced = _remove_replaced(task.task_id, opponent_sha256, models=models, verdicts=verdicts)
+    replaced = _remove_replaced(task.task_id, opponent.sha256, models)
     return GatedResult(outcome.recorded, installed=saved.directory, replaced=replaced)
 
 
-def _remove_replaced(
-    task_id: str, replaced_sha256: str, *, models: ModelStore, verdicts: GateVerdictStore
-) -> ReplacedModel:
+def _remove_replaced(task_id: str, replaced_sha256: str, models: ModelVersions) -> ReplacedModel:
     """Remove the replaced platform model if it never served and is not pinned.
 
     The winner is already stored, so an unreadable ``serving/<task_id>.toml`` does not
@@ -377,12 +372,10 @@ def _remove_replaced(
     fails on the same file until it is fixed.
     """
     try:
-        desired = load_serving_state(settings.serving_dir, task_id)
+        desired = models.desired_state(task_id)
     except ServingStateError as error:
         return ReplacedModel(replaced_sha256, removed=False, kept_because=str(error))
-    removed = remove_replaced_platform_model(
-        TaskRetention(task_id, models, verdicts, desired), replaced_sha256
-    )
+    removed = models.remove_replaced_platform_model(task_id, replaced_sha256, desired)
     return ReplacedModel(replaced_sha256, removed=removed)
 
 
@@ -482,11 +475,12 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
     )
     def monitoring(context: AssetExecutionContext) -> dict[str, Any]:
         engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        records = _platform_records(engine, task)
         report = monitor_serving(
             task,
             _runtime(context),
-            load_serving_state(settings.serving_dir, task.task_id),
-            _platform_records(engine, task),
+            records.models.desired_state(task.task_id),
+            records,
             as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
         )
         for warning in report.warnings:
@@ -503,10 +497,9 @@ def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
     # issues forecasts; issuing imports this module, so its constant cannot be imported here.
     issues_forecasts = task.task_id == DYNAMIC_HORIZON_FORECAST
     return PlatformRecords(
-        models=platform_model_store(engine),
+        models=platform_model_versions(engine),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
-        worktree_updates=WorktreeUpdateStore(engine),
         servability=ServabilityReportStore(engine),
         track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
     )
@@ -564,7 +557,8 @@ def _training_schedule(
         required_resource_keys={TIME_SERIES_REPO},
     )
     def training_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-        if not load_serving_state(settings.serving_dir, names.task_id).auto_train:
+        engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        if not _open_without_adopting(engine).desired_state(names.task_id).auto_train:
             return SkipReason(
                 f"auto_train = false in serving/{names.task_id}.toml; scheduled training is "
                 f"off, and a manual {names.training_job} run still trains."

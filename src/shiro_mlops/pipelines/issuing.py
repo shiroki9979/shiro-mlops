@@ -9,7 +9,8 @@ found before forecasting or only when writing.
 
 The schedule and the issue read the same decision on whether a model can issue
 (``issuing_decision``): only the model the newest activation names counts, never the
-accumulation gate. The issue loads that model and records its SHA-256.
+accumulation gate. The issue loads that model through ``ModelVersions``, which refuses
+one the platform cannot serve, and records its SHA-256.
 """
 
 from dataclasses import dataclass
@@ -23,13 +24,8 @@ from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_model_presence
 from shiro_mlops.pipelines.task_pipelines import latest_recorded_model
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import (
-    LoadedModel,
-    ModelNotStoredError,
-    ModelSha256MismatchError,
-    ModelStore,
-    UndeclaredModelError,
-)
+from shiro_mlops.tasks.model_store import LoadedModel
+from shiro_mlops.tasks.model_versions import ModelLoadError, ModelNotStoredError, ModelVersions
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     PredictionOutcome,
@@ -59,7 +55,7 @@ class AlreadyIssued:
 @dataclass(frozen=True)
 class ModelUnavailable:
     """No model can issue: none is installed (``reason`` is the schedule's skip reason), or the
-    installed one was trained with another input recipe than the task definition declares."""
+    installed one does not hash to its name or is not servable (``reason`` says why)."""
 
     reason: str
 
@@ -80,7 +76,7 @@ def issue_forecast(
     store: IssuedForecastRepository,
     runtime: TaskRuntime,
     instance: DagsterInstance,
-    models: ModelStore,
+    models: ModelVersions,
 ) -> IssuingOutcome:
     """Forecast as of ``issued_at`` and keep it, unless that issue time is already on record."""
     if store.exists(issued_at):
@@ -109,14 +105,14 @@ def issue_forecast(
     return Issued(forecast)
 
 
-def issuing_decision(instance: DagsterInstance, *, models: ModelStore) -> ScheduleDecision:
+def issuing_decision(instance: DagsterInstance, *, models: ModelVersions) -> ScheduleDecision:
     """Model presence only: issuing never queries the accumulation gate or the load store for it."""
     return read_model_presence(ISSUED_FORECAST_TASK, instance=instance, models=models).issuing(
         ISSUED_FORECAST_SCHEDULE
     )
 
 
-def _load_model(instance: DagsterInstance, models: ModelStore) -> LoadedModel | ModelUnavailable:
+def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel | ModelUnavailable:
     """Load only when issuing may run; otherwise answer with the issuing schedule's skip reason.
 
     The decision is read again when loading finds nothing: the directory can vanish
@@ -124,14 +120,14 @@ def _load_model(instance: DagsterInstance, models: ModelStore) -> LoadedModel | 
     """
     decision = issuing_decision(instance, models=models)
     if decision.runs:
-        try:
-            loaded = models.load_active(deployed_task(ISSUED_FORECAST_TASK))
-        except (UndeclaredModelError, ModelSha256MismatchError) as error:
-            return ModelUnavailable(str(error))
-        except ModelNotStoredError:
-            loaded = None
-        if loaded is not None:
-            return loaded
+        serving = models.serving_activation(ISSUED_FORECAST_TASK)
+        if serving is not None:
+            try:
+                return models.load_serving(deployed_task(ISSUED_FORECAST_TASK), serving)
+            except ModelNotStoredError:
+                pass
+            except ModelLoadError as error:
+                return ModelUnavailable(str(error))
         decision = issuing_decision(instance, models=models)
     return ModelUnavailable(
         decision.skip_reason

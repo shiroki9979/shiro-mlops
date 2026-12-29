@@ -1,9 +1,11 @@
-"""Content-addressed platform models: ``<root>/<task_id>/<sha256>/``; task types own the files.
+"""Content-addressed model directories: ``<root>/<task_id>/<sha256>/``; task types own the files.
 
 Each model directory is named by the SHA-256 of its files (``model_directory_sha256``),
 so a task keeps several models side by side and a stored directory never changes.
 Which one serves is not a property of the files: the task's newest activation
-(``shiro_mlops.data.activation_store``) names it, and ``ModelStore`` looks it up there.
+(``shiro_mlops.data.activation_store``) names it. Platform code reaches the directories
+through ``shiro_mlops.tasks.model_versions.ModelVersions``, which knows both;
+``ModelStore`` is its internal half that only handles files.
 
 Only native, non-executable formats are written or read (ADR-0010). A directory holding
 ``declaration.json`` is an artifact (``src/shiro_mlops/tasks/artifact.py``) and loads as a
@@ -12,9 +14,8 @@ hash other than its name refuses it (ADR-0020 §2.7).
 
 Writers hold the task's lock file ``<root>/.<task_id>.lock`` exclusively, readers
 shared; readers open it read-only, so the API can mount ``<root>`` read-only. Adoption
-(``ModelStore.adopt_existing``) moves the directory of the earlier one-model-per-task
-layout and writes its activation under one exclusive lock, so no reader sees one
-without the other.
+(``ModelStore.adopt``) moves the directory of the earlier one-model-per-task layout and
+registers it under one exclusive lock, so no reader sees one without the other.
 """
 
 from __future__ import annotations
@@ -25,33 +26,20 @@ import os
 import shutil
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
-from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.sha256 import is_sha256
-from shiro_mlops.data.activation_store import (
-    Activation,
-    ActivationBasis,
-    ActivationStore,
-    Provenance,
-    RecordedActivation,
-)
+from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.definition import TaskDefinition
 
 
-def task_directory(root: Path, task_id: str) -> Path:
-    """The directory holding every stored model of one task."""
-    return root / task_id
-
-
 def model_directory(root: Path, task_id: str, sha256: str) -> Path:
     """The directory of one stored model, named by the hash of its files."""
-    return task_directory(root, task_id) / sha256
+    return root / task_id / sha256
 
 
 def model_directory_sha256(directory: Path) -> str:
@@ -84,11 +72,22 @@ class ArtifactTaskMismatchError(ValueError):
     """The artifact in a task's model directory declares another ML task."""
 
 
-class ModelSha256MismatchError(ValueError):
+class ModelLoadError(Exception):
+    """A stored model cannot be loaded; each reason has its own subclass."""
+
+
+class ModelSha256MismatchError(ModelLoadError):
     """The model directory's hash is not its name, so its files are not parsed."""
 
+    def __init__(self, directory: Path, *, actual: str, expected: str) -> None:
+        super().__init__(
+            f"Model in {directory} hashes to {actual}, not its name {expected}; it is not servable"
+        )
+        self.actual = actual
+        self.expected = expected
 
-class ModelNotStoredError(LookupError):
+
+class ModelNotStoredError(ModelLoadError):
     """No directory of the task is named by the requested SHA-256."""
 
 
@@ -115,7 +114,7 @@ def _exclusive_lock(root: Path, task_id: str) -> Iterator[None]:
 
 
 @contextmanager
-def _shared_lock(root: Path, task_id: str) -> Iterator[None]:
+def shared_lock(root: Path, task_id: str) -> Iterator[None]:
     """Hold the task's lock as a reader; holds nothing when no writer ever created the lock file.
 
     The lock file is opened read-only, since ``LOCK_SH`` needs no write access and the
@@ -162,18 +161,6 @@ def store_directory(root: Path, task_id: str, source: Path) -> SavedModel:
     return _store_staged(root, task_id, lambda staging: shutil.copytree(source, staging))
 
 
-def delete_model(root: Path, task_id: str, sha256: str) -> Path:
-    """Remove a stored directory under the task's exclusive lock; return where it was.
-
-    Records about it stay; callers decide whether it may go.
-    """
-    directory = model_directory(root, task_id, sha256)
-    with _exclusive_lock(root, task_id):
-        if directory.is_dir():
-            shutil.rmtree(directory)
-    return directory
-
-
 def _store_staged(root: Path, task_id: str, write: Callable[[Path], object]) -> SavedModel:
     root.mkdir(parents=True, exist_ok=True)
     staging = root / f".{task_id}.staging-{uuid.uuid4().hex}"
@@ -198,20 +185,24 @@ def load_model_with_sha256(root: Path, task: TaskDefinition, sha256: str) -> Loa
     ``ModelSha256MismatchError``, before any file is parsed, when its files no longer
     hash to its name.
     """
-    with _shared_lock(root, task.task_id):
-        return _load(root, task, sha256)
+    with shared_lock(root, task.task_id):
+        directory = verified_directory(root, task.task_id, sha256)
+        return LoadedModel(model=_read_model(directory, task), sha256=sha256)
 
 
-def _load(root: Path, task: TaskDefinition, sha256: str) -> LoadedModel:
-    directory = model_directory(root, task.task_id, sha256)
+def verified_directory(root: Path, task_id: str, sha256: str) -> Path:
+    """The task's directory named ``sha256``, once its files hash to that name; parses none of them.
+
+    Hold ``shared_lock`` until done with the files. Raises ``ModelNotStoredError`` when no
+    such directory exists and ``ModelSha256MismatchError`` when its files hash otherwise.
+    """
+    directory = model_directory(root, task_id, sha256)
     if not directory.is_dir():
-        raise ModelNotStoredError(f"No model {sha256} is stored for task {task.task_id!r}")
+        raise ModelNotStoredError(f"model {sha256} is not stored in {directory.parent}")
     actual = model_directory_sha256(directory)
     if actual != sha256:
-        raise ModelSha256MismatchError(
-            f"Model in {directory} hashes to {actual}, not its name {sha256}; it is not servable"
-        )
-    return LoadedModel(model=_read_model(directory, task), sha256=sha256)
+        raise ModelSha256MismatchError(directory, actual=actual, expected=sha256)
+    return directory
 
 
 def _read_model(directory: Path, task: TaskDefinition) -> DeclaredModel:
@@ -231,43 +222,35 @@ def _read_model(directory: Path, task: TaskDefinition) -> DeclaredModel:
 
 
 class ModelStore:
-    """The stored platform models of every task and the serving model each activation names.
+    """The stored model directories of every task: platform models under one root, hand-offs under another.
 
-    ``activations`` is the authority on which model serves; this store only finds its
-    directory: under ``root`` for a platform model, under ``handoffs_root`` for a
-    hand-off package (``DATA_DIR/handoffs``), by the activation's provenance. A store
-    without ``handoffs_root`` cannot find an activated hand-off. ``clock`` stamps the
-    activations this store writes (Taiwan-local).
+    Internal to ``shiro_mlops.tasks.model_versions.ModelVersions``: no other module builds
+    or names it, and callers get neither root. It knows files only; whether a model may be
+    deleted, and which one serves, is decided from the records there.
     """
 
-    def __init__(
-        self,
-        root: Path,
-        activations: ActivationStore,
-        *,
-        handoffs_root: Path | None = None,
-        clock: Callable[[], datetime] = taiwan_now,
-    ) -> None:
-        self.root = root
-        self.handoffs_root = handoffs_root
-        self.activations = activations
-        self._clock = clock
+    def __init__(self, *, models_root: Path, handoffs_root: Path) -> None:
+        self._roots = {Provenance.PLATFORM: models_root, Provenance.HANDOFF: handoffs_root}
 
-    def root_for(self, provenance: Provenance) -> Path:
-        """Where models of this provenance are stored, ``<root>/<task_id>/<sha256>/`` under it."""
-        if provenance is Provenance.PLATFORM:
-            return self.root
-        if self.handoffs_root is None:
-            raise ModelNotStoredError("This model store has no hand-off root")
-        return self.handoffs_root
+    def task_directory(self, task_id: str, provenance: Provenance) -> Path:
+        """The directory holding the task's stored models of one provenance."""
+        return self._roots[provenance] / task_id
+
+    def directory(self, task_id: str, sha256: str, provenance: Provenance) -> Path:
+        """Where one model is stored, whether or not it is there."""
+        return model_directory(self._roots[provenance], task_id, sha256)
 
     def save(self, task_id: str, model: DeclaredModel) -> SavedModel:
-        """Store a model beside the task's earlier ones; see ``save_model``."""
-        return save_model(self.root, task_id, model)
+        """Store a platform model beside the task's earlier ones; see ``save_model``."""
+        return save_model(self._roots[Provenance.PLATFORM], task_id, model)
 
-    def stored_sha256s(self, task_id: str) -> tuple[str, ...]:
-        """The SHA-256 names of the task's stored platform models, sorted."""
-        directory = task_directory(self.root, task_id)
+    def copy_handoff(self, task_id: str, source: Path) -> SavedModel:
+        """Store a copy of a hand-off package; see ``store_directory``."""
+        return store_directory(self._roots[Provenance.HANDOFF], task_id, source)
+
+    def stored_sha256s(self, task_id: str, provenance: Provenance) -> tuple[str, ...]:
+        """The SHA-256 names of the task's stored models of one provenance, sorted."""
+        directory = self.task_directory(task_id, provenance)
         if not directory.is_dir():
             return ()
         return tuple(
@@ -276,109 +259,48 @@ class ModelStore:
             )
         )
 
-    def remove(self, task_id: str, sha256: str) -> None:
-        """Delete one stored platform model under the task's exclusive lock; its records stay.
-
-        Only retention (``shiro_mlops.tasks.retention``) calls this, after
-        checking the model is neither serving, the platform model nor pinned.
-        """
-        with _exclusive_lock(self.root, task_id):
-            directory = model_directory(self.root, task_id, sha256)
+    def delete(self, task_id: str, sha256: str, provenance: Provenance) -> Path:
+        """Remove a stored directory under the task's exclusive lock; return where it was."""
+        directory = self.directory(task_id, sha256, provenance)
+        with _exclusive_lock(self._roots[provenance], task_id):
             if directory.is_dir():
                 shutil.rmtree(directory)
+        return directory
 
-    def active_sha256(self, task_id: str) -> str | None:
-        """The SHA-256 the task's newest activation names; ``None`` before its first."""
-        latest = self.activations.latest(task_id)
-        return None if latest is None else latest.model_sha256
+    def reading(self, task_id: str, provenance: Provenance) -> AbstractContextManager[None]:
+        """Hold the task's lock as a reader; see ``shared_lock``."""
+        return shared_lock(self._roots[provenance], task_id)
 
-    def has_active_model(self, task_id: str) -> bool:
-        """Whether the newest activation names a directory that is stored; loads nothing."""
-        with _shared_lock(self.root, task_id):
-            latest = self.activations.latest(task_id)
-            if latest is None:
-                return False
-            try:
-                root = self.root_for(latest.activation.provenance)
-            except ModelNotStoredError:
-                return False
-            return model_directory(root, task_id, latest.model_sha256).is_dir()
+    def verified_directory(self, task_id: str, sha256: str, provenance: Provenance) -> Path:
+        """The directory of one stored model once its files hash to its name; see ``verified_directory``."""
+        return verified_directory(self._roots[provenance], task_id, sha256)
 
-    def load_active(self, task: TaskDefinition) -> LoadedModel | None:
-        """Load the model the task's newest activation names; ``None`` before its first.
-
-        The activation is read under the same shared lock as the platform models, so an
-        adoption in progress is waited for. Raises as ``load_model_with_sha256`` does
-        when the named directory is missing or does not hash to its name.
-        """
-        with _shared_lock(self.root, task.task_id):
-            latest = self.activations.latest(task.task_id)
-            if latest is None:
-                return None
-            provenance = latest.activation.provenance
-            if provenance is Provenance.PLATFORM:
-                return _load(self.root, task, latest.model_sha256)
-        return load_model_with_sha256(self.root_for(provenance), task, latest.model_sha256)
-
-    def record_activation(
-        self,
-        task_id: str,
-        sha256: str,
-        *,
-        provenance: Provenance,
-        basis: ActivationBasis,
-        basis_record_id: int | None = None,
-        platform_commit: str | None = None,
-    ) -> RecordedActivation:
-        """Append an activation stamped with this store's clock; the next load serves ``sha256``.
-
-        Does not check that ``sha256`` is stored: the reconciler
-        (``shiro_mlops.tasks.reconciler``), which makes models serve, checks that first.
-        """
-        return self.activations.append(
-            Activation(
-                task_id=task_id,
-                model_sha256=sha256,
-                provenance=provenance,
-                basis=basis,
-                basis_record_id=basis_record_id,
-                platform_commit=platform_commit,
-                activated_at=self._clock(),
-            )
-        )
-
-    def adopt_existing(self, task_id: str) -> RecordedActivation | None:
+    def adopt(
+        self, task_id: str, register: Callable[[str], RecordedActivation | None]
+    ) -> RecordedActivation | None:
         """Move a model of the earlier layout, ``<root>/<task_id>/`` itself, under its hash.
 
-        Only an artifact (a directory holding ``declaration.json``) is adopted; a model
-        saved before the format stays where it is and the task starts cold. When the
-        task has no activation yet, the adopted model gets one: provenance ``platform``,
-        basis ``grandfathered``, no platform commit. Returns that activation, or
-        ``None`` when nothing was registered.
+        Only an artifact (a directory holding ``declaration.json``) is adopted. Returns what
+        ``register``, called with the model's SHA-256, returned; ``None`` when there was
+        nothing to adopt.
 
-        The directory is first renamed aside, the activation written, then the
-        directory moved into place, all under the task's exclusive lock. A run
-        interrupted anywhere finishes on the next call without a second activation.
+        The directory is first renamed aside, ``register`` called, then the directory
+        moved into place, all under the task's exclusive lock. A run interrupted anywhere
+        finishes on the next call, which calls ``register`` again.
         """
-        current = task_directory(self.root, task_id)
-        aside = self.root / f".{task_id}.adopting"
+        root = self._roots[Provenance.PLATFORM]
+        current = self.task_directory(task_id, Provenance.PLATFORM)
+        aside = root / f".{task_id}.adopting"
         if not aside.is_dir() and not (current / DECLARATION_FILE).is_file():
             return None
-        with _exclusive_lock(self.root, task_id):
+        with _exclusive_lock(root, task_id):
             if not aside.is_dir():
                 if not (current / DECLARATION_FILE).is_file():
                     return None
                 current.rename(aside)
             sha256 = model_directory_sha256(aside)
-            registered = None
-            if self.activations.latest(task_id) is None:
-                registered = self.record_activation(
-                    task_id,
-                    sha256,
-                    provenance=Provenance.PLATFORM,
-                    basis=ActivationBasis.GRANDFATHERED,
-                )
-            target = model_directory(self.root, task_id, sha256)
+            registered = register(sha256)
+            target = model_directory(root, task_id, sha256)
             target.parent.mkdir(exist_ok=True)
             if target.exists():
                 shutil.rmtree(aside)

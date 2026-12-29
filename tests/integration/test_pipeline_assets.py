@@ -48,11 +48,12 @@ from shiro_mlops.pipelines.assets import (
     raw_cwa_station_observation,
     raw_cwa_township_forecast,
 )
-from shiro_mlops.pipelines.serving_reconciler import platform_reconciler, reconcile_tasks
+from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
 from shiro_mlops.pipelines.task_pipelines import (
     TaskPipelineNames,
     build_task_pipeline,
     build_task_pipelines,
+    platform_model_versions,
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
@@ -60,8 +61,8 @@ from shiro_mlops.tasks.definition import load_task_definitions, replace_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.platform_model import platform_model_sha256
 from shiro_mlops.tasks.servability import check_servability
+from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     REEXECUTION,
     FixtureCWASource,
@@ -72,7 +73,9 @@ from tests.helpers import (
     hourly_load_with_weather,
     insert_other_source_load_row,
     override_task_policies,
+    record_verdict,
     scheduled_run_tags,
+    store_golden_artifact,
     township_forecast,
     unfetched_source_resources,
     write_derived_load,
@@ -508,11 +511,7 @@ def test_only_training_results_that_win_the_gate_become_the_platform_model(
     assert loser["gate_opponent_sha256"].value == winner["model_sha256"].value
     assert ActivationStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
     assert (
-        platform_model_sha256(
-            DYNAMIC_HORIZON_FORECAST,
-            activations=ActivationStore(test_repo.engine),
-            verdicts=GateVerdictStore(test_repo.engine),
-        )
+        platform_model_versions(test_repo.engine).snapshot(DYNAMIC_HORIZON_FORECAST).platform_sha256
         == winner["model_sha256"].value
     )
     stored = model_directory(
@@ -641,6 +640,41 @@ def test_a_training_result_that_is_not_servable_fails_the_run_before_the_gate(
     assert ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST) is None
 
 
+def test_a_platform_model_that_is_no_longer_servable_fails_the_run_before_the_gate(
+    test_repo: TimeSeriesRepository,
+    trainable_load: pd.DataFrame,
+    trainable_weather: CWAObservationBatch,
+    dagster_instance,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The opponent is stored, hashes to its name and would load; the result is judged against nothing."""
+    job_defs = _trainable_task_definitions(
+        test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
+    )
+    opponent = store_golden_artifact(
+        settings.models_dir, DYNAMIC_HORIZON_FORECAST, max_horizon_hours=24
+    )
+    won = record_verdict(
+        test_repo.engine, DYNAMIC_HORIZON_FORECAST, opponent, at=datetime(2026, 9, 1)
+    )
+
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=TRACKED):
+        training = job_defs.resolve_job_def(NAMES.training_job).execute_in_process(
+            instance=dagster_instance, raise_on_error=False
+        )
+
+    assert not training.success
+    failure = training.failure_data_for_node(NAMES.model)
+    assert failure is not None and failure.error is not None and failure.error.cause is not None
+    assert "ModelNotServableError" in failure.error.cause.message
+    assert opponent in failure.error.cause.message
+    assert "servability-horizon-too-short" in failure.error.cause.message
+    assert GateVerdictStore(test_repo.engine).history(DYNAMIC_HORIZON_FORECAST) == (won,)
+    stored = settings.models_dir / DYNAMIC_HORIZON_FORECAST
+    assert [path.name for path in stored.iterdir()] == [opponent]
+
+
 def test_model_materialization_keeps_the_model_hash_when_mlflow_is_unavailable(
     test_repo: TimeSeriesRepository,
     trainable_load: pd.DataFrame,
@@ -694,7 +728,7 @@ def test_monitoring_replays_the_activated_platform_model_and_publishes_its_repor
     )
     winner = _train_with_n_estimators(test_repo, tmp_path, monkeypatch, 100, tags=tags)
     reconcile_tasks(
-        platform_reconciler(test_repo.engine),
+        platform_model_versions(test_repo.engine),
         {DYNAMIC_HORIZON_FORECAST: deployed_tasks()[DYNAMIC_HORIZON_FORECAST]},
         write=True,
     )
@@ -747,6 +781,22 @@ def test_monitoring_before_any_activation_reports_on_the_records_alone(
     report = monitoring.output_for_node(NAMES.monitoring)
     assert (report["serving"], report["evaluations"], report["status"]) == (None, [], "HEALTHY")
     assert report["desired"]["outcome"] == "nothing_to_serve"
+
+
+def test_an_unreadable_desired_state_fails_monitoring_and_publishes_no_report(
+    test_repo: TimeSeriesRepository, dagster_instance, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report compares with the desired state, so without it there is none; the last one stays."""
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+    definitions = _task_job_definitions(test_repo, tmp_path)
+    monkeypatch.setattr(settings, "REPO_ROOT", tmp_path / "repo")
+
+    with pytest.raises(ServingStateError, match=f"serving/{DYNAMIC_HORIZON_FORECAST}.toml"):
+        definitions.resolve_job_def(NAMES.monitoring_job).execute_in_process(
+            instance=dagster_instance
+        )
+
+    assert read_published_report(settings.monitoring_dir, DYNAMIC_HORIZON_FORECAST) is None
 
 
 def _task_schedule(name: str) -> ScheduleDefinition:

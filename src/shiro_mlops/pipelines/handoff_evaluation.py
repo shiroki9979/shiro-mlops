@@ -25,7 +25,6 @@ from dagster import (
 )
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.handoff_store import HandoffStore
@@ -36,7 +35,7 @@ from shiro_mlops.pipelines.execution_origin import (
     run_as_of,
     sensor_evaluation_time,
 )
-from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_store
+from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.handoff_evaluation import (
     EvaluationReason,
@@ -44,7 +43,6 @@ from shiro_mlops.tasks.handoff_evaluation import (
     HandoffRecords,
 )
 from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.serving_state import load_serving_state
 
 # SYNC(docs/reference/dagster-schedules.md): 名稱與間隔寫在 dagster-schedules.md 的交付評估一節
 HANDOFF_EVALUATION_SENSOR = "handoff_evaluation"
@@ -59,12 +57,12 @@ _OP = "evaluate_handoff"
 def platform_handoff_evaluator(
     engine: Engine, *, clock: Callable[[], datetime] = taiwan_now
 ) -> HandoffEvaluator:
-    """The evaluator over the platform's model store, hand-off packages and records.
+    """The evaluator over the platform's model versions, hand-off packages and records.
 
     ``clock`` stamps the verdicts its runs record.
     """
     return HandoffEvaluator(
-        platform_model_store(engine),
+        platform_model_versions(engine),
         HandoffRecords(
             handoffs=HandoffStore(engine),
             reports=ServabilityReportStore(engine),
@@ -134,10 +132,7 @@ def handoff_evaluation_job() -> None:
 def handoff_evaluation(context: SensorEvaluationContext) -> list[RunRequest] | SkipReason:
     engine = getattr(context.resources, TIME_SERIES_REPO).engine
     tasks = deployed_tasks()
-    states = {task_id: load_serving_state(settings.serving_dir, task_id) for task_id in tasks}
-    due = platform_handoff_evaluator(engine).due(
-        tasks, states, today=sensor_evaluation_time().date()
-    )
+    due = platform_handoff_evaluator(engine).due(tasks, today=sensor_evaluation_time().date())
     if not due:
         return SkipReason("No hand-off package is due for evaluation")
     return [

@@ -10,8 +10,11 @@ activation), platform model (``shiro_mlops.tasks.platform_model``) or pinned mod
   before it served, for example after winning while something was pinned.
 
 A platform model that never served goes as soon as a gate winner replaces it
-(``remove_replaced_platform_model``, called by platform training); the daily cleanup
-(``clean_platform_models``) removes the rest and any the training run left behind.
+(``ModelVersions.remove_replaced_platform_model``, called by platform training); the
+daily cleanup (``ModelVersions.clean_platform_models``) removes the rest and any the
+training run left behind. This module only decides, from one snapshot of the task's
+model versions and its desired state; ``shiro_mlops.tasks.model_versions.ModelVersions``
+is the entry and removes the directories.
 
 Only directories are removed; activations, gate verdicts and servability reports stay.
 Hand-off packages are never touched. A rollback to a removed model is rejected as
@@ -23,11 +26,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from shiro_mlops.data.activation_store import RecordedActivation
-from shiro_mlops.data.gate_verdict_store import GateVerdictStore
-from shiro_mlops.tasks.model_store import ModelStore
-from shiro_mlops.tasks.platform_model import platform_model_sha256
+from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 # SYNC(docs/reference/ml-tasks.md): 保留天數寫在 ml-tasks.md 的平台模型保留一節
 PLATFORM_MODEL_RETENTION = timedelta(days=30)
@@ -46,72 +47,34 @@ class PlatformModelCleanup:
         return f"{self.task_id}: removed {removed}; kept {len(self.kept)} platform model(s)"
 
 
-@dataclass(frozen=True)
-class TaskRetention:
-    """One task's stored platform models and the records retention reads to decide which stay."""
-
-    task_id: str
-    models: ModelStore
-    verdicts: GateVerdictStore
-    desired: ServingState
-
-    def records(self) -> RetentionRecords:
-        """Read the task's activations once; the protected set is derived from that read."""
-        history = self.models.activations.history(self.task_id)
-        platform = platform_model_sha256(
-            self.task_id, activations=self.models.activations, verdicts=self.verdicts
-        )
-        serving = history[-1].model_sha256 if history else None
-        return RetentionRecords(history, frozenset({platform, serving, self.desired.pinned_model}))
+def expired_platform_models(
+    versions: TaskModelVersions, desired: ServingState, *, now: datetime, retention: timedelta
+) -> tuple[str, ...]:
+    """The task's stored platform models that retention no longer keeps, sorted."""
+    return tuple(
+        sha256
+        for sha256 in versions.stored_sha256s(Provenance.PLATFORM)
+        if not _protected(versions, desired, sha256)
+        and _expired(versions.history, sha256, now=now, retention=retention)
+    )
 
 
-@dataclass(frozen=True)
-class RetentionRecords:
-    """The activations as read once, and the SHA-256s never removed.
-
-    ``protected`` holds the platform model, the serving model and the pinned model;
-    ``None`` stands for any of them that does not exist.
-    """
-
-    history: tuple[RecordedActivation, ...]
-    protected: frozenset[str | None]
-
-    def served(self, sha256: str) -> bool:
-        return any(recorded.model_sha256 == sha256 for recorded in self.history)
+def goes_when_replaced(versions: TaskModelVersions, desired: ServingState, sha256: str) -> bool:
+    """Whether the replaced platform model ``sha256`` is removed at once: it never served and is not protected."""
+    return not versions.served(sha256) and not _protected(versions, desired, sha256)
 
 
-def clean_platform_models(
-    task: TaskRetention, *, now: datetime, retention: timedelta = PLATFORM_MODEL_RETENTION
-) -> PlatformModelCleanup:
-    """Remove the task's stored platform models that retention no longer keeps."""
-    # WHY-NOT(stored_sha256s): 先列出目錄再讀紀錄；訓練先寫判定才存放，因此讀紀錄時一定看得到列出的每一份的判定。
-    stored = task.models.stored_sha256s(task.task_id)
-    records = task.records()
-    removed = []
-    for sha256 in stored:
-        if sha256 in records.protected:
-            continue
-        stopped = _stopped_serving_at(records.history, sha256)
-        if stopped is not None and now - stopped < retention:
-            continue
-        task.models.remove(task.task_id, sha256)
-        removed.append(sha256)
-    kept = tuple(sha256 for sha256 in stored if sha256 not in removed)
-    return PlatformModelCleanup(task.task_id, removed=tuple(removed), kept=kept)
+def _protected(versions: TaskModelVersions, desired: ServingState, sha256: str) -> bool:
+    """Whether ``sha256`` is the platform model, the serving model or the pinned model."""
+    return sha256 in (versions.platform_sha256, versions.serving_sha256, desired.pinned_model)
 
 
-def remove_replaced_platform_model(task: TaskRetention, replaced_sha256: str) -> bool:
-    """Remove the platform model a gate winner replaced if it never served; return whether it was.
-
-    Called after the winner's ``passed`` verdict is written and the winner is stored. A
-    model with any activation served and waits for ``clean_platform_models``; one that
-    is still the platform model, serving or pinned is kept.
-    """
-    records = task.records()
-    if records.served(replaced_sha256) or replaced_sha256 in records.protected:
-        return False
-    task.models.remove(task.task_id, replaced_sha256)
-    return True
+def _expired(
+    history: tuple[RecordedActivation, ...], sha256: str, *, now: datetime, retention: timedelta
+) -> bool:
+    """Whether ``sha256`` never served, or stopped serving ``retention`` ago or longer."""
+    stopped = _stopped_serving_at(history, sha256)
+    return stopped is None or now - stopped >= retention
 
 
 def _stopped_serving_at(history: tuple[RecordedActivation, ...], sha256: str) -> datetime | None:

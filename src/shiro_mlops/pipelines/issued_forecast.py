@@ -62,7 +62,7 @@ from shiro_mlops.pipelines.schedules import (
 from shiro_mlops.pipelines.task_pipelines import (
     MODEL_SHA256_METADATA,
     TIME_SERIES_REPO,
-    platform_model_store,
+    platform_model_versions,
 )
 from shiro_mlops.tasks.gate import ISSUE_MINUTE
 from shiro_mlops.tasks.runner import TaskRuntime
@@ -106,7 +106,7 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
         store=repository.issued_forecast_store,
         runtime=TaskRuntime.from_composition_root(repository),
         instance=context.instance,
-        models=platform_model_store(repository.engine),
+        models=platform_model_versions(repository.engine),
     )
     match outcome:
         case Issued(forecast=forecast):
@@ -166,7 +166,7 @@ issued_forecast_job = define_asset_job(
 )
 def issued_forecast_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
     """Each tick is its own issue time; only the model the newest activation names issues."""
-    models = platform_model_store(getattr(context.resources, TIME_SERIES_REPO).engine)
+    models = platform_model_versions(getattr(context.resources, TIME_SERIES_REPO).engine)
     return issuing_decision(context.instance, models=models).run_or_skip(_issue_request(context))
 
 

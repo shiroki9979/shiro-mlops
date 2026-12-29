@@ -3,9 +3,12 @@
 import dataclasses
 import json
 import math
+import shutil
+from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -26,17 +29,30 @@ from dagster import (
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
-from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.core.storage_time import to_storage_time
-from shiro_mlops.data.activation_store import Activation, ActivationBasis, Provenance
+from shiro_mlops.data.activation_store import (
+    Activation,
+    ActivationBasis,
+    ActivationStore,
+    Provenance,
+    RecordedActivation,
+)
 from shiro_mlops.data.cwa_client import (
     DEFAULT_CWA_LOCATIONS,
     CWAForecastRelease,
     CWAObservationBatch,
     CWAStationObservation,
     CWATownshipForecast,
+)
+from shiro_mlops.data.gate_verdict_store import (
+    GateVerdict,
+    GateVerdictStore,
+    RecordedGateVerdict,
+    Verdict,
 )
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -58,10 +74,11 @@ from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
-from shiro_mlops.tasks.declaration import DeclaredReferencePoint
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import ModelStore, SavedModel
+from shiro_mlops.tasks.model_store import SavedModel, store_directory
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -281,33 +298,158 @@ def declared_for(model: TaskModel, task_id: str) -> TaskModel:
     )
 
 
-def activate(models: ModelStore, task_id: str, sha256: str) -> None:
-    """Make ``sha256`` the task's serving model, as adopting a model of the earlier layout does."""
-    models.activations.append(
-        Activation(
-            task_id=task_id,
-            model_sha256=sha256,
-            provenance=Provenance.PLATFORM,
-            basis=ActivationBasis.GRANDFATHERED,
-            basis_record_id=None,
-            platform_commit=None,
-            activated_at=fixture_clock(),
-        )
+def store_named_model(root: Path, task_id: str, name: str) -> str:
+    """Store a model directory whose only file says ``name``; return its SHA-256.
+
+    It cannot be loaded: for tests that only ask which directories are stored.
+    """
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "model"
+        source.mkdir()
+        (source / "model.txt").write_text(name, encoding="utf-8")
+        return store_directory(root, task_id, source).sha256
+
+
+def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:
+    """Store a copy of the golden ``recursive_regression`` artifact; return its SHA-256.
+
+    ``declared`` replaces top-level fields of its declaration, which also makes copies
+    distinct. Unless it breaks a rule, the copy is servable for ``dynamic_horizon_forecast``.
+    """
+    golden = FIXTURES_DIR / "artifacts" / "recursive_regression" / "format_v1"
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "artifact"
+        shutil.copytree(golden, source)
+        path = source / DECLARATION_FILE
+        declaration = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**declaration, **declared}), encoding="utf-8")
+        return store_directory(root, task_id, source).sha256
+
+
+def gate_verdict(
+    task_id: str,
+    candidate: str,
+    opponent: str | None = None,
+    verdict: Verdict = Verdict.PASSED,
+    *,
+    provenance: Provenance = Provenance.PLATFORM,
+    at: datetime,
+    **fields: Any,
+) -> GateVerdict:
+    """A gate verdict on ``candidate``; ``fields`` overrides any column the test is about."""
+    values: dict[str, Any] = {
+        "task_id": task_id,
+        "candidate_sha256": candidate,
+        "candidate_provenance": provenance,
+        "opponent_sha256": opponent,
+        "verdict": verdict,
+        "scorer_version": 1,
+        "core_metric": "mape",
+        "tolerance": 0.05 if provenance is Provenance.PLATFORM else None,
+        "candidate_core_metric": 5.0,
+        "opponent_core_metric": None if opponent is None else 5.1,
+        "naive_core_metric": 8.0,
+        "window_start": at - timedelta(days=14),
+        "window_end": at,
+        "report": {"reason": "fixture"},
+        "evaluated_at": at,
+    }
+    return GateVerdict(**{**values, **fields})
+
+
+def activation(
+    task_id: str,
+    sha256: str,
+    *,
+    provenance: Provenance = Provenance.PLATFORM,
+    basis: ActivationBasis | None = None,
+    basis_record_id: int | None = None,
+    at: datetime,
+) -> Activation:
+    """An activation of ``sha256``; its basis is ``gate`` with a record id, else ``grandfathered``."""
+    if basis is None:
+        basis = ActivationBasis.GRANDFATHERED if basis_record_id is None else ActivationBasis.GATE
+    return Activation(
+        task_id=task_id,
+        model_sha256=sha256,
+        provenance=provenance,
+        basis=basis,
+        basis_record_id=basis_record_id,
+        platform_commit=None,
+        activated_at=at,
     )
 
 
-def install_model_double(models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:
-    """Store and activate a model, as training would, without training."""
-    saved = models.save(task_id, _ModelFilesDouble())
-    activate(models, task_id, saved.sha256)
+def record_verdict(engine: Engine, *args: Any, **kwargs: Any) -> RecordedGateVerdict:
+    """Write a gate verdict; the arguments after ``engine`` are ``gate_verdict``'s."""
+    return GateVerdictStore(engine).append(gate_verdict(*args, **kwargs))
+
+
+def record_activation(engine: Engine, *args: Any, **kwargs: Any) -> RecordedActivation:
+    """Write an activation; the arguments after ``engine`` are ``activation``'s."""
+    return ActivationStore(engine).append(activation(*args, **kwargs))
+
+
+def model_versions_in(
+    engine: Engine, directory: Path, *, clock: Callable[[], datetime] = taiwan_now
+) -> ModelVersions:
+    """The model versions on ``directory``'s ``models``, ``handoffs`` and ``serving``, none of them created."""
+    return open_model_versions(
+        engine,
+        models_root=directory / "models",
+        handoffs_root=directory / "handoffs",
+        serving_dir=directory / "serving",
+        clock=clock,
+    )
+
+
+def write_desired_state(
+    serving_dir: Path, task_id: str, *, pinned: str | None = None, auto_train: bool = True
+) -> None:
+    """Write ``<serving_dir>/<task_id>.toml``, creating the directory."""
+    lines = [f'pinned_model = "{pinned}"'] if pinned else []
+    lines.append(f"auto_train = {str(auto_train).lower()}")
+    serving_dir.mkdir(parents=True, exist_ok=True)
+    (serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelHost:
+    """The model versions on the settings' paths, and the engine their records are written to."""
+
+    versions: ModelVersions
+    engine: Engine
+
+
+def model_host_on(engine: Engine) -> ModelHost:
+    """Open the model versions a deployed entry point would, on the settings in force now."""
+    versions = open_model_versions(
+        engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
+        clock=fixture_clock,
+    )
+    return ModelHost(versions, engine)
+
+
+def activate(host: ModelHost, task_id: str, sha256: str) -> None:
+    """Make ``sha256`` the task's serving model, as adopting a model of the earlier layout does."""
+    record_activation(host.engine, task_id, sha256, at=fixture_clock())
+
+
+def install_model_double(host: ModelHost, task_id: str = DYNAMIC_HORIZON_FORECAST) -> SavedModel:
+    """Store and activate a model, as a gate win and a reconciliation would, without training."""
+    saved = unactivated_model_double(host, task_id)
+    activate(host, task_id, saved.sha256)
     return saved
 
 
 def unactivated_model_double(
-    models: ModelStore, task_id: str = DYNAMIC_HORIZON_FORECAST
+    host: ModelHost, task_id: str = DYNAMIC_HORIZON_FORECAST
 ) -> SavedModel:
     """Store a model directory that no activation names."""
-    return models.save(task_id, _ModelFilesDouble())
+    return host.versions.store_platform_model(task_id, _ModelFilesDouble())
 
 
 def write_derived_load(
@@ -588,7 +730,7 @@ def task_runtime(repository: TimeSeriesRepository) -> TaskRuntime:
 
 def train_and_install_forecast_model(
     repository: TimeSeriesRepository,
-    models: ModelStore,
+    host: ModelHost,
     *,
     as_of: datetime,
     min_training_hours: int,
@@ -612,8 +754,10 @@ def train_and_install_forecast_model(
     runtime = task_runtime(repository)
     data = load_training_data(task, runtime, as_of=as_of)
     model = fit_task(task, data).model
-    saved = models.save(DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of))
-    activate(models, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    saved = host.versions.store_platform_model(
+        DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of)
+    )
+    activate(host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
     return saved
 
 
