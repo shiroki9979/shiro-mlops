@@ -10,8 +10,8 @@ import pytest
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.artifact import ServingInputs
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
+from shiro_mlops.tasks.artifact import read_artifact, task_serving_inputs
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.runner import (
     InsufficientLoadHistoryError,
@@ -20,9 +20,10 @@ from shiro_mlops.tasks.runner import (
     StaleLoadAnchorError,
     TaskRuntime,
     WeatherUnavailableError,
+    predict_prepared,
 )
-from shiro_mlops.tasks.types import get_task_type
 from tests.helpers import (
+    FIXTURES_DIR,
     canonical_observation_batch,
     hourly_load_with_weather,
     task_runtime,
@@ -56,15 +57,6 @@ def runtime(test_repo: TimeSeriesRepository) -> TaskRuntime:
         canonical_observation_batch(weather.assign(location="Taipei"))
     )
     return task_runtime(test_repo)
-
-
-def _inputs(task: TaskDefinition) -> ServingInputs:
-    """What serving reads for the task's recipe, without any model."""
-    training = require_training(task)
-    return ServingInputs(
-        requirements=get_task_type(training.task_type).requirements(training.params),
-        weather=training.weather,
-    )
 
 
 # --- 負載起點 ------------------------------------------------------------------------------
@@ -173,12 +165,12 @@ def test_forecast_inputs_are_prepared_without_a_model_for_the_hours_after_the_lo
 ) -> None:
     at = ServingAnchor.resolve(task, runtime, as_of=datetime(2026, 9, 20, 23, 15))
 
-    prepared = at.prepare(_inputs(task), horizon_hours=2)
+    prepared = at.prepare(task_serving_inputs(task), horizon_hours=2)
 
-    assert prepared.inputs == _inputs(task)
+    assert prepared.inputs == task_serving_inputs(task)
     assert prepared.data.anchor == LOAD_ANCHOR
     assert prepared.data.horizon_hours == 2
-    assert len(prepared.data.load_history) == _inputs(task).requirements.lookback_hours
+    assert len(prepared.data.load_history) == task_serving_inputs(task).requirements.lookback_hours
     assert prepared.weather.dataframe["datetime"].tolist() == [
         pd.Timestamp("2026-09-20 23:00"),
         pd.Timestamp("2026-09-21 00:00"),
@@ -190,7 +182,7 @@ def test_observed_inputs_are_prepared_from_weather_up_to_the_load_anchor(
 ) -> None:
     at = ServingAnchor.resolve(anomaly_task, runtime, as_of=datetime(2026, 9, 20, 23, 15))
 
-    prepared = at.prepare(_inputs(anomaly_task), horizon_hours=1)
+    prepared = at.prepare(task_serving_inputs(anomaly_task), horizon_hours=1)
 
     assert prepared.data.horizon_hours == 1
     assert prepared.weather.dataframe["datetime"].max() == LOAD_ANCHOR
@@ -207,7 +199,7 @@ def test_a_load_shortfall_is_refused_before_reading_weather(
     at = ServingAnchor.resolve(task, runtime, as_of=datetime(2026, 9, 20, 22, 15))
 
     with pytest.raises(InsufficientLoadHistoryError, match="Only 167 nationwide load hours"):
-        at.prepare(_inputs(task), horizon_hours=168)
+        at.prepare(task_serving_inputs(task), horizon_hours=168)
 
     assert weather_store.mock_calls == []
 
@@ -222,4 +214,17 @@ def test_missing_weather_refuses_to_prepare(
     )
 
     with pytest.raises(WeatherUnavailableError, match="No observed weather at Taipei"):
-        at.prepare(_inputs(anomaly_task), horizon_hours=1)
+        at.prepare(task_serving_inputs(anomaly_task), horizon_hours=1)
+
+
+def test_a_model_declaring_other_inputs_cannot_predict_on_the_prepared_ones(
+    anomaly_task: TaskDefinition, runtime: TaskRuntime
+) -> None:
+    model = read_artifact(FIXTURES_DIR / "artifacts" / "unsupervised_reconstruction" / "format_v1")
+    inputs = task_serving_inputs(anomaly_task)
+    other = replace(inputs, weather=replace(inputs.weather, fields=("temperature",)))
+    at = ServingAnchor.resolve(anomaly_task, runtime, as_of=datetime(2026, 9, 20, 22, 15))
+
+    assert not predict_prepared(model, at.prepare(inputs, horizon_hours=1)).predictions.empty
+    with pytest.raises(ValueError, match="declares other inputs"):
+        predict_prepared(model, at.prepare(other, horizon_hours=1))

@@ -308,8 +308,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `DeclaredModel(model, declaration)` | `predict` 交給模型；`save(directory)` 先寫原生模型檔，再寫 `declaration.json` |
 | `read_artifact(directory) -> DeclaredModel` | 解析宣告，交由宣告指名的任務類型 `load(directory, declaration)`；任務類型未註冊時拋 `UnknownTaskTypeError`，原生檔與宣告不一致時拋 `ValueError` |
 | `serving_inputs(declared) -> ServingInputs(requirements, weather)` | 由宣告推出輸入需求與加權天氣（`WeatherSpec`）；天氣欄位不在輸入目錄、或代表點不在擷取目錄時拋 `ValueError` |
+| `task_serving_inputs(task) -> ServingInputs(requirements, weather)` | 由任務設定的 `[training]` 推出平台訓練的模型將會宣告的輸入，不必先訓練；供還沒有模型的呼叫端使用（[滾動起點回測](lab.md#2-滾動起點回測labbacktestpy)的起點檢查）。已有模型時一律用 `serving_inputs` |
 
-一致性測試（`tests/unit/test_task_type_conformance.py`）對 registry（`TASK_TYPES`）的每個任務類型檢查：保存後再載入的預測一致、只寫入非執行格式、輸出欄位符合宣告的輸出契約、輸入需求取自宣告、通過可服務檢查（§7）、載入期間不反序列化 pickle；registry 多出沒有測試案例的任務類型即失敗。每個任務類型在每個格式版本都有一份黃金成品 `tests/fixtures/artifacts/<task_type>/format_v<N>/`，旁邊的 `format_v<N>_predictions.json` 記錄寫出時對一致性測試案例的預測；測試載入黃金成品並比對預測，registry 多出沒有黃金成品的任務類型同樣失敗。
+一致性測試（`tests/unit/test_task_type_conformance.py`）對 registry（`TASK_TYPES`）的每個任務類型檢查：保存後再載入的預測一致、只寫入非執行格式、輸出欄位符合宣告的輸出契約、輸入需求取自宣告、任務設定推出的輸入等於訓練後宣告的、通過可服務檢查（§7）、載入期間不反序列化 pickle；registry 多出沒有測試案例的任務類型即失敗。每個任務類型在每個格式版本都有一份黃金成品 `tests/fixtures/artifacts/<task_type>/format_v<N>/`，旁邊的 `format_v<N>_predictions.json` 記錄寫出時對一致性測試案例的預測；測試載入黃金成品並比對預測，registry 多出沒有黃金成品的任務類型同樣失敗。
 
 ### 6.3 三份清單
 

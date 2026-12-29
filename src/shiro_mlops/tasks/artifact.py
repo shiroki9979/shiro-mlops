@@ -10,7 +10,8 @@ uncommitted changes, since its ``source_revision`` must name the code that train
 Serving reads an artifact with ``read_artifact`` and derives its inputs with
 ``serving_inputs``: lookback and history coverage from the declared feature recipe,
 weather fields, reference points and weights from the declared inputs. ``[training]``
-of the task definition plays no part.
+of the task definition plays no part. ``task_serving_inputs`` answers the same question
+before any model exists, for callers about to train one from ``[training]``.
 """
 
 from __future__ import annotations
@@ -134,6 +135,20 @@ def serving_inputs(declared: DeclaredModel) -> ServingInputs:
             ),
             fields=weather.fields,
         ),
+    )
+
+
+def task_serving_inputs(task: TaskDefinition) -> ServingInputs:
+    """What a model platform training fits for ``task`` will declare, without training it.
+
+    Equal to ``serving_inputs`` of that model for every task type
+    (``tests/unit/test_task_type_conformance.py``). A model already at hand answers for
+    itself: use ``serving_inputs``.
+    """
+    training = require_training(task)
+    return ServingInputs(
+        requirements=get_task_type(training.task_type).requirements(training.params),
+        weather=training.weather,
     )
 
 
