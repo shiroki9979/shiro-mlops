@@ -1,7 +1,7 @@
 # Issue tracker: GitHub
 
 > - Created: 2026-08-25
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-29
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
@@ -24,6 +24,8 @@ Each kind of information has exactly one home, so nothing has to be kept in sync
 Older docs and ADRs cite tickets as `TICKET-<nnn>`; those issues keep the ID as a title prefix (e.g. `[TICKET-403] ...`), so searching the ID finds them. New tickets are referred to by issue number only.
 
 ## Conventions
+
+The `gh issue` and `gh pr` commands in this file need GraphQL, which Claude Code cloud sessions refuse. There, use the REST equivalent through `gh api`, e.g. `gh api repos/<owner>/<repo>/issues/<number>`.
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.

@@ -73,9 +73,9 @@ mlflow:
 	uv run mlflow server --backend-store-uri sqlite:///mlflow.db --default-artifact-root ./mlruns --port 5001
 
 # -n auto 依實體核心數開 worker，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
-# 每個 worker 的數學函式庫只開一條執行緒：LightGBM 與 BLAS 預設各開滿所有核心，worker 之間會互搶 CPU。
+# 每個 worker 的數學函式庫只開一條執行緒，由 tests/conftest.py 設定。
 test:
-	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run pytest tests/ -v -n auto --dist worksteal
+	uv run pytest tests/ -v -n auto --dist worksteal
 
 lint:
 	uv run ruff check .
