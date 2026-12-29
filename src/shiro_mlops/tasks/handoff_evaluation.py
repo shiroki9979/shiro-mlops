@@ -1,8 +1,10 @@
-"""Evaluating hand-off packages: the servability check, then the gate against the serving model.
+"""Which hand-off packages are due for evaluation, and what each reason calls for.
 
 A package submitted with ``python -m shiro_mlops.handoff submit`` is first parsed in a run
 the ``handoff_evaluation`` sensor launches, never in the API (ADR-0020 §2.3, §2.7 and the
-2026-11-30 notes). ``HandoffEvaluator.due`` decides what the sensor picks up:
+2026-11-30 notes). The run checks and gates it through ``CandidateEvaluator``
+(``shiro_mlops.tasks.candidate_evaluation``). ``HandoffEvaluator.due`` decides what the
+sensor picks up:
 
 - ``submitted``: a submission newer than the package's latest servability check. The
   run checks it (the ancestry check of that submission answers
@@ -29,22 +31,20 @@ it, so each stale pass is evaluated once.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
-from shiro_mlops.core.datetime_utils import taiwan_now
-from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, RecordedGateVerdict, Verdict
 from shiro_mlops.data.handoff_store import HandoffStore, RecordedHandoff
 from shiro_mlops.data.servability_report_store import (
     RecordedServabilityCheck,
     ServabilityReportStore,
 )
-from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
+from shiro_mlops.tasks.candidate_evaluation import CandidateEvaluator
 from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import Contender, GateMatch, GateOutcome, gate_candidate
+from shiro_mlops.tasks.gate import GateOutcome
 from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.reconciler import ReconcileRejection
 from shiro_mlops.tasks.runner import TaskRuntime
@@ -84,12 +84,11 @@ class HandoffEvaluation:
 
 @dataclass(frozen=True)
 class HandoffRecords:
-    """The platform records a hand-off is judged by."""
+    """The platform records that decide which packages are due."""
 
     handoffs: HandoffStore
     reports: ServabilityReportStore
     verdicts: GateVerdictStore
-    worktree_updates: WorktreeUpdateStore
 
 
 def needs_check(
@@ -138,18 +137,14 @@ def _judged_on(verdicts: Sequence[RecordedGateVerdict], day: date) -> bool:
 
 
 class HandoffEvaluator:
-    """Decide which packages are due and evaluate one."""
+    """Decide which packages are due, and have ``candidates`` evaluate one as its reason asks."""
 
     def __init__(
-        self,
-        models: ModelVersions,
-        records: HandoffRecords,
-        *,
-        clock: Callable[[], datetime] = taiwan_now,
+        self, models: ModelVersions, candidates: CandidateEvaluator, records: HandoffRecords
     ) -> None:
         self._models = models
+        self._candidates = candidates
         self._records = records
-        self._clock = clock
 
     def due(self, tasks: Mapping[str, TaskDefinition], *, today: date) -> list[DueEvaluation]:
         """Every package of a deployed task due for evaluation, in submission order; one each.
@@ -185,16 +180,31 @@ class HandoffEvaluator:
         *,
         as_of: datetime,
     ) -> HandoffEvaluation:
-        """Run the evaluation ``reason`` calls for and record what it found."""
-        verdicts = self._records.verdicts.for_candidate(task.task_id, sha256)
+        """Run the evaluation ``reason`` calls for; what it found is recorded.
+
+        An ``inconclusive`` whose newest verdict is no longer that has nothing left to do.
+        """
         if reason is EvaluationReason.SUBMITTED:
-            report = self._check(task, sha256)
-            if not report.servable or verdicts:
-                return HandoffEvaluation(report, None)
-            return HandoffEvaluation(report, self._gate(task, sha256, runtime, as_of=as_of))
-        if reason is EvaluationReason.INCONCLUSIVE and pending_since(verdicts) is None:
-            return HandoffEvaluation(None, None)
-        return HandoffEvaluation(None, self._gate(task, sha256, runtime, as_of=as_of))
+            checked = self._candidates.evaluate_handoff(
+                task,
+                sha256,
+                runtime,
+                source_revision_on_dev=self._source_revision_on_dev(sha256),
+                as_of=as_of,
+            )
+            return HandoffEvaluation(checked.servability, checked.gate)
+        if reason is EvaluationReason.INCONCLUSIVE:
+            verdicts = self._records.verdicts.for_candidate(task.task_id, sha256)
+            if pending_since(verdicts) is None:
+                return HandoffEvaluation(None, None)
+        return HandoffEvaluation(
+            None, self._candidates.reevaluate_handoff(task, sha256, runtime, as_of=as_of)
+        )
+
+    def _source_revision_on_dev(self, sha256: str) -> bool:
+        """Whether the newest submission found the package's source revision on ``dev``."""
+        submissions = self._records.handoffs.for_model(sha256)
+        return bool(submissions) and submissions[-1].handoff.source_revision_on_dev
 
     def _due_by_records(self, task_id: str, sha256: str, *, today: date) -> DueEvaluation | None:
         submissions = tuple(
@@ -232,43 +242,6 @@ class HandoffEvaluator:
         if _judged_on(verdicts, today):
             return None
         return _reevaluation(task.task_id, state.pinned_model, EvaluationReason.STALE_PIN, today)
-
-    def _check(self, task: TaskDefinition, sha256: str) -> ServabilityReport:
-        submissions = self._records.handoffs.for_model(sha256)
-        on_dev = bool(submissions) and submissions[-1].handoff.source_revision_on_dev
-        report = self._models.check_handoff(task, sha256, source_revision_on_dev=on_dev)
-        self._records.reports.record(
-            task.task_id,
-            sha256,
-            provenance=Provenance.HANDOFF,
-            stage=report.stage.value,
-            violations=tuple(
-                {"rule": v.rule.value, "path": v.path, "message": v.message}
-                for v in report.violations
-            ),
-            platform_commit=self._records.worktree_updates.latest_commit(),
-        )
-        return report
-
-    def _gate(
-        self, task: TaskDefinition, sha256: str, runtime: TaskRuntime, *, as_of: datetime
-    ) -> GateOutcome:
-        """Gate the package against the model serving now, the naive baseline before any.
-
-        Either side that does not load (``ModelVersions``: not stored, another hash or
-        not servable) raises before any verdict.
-        """
-        candidate = self._models.load_handoff(task, sha256)
-        activation = self._models.serving_activation(task.task_id)
-        serving = None if activation is None else self._models.load_serving(task, activation)
-        match = GateMatch(
-            task,
-            Contender(candidate.sha256, candidate.model),
-            None if serving is None else Contender(serving.sha256, serving.model),
-            Provenance.HANDOFF,
-            as_of=as_of,
-        )
-        return gate_candidate(match, runtime, self._records.verdicts, clock=self._clock)
 
 
 def _reevaluation(

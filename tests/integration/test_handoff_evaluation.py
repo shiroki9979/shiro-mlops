@@ -4,8 +4,8 @@ One tick of the deployed ``handoff_evaluation`` sensor requests the runs that ar
 executing a requested run records a servability report and, where due, a gate verdict
 (ADR-0020 §2.3 and its 2026-11-30 notes). Expected values come from the ticket's
 acceptance criteria and the spec's examples. Where a verdict must come from a window
-with enough data, the gate's scoring (``evaluate_gate``) is replaced by a stand-in
-returning the verdict the example names; the rules about which verdict stands and
+with enough data, the evaluator is built with a stand-in for the gate's scoring
+(``evaluate_gate``) returning the verdict the example names; the rules about which verdict stands and
 whom to evaluate against stay real.
 """
 
@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,18 +35,18 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.pipelines.handoff_evaluation import platform_handoff_evaluator
-from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.gate import ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.model_versions import ModelNotServableError
-from shiro_mlops.tasks.output_contracts import Score
-from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingStateError
-from tests.helpers import record_activation, record_verdict, store_golden_artifact
+from tests.helpers import (
+    ScoringStandIn,
+    record_activation,
+    record_verdict,
+    store_golden_artifact,
+)
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
 TASK = DYNAMIC_HORIZON_FORECAST
@@ -203,40 +203,20 @@ def _tick_and_run(repository: TimeSeriesRepository) -> list[RunRequest]:
     return requests
 
 
-@dataclass
-class ScoredStandIn:
-    """Replaces the scoring behind the gate; records each opponent it was asked about."""
-
-    verdict: Verdict
-    opponents: list[str | None] = field(default_factory=list)
-
-    def __call__(self, match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
-        candidate, opponent = match.candidate, match.opponent
-        self.opponents.append(None if opponent is None else opponent.sha256)
-
-        def side(sha256: str, metric: float) -> ContenderScore:
-            return ContenderScore(sha256, Score(metric), admitted_origins=336, rejected=())
-
-        return GateEvaluation(
-            verdict=self.verdict,
-            reason="stand-in",
-            provenance=match.provenance,
-            core_metric="mape",
-            scorer_version=1,
-            tolerance=None,
-            window_start=YESTERDAY - timedelta(days=14),
-            window_end=YESTERDAY,
-            origins=336,
-            candidate=side(candidate.sha256, 4.9),
-            opponent=None if opponent is None else side(opponent.sha256, 5.1),
-            naive=Score(8.0),
-        )
-
-
-def _scored(monkeypatch: pytest.MonkeyPatch, verdict: Verdict) -> ScoredStandIn:
-    stand_in = ScoredStandIn(verdict)
-    monkeypatch.setattr(gate, "evaluate_gate", stand_in)
+def _scored(monkeypatch: pytest.MonkeyPatch, verdict: Verdict) -> ScoringStandIn:
+    """Runs from here on score with the returned stand-in."""
+    stand_in = ScoringStandIn(verdict)
+    _evaluator_built_with(monkeypatch, evaluate=stand_in)
     return stand_in
+
+
+def _evaluator_built_with(monkeypatch: pytest.MonkeyPatch, **parts: Any) -> None:
+    """The sensor and its runs build their evaluator with ``parts``, over any set before."""
+    monkeypatch.setattr(
+        pipeline,
+        "platform_handoff_evaluator",
+        partial(pipeline.platform_handoff_evaluator, **parts),
+    )
 
 
 def _verdicts(engine: Engine, sha256: str) -> list[tuple[Verdict, str | None]]:
@@ -331,6 +311,25 @@ def test_an_inconclusive_verdict_is_evaluated_once_a_day_against_the_model_servi
     assert _verdicts(engine, sha256)[-1] == (Verdict.FAILED, b)
     monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: TODAY + timedelta(days=1))
     assert _tick(test_repo) == []
+
+
+def test_a_run_requested_for_an_inconclusive_verdict_does_nothing_once_another_was_reached(
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass against the naive baseline is stale now that A serves, so gating would score again."""
+    engine = test_repo.engine
+    _serving_platform_model(engine, 0)
+    sha256 = _submit(engine, at=YESTERDAY - timedelta(days=3))
+    _checked(engine, sha256, at=YESTERDAY - timedelta(days=3))
+    _verdict(engine, sha256, None, Verdict.INCONCLUSIVE, at=YESTERDAY - timedelta(days=3))
+    scored = _scored(monkeypatch, Verdict.PASSED)
+    (request,) = _tick(test_repo)
+    _verdict(engine, sha256, None, Verdict.PASSED, at=YESTERDAY)
+
+    _run(test_repo, request)
+
+    assert scored.opponents == []
+    assert _verdicts(engine, sha256)[-1] == (Verdict.PASSED, None)
 
 
 def test_an_inconclusive_verdict_reached_today_waits_for_tomorrow(
@@ -431,11 +430,7 @@ def _launch_new(repository: TimeSeriesRepository, launched: set[str]) -> list[Ru
 def _on(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
     """Ticks at ``at``, and the verdicts its runs record are stamped ``at``."""
     monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: at)
-    monkeypatch.setattr(
-        pipeline,
-        "platform_handoff_evaluator",
-        lambda engine: platform_handoff_evaluator(engine, clock=lambda: at),
-    )
+    _evaluator_built_with(monkeypatch, clock=lambda: at)
 
 
 def test_a_stale_pin_judged_inconclusive_is_evaluated_again_the_next_day_once(

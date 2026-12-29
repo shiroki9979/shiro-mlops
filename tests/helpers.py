@@ -77,8 +77,10 @@ from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import SavedModel, store_directory
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
 
@@ -355,6 +357,44 @@ def gate_verdict(
         "evaluated_at": at,
     }
     return GateVerdict(**{**values, **fields})
+
+
+@dataclasses.dataclass
+class ScoringStandIn:
+    """Stands in for ``evaluate_gate``: reaches ``verdict`` and records each opponent it was asked about.
+
+    A test that uses one asserts on ``opponents``: an injection that stopped working would
+    otherwise leave the real scoring in place unnoticed.
+    """
+
+    verdict: Verdict
+    opponents: list[str | None] = dataclasses.field(default_factory=list)
+
+    def __call__(self, match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+        opponent = match.opponent
+        self.opponents.append(None if opponent is None else opponent.sha256)
+
+        def side(contender: Contender, metric: float) -> ContenderScore:
+            return ContenderScore(
+                contender.sha256, Score(metric), admitted_origins=336, rejected=()
+            )
+
+        return GateEvaluation(
+            verdict=self.verdict,
+            reason="stand-in",
+            provenance=match.provenance,
+            core_metric="mape",
+            scorer_version=1,
+            tolerance=match.task.gate.tolerance
+            if match.provenance is Provenance.PLATFORM
+            else None,
+            window_start=match.as_of - timedelta(days=14),
+            window_end=match.as_of,
+            origins=336,
+            candidate=side(match.candidate, 4.9),
+            opponent=None if opponent is None else side(opponent, 5.1),
+            naive=Score(8.0),
+        )
 
 
 def activation(
