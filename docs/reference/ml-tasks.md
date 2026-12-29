@@ -96,7 +96,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 不在關卡內的規則：
 
-- **負載起點過舊**：屬於 runner 依請求時刻挑選起點的那一步（`StaleLoadAnchorError`）；沒有任何負載時的 `MissingLoadHistoryError` 亦同。
+- **負載起點過舊**：屬於 runner 依請求時刻挑選起點的那一步（`ServingAnchor.resolve`，`StaleLoadAnchorError`）；沒有任何負載時的 `MissingLoadHistoryError` 亦同。
 - **天氣的取得**：預報或降級來源的解析、`OBSERVED` 任務的測站觀測讀取仍由 runner 負責；滾動起點回測則以 2 小時內向後對齊觀測氣象，兩者刻意不同。runner 的順序為：挑選並檢查負載起點、讀取 lookback 內負載、以 `require_load_coverage` 判定負載（不足時不讀天氣）、取得天氣、交給 `admit_prediction_inputs`。因此負載與天氣同時不足時回報負載不足。天氣無法取得（任一代表點無法涵蓋視界，或 lookback 內沒有任何觀測）時，取得步驟直接以其原因（指出代表點或觀測區間）拋 `WeatherUnavailableError`，不進入關卡。
 - **`OBSERVED` 任務的天氣與時間窗完整性**：由任務類型組窗後判定；runner 的 readiness probe 與 `ObservedInputsIncompleteError` 照舊。
 
@@ -116,8 +116,9 @@ Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件�
 | `fit_task(task, data) -> Trained` | 以已讀取且通過門檻的 `TrainingData` 交由任務類型訓練 |
 | `training_table(data)`／`training_data_from_table(task, table)` | 以目標序列與觀測天氣的時間軸聯集將 `TrainingData` 攤平序列化以便跨 run 保存（包含無負載但有觀測天氣的小時），並無損還原：`load` 只保留有 `load_mw` 的列、`weather` 只保留有任一氣象欄位值的列（完全沒有觀測天氣的小時仍為缺口而非 NaN 列），`validation_start` 由還原後的目標小時以相同切分規則重算 |
 | `check_task_ready(task, model, runtime, *, as_of) -> Ready \| InputsUnavailable` | 呼叫端須提供已載入的模型；只回兩態之一。負載起點、任務類型宣告的 `history_coverage` 與完整 168 小時天氣皆可用時回 `Ready`，帶預報運行狀態 `mode`（`ForecastMode`）；`OBSERVED` 任務只需 lookback 內有測站觀測，`mode` 固定 `normal`。上述任一項不可用（`TaskUnavailableError`）時回 `InputsUnavailable`，帶拒絕訊息 `reason`、不帶 `mode`。資料庫錯誤（`SQLAlchemyError`）與其他例外原樣拋出，由 `ServedTasks` 分類（[REST API §2](rest-api.md#2-就緒狀態檢查)） |
-| `prepare_inputs(task, model, runtime, *, as_of, horizon_hours) -> PreparedInputs`／`predict_prepared(model, prepared) -> PredictionOutcome` | `predict_task` 拆成的兩步：先讀取並通過預測輸入關卡（拋出與 `predict_task` 相同的例外），再預測。`PreparedInputs.inputs` 是宣告推出的 `ServingInputs`；宣告相同輸入的模型可共用一份，`predict_prepared` 遇到宣告其他輸入的模型拋 `ValueError`。評估閘門以此讓雙方在每個起點只讀一次輸入（§8） |
-| `predict_task(task, model, runtime, *, as_of, horizon_hours) -> PredictionOutcome` | 拋出 `MissingLoadHistoryError`、`StaleLoadAnchorError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError`、`ObservedInputsIncompleteError`（皆為 `TaskUnavailableError`，API 對應 HTTP 503）；資料庫錯誤（`SQLAlchemyError`）原樣拋出，不得轉為空資料而偽裝成資料缺口（API 同樣對應 503）；結果含負載起點 `load_anchor`、`mode`、預測、逐時天氣與其來源，後三者逐列對應 |
+| `ServingAnchor.resolve(task, runtime, *, as_of) -> ServingAnchor` | 取得預報時刻 `as_of` 與當時 serving 會用的負載起點：`as_of` 以前、當時已知的最新負載小時。沒有任何負載時拋 `MissingLoadHistoryError`；落後 `as_of` 超過任務設定的 `stale_anchor_max_lag_hours` 時拋 `StaleLoadAnchorError`，剛好等於時接受。拿到物件就代表 serving 接受這個負載起點，呼叫端不必再檢查（見[預報時刻與負載起點](#預報時刻與負載起點servinganchor)） |
+| `predict_prepared(model, prepared) -> PredictionOutcome` | 以準備好的輸入預測。`PreparedInputs.inputs` 是準備時的 `ServingInputs`；宣告相同輸入的模型可共用一份，遇到宣告其他輸入的模型拋 `ValueError`。評估閘門以此讓雙方在每個起點只讀一次輸入（§8） |
+| `predict_task(task, model, runtime, *, as_of, horizon_hours) -> PredictionOutcome` | 取得 `ServingAnchor`、準備模型宣告的輸入，再以 `predict_prepared` 預測。拋出 `MissingLoadHistoryError`、`StaleLoadAnchorError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError`、`ObservedInputsIncompleteError`（皆為 `TaskUnavailableError`，API 對應 HTTP 503）；資料庫錯誤（`SQLAlchemyError`）原樣拋出，不得轉為空資料而偽裝成資料缺口（API 同樣對應 503）；結果含負載起點 `load_anchor`、`mode`、預測、逐時天氣與其來源，後三者逐列對應 |
 
 `TaskRuntime` 只持有 runner 讀取的兩個 store，即全台逐時實際負載（`hourly_actual_load`）與 CWA 天氣（`cwa_weather`），不持有 `TimeSeriesRepository`。Dagster 任務管線與已發布預報 asset、API 的 `ServedTasks`、smoke check 與凍結資料的 `open_freeze` 都以 `TaskRuntime.from_composition_root(root)` 建構它：這個唯一的 factory 從 composition root（`src/shiro_mlops/data/repository.py` 的 `TimeSeriesRepository`）取出這兩個 store，不保留 root 的參照；`ServedTasks` 只收 `TaskRuntime`。
 
@@ -125,7 +126,7 @@ runner 經 `TaskRuntime.hourly_actual_load` 取得全台逐時實際負載 store
 
 serving、就緒檢查與 smoke check 的輸入需求（lookback、`history_coverage`、天氣模式、天氣欄位、代表點與權重）取自傳入模型：`DeclaredModel` 一律由 `serving_inputs(model)` 從宣告推出，任務設定的 `[training]` 不參與；尚未改用成品格式的任務類型的模型仍取自 `[training]`（#476 移除）。`check_task_ready` 與 `predict_task` 的 `model` 因此決定讀取範圍。
 
-serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載起點並檢查是否過舊，再只讀 `[anchor - lookback_hours, anchor]` 的負載歷史、取得天氣，交由[預測輸入關卡](#預測輸入關卡tasksprediction_inputspy)判定並裁切負載歷史後才交給任務類型。
+serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與負載起點servinganchor) 取得。
 
 天氣經 `TaskRuntime.cwa_weather` 取得 CWA 天氣 store（`src/shiro_mlops/data/cwa_weather_store.py` 的 `CWAWeatherStore`）：訓練與 `OBSERVED` 任務的觀測天氣由它讀取各代表點的測站觀測，預報天氣的解析則把它交給 `resolve_weather`。兩者都直接收已解析的氣象代表點（`CWALocation`；訓練取自任務設定，serving 取自模型的宣告），測站與預報區皆取自它，觀測結果的 `location` 標其 alias；store 不讀全域 settings 的 CWA 擷取目錄。
 
@@ -136,6 +137,23 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 預報天氣的無覆蓋只以拒絕表達：`resolve_weather` 遇到某代表點某小時的某欄位既沒有七小時內的預報版本、也沒有替代來源時，拋 `WeatherCoverageError`，訊息為 `"{代表點}: No weather coverage for {時刻} {欄位}"`；解析結果 `WeatherResolution` 只在每小時、每欄位皆有值時存在。`horizon_hours < 1` 屬呼叫端違反介面契約，拋一般的 `ValueError`。runner 依輸入需求的代表點順序逐點解析，第一個無覆蓋的代表點即中止；`_resolve_future_weather` 是唯一把 `WeatherCoverageError` 轉成 `WeatherUnavailableError`（同一訊息）的地方，`data/` 不依賴 `tasks/`。加權天氣只接收完整的解析結果，不處理無覆蓋。
 
 預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）只有一個出處：`data/weather_resolution.py` 的 `ForecastMode`（StrEnum，`normal`、`degraded` 兩值；無法產出不是運行狀態，只以上述拒絕表達）。`forecast_mode(sources)` 接受以序列或 mapping 巢狀的來源，在任一數值的來源 `is_substitute` 時回傳 `degraded`，否則 `normal`；`WeatherResolution.mode` 與加權天氣 `WeightedWeather.mode` 都是由各自來源推導的 property，不另存欄位或旗標。多代表點時加權天氣保留每個代表點的來源，因此任一點降級即整次降級（ADR-0012）；觀測天氣路徑的來源全為 `station_observation`，不是替代值，所以 `mode` 為 `normal`。`PredictionOutcome.mode` 型別為 `ForecastMode`，由加權天氣的來源推導；`Ready.mode` 同為 `ForecastMode`，`InputsUnavailable` 不帶 `mode`。
+
+### 預報時刻與負載起點（`ServingAnchor`）
+
+`ServingAnchor` 擁有負載起點規則，`check_task_ready`、`predict_task`、評估閘門（§8）與[滾動起點回測](lab.md#2-滾動起點回測labbacktestpy)都經它取得負載起點與輸入；只有「氣象已知」回測的天氣由回測自備。它以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載起點，之後的讀取都以同一個 `as_of` 為知悉時間：
+
+| 成員 | 行為 |
+| :--- | :--- |
+| `load_anchor` | 負載起點 |
+| `hours_through(target)` | 負載起點到目標小時的時數 |
+| `last_lead_hour(max_horizon_hours)` | serving 從負載起點預測 `max_horizon_hours` 小時所能到達的最後一個提前時數。提前時數從 `as_of` 所在的小時起算，負載起點每落後一小時就少一小時（例：負載起點落後一小時，168 小時的視界到提前 167 小時） |
+| `load_history(lookback_hours)` | 讀取 `[load_anchor - lookback_hours, load_anchor]` 的負載 |
+| `prepare(inputs, *, horizon_hours) -> PreparedInputs` | 依 `ServingInputs` 讀取負載歷史與天氣，交由[預測輸入關卡](#預測輸入關卡tasksprediction_inputspy)判定並裁切；不需要模型。負載不足時不讀天氣。拋出 `InsufficientLoadHistoryError` 或 `WeatherUnavailableError` |
+
+`horizon_hours` 的語意依輸入的天氣模式而定，都從負載起點起算，不從 `as_of` 起算：
+
+- **`FORECAST`**：預測負載起點之後的小時數；必填，`None` 屬呼叫端違反介面契約，拋 `ValueError`。
+- **`OBSERVED`**：評分到負載起點為止最近的小時數；`None` 評分 lookback 內所有可評分的小時。
 
 ## 4. 模型存放（`tasks/model_store.py`）
 
@@ -290,8 +308,9 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 | `DeclaredModel(model, declaration)` | `predict` 交給模型；`save(directory)` 先寫原生模型檔，再寫 `declaration.json` |
 | `read_artifact(directory) -> DeclaredModel` | 解析宣告，交由宣告指名的任務類型 `load(directory, declaration)`；任務類型未註冊時拋 `UnknownTaskTypeError`，原生檔與宣告不一致時拋 `ValueError` |
 | `serving_inputs(declared) -> ServingInputs(requirements, weather)` | 由宣告推出輸入需求與加權天氣（`WeatherSpec`）；天氣欄位不在輸入目錄、或代表點不在擷取目錄時拋 `ValueError` |
+| `task_serving_inputs(task) -> ServingInputs(requirements, weather)` | 由任務設定的 `[training]` 推出平台訓練的模型將會宣告的輸入，不必先訓練；供還沒有模型的呼叫端使用（[滾動起點回測](lab.md#2-滾動起點回測labbacktestpy)的起點檢查）。已有模型時一律用 `serving_inputs` |
 
-一致性測試（`tests/unit/test_task_type_conformance.py`）對 registry（`TASK_TYPES`）的每個任務類型檢查：保存後再載入的預測一致、只寫入非執行格式、輸出欄位符合宣告的輸出契約、輸入需求取自宣告、通過可服務檢查（§7）、載入期間不反序列化 pickle；registry 多出沒有測試案例的任務類型即失敗。每個任務類型在每個格式版本都有一份黃金成品 `tests/fixtures/artifacts/<task_type>/format_v<N>/`，旁邊的 `format_v<N>_predictions.json` 記錄寫出時對一致性測試案例的預測；測試載入黃金成品並比對預測，registry 多出沒有黃金成品的任務類型同樣失敗。
+一致性測試（`tests/unit/test_task_type_conformance.py`）對 registry（`TASK_TYPES`）的每個任務類型檢查：保存後再載入的預測一致、只寫入非執行格式、輸出欄位符合宣告的輸出契約、輸入需求取自宣告、任務設定推出的輸入等於訓練後宣告的、通過可服務檢查（§7）、載入期間不反序列化 pickle；registry 多出沒有測試案例的任務類型即失敗。每個任務類型在每個格式版本都有一份黃金成品 `tests/fixtures/artifacts/<task_type>/format_v<N>/`，旁邊的 `format_v<N>_predictions.json` 記錄寫出時對一致性測試案例的預測；測試載入黃金成品並比對預測，registry 多出沒有黃金成品的任務類型同樣失敗。
 
 ### 6.3 三份清單
 
@@ -380,18 +399,18 @@ serving 以 store 的 `latest_observation(as_of, known_by=as_of)` 取得負載�
 
 ## 8. 評估閘門（`tasks/gate.py`）
 
-平台訓練的結果與交付包要在最近的真實資料上不劣於（交付包：嚴格優於）對手，才能取代它（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定一律由平台重算：雙方都經 runner 的標準路徑（`prepare_inputs`／`predict_prepared`，§3）在每個起點 `T` 以 `as_of=T`、輸入以 `known_by=T` 取用，由輸出契約的評分器（§5）以最終的實際負載評分；成品附帶的評估一概不採信。
+平台訓練的結果與交付包要在最近的真實資料上不劣於（交付包：嚴格優於）對手，才能取代它（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定一律由平台重算：雙方都經 runner 的標準路徑（`ServingAnchor`／`predict_prepared`，§3）在每個起點 `T` 以 `as_of=T`、輸入以 `known_by=T` 取用，由輸出契約的評分器（§5）以最終的實際負載評分；成品附帶的評估一概不採信。
 
 ### 8.1 評估窗與評分
 
 - **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
-- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有起點、每個有實際負載的目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
-- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從起點當下已知的最新負載小時（錨點，`known_by=T`）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。要求配對的提前時數是 1 到評估的起點中錨點落後最少者所能到達的最後一個。起點當下沒有任何已知負載時沒有錨點，預測輸入關卡會拒絕它，它不列入配對檢查；沒有任何有錨點的起點時配對不足。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
+- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有有負載起點的起點、serving 到得了而且有實際負載的每個目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。兩次檢查由 `pair_sufficiency(contract, last_leads, candidate, opponent, actual) -> PairSufficiency(enough_window, enough_pairs)` 一起算出，只收記憶體內的資料；兩次檢查因對手是 naive 基準或模型而有的差異，只在那裡分支。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
+- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從 `ServingAnchor`（§3）在 `as_of=T` 取得的負載起點（錨點）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。起點到得了的最後一個提前時數是 `last_lead_hour(max_horizon_hours)`；要求配對的提前時數是 1 到評估的起點中最遠的那一個。起點當下沒有任何已知負載，或負載起點過舊時，`ServingAnchor` 拒絕它：雙方都以同一個原因記為被拒，它不列入配對檢查；沒有任何有錨點的起點時配對不足。雙方的錨點相同，宣告相同輸入時共用一次讀取。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。`ServingAnchor` 或預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
 
 ### 8.2 勝出規則（`judge`）
 
-`judge(candidate, opponent, rule, *, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`rule` 是 `WinRule(provenance, higher_is_better, tolerance)`，核心指標的比較（第 6、7 條）由它的 `compare` 判定；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `evaluate_gate` 在評估時算出：
+`judge(candidate, opponent, rule, *, enough_window, enough_pairs) -> Judgement(verdict, reason)` 依序判定，第一條成立即定案；`rule` 是 `WinRule(provenance, higher_is_better, tolerance)`，核心指標的比較（第 6、7 條）由它的 `compare` 判定；`Standing(core_metric, admitted_origins=None, qualified=True)` 是一方的結果，`admitted_origins` 為 `None` 表示 naive 基準。`enough_window` 與 `enough_pairs` 是 §8.1 的兩次配對檢查，由 `pair_sufficiency` 算出：
 
 1. 評估窗本身不足（`enough_window` 為否）：`inconclusive`，不論雙方通過關卡的起點數。資料不足不讓候選落敗，資料足夠後重評（例：訓練截止之後只有 10 天的起點）。
 2. 候選通過關卡的起點數少於對手：`failed`，不論核心指標，也不論共同起點上的配對是否足夠（同一組起點，比例與個數等價）。例：對手 310、候選 300，或對手 310、候選 50。對手是 naive 基準時不判。

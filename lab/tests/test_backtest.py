@@ -4,14 +4,17 @@ The source database comes from ``lab/tests/sources.py``: rows carry the knowledg
 the platform gives them, so an origin at HH:15 knows load through HH-1:00.
 """
 
+import math
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 from lab.backtest import (
     BacktestMode,
     BacktestReport,
+    OriginRejectedError,
     origin_runs,
     recursive_regression_params,
     rolling_origin_backtest,
@@ -29,6 +32,8 @@ from lab.tests.sources import (
     runtime_over,
 )
 from pydantic import BaseModel
+from shiro_mlops.core.database import ensure_timescale_hypertables
+from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
@@ -37,8 +42,16 @@ from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     WeatherUnavailableError,
 )
-from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data, predict_task
+from shiro_mlops.tasks.runner import (
+    MissingLoadHistoryError,
+    StaleLoadAnchorError,
+    TaskRuntime,
+    fit_task,
+    load_training_data,
+    predict_task,
+)
 from shiro_mlops.tasks.types.base import TrainingData
+from sqlalchemy import create_engine
 from tests.helpers import hourly_load_with_weather
 
 HORIZON_HOURS = 6
@@ -132,6 +145,21 @@ def test_lead_times_count_from_the_origin_when_the_load_anchor_lags_it(
     )
 
 
+def test_lead_hours_serving_cannot_reach_are_still_predicted(
+    fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
+) -> None:
+    """At 12:15 the load anchor is 11:00, so serving's 168 hours end at lead 167."""
+    next_week = data.load.assign(datetime=data.load["datetime"] + pd.Timedelta(days=7))
+    unseen = next_week[next_week["datetime"] > LAST_HOUR]
+    through_lead_168 = replace(data, load=pd.concat([data.load, unseen], ignore_index=True))
+
+    report = rolling_origin_backtest(fast_task, through_lead_168, [ORIGIN_1], 168, runtime=runtime)
+
+    predicted = report.predictions[ORIGIN_1]
+    assert len(predicted) == 168
+    assert math.isfinite(predicted[-1])
+
+
 def test_a_missing_forecast_falls_back_and_the_report_marks_the_origin_degraded(
     fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
 ) -> None:
@@ -169,6 +197,37 @@ def test_screening_offers_standard_origins_only_once_a_forecast_version_is_store
     assert checks[pd.Timestamp("2026-09-18 00:15")] == "forecast storage"
     assert checks[pd.Timestamp("2026-09-09 00:15")] == "forecast storage"
     assert all(origin.minute == 15 for origin in screening.eligible)
+
+
+def test_screening_trains_no_model(
+    fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
+) -> None:
+    """Without observed weather no model can be trained, yet the standard checks never need it."""
+    untrainable = replace(data, weather=data.weather.iloc[:0])
+    with pytest.raises(ValueError):
+        fit_task(fast_task, untrainable)
+
+    screening = screen_origins(fast_task, untrainable, HORIZON_HOURS, runtime=runtime)
+
+    assert screening == screen_origins(fast_task, data, HORIZON_HOURS, runtime=runtime)
+    assert screening.eligible
+
+
+def test_a_standard_origin_reads_its_prediction_inputs_once(
+    fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
+) -> None:
+    load_store = MagicMock(wraps=runtime.hourly_actual_load)
+
+    rolling_origin_backtest(
+        fast_task,
+        data,
+        [ORIGIN_1],
+        HORIZON_HOURS,
+        runtime=replace(runtime, hourly_actual_load=load_store),
+    )
+
+    assert load_store.latest_observation.call_count == 1
+    assert load_store.series.call_count == 1
 
 
 def test_the_weather_known_mode_needs_no_forecast_and_records_no_forecast_mode(
@@ -217,6 +276,49 @@ def test_an_origin_below_min_history_is_rejected_unless_overridden(
     assert "min_history_hours" in str(exc_info.value)
     assert report.min_history_hours == 24 * 9
     assert report.min_history_overridden is True
+
+
+@pytest.mark.parametrize("mode", list(BacktestMode))
+def test_an_origin_with_a_stale_load_anchor_is_rejected_with_servings_reason(
+    fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData, mode: BacktestMode
+) -> None:
+    """At 12:15 the newest known hour is 11:00, one hour and a quarter behind."""
+    strict = replace(fast_task, stale_anchor_max_lag_hours=1)
+
+    with pytest.raises(OriginRejectedError) as rejection:
+        rolling_origin_backtest(strict, data, [ORIGIN_1], HORIZON_HOURS, runtime=runtime, mode=mode)
+
+    assert rejection.value.check == "load anchor"
+    assert isinstance(rejection.value.__cause__, StaleLoadAnchorError)
+    assert str(rejection.value) == (
+        "Origin 2026-09-19T12:15:00 failed load anchor check: Stale load anchor: latest actual "
+        "load at 2026-09-19T11:00:00 lags request time 2026-09-19T12:15:00 by more than 1 hours."
+    )
+
+
+@pytest.mark.parametrize("mode", list(BacktestMode))
+def test_an_origin_without_any_known_load_is_rejected_with_servings_reason(
+    fast_task: TaskDefinition,
+    runtime: TaskRuntime,
+    data: TrainingData,
+    tmp_path: Path,
+    mode: BacktestMode,
+) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'empty.db'}")
+    ensure_timescale_hypertables(engine)
+    without_load = replace(runtime, hourly_actual_load=HourlyActualLoadStore(engine))
+
+    with pytest.raises(OriginRejectedError) as rejection:
+        rolling_origin_backtest(
+            fast_task, data, [ORIGIN_1], HORIZON_HOURS, runtime=without_load, mode=mode
+        )
+
+    assert rejection.value.check == "load anchor"
+    assert isinstance(rejection.value.__cause__, MissingLoadHistoryError)
+    assert str(rejection.value) == (
+        "Origin 2026-09-19T12:15:00 failed load anchor check: No persisted nationwide load "
+        "history at or before 2026-09-19T12:15:00."
+    )
 
 
 def test_a_gap_in_the_load_known_at_the_origin_fails_lookback_completeness(

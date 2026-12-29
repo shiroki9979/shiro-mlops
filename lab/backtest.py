@@ -8,23 +8,26 @@ number compares directly with the issued forecasts' track record.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from functools import cached_property
-from pathlib import Path
 
 import pandas as pd
 from pydantic import BaseModel
 from shiro_mlops.core.constants import DATETIME_COL, HOURS_PER_DAY, LOAD_MW_COL, SUBJECT_COL
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
-from shiro_mlops.data.hourly_actual_load import ONE_HOUR, is_stale_load_anchor
+from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.features.transformers import merge_weather_features
 from shiro_mlops.tasks import gate
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, training_cutoff
+from shiro_mlops.tasks.artifact import (
+    DeclaredModel,
+    ServingInputs,
+    platform_artifact,
+    task_serving_inputs,
+)
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.gate import ISSUE_MINUTE
 from shiro_mlops.tasks.output_contracts import LOAD_CURVE, ORIGIN_COL
@@ -33,14 +36,14 @@ from shiro_mlops.tasks.prediction_inputs import (
     TaskUnavailableError,
     admit_prediction_inputs,
 )
-from shiro_mlops.tasks.runner import PredictionOutcome, TaskRuntime, fit_task, predict_task
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import (
-    InputRequirements,
-    PredictionData,
-    TrainingData,
-    WeatherInput,
+from shiro_mlops.tasks.runner import (
+    PreparedInputs,
+    ServingAnchor,
+    TaskRuntime,
+    fit_task,
+    predict_prepared,
 )
+from shiro_mlops.tasks.types.base import PredictionData, TrainingData, WeatherInput
 from shiro_mlops.tasks.types.recursive_regression import TASK_TYPE_NAME as RECURSIVE_REGRESSION
 from shiro_mlops.tasks.types.recursive_regression import (
     RecursiveRegressionParams,
@@ -381,29 +384,11 @@ class _BacktestContext:
     mode: BacktestMode
     horizon_hours: int
     min_history_hours: int
-    requirements: InputRequirements
-    data: TrainingData
+    inputs: ServingInputs
 
     @property
     def weather_fields(self) -> list[str]:
-        return list(require_training(self.task).weather.fields)
-
-    @cached_property
-    def inputs_only(self) -> DeclaredModel:
-        """A stand-in that reads the inputs a fitted model of this task declares, without predicting.
-
-        Serving reads what a model's declaration names, and the declaration depends only
-        on the task's recipe, so one fit on the whole training data, validation hours
-        included, declares it for every origin the checks run on.
-        """
-        everything = dataclasses.replace(
-            self.data, validation_start=self.load[DATETIME_COL].max() + ONE_HOUR
-        )
-        model = fit_task(self.task, everything).model
-        declared = platform_artifact(
-            self.task, model, everything, as_of=training_cutoff(everything)
-        )
-        return DeclaredModel(_InputsOnly(), declared.declaration)
+        return list(self.inputs.weather.fields)
 
     @cached_property
     def first_forecast_known_at(self) -> pd.Timestamp | None:
@@ -446,12 +431,12 @@ def _build_context(
     horizon_hours: int,
     min_history_hours: int,
 ) -> _BacktestContext:
-    training = require_training(task)
-    requirements = get_task_type(training.task_type).requirements(training.params)
-    if mode is BacktestMode.STANDARD and requirements.weather is not WeatherInput.FORECAST:
+    inputs = task_serving_inputs(task)
+    weather_input = inputs.requirements.weather
+    if mode is BacktestMode.STANDARD and weather_input is not WeatherInput.FORECAST:
         raise ValueError(
-            f"The standard backtest predicts from forecast weather; {training.task_type} "
-            f"reads {requirements.weather.value} weather."
+            f"The standard backtest predicts from forecast weather; "
+            f"{require_training(task).task_type} reads {weather_input.value} weather."
         )
     load, weather = _prepare_backtest_frames(task, data)
     return _BacktestContext(
@@ -462,8 +447,7 @@ def _build_context(
         mode=mode,
         horizon_hours=horizon_hours,
         min_history_hours=min_history_hours,
-        requirements=requirements,
-        data=data,
+        inputs=inputs,
     )
 
 
@@ -505,10 +489,7 @@ def _collect_origin_forecasts(
 def _evaluate_single_origin(context: _BacktestContext, origin: pd.Timestamp) -> _OriginForecast:
     admitted = _check_origin(context, origin)
     model = _fit_origin(context, origin, admitted)
-    if admitted.prediction_data is None:
-        predictions = _serve(context, model, origin, admitted.anchor, admitted.targets).predictions
-    else:
-        predictions = model.predict(admitted.prediction_data)
+    predictions = _predict(model, admitted.inputs)
     at_targets = predictions.set_index(DATETIME_COL)[PREDICTION_COL].reindex(admitted.targets)
     return _OriginForecast(
         predicted=tuple(float(value) for value in at_targets),
@@ -517,61 +498,54 @@ def _evaluate_single_origin(context: _BacktestContext, origin: pd.Timestamp) -> 
     )
 
 
+def _predict(model: DeclaredModel, inputs: PreparedInputs | PredictionData) -> pd.DataFrame:
+    if isinstance(inputs, PreparedInputs):
+        return predict_prepared(model, inputs).predictions
+    return model.predict(inputs)
+
+
 @dataclass(frozen=True)
 class _AdmittedOrigin:
-    """An origin that passed every check (docs/reference/lab.md §2).
+    """An origin that passed every check (docs/reference/lab.md §2), with what its model predicts on.
 
-    ``prediction_data`` is ``None`` in the standard mode, where ``predict_task`` reads the
-    inputs itself; ``forecast_mode`` is ``None`` in the weather-known mode.
+    ``inputs`` are serving's own ``PreparedInputs`` in the standard mode, and the
+    ``PredictionData`` the backtest built from observed weather in the weather-known mode.
     """
 
-    anchor: pd.Timestamp
+    load_anchor: pd.Timestamp
     targets: pd.DatetimeIndex
     train_load: pd.DataFrame
     horizon_load: pd.DataFrame
-    prediction_data: PredictionData | None
-    forecast_mode: ForecastMode | None
+    inputs: PreparedInputs | PredictionData
+
+    @property
+    def forecast_mode(self) -> ForecastMode | None:
+        return self.inputs.weather.mode if isinstance(self.inputs, PreparedInputs) else None
 
 
 def _check_origin(context: _BacktestContext, origin: pd.Timestamp) -> _AdmittedOrigin:
     """Apply the origin checks (docs/reference/lab.md §2); raise ``OriginRejectedError`` naming the first failure."""
     if context.mode is BacktestMode.STANDARD:
         _require_forecasts_stored(context, origin)
-    anchor = _known_load_anchor(context, origin)
+    at = _serving_anchor(context, origin)
     train_load = _slice_and_validate_origin_history(
         load=context.load,
         origin=origin,
-        anchor=anchor,
+        anchor=at.load_anchor,
         min_history_hours=context.min_history_hours,
     )
     targets = target_hours(origin, context.horizon_hours)
-    prediction_data: PredictionData | None = None
-    forecast_mode: ForecastMode | None = None
-    if context.mode is BacktestMode.STANDARD:
-        forecast_mode = _serve(context, context.inputs_only, origin, anchor, targets).mode
-    else:
-        prediction_data = _admit_weather_known_inputs(context, origin, anchor, targets)
+    inputs = _admit_inputs(context, origin, at, targets[-1])
     horizon_load = _slice_and_validate_horizon_load(
         load=context.load, origin=origin, horizon_times=targets
     )
     return _AdmittedOrigin(
-        anchor=anchor,
+        load_anchor=at.load_anchor,
         targets=targets,
         train_load=train_load,
         horizon_load=horizon_load,
-        prediction_data=prediction_data,
-        forecast_mode=forecast_mode,
+        inputs=inputs,
     )
-
-
-class _InputsOnly:
-    """Stands in for a fitted model so the checks run serving's reads and gate without fitting."""
-
-    def predict(self, data: PredictionData) -> pd.DataFrame:
-        return pd.DataFrame({DATETIME_COL: pd.DatetimeIndex([]), PREDICTION_COL: []})
-
-    def save(self, directory: Path) -> None:
-        raise NotImplementedError("a stand-in for the origin checks is never saved")
 
 
 def _require_forecasts_stored(context: _BacktestContext, origin: pd.Timestamp) -> None:
@@ -587,25 +561,14 @@ def _require_forecasts_stored(context: _BacktestContext, origin: pd.Timestamp) -
         )
 
 
-def _known_load_anchor(context: _BacktestContext, origin: pd.Timestamp) -> pd.Timestamp:
-    """The newest load hour known at ``origin``; like serving, a stale or missing one refuses."""
-    latest = context.runtime.hourly_actual_load.latest_observation(
-        origin.to_pydatetime(), known_by=origin.to_pydatetime(), subject=context.task.subject
-    )
-    if latest is None:
+def _serving_anchor(context: _BacktestContext, origin: pd.Timestamp) -> ServingAnchor:
+    """The load anchor serving predicts from at ``origin``; its refusals fail the load anchor check."""
+    try:
+        return ServingAnchor.resolve(context.task, context.runtime, as_of=origin.to_pydatetime())
+    except TaskUnavailableError as error:
         raise OriginRejectedError(
-            f"Origin {origin.isoformat()} failed load anchor check: no load hour known at the origin.",
-            check="load anchor",
-        )
-    anchor = pd.Timestamp(latest.hour)
-    max_lag_hours = context.task.stale_anchor_max_lag_hours
-    if is_stale_load_anchor(anchor, origin, max_lag_hours):
-        raise OriginRejectedError(
-            f"Origin {origin.isoformat()} failed load anchor check: the newest load hour known "
-            f"at the origin, {anchor.isoformat()}, lags it by more than {max_lag_hours} hours.",
-            check="load anchor",
-        )
-    return anchor
+            f"Origin {origin.isoformat()} failed load anchor check: {error}", check="load anchor"
+        ) from error
 
 
 def _slice_and_validate_origin_history(
@@ -647,57 +610,37 @@ def _slice_and_validate_horizon_load(
     return horizon_load
 
 
-def _serve(
-    context: _BacktestContext,
-    model: DeclaredModel,
-    origin: pd.Timestamp,
-    anchor: pd.Timestamp,
-    targets: pd.DatetimeIndex,
-) -> PredictionOutcome:
-    """``predict_task`` at the origin, through the last target hour; refusals become origin checks."""
+def _admit_inputs(
+    context: _BacktestContext, origin: pd.Timestamp, at: ServingAnchor, last_target: pd.Timestamp
+) -> PreparedInputs | PredictionData:
+    """The mode's prediction inputs through ``last_target``; the gate's refusals become origin checks.
+
+    The hours from the load anchor are not capped at what serving reaches (docs/reference/lab.md §2).
+    """
+    horizon_hours = at.hours_through(last_target)
     try:
-        return predict_task(
-            context.task,
-            model,
-            context.runtime,
-            as_of=origin.to_pydatetime(),
-            horizon_hours=_served_hours(anchor, targets),
-        )
+        if context.mode is BacktestMode.STANDARD:
+            return at.prepare(context.inputs, horizon_hours=horizon_hours)
+        return _admit_weather_known_inputs(context, at, horizon_hours)
     except TaskUnavailableError as error:
         raise _input_rejection(origin, error) from error
-
-
-def _served_hours(anchor: pd.Timestamp, targets: pd.DatetimeIndex) -> int:
-    """Hours from the anchor through the last target hour: serving predicts from the anchor."""
-    return int((targets[-1] - anchor) // pd.Timedelta(hours=1))
 
 
 def _admit_weather_known_inputs(
-    context: _BacktestContext,
-    origin: pd.Timestamp,
-    anchor: pd.Timestamp,
-    targets: pd.DatetimeIndex,
+    context: _BacktestContext, at: ServingAnchor, horizon_hours: int
 ) -> PredictionData:
     """Serving's load history known at the origin, with observed weather on the target hours."""
-    history = context.runtime.hourly_actual_load.series(
-        start=(anchor - pd.Timedelta(hours=context.requirements.lookback_hours)).to_pydatetime(),
-        end=(anchor + ONE_HOUR).to_pydatetime(),
-        known_by=origin.to_pydatetime(),
+    requirements = context.inputs.requirements
+    weather_hours = pd.date_range(at.load_anchor + ONE_HOUR, periods=horizon_hours, freq="h")
+    return admit_prediction_inputs(
+        requirements,
+        anchor=at.load_anchor,
+        load=at.load_history(requirements.lookback_hours),
+        weather=context.aligned_horizon_weather(weather_hours),
+        weather_fields=context.weather_fields,
+        horizon_hours=horizon_hours,
         subject=context.task.subject,
-    ).assign(**{SUBJECT_COL: context.task.subject})
-    weather_hours = pd.date_range(anchor + ONE_HOUR, targets[-1], freq="h")
-    try:
-        return admit_prediction_inputs(
-            context.requirements,
-            anchor=anchor,
-            load=history,
-            weather=context.aligned_horizon_weather(weather_hours),
-            weather_fields=context.weather_fields,
-            horizon_hours=_served_hours(anchor, targets),
-            subject=context.task.subject,
-        )
-    except TaskUnavailableError as error:
-        raise _input_rejection(origin, error) from error
+    )
 
 
 def _input_rejection(origin: pd.Timestamp, error: TaskUnavailableError) -> OriginRejectedError:
@@ -720,10 +663,10 @@ def _fit_origin(
 ) -> DeclaredModel:
     """Train on load and observed weather through the anchor; targets keep their final values.
 
-    The model is declared as platform training at the origin would declare it, so serving
-    reads the inputs its recipe names.
+    The model is declared as platform training at the origin would declare it, so
+    ``predict_prepared`` can refuse one that names other inputs than the checks prepared.
     """
-    anchor = admitted.anchor
+    anchor = admitted.load_anchor
     train_weather = context.weather[context.weather[DATETIME_COL] <= anchor].reset_index(drop=True)
     truncated_data = TrainingData(
         load=admitted.train_load,

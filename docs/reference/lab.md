@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-11
+> - Last Updated: 2026-12-29
 
 ---
 
@@ -68,19 +68,20 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 | 項目 | 標準模式（`BacktestMode.STANDARD`） | 「氣象已知」模式（`BacktestMode.WEATHER_KNOWN`） |
 | :--- | :--- | :--- |
 | 起點 | 模擬的發布時刻 T，對齊已發布預報的排程（每小時第 15 分，`ISSUE_MINUTE`，[Dagster 排程第 6 項](dagster-schedules.md)） | 同左 |
-| 負載起點 | `known_by=T` 下最新已知的小時（知悉時間），落後 T 超過 `stale_anchor_max_lag_hours` 即拒絕，與 serving 相同 | 同左 |
-| lookback 負載 | `known_by=T` 下已知的小時 | 同左 |
-| 天氣 | 照 serving 規則：經 runner `predict_task` 以預報版本、預報版本回退與降級解析 | 目標時段的觀測天氣，以正式的觀測氣象對齊規則（2 小時內向後對齊）填入後交給預測輸入關卡 |
+| 負載起點 | 由 serving 的 [`ServingAnchor`](ml-tasks.md#預報時刻與負載起點servinganchor) 取得：`known_by=T` 下最新已知的小時（知悉時間），落後 T 超過 `stale_anchor_max_lag_hours` 即拒絕 | 同左 |
+| lookback 負載 | 由 `ServingAnchor` 讀取 `known_by=T` 下已知的小時 | 同左 |
+| 天氣 | 照 serving 規則：經 `ServingAnchor.prepare` 以預報版本、預報版本回退與降級解析 | 目標時段的觀測天氣，以正式的觀測氣象對齊規則（2 小時內向後對齊）填入後交給預測輸入關卡 |
 | 提前時數 | 從 T 起算：提前 k 小時的目標為 `floor(T) + k`（`target_hours(T, horizon_hours)`），不足一小時算一小時，與預報實績相同 | 同左 |
 | 用途 | 研究報告的回測結果、評估閘門 | 只作診斷，報告須標明模式 |
 
 - **起點**：`origins` 須為每小時第 15 分的整分時刻，否則拋 `ValueError`；正規化後不得重複，重複時拋 `ValueError`：重複的起點會在每項指標重複計入，`predictions` 卻只保留一筆。
 - **訓練**：每個起點訓練一次，負載與觀測天氣截斷為 `datetime <= 負載起點`，取 `data` 的最終值（ADR-0018 §2.1），`validation_start = 負載起點 + 1h`（驗證集為空）。
-- **預報**：標準模式以 `platform_artifact` 宣告訓練好的模型，呼叫 `predict_task(task, model, runtime, as_of=T, horizon_hours=從負載起點到最後一個目標小時的時數)`，serving 依宣告讀取輸入，serving 的知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以同一套 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
+- **預報**：輸入需求由任務設定推出（`task_serving_inputs(task)`，[ML 任務設定 §6.2](ml-tasks.md#62-寫入與讀取)），時數為負載起點到最後一個目標小時（`ServingAnchor.hours_through`）。標準模式在起點檢查時以 `ServingAnchor.prepare` 準備輸入，知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；訓練後以 `platform_artifact` 宣告模型，再以 `predict_prepared` 直接用同一份輸入預測，不讀第二次，模型宣告的輸入與準備好的不同時拋 `ValueError`。負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以 `ServingAnchor.load_history` 的 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
+- **到得了的提前時數與 serving、閘門的差異**：serving 從負載起點起最多預測 168 小時，負載起點每落後 T 一小時，到得了的最後一個提前時數就少一（`ServingAnchor.last_lead_hour`），評估閘門只評到那裡（[ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)）。回測不截斷也不拒絕：`horizon_hours` 的每個提前時數都預測並計分。例如負載起點落後 1 小時，`horizon_hours=168` 的回測從負載起點預測 169 小時，提前 168 小時是 serving 與閘門都到不了的。接近 168 小時的回測因此可能包含閘門不計的提前時數。
 - **目標**：實際負載取 `data` 的最終值，事後推算的小時同樣有效。
 - **起點有效性**：依序檢查，任一不合格拋 `OriginRejectedError`（`ValueError` 子類別，`check` 屬性為條件名稱）並指出起點與條件；預測輸入關卡與 runner 的拒絕以 `raise ... from error` 包裝，原例外保留於 `__cause__`：
   1. `forecast storage`（只限標準模式）：T 之前已有氣象署預報版本入庫（`CWAWeatherStore.first_forecast_known_at()`）。標準模式可用的起點因此限於預報開始入庫之後。
-  2. `load anchor`：`known_by=T` 下有負載小時，且未落後 T 超過 `stale_anchor_max_lag_hours`。
+  2. `load anchor`：`known_by=T` 下有負載小時，且未落後 T 超過 `stale_anchor_max_lag_hours`。由 `ServingAnchor.resolve` 判定，訊息在起點與條件之後接上它的原因，`__cause__` 為 `MissingLoadHistoryError` 或 `StaleLoadAnchorError`。
   3. `minimum history`：`datetime <= 負載起點` 的有效負載小時數達 `min_history_hours`（預設取任務設定 `training.policies.min_training_hours`）。
   4. `lookback load completeness`：任務類型 `history_coverage` 要求的 lookback 負載完整；訊息附 lookback 內第一個缺負載的小時（`first missing: ...`）。由預測輸入關卡判定。
   5. `horizon weather completeness`：標準模式為 serving 的天氣解析連降級都無法補上的值；「氣象已知」模式為對齊後仍缺值的觀測天氣。由預測輸入關卡判定，訊息指出第一個缺值的目標小時。
@@ -103,7 +104,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 
 | 介面 | 行為 |
 | :--- | :--- |
-| `screen_origins(task, data, horizon_hours, *, runtime, mode=BacktestMode.STANDARD, min_history_hours=None)` | 以上述起點有效性條件逐一檢查凍結資料內每個發布時刻（第一個負載小時起，到最後一個目標小時仍有負載為止，每小時第 15 分），回傳 `OriginScreening`：`eligible` 為 `rolling_origin_backtest` 會接受的全部起點，`rejected` 為其餘起點的 `RejectedOrigin(origin, check, reason)`，`check` 為第一個不合格的條件。標準模式以不預測的替身模型走完 `predict_task` 的讀取與關卡；替身的宣告取自對整份訓練資料訓練一次的模型 |
+| `screen_origins(task, data, horizon_hours, *, runtime, mode=BacktestMode.STANDARD, min_history_hours=None)` | 以上述起點有效性條件逐一檢查凍結資料內每個發布時刻（第一個負載小時起，到最後一個目標小時仍有負載為止，每小時第 15 分），回傳 `OriginScreening`：`eligible` 為 `rolling_origin_backtest` 會接受的全部起點，`rejected` 為其餘起點的 `RejectedOrigin(origin, check, reason)`，`check` 為第一個不合格的條件。標準模式同樣以 `ServingAnchor.prepare` 走完 serving 的讀取與關卡；輸入需求取自任務設定，盤點不訓練任何模型 |
 | `eligible_origins(task, data, horizon_hours, *, runtime, mode=..., min_history_hours=None)` | `screen_origins(...).eligible` |
 | `origin_runs(origins)` | 將排序後的起點分組為相隔一小時的連續區間 `(first, last)` |
 | `split_search_and_eval_origins(eligible, *, horizon_hours, eval_calendar_days, hour_step)` | 只取小時為 `hour_step` 倍數的起點；最後 `eval_calendar_days` 個日曆日為評估起點，搜尋起點為 `<= 第一個評估起點 - horizon_hours` 者，並以 `verify_non_overlapping_target_windows` 驗證；沒有可用的評估或搜尋起點，或 `hour_step` 不在 1–24、`eval_calendar_days`、`horizon_hours` 小於 1 時拋 `ValueError` |

@@ -1,23 +1,26 @@
 """The evaluation gate (評估閘門, ADR-0020 §2.3): does a candidate model beat its opponent?
 
 The platform recomputes every verdict itself. Both models predict through the runner's
-standard path (``predict_task`` with ``as_of=T``, inputs known by T), at every scheduled
+standard path (``ServingAnchor`` with ``as_of=T``, inputs known by T), at every scheduled
 issue time T of the window, and the output contract's scorer scores them against the
 final actual load. Nothing a model carries about its own evaluation is trusted.
 
 - **Window** (``evaluation_window``): issue times later than the later of both training
   cutoffs, in the ``GATE_WINDOW`` ending at ``as_of``, whose first target hour already
-  has actual load. Each origin is predicted as serving predicts it: from the newest
-  load hour known at it (the anchor), for the contract's maximum horizon. Lead hours
-  count from the issue time's hour, so an anchor behind that hour leaves the last
-  lead hours unserved. Every served lead hour needs pairs on ``MIN_PAIR_DAYS``
-  calendar days of the origins the opponent was admitted at (all of them for the
-  naive baseline), or the verdict is ``inconclusive``: too little data never fails a
-  candidate. A pair is a target hour a model predicted that has actual load.
+  has actual load. Each origin is predicted as serving predicts it: from its
+  ``ServingAnchor``, for the contract's maximum horizon. Lead hours count from the issue
+  time's hour, so an anchor behind that hour leaves the last lead hours unserved. An
+  origin without an anchor serving accepts, for want of load or because it is stale, is
+  refused for both sides and asks for no pairs. Every served lead hour needs pairs on
+  ``MIN_PAIR_DAYS`` calendar days of the origins the opponent was admitted at (every one
+  with an anchor for the naive baseline), or the verdict is ``inconclusive``: too little
+  data never fails a candidate. A pair is a target hour a model predicted that has actual
+  load.
 - **Common origins and availability**: in a window long enough, a candidate admitted
   at fewer origins than its opponent fails. The core metric is computed only on origins
   both models were admitted at by the prediction input gate; too few days of pairs
-  from either model on them is ``inconclusive``.
+  from either model on them is ``inconclusive``. ``pair_sufficiency`` decides both
+  pair checks.
 - **Winning** (``judge``): a platform training result wins within the task's
   ``[gate] tolerance`` (a tie goes to the newer model); a hand-off must be strictly
   better. A core metric the window cannot support is ``inconclusive``, never ``failed``.
@@ -66,9 +69,9 @@ from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.tasks.runner import (
     VALIDATION_WINDOW,
     PreparedInputs,
+    ServingAnchor,
     TaskRuntime,
     predict_prepared,
-    prepare_inputs,
 )
 from shiro_mlops.tasks.types.base import PredictionData, TaskModel
 
@@ -92,7 +95,7 @@ class Contender:
 
 @dataclass(frozen=True)
 class RejectedOrigin:
-    """An issue time at which the prediction input gate refused a model, and why."""
+    """An issue time refused by ``ServingAnchor`` or the prediction input gate, and why."""
 
     origin: datetime
     reason: str
@@ -302,6 +305,51 @@ def evaluation_window(
 
 
 @dataclass(frozen=True)
+class PairSufficiency:
+    """The two pair checks ``judge`` takes: on the window itself, then on the common origins."""
+
+    enough_window: bool
+    enough_pairs: bool
+
+
+def pair_sufficiency(
+    contract: OutputContract[Any],
+    last_leads: Mapping[pd.Timestamp, int],
+    candidate: Mapping[pd.Timestamp, pd.DataFrame],
+    opponent: Mapping[pd.Timestamp, pd.DataFrame] | None,
+    actual: pd.DataFrame,
+) -> PairSufficiency:
+    """Whether the window, and then the common origins, hold enough pairs to judge ``contract`` on.
+
+    ``last_leads`` holds the hour of every origin serving can predict at, with the last
+    lead hour it reaches from there. ``candidate`` and ``opponent`` hold what each side
+    predicted at the origins it was admitted at, a subset of those. The window is judged
+    on what the opponent predicted; the naive baseline (``None``), never refused, predicts
+    all that serving reaches.
+    """
+    scoring = _scoring(contract)
+    if opponent is None:
+        in_window, sides = scoring.naive_reach(last_leads), [candidate]
+    else:
+        in_window, sides = opponent, [candidate, opponent]
+    common = _common_origins(sides)
+
+    def enough(predicted: Mapping[pd.Timestamp, pd.DataFrame], origins: set[pd.Timestamp]) -> bool:
+        leads = {hour: lead for hour, lead in last_leads.items() if hour in origins}
+        return scoring.enough_pairs(predicted, leads, actual)
+
+    return PairSufficiency(
+        enough_window=enough(in_window, set(in_window)),
+        enough_pairs=all(enough(predicted, common) for predicted in sides),
+    )
+
+
+def _common_origins(sides: Sequence[Mapping[pd.Timestamp, pd.DataFrame]]) -> set[pd.Timestamp]:
+    """The origin hours every side predicted at."""
+    return set.intersection(*(set(predicted) for predicted in sides))
+
+
+@dataclass(frozen=True)
 class GateMatch:
     """One task's ``candidate`` against ``opponent`` (``None``: the naive baseline) as of a time.
 
@@ -335,11 +383,9 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
         last_actual_hour=None if last_actual is None else last_actual.to_pydatetime(),
     )
     scoring = _scoring(contract)
-    anchors = {origin: _known_anchor(task, runtime, origin) for origin in origins}
-    runs = _predict_at_origins(task, sides, runtime, anchors, scoring, last_actual)
-    common = set(runs[0].predicted)
-    for run in runs[1:]:
-        common &= set(run.predicted)
+    anchors = {origin: _serving_anchor(task, runtime, origin) for origin in origins}
+    runs = _predict_at_origins(sides, anchors, scoring, last_actual)
+    common = _common_origins([run.predicted for run in runs])
     scores = [scoring.score(run, common, actual) for run in runs]
     naive = scoring.naive(runs[0], common, actual)
     opponent_standing = (
@@ -348,17 +394,19 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
         else Standing(scores[1].core_metric, len(runs[1].predicted), scores[1].qualified)
     )
     tolerance = task.gate.tolerance if provenance is Provenance.PLATFORM else None
-    served = _ServedOrigins(
-        {origin.floor("h"): anchor for origin, anchor in anchors.items() if anchor is not None}
+    pairs = pair_sufficiency(
+        contract,
+        _last_leads(anchors, contract.max_horizon_hours),
+        candidate=runs[0].predicted,
+        opponent=None if opponent is None else runs[1].predicted,
+        actual=actual,
     )
     judgement = judge(
         Standing(scores[0].core_metric, len(runs[0].predicted), scores[0].qualified),
         opponent_standing,
         WinRule(provenance, contract.higher_is_better, task.gate.tolerance),
-        enough_window=scoring.window_supports(served, actual)
-        if opponent is None
-        else scoring.enough_pairs(runs[1], served.at(set(runs[1].predicted)), actual),
-        enough_pairs=all(scoring.enough_pairs(run, served.at(common), actual) for run in runs),
+        enough_window=pairs.enough_window,
+        enough_pairs=pairs.enough_pairs,
     )
     results = [
         ContenderScore(side.sha256, score, len(run.predicted), run.rejected)
@@ -464,27 +512,6 @@ class _Run:
     rejected: tuple[RejectedOrigin, ...] = ()
 
 
-@dataclass(frozen=True)
-class _ServedOrigins:
-    """Origin hours serving can predict at, each with its anchor: the newest load hour known then."""
-
-    anchors: Mapping[pd.Timestamp, pd.Timestamp]
-
-    def at(self, origin_hours: set[pd.Timestamp]) -> _ServedOrigins:
-        return _ServedOrigins(
-            {hour: anchor for hour, anchor in self.anchors.items() if hour in origin_hours}
-        )
-
-    def last_served_lead(self, max_horizon_hours: int) -> int:
-        """The last lead hour serving reaches from any of these origins, of which there is one.
-
-        ``max_horizon_hours`` after the anchor is that many lead hours less the hours
-        the anchor is behind the origin's hour.
-        """
-        behind = min((hour - anchor) // ONE_HOUR for hour, anchor in self.anchors.items())
-        return max_horizon_hours - behind
-
-
 class _ForecastContract(Protocol):
     """A contract scoring forecast pairs (``origin``, ``datetime``) against actual load."""
 
@@ -499,18 +526,25 @@ class _ForecastContract(Protocol):
 class _Scoring(Protocol):
     """How the gate predicts a contract's models at an origin, pairs them and scores them."""
 
-    def horizon(self, anchor: pd.Timestamp, last_actual: pd.Timestamp) -> int:
-        """Hours to predict after ``anchor``, the newest load hour known at the origin."""
+    def horizon(self, at: ServingAnchor, last_actual: pd.Timestamp) -> int:
+        """The ``horizon_hours`` to prepare inputs for at ``at``."""
         ...
 
     def injections(self) -> Sequence[str]: ...
 
-    def window_supports(self, origins: _ServedOrigins, actual: pd.DataFrame) -> bool:
-        """Whether a side never refused, the naive baseline, has enough pairs on ``origins``."""
+    def naive_reach(
+        self, last_leads: Mapping[pd.Timestamp, int]
+    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
+        """The hours the naive baseline predicts at every origin of ``last_leads``."""
         ...
 
-    def enough_pairs(self, run: _Run, origins: _ServedOrigins, actual: pd.DataFrame) -> bool:
-        """Whether what ``run`` predicted at ``origins`` holds enough pairs."""
+    def enough_pairs(
+        self,
+        predicted: Mapping[pd.Timestamp, pd.DataFrame],
+        last_leads: Mapping[pd.Timestamp, int],
+        actual: pd.DataFrame,
+    ) -> bool:
+        """Whether what was ``predicted`` at the origins of ``last_leads`` holds enough pairs."""
         ...
 
     def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score: ...
@@ -530,37 +564,37 @@ class _ForecastScoring:
 
     contract: _ForecastContract
 
-    def horizon(self, anchor: pd.Timestamp, last_actual: pd.Timestamp) -> int:
-        last_served_hour = anchor + self.contract.max_horizon_hours * ONE_HOUR
-        return int((min(last_served_hour, last_actual) - anchor) // ONE_HOUR)
+    def horizon(self, at: ServingAnchor, last_actual: pd.Timestamp) -> int:
+        return min(self.contract.max_horizon_hours, at.hours_through(last_actual))
 
     def injections(self) -> Sequence[str]:
         return ()
 
-    def window_supports(self, origins: _ServedOrigins, actual: pd.DataFrame) -> bool:
-        max_horizon = self.contract.max_horizon_hours
-        every_served_hour = pd.DataFrame(
-            [
-                (hour, target)
-                for hour, anchor in origins.anchors.items()
-                for target in pd.date_range(
-                    hour + ONE_HOUR, anchor + max_horizon * ONE_HOUR, freq="h"
-                )
-            ],
-            columns=[ORIGIN_COL, DATETIME_COL],
-        )
-        return self._paired_on_enough_days(every_served_hour, origins, actual)
+    def naive_reach(
+        self, last_leads: Mapping[pd.Timestamp, int]
+    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
+        return {
+            hour: pd.DataFrame(
+                {
+                    ORIGIN_COL: hour,
+                    DATETIME_COL: pd.date_range(
+                        hour + ONE_HOUR, periods=max(last_lead, 0), freq="h"
+                    ),
+                }
+            )
+            for hour, last_lead in last_leads.items()
+        }
 
-    def enough_pairs(self, run: _Run, origins: _ServedOrigins, actual: pd.DataFrame) -> bool:
-        predicted = _frames(run.predicted, set(origins.anchors))
-        return self._paired_on_enough_days(predicted, origins, actual)
-
-    def _paired_on_enough_days(
-        self, predictions: pd.DataFrame, origins: _ServedOrigins, actual: pd.DataFrame
+    def enough_pairs(
+        self,
+        predicted: Mapping[pd.Timestamp, pd.DataFrame],
+        last_leads: Mapping[pd.Timestamp, int],
+        actual: pd.DataFrame,
     ) -> bool:
         """Every served lead hour has targets with actual load from origins on ``MIN_PAIR_DAYS`` dates."""
-        if not origins.anchors:
+        if not last_leads:
             return False
+        predictions = _frames(predicted, set(last_leads))
         origin_hours = pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))
         targets = pd.DatetimeIndex(pd.to_datetime(predictions[DATETIME_COL]))
         paired = targets.isin(pd.DatetimeIndex(pd.to_datetime(actual[DATETIME_COL])))
@@ -571,7 +605,7 @@ class _ForecastScoring:
             }
         )
         days = pairs.groupby("lead")["day"].nunique()
-        served_leads = range(1, origins.last_served_lead(self.contract.max_horizon_hours) + 1)
+        served_leads = range(1, max(last_leads.values()) + 1)
         return bool((days.reindex(served_leads, fill_value=0) >= MIN_PAIR_DAYS).all())
 
     def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
@@ -591,18 +625,25 @@ class _AnomalyScoring:
 
     contract: AnomalyFlag
 
-    def horizon(self, anchor: pd.Timestamp, last_actual: pd.Timestamp) -> int:
+    def horizon(self, at: ServingAnchor, last_actual: pd.Timestamp) -> int:
         return 1
 
     def injections(self) -> Sequence[str]:
         return tuple(SyntheticAnomaly)
 
-    def window_supports(self, origins: _ServedOrigins, actual: pd.DataFrame) -> bool:
-        return len({hour.date() for hour in origins.anchors}) >= MIN_PAIR_DAYS
+    def naive_reach(
+        self, last_leads: Mapping[pd.Timestamp, int]
+    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
+        return {hour: pd.DataFrame({ORIGIN_COL: [hour]}) for hour in last_leads}
 
-    def enough_pairs(self, run: _Run, origins: _ServedOrigins, actual: pd.DataFrame) -> bool:
-        admitted = set(origins.anchors) & set(run.predicted)
-        return len({hour.date() for hour in admitted}) >= MIN_PAIR_DAYS
+    def enough_pairs(
+        self,
+        predicted: Mapping[pd.Timestamp, pd.DataFrame],
+        last_leads: Mapping[pd.Timestamp, int],
+        actual: pd.DataFrame,
+    ) -> bool:
+        """Origins on ``MIN_PAIR_DAYS`` dates were predicted at; each scores one window."""
+        return len({hour.date() for hour in last_leads if hour in predicted}) >= MIN_PAIR_DAYS
 
     def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
         return self.contract.score(
@@ -638,33 +679,30 @@ def _frames(
 
 
 def _predict_at_origins(
-    task: TaskDefinition,
     sides: Sequence[Contender],
-    runtime: TaskRuntime,
-    anchors: Mapping[pd.Timestamp, pd.Timestamp | None],
+    anchors: Mapping[pd.Timestamp, ServingAnchor | TaskUnavailableError],
     scoring: _Scoring,
     last_actual: pd.Timestamp | None,
 ) -> list[_Run]:
     """Each side's predictions at every origin through the runner's standard path.
 
-    Sides declaring the same inputs share one read of them per origin; a refused
-    origin is recorded with the input gate's reason.
-    An origin without an anchor is asked from its own hour: the input gate
-    refuses it whatever the horizon.
+    Sides declaring the same inputs share one read of them per origin. A refused origin is
+    recorded with the runner's reason, for both sides when ``ServingAnchor`` refuses it.
     """
     runs = [_Run() for _ in sides]
     rejected: list[list[RejectedOrigin]] = [[] for _ in sides]
-    for origin, anchor in anchors.items():
+    for origin, at in anchors.items():
         assert last_actual is not None, "an origin in the window implies actual load"
         hour = origin.floor("h")
-        horizon = scoring.horizon(hour if anchor is None else anchor, last_actual)
         prepared: dict[ServingInputs, PreparedInputs | TaskUnavailableError] = {}
         for side, run, refused in zip(sides, runs, rejected, strict=True):
             inputs = serving_inputs(side.model)
-            if inputs not in prepared:
-                prepared[inputs] = _prepare(task, side.model, runtime, origin, horizon)
-            found = prepared[inputs]
             try:
+                if isinstance(at, TaskUnavailableError):
+                    raise at
+                if inputs not in prepared:
+                    prepared[inputs] = _prepare(at, inputs, scoring.horizon(at, last_actual))
+                found = prepared[inputs]
                 if isinstance(found, TaskUnavailableError):
                     raise found
                 predicted = _labelled(side.model, found, hour)
@@ -683,26 +721,32 @@ def _predict_at_origins(
     return runs
 
 
-def _known_anchor(
+def _serving_anchor(
     task: TaskDefinition, runtime: TaskRuntime, origin: pd.Timestamp
-) -> pd.Timestamp | None:
-    """The newest load hour known at ``origin``, which serving predicts from; ``None`` without any."""
-    at = origin.to_pydatetime()
-    latest = runtime.hourly_actual_load.latest_observation(at, known_by=at, subject=task.subject)
-    return None if latest is None else pd.Timestamp(latest.hour)
+) -> ServingAnchor | TaskUnavailableError:
+    """Where serving predicts from at ``origin``, or its refusal, the same for every side."""
+    try:
+        return ServingAnchor.resolve(task, runtime, as_of=origin.to_pydatetime())
+    except TaskUnavailableError as error:
+        return error
+
+
+def _last_leads(
+    anchors: Mapping[pd.Timestamp, ServingAnchor | TaskUnavailableError], max_horizon_hours: int
+) -> dict[pd.Timestamp, int]:
+    """The last lead hour serving reaches from each origin's hour, without the refused origins."""
+    return {
+        origin.floor("h"): at.last_lead_hour(max_horizon_hours)
+        for origin, at in anchors.items()
+        if isinstance(at, ServingAnchor)
+    }
 
 
 def _prepare(
-    task: TaskDefinition,
-    model: DeclaredModel,
-    runtime: TaskRuntime,
-    origin: pd.Timestamp,
-    horizon: int,
+    at: ServingAnchor, inputs: ServingInputs, horizon: int
 ) -> PreparedInputs | TaskUnavailableError:
     try:
-        return prepare_inputs(
-            task, model, runtime, as_of=origin.to_pydatetime(), horizon_hours=horizon
-        )
+        return at.prepare(inputs, horizon_hours=horizon)
     except TaskUnavailableError as error:
         return error
 
