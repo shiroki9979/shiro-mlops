@@ -178,6 +178,42 @@ def test_high_load_alert_without_any_high_load_hour_cannot_be_computed() -> None
     assert HIGH_LOAD_ALERT.score(predictions, actual).core_metric is None
 
 
+def test_high_load_alert_ignores_pairs_outside_the_committed_lead_hours() -> None:
+    """Leads 1 and 168 are high load and flagged: F1 1. The load at leads 0 and -1 (672, 671)
+    and at lead 169 is high too but not flagged; scored, those misses would cut the F1 to 4/7."""
+    actual = _alert_actual([700.0] * 169)
+    predictions = pd.DataFrame(
+        {
+            "origin": [ORIGIN] * 5,
+            "datetime": [_lead(-1), _lead(0), _lead(1), _lead(168), _lead(169)],
+            "is_high_load": [False, False, True, True, False],
+            "probability": [0.0, 0.0, 1.0, 1.0, 0.0],
+            "threshold_mw": [P90_OF_ONE_TO_672] * 5,
+        }
+    )
+
+    score = HIGH_LOAD_ALERT.score(predictions, actual)
+
+    assert score.core_metric == pytest.approx(1.0)
+    assert score.metrics["pairs"] == 2
+
+
+def test_high_load_alert_with_high_load_only_outside_the_lead_hours_cannot_be_computed() -> None:
+    """The load at lead 0 (672) is high and flagged, but the only committed lead hour is low."""
+    actual = _alert_actual([500.0])
+    predictions = pd.DataFrame(
+        {
+            "origin": [ORIGIN] * 2,
+            "datetime": [_lead(0), _lead(1)],
+            "is_high_load": [True, False],
+            "probability": [1.0, 0.0],
+            "threshold_mw": [P90_OF_ONE_TO_672] * 2,
+        }
+    )
+
+    assert HIGH_LOAD_ALERT.score(predictions, actual).core_metric is None
+
+
 def test_high_load_alert_naive_baseline_asks_whether_the_hour_a_week_earlier_was_high() -> None:
     """Lead 1 looks back to hour 504 (load 505, low); lead 101 to hour 604 (load 605, high)."""
     actual = _alert_actual([])
