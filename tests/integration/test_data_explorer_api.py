@@ -90,23 +90,14 @@ def test_legacy_features_latest_is_removed(explorer_client) -> None:
     assert client.get("/features/latest").status_code == 404
 
 
-LIST_PATHS = [
-    "/data/power/load",
-    "/data/power/supply-demand",
-    "/data/power/regional",
-    "/data/power/units",
-    "/data/weather/observations",
-    "/data/weather/forecasts",
-    "/data/audits/cwa-observations",
-    "/data/audits/cwa-forecasts",
-]
+LIST_PATHS = [dataset.api_path for dataset in DATASETS.values()]
 
 
 @pytest.mark.parametrize("path", LIST_PATHS)
 def test_every_list_is_unavailable_when_disabled(
     explorer_client, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    """未啟用時一律回 404，參數有錯也不例外，不透露端點存在。"""
+    """未啟用時一律回 404，參數有錯也不例外。"""
     client, _ = explorer_client
     monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", False)
     monkeypatch.setattr(settings, "ENVIRONMENT", "test")

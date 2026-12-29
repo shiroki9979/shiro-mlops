@@ -56,6 +56,9 @@ class Filter:
         """Validate `value` and return the WHERE clauses that apply it."""
         raise NotImplementedError
 
+    def validate_before_version(self, value: str) -> None:
+        """Refuse a `value` version resolution could not read; other filters wait for `clause`."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class Exact(Filter):
@@ -115,13 +118,13 @@ class JsonContains(Filter):
 class Flag(Filter):
     """A switch read by the dataset's version resolution; it adds no SQL of its own.
 
-    Version resolution runs before any `clause`, so the list request validates it up front.
+    Version resolution runs before any `clause`, so its value is refused before that.
     """
 
     def clause(self, db: ExplorerDb, value: str) -> Clauses:
         return [], {}
 
-    def validate(self, value: str) -> None:
+    def validate_before_version(self, value: str) -> None:
         try:
             parse_flag(value)
         except ValueError as exc:
@@ -279,6 +282,7 @@ class Dataset:
     id: str
     label: str
     href: str
+    # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): apiPath per dataset, and seriesApiPath, which adds `/series`.
     api_path: str
     list_description: str
     # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): maxDays and cadenceSeconds per dataset.

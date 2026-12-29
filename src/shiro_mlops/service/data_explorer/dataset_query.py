@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shiro_mlops.service.data_explorer.cursor import decode_cursor_filters
 from shiro_mlops.service.data_explorer.dataset_status import judge_status
 from shiro_mlops.service.data_explorer.datasets import DATASETS
-from shiro_mlops.service.data_explorer.datasets.definition import Dataset, Flag, Row
+from shiro_mlops.service.data_explorer.datasets.definition import Dataset, Row
 from shiro_mlops.service.data_explorer.db import ExplorerDb
 from shiro_mlops.service.data_explorer.errors import DatabaseUnavailableError
 from shiro_mlops.service.data_explorer.gap_scan import GapScan
@@ -56,17 +56,17 @@ def validate_list_request(dataset: Dataset, query: Mapping[str, str]) -> ListReq
     without one, the window, before any database read: a version resolver reads the switches,
     then the database, to pin a version."""
     params = list_params(dataset, query)
-    _validate_flags(dataset, params)
+    _validate_before_version(dataset, params)
     cursor_filters = _validate_cursor(dataset, params)
     if cursor_filters is None:
         resolve_window(params.get("start"), params.get("end"), dataset.max_days)
     return ListRequest(params, cursor_filters)
 
 
-def _validate_flags(dataset: Dataset, params: Mapping[str, str]) -> None:
+def _validate_before_version(dataset: Dataset, params: Mapping[str, str]) -> None:
     for item in dataset.filters:
-        if isinstance(item, Flag) and item.name in params:
-            item.validate(params[item.name])
+        if item.name in params:
+            item.validate_before_version(params[item.name])
 
 
 def _validate_cursor(dataset: Dataset, params: dict[str, str]) -> dict[str, Any] | None:

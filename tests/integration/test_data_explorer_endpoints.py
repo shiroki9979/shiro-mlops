@@ -136,7 +136,7 @@ LIST_DESCRIPTIONS = {
 
 SERIES_RULES = {
     "/data/power/load/series": "a machine-readable `suggested_bucket`",
-    "/data/power/supply-demand/series": "whose distance\nis the supply margin",
+    "/data/power/supply-demand/series": "is the supply margin",
     "/data/power/regional/series": "there is no four-region total",
     "/data/power/units/series": "Members sharing a timestamp are summed first",
     "/data/weather/observations/series": "Stations are never combined",

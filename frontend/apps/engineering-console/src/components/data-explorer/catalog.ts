@@ -26,6 +26,7 @@ export type ExplorerGroupOption = keyof Messages['explorer']['chart']['groupOpti
 // What a dataset supplies to get a chart card; bucketing, limits and gap bands are shared.
 export interface ExplorerChartConfig {
   type: ExplorerChartType
+  // SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py, src/shiro_mlops/service/data_explorer/datasets/weather.py, src/shiro_mlops/service/data_explorer/datasets/audits.py): each Dataset's api_path plus `/series`.
   seriesApiPath: string
   // Default `fields`; URL `fields` among `fieldOptions` take precedence, and a chart without them always draws these.
   fields: ExplorerFieldKey[]
@@ -67,6 +68,7 @@ export interface ExplorerDatasetConfig {
   id: ExplorerDatasetId
   path: string
   navGroup: ExplorerNavGroup
+  // SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py, src/shiro_mlops/service/data_explorer/datasets/weather.py, src/shiro_mlops/service/data_explorer/datasets/audits.py): each Dataset's api_path, the list endpoint.
   apiPath: string
   columns: ExplorerFieldKey[]
   filters: ExplorerFilterField[]

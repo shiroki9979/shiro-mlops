@@ -101,12 +101,6 @@ def _log_persistence_unavailable(exc: Exception) -> None:
     )
 
 
-def _run_list(request: Request, dataset: Dataset) -> ListEnvelope:
-    _ensure_enabled()
-    with _explorer_errors():
-        return DatasetQuery(_engine(request)).list(dataset, _query_params(request))
-
-
 _TEXT_REFUSAL: dict[str, Any] = {
     "description": "Refused parameters, named in the text",
     "content": {
@@ -193,6 +187,12 @@ def _text_documented_as(**schema: object) -> object:
     return Annotated[str | None, WithJsonSchema(schema)]
 
 
+def _run_list(request: Request, dataset: Dataset) -> ListEnvelope:
+    _ensure_enabled()
+    with _explorer_errors():
+        return DatasetQuery(_engine(request)).list(dataset, _query_params(request))
+
+
 def _series_endpoint(dataset: Dataset, options: SeriesOptions) -> Callable[..., SeriesResponse]:
     def endpoint(
         request: Request,
@@ -264,9 +264,9 @@ def _run_series(
     request: Request,
     dataset: Dataset,
     *,
-    fields: Sequence[StrEnum] | None = None,
+    fields: Sequence[StrEnum] | None,
     bucket: Bucket,
-    agg: Agg | None = None,
+    agg: Agg | None,
 ) -> SeriesResponse:
     _ensure_enabled()
     with _explorer_errors():
