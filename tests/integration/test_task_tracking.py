@@ -7,9 +7,11 @@ import pytest
 from mlflow import MlflowClient
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.pipelines.tracking import log_training_run
+from shiro_mlops.pipelines.tracking import MODEL_ARTIFACT_PATH, log_training_run
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
+from tests.helpers import store_golden_artifact
 
 OTHER_TASK = "evening_peak_forecast"
 
@@ -54,6 +56,20 @@ def test_training_run_is_logged_to_the_task_experiment_and_registered_under_its_
     assert [(str(version.version), version.run_id) for version in versions] == [
         (tracked.model_version, tracked.run_id)
     ]
+
+
+def test_a_stored_model_downloaded_from_mlflow_still_hashes_to_its_sha256(
+    client: MlflowClient, tmp_path: Path
+) -> None:
+    """docs/how-to/recover-training-after-load-cold-start.md §7 restores a platform model from it."""
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    models_root = tmp_path / "models"
+    sha256 = store_golden_artifact(models_root, task.task_id)
+    tracked = _run(task, model_directory(models_root, task.task_id, sha256), client, tmp_path)
+
+    downloaded = client.download_artifacts(tracked.run_id, MODEL_ARTIFACT_PATH)
+
+    assert model_directory_sha256(Path(downloaded)) == sha256
 
 
 def test_each_task_owns_a_separate_experiment_and_registered_model(

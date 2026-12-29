@@ -206,6 +206,22 @@ def test_submitting_the_same_bytes_again_keeps_one_copy_and_records_both(host: H
     assert len(HandoffStore(host.engine).history()) == 2
 
 
+def test_submitting_a_served_package_again_restores_its_missing_directory(host: Host) -> None:
+    """The remedy docs/how-to/recover-training-after-load-cold-start.md §7 gives for a hand-off."""
+    package = host.package(host.merged_revision(), host.freeze())
+    desk = host.desk()
+    first = desk.submit(package)
+    sha256 = first.directory.name
+    _activate(host, sha256, Provenance.HANDOFF, hours=1)
+    shutil.rmtree(first.directory)
+    assert not desk.models.snapshot(TASK).serving_is_stored
+
+    desk.submit(package)
+
+    assert desk.models.snapshot(TASK).serving_is_stored
+    assert model_directory_sha256(first.directory) == sha256
+
+
 def _verdict(
     host: Host, candidate: str, verdict: Verdict, *, opponent: str | None, at: datetime
 ) -> int:
