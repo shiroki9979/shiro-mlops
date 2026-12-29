@@ -204,6 +204,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `history`、`verdicts`、`stored` | 讀到的生效紀錄、閘門判定（都是由舊到新）與存放的目錄 |
 
 - **開啟**：`open_model_versions(engine, *, models_root, handoffs_root, serving_dir, clock=taiwan_now) -> ModelVersions`。Dagster（`platform_model_versions`）、API、smoke check 與交付指令都經它建構，各自傳入自己的路徑；`serving_dir` 是期望狀態檔的目錄，`clock` 是寫生效紀錄的時鐘。開啟不接軌：既有模型接軌（§4）是另外一步，只有 Dagster 的 `platform_model_versions` 會做。
+- **快照的鎖**：快照在該任務平台模型的共享鎖（§4）內先列目錄、再讀紀錄。接軌進行中取快照會等它完成，不會在寫生效紀錄與搬目錄之間看到「有生效紀錄、成品不在存放區」。沒有鎖檔時不加鎖，唯讀掛載模型目錄的讀者也能取。持有同一任務排他鎖的程式不得取快照，否則會自我死結。
 - **期望狀態與核對**：`desired_state(task_id)` 讀期望狀態檔（§9.1），`plan`、`reconcile` 把它和一份快照比對（§9.2）。只有這三個操作讀期望狀態檔；檔案讀不到時，快照與它的答案不受影響。
 - **載入**：平台載入模型只有這三個操作，以身分指名，出處種類與根目錄由 `ModelVersions` 決定。強度只有一種：成品在存放區、雜湊等於目錄名、通過可服務檢查（§7，以被指名的 SHA 為 `expected_sha256`），才載入。檢查與載入在任務的同一把共享鎖內進行。
 

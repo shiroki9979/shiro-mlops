@@ -216,7 +216,15 @@ def _is_stored(models: ModelVersions) -> bool:
     return models.serving_model_is_stored(TASK.task_id)
 
 
-@pytest.mark.parametrize("read", [_loaded_sha256, _is_stored])
+def _snapshot_has_it_stored(models: ModelVersions) -> bool:
+    versions = models.snapshot(TASK.task_id)
+    serving = versions.serving
+    return serving is not None and versions.is_stored(
+        serving.model_sha256, serving.activation.provenance
+    )
+
+
+@pytest.mark.parametrize("read", [_loaded_sha256, _is_stored, _snapshot_has_it_stored])
 def test_a_reader_waits_for_an_adoption_and_then_finds_the_adopted_model(
     models: ModelVersions,
     tmp_path: Path,
