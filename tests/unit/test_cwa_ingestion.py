@@ -28,6 +28,9 @@ from tests.scenarios.cwa_ingestion_status import (
     assert_python_and_sql_judge_alike,
 )
 
+FORECAST_FILE_API_URL = "https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/F-D0047-089"
+FORECAST_STORAGE_URL = "https://cwaopendata.s3.ap-northeast-1.amazonaws.com/forecast.xml"
+
 
 def _observation_payload() -> dict:
     return {
@@ -85,6 +88,21 @@ def _forecast_file_payload() -> str:
 </cwaopendata>"""
 
 
+def _serving_forecast_file(
+    content: str = "", location: str = FORECAST_STORAGE_URL
+) -> tuple[httpx.MockTransport, list[httpx.Request]]:
+    """Redirect the file API to `location`, and serve `content` from every other URL."""
+    requested: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requested.append(request)
+        if request.url.copy_with(query=None) == FORECAST_FILE_API_URL:
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(200, content=content.encode())
+
+    return httpx.MockTransport(respond), requested
+
+
 def test_default_cwa_location_catalog_uses_stable_source_ids() -> None:
     assert DEFAULT_CWA_LOCATIONS["Taipei"].station_id == "466920"
     assert DEFAULT_CWA_LOCATIONS["Taipei"].geocode == "63000000"
@@ -101,156 +119,61 @@ def test_location_allowlist_can_be_overridden_as_one_mapping() -> None:
     assert settings.cwa_locations["Metro"].geocode == "456"
 
 
-def test_client_fetches_versioned_forecast_from_cwa_file_api(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_client_fetches_versioned_forecast_from_cwa_file_api() -> None:
     """Forecast versions must come from the source file, not flattened REST data."""
-    file_url = "https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/F-D0047-089"
-    object_url = "https://cwaopendata.s3.ap-northeast-1.amazonaws.com/forecast.xml"
     api_key = secrets.token_urlsafe()
-    requests: list[tuple[str, dict]] = []
+    transport, requested = _serving_forecast_file(_forecast_file_payload())
 
-    class Response:
-        def __init__(
-            self,
-            text: str,
-            headers: dict[str, str] | None = None,
-            status_code: int = 200,
-        ) -> None:
-            self.text = text
-            self.headers = headers or {}
-            self.status_code = status_code
-
-        def raise_for_status(self) -> None:
-            if self.status_code >= 300:
-                raise RuntimeError("Redirect response")
-
-    class FileClient:
-        def __init__(self, **_: object) -> None:
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            return None
-
-        def get(self, url: str, **kwargs: object) -> Response:
-            requests.append((url, kwargs))
-            if url == file_url:
-                return Response("", {"location": object_url}, status_code=302)
-            if url == object_url:
-                return Response(_forecast_file_payload())
-            raise AssertionError(f"Unexpected CWA URL: {url}")
-
-    monkeypatch.setattr("shiro_mlops.data.cwa_client.httpx.Client", FileClient)
-
-    release = CWAClient(api_key=api_key).fetch_forecast_release("F-D0047-089")
+    release = CWAClient(api_key=api_key, transport=transport).fetch_forecast_release("F-D0047-089")
 
     assert release.issued_at == pd.Timestamp("2026-09-15 05:00:00")
     assert release.source_updated_at == pd.Timestamp("2026-09-15 05:30:00")
     assert release.forecasts[0].temperature_c == 31.0
     assert release.raw_payload == _forecast_file_payload()
-    assert requests == [
-        (file_url, {"params": {"Authorization": api_key}, "follow_redirects": False}),
-        (object_url, {}),
+    assert [str(request.url) for request in requested] == [
+        f"{FORECAST_FILE_API_URL}?Authorization={api_key}",
+        FORECAST_STORAGE_URL,
     ]
+    assert "authorization" not in requested[1].headers
 
 
-def test_client_rejects_unapproved_forecast_file_redirect(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_client_rejects_unapproved_forecast_file_redirect() -> None:
     """CWA forecast downloads must not redirect credentials to unapproved hosts."""
-    requests: list[str] = []
-
-    class Response:
-        status_code = 302
-        headers = {"location": "https://untrusted.example/forecast.xml"}
-
-        def raise_for_status(self) -> None:
-            return None
-
-    class FileClient:
-        def __init__(self, **_: object) -> None:
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            return None
-
-        def get(self, url: str, **_: object) -> Response:
-            requests.append(url)
-            return Response()
-
-    monkeypatch.setattr("shiro_mlops.data.cwa_client.httpx.Client", FileClient)
+    transport, requested = _serving_forecast_file(location="https://untrusted.example/forecast.xml")
 
     with pytest.raises(ValueError, match="not an approved HTTPS target"):
-        CWAClient().fetch_forecast_release("F-D0047-089")
+        CWAClient(transport=transport).fetch_forecast_release("F-D0047-089")
 
-    assert requests == ["https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/F-D0047-089"]
+    assert [request.url.host for request in requested] == ["opendata.cwa.gov.tw"]
 
 
-def test_client_does_not_expose_authorization_in_file_request_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_client_does_not_expose_authorization_in_file_request_errors() -> None:
     """Failed file requests must not echo the authorization query value."""
-
-    class Response:
-        status_code = 401
-
-        def raise_for_status(self) -> None:
-            raise RuntimeError("https://example.test/?Authorization=sensitive-query-value")
-
-    class FileClient:
-        def __init__(self, **_: object) -> None:
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            return None
-
-        def get(self, *_: object, **__: object) -> Response:
-            return Response()
-
-    monkeypatch.setattr("shiro_mlops.data.cwa_client.httpx.Client", FileClient)
+    api_key = secrets.token_hex(8)
+    transport = httpx.MockTransport(lambda _: httpx.Response(401))
 
     with pytest.raises(ValueError, match="got 401") as exc_info:
-        CWAClient().fetch_forecast_release("F-D0047-089")
+        CWAClient(api_key=api_key, transport=transport).fetch_forecast_release("F-D0047-089")
 
-    assert "sensitive-query-value" not in str(exc_info.value)
+    assert api_key not in str(exc_info.value)
 
 
 @pytest.mark.parametrize("status_code", [401, 429, 503])
 def test_client_does_not_expose_authorization_in_observation_request_errors(
-    monkeypatch: pytest.MonkeyPatch, status_code: int
+    status_code: int,
 ) -> None:
     """httpx names the full URL, query string included, when it raises for a status."""
     api_key = secrets.token_hex(8)
-
-    def refuse(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(status_code, request=request)
-
-    transport = httpx.MockTransport(refuse)
-    real_client = httpx.Client
-    monkeypatch.setattr(
-        "shiro_mlops.data.cwa_client.httpx.Client",
-        lambda **kwargs: real_client(transport=transport, **kwargs),
-    )
+    transport = httpx.MockTransport(lambda _: httpx.Response(status_code))
 
     with pytest.raises(ValueError, match=f"got {status_code}") as exc_info:
-        CWAClient(api_key=api_key).fetch_observation_batch()
+        CWAClient(api_key=api_key, transport=transport).fetch_observation_batch()
 
     assert api_key not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
 
 
-def test_client_parses_a_successful_observation_response(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_client_parses_a_successful_observation_response() -> None:
     api_key = secrets.token_hex(8)
     requested: list[httpx.URL] = []
 
@@ -258,22 +181,14 @@ def test_client_parses_a_successful_observation_response(
         requested.append(request.url)
         return httpx.Response(200, json=_observation_payload(), request=request)
 
-    transport = httpx.MockTransport(answer)
-    real_client = httpx.Client
-    monkeypatch.setattr(
-        "shiro_mlops.data.cwa_client.httpx.Client",
-        lambda **kwargs: real_client(transport=transport, **kwargs),
-    )
-
-    batch = CWAClient(api_key=api_key).fetch_observation_batch()
+    client = CWAClient(api_key=api_key, transport=httpx.MockTransport(answer))
+    batch = client.fetch_observation_batch()
 
     assert [observation.station_id for observation in batch.observations] == ["466920"]
     assert requested[0].params["Authorization"] == api_key
 
 
-def test_client_rejects_xml_entities_in_forecast_files(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_client_rejects_xml_entities_in_forecast_files() -> None:
     """Forecast XML parsing must reject entity declarations from external input."""
     payload = """<!DOCTYPE cwaopendata [<!ENTITY unsafe "unsafe">]>
 <cwaopendata>
@@ -285,10 +200,10 @@ def test_client_rejects_xml_entities_in_forecast_files(
     <Locations><Location><Geocode>63000000</Geocode><LocationName>&unsafe;</LocationName></Location></Locations>
   </Dataset>
 </cwaopendata>"""
-    monkeypatch.setattr(CWAClient, "_fetch_forecast_file", lambda *_: payload)
+    transport, _ = _serving_forecast_file(payload)
 
     with pytest.raises(DefusedXmlException):
-        CWAClient().fetch_forecast_release("F-D0047-089")
+        CWAClient(transport=transport).fetch_forecast_release("F-D0047-089")
 
 
 def test_client_rejects_unapproved_forecast_file_api_url() -> None:

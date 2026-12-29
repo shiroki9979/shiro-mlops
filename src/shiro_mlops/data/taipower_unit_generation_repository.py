@@ -12,7 +12,6 @@ from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize
 from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationBatch,
     TaipowerUnitGenerationSnapshot,
-    is_valid_unit_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,10 +55,6 @@ class TaipowerUnitGenerationRepository:
         int
             Number of unit snapshots written.
         """
-        for snapshot in batch.snapshots:
-            _validate_unit_identity(snapshot.unit_type, "unit_type")
-            _validate_unit_identity(snapshot.unit_name, "unit_name")
-
         header_stmt = text(
             f"""
             INSERT INTO {_BATCH_TABLE} (observed_at, raw_payload)
@@ -188,9 +183,3 @@ def _snapshot_from_row(row: RowMapping) -> TaipowerUnitGenerationSnapshot:
         ),
         remark=row["remark"],
     )
-
-
-def _validate_unit_identity(value: str | None, field_name: str) -> None:
-    """Ensure unit identification fields are non-empty and not dummy placeholders."""
-    if not is_valid_unit_identity(value):
-        raise ValueError(f"Invalid {field_name} in snapshot: {value!r}")
