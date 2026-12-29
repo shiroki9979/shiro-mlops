@@ -506,20 +506,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "checks", nargs="*", metavar="check", help=f"any of {', '.join(CHECKS)} (default: all)"
     )
-    range_checks = [name for name, check in CHECKS.items() if isinstance(check, RangeCheck)]
-    range_names = ", ".join(range_checks)
+    range_check_names = [name for name, check in CHECKS.items() if isinstance(check, RangeCheck)]
+    range_check_list = ", ".join(range_check_names)
     parser.add_argument(
-        "--base", help=f"base ref for {range_names}, e.g. origin/dev or a PR base SHA"
+        "--base", help=f"base ref for {range_check_list}, e.g. origin/dev or a PR base SHA"
     )
     parser.add_argument(
-        "--head", default="HEAD", help=f"head ref for {range_names} (default: HEAD)"
+        "--head", default="HEAD", help=f"head ref for {range_check_list} (default: HEAD)"
     )
     args = parser.parse_args(argv)
     for name in args.checks:
         if name not in CHECKS:
             parser.error(f"unknown check {name!r} (choose from {', '.join(CHECKS)})")
     args.checks = args.checks or list(CHECKS)
-    for name in range_checks:
+    for name in range_check_names:
         if name in args.checks and not args.base:
             parser.error(f"{name} requires --base")
     return args
@@ -2297,7 +2297,7 @@ CHECKS: dict[str, RepoCheck | RangeCheck] = {
     "lab-artifact-writes": RepoCheck(check_lab_artifact_writes),
     "blob-limits": RangeCheck(check_blob_limits),
 }
-"""The only registry of checks, in the order the CLI lists and runs them."""
+"""The only registry of checks, in the order the CLI lists them and, by default, runs them."""
 
 
 if __name__ == "__main__":

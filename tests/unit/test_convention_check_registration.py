@@ -1,7 +1,8 @@
-"""Every registered convention check runs in CI and is described in the script's ``--help``.
+"""Every registered convention check is in a CI command and in the script's ``--help``.
 
 The CI workflow and the module docstring of ``scripts/check_conventions.py`` each repeat the
 names registered in ``CHECKS``; a check missing from the workflow would silently never run.
+Only the commands are read: a step that ``if:`` or ``continue-on-error:`` disables still counts.
 """
 
 import argparse
@@ -130,6 +131,18 @@ def test_a_check_dropped_from_the_docstring_is_reported_as_missing(check: str) -
     drift = _drift(_checks_described_in(_docstring_without(check)))
 
     assert drift == {"missing": {check}, "unregistered": set()}
+
+
+@pytest.mark.parametrize(
+    ("entry", "checks"),
+    [
+        pytest.param("  new-check  Reads files.", {"new-check"}, id="unregistered-name"),
+        pytest.param("  new-check\n             Reads files.", {"new-check"}, id="text-below"),
+        pytest.param("  new-check", set(), id="no-description"),
+    ],
+)
+def test_only_names_with_a_description_count_as_described(entry: str, checks: set[str]) -> None:
+    assert _checks_described_in(f"Summary.\n\nChecks:\n{entry}\n") == checks
 
 
 @pytest.mark.parametrize(
