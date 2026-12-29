@@ -8,6 +8,7 @@ import check_conventions
 import pytest
 from check_conventions import (
     BLOB_SIZE_LIMIT,
+    CHECKS,
     GitRange,
     Violation,
     check_blob_limits,
@@ -267,6 +268,24 @@ def test_main_exits_2_when_base_ref_cannot_be_resolved(
     _commit(repo, {"docs/guide.md": _doc("2026-10-01")}, "2026-10-01")
 
     assert main(["doc-dates", "--base", "missing-ref"]) == 2
+
+
+def test_naming_no_check_runs_every_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AGENTS.md tells agents to run it this way, so a new check needs no edit there."""
+    ran: list[str] = []
+    for name in CHECKS:
+        monkeypatch.setitem(CHECKS, name, lambda args, name=name: ran.append(name) or [])
+
+    assert main(["--base", "origin/dev"]) == 0
+
+    assert ran == list(CHECKS)
+
+
+def test_naming_no_check_without_base_exits_2() -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 2
 
 
 def test_doc_dates_without_base_exits_2() -> None:

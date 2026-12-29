@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-29
 
 Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform for dynamic horizon power load forecasting.
 
@@ -21,7 +21,12 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - [github-rulesets.md](docs/reference/github-rulesets.md): GitHub Rulesets for branches and release tags, required status checks, bypass actors; the exported JSON lives in `.github/rulesets/`.
   - [github-repository-settings.md](docs/reference/github-repository-settings.md): GitHub settings outside the rulesets: visibility, fork PR approval for Actions, security features, maintainer email privacy.
   - [markdown-metadata.md](docs/reference/markdown-metadata.md): the Markdown header contract every doc follows: H1 on line 1, the `> - Key: value` metadata block, allowed keys, `Status` values and the `doc-metadata` rule codes. Read it before creating a doc or editing a header.
-- **Architecture Decisions**: Consult [docs/adr/](docs/adr/) for rationale behind hybrid topology, Feast storage, LightGBM recursive forecaster, Dagster SDA, TimescaleDB, `uv`, CWA ingestion isolation, derived hourly actual load, ML task decoupling (task config + task types), native model persistence, the frozen baseline DDL with recorded schema migrations ([ADR-0017](docs/adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)): a change to an existing table is a migration, not a DDL edit, the co-located `lab/` research workspace ([ADR-0011](docs/adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)), the M11 research-to-platform contract ([ADR-0018](docs/adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md), [ADR-0019](docs/adr/0019-serve-models-by-declaration-with-platform-owned-inference.md), [ADR-0020](docs/adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)): read them before changing task config, task types, model persistence or how a model goes live (contracts in ml-tasks.md and data-contracts.md), the static, precomputed Forecast View as the only cloud surface ([ADR-0015](docs/adr/0015-publish-forecast-view-as-static-precomputed-output.md), superseding ADR-0001), and the public repository ([ADR-0016](docs/adr/0016-make-repository-public.md)): read it before changing workflows, since Actions logs are public, fork PRs must be assumed, and self-hosted runners and push rulesets are out.
+- **Architecture Decisions**: [docs/adr/](docs/adr/) records why each hard-to-reverse choice was made; the file names state the decisions. Before changing:
+  - an existing table: [ADR-0017](docs/adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md). The change is a migration, not a DDL edit.
+  - task config, task types, model persistence or how a model goes live: [ADR-0018](docs/adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md), [ADR-0019](docs/adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) and [ADR-0020](docs/adr/0020-hand-off-trained-models-and-pin-the-serving-model.md); the contracts are in ml-tasks.md and data-contracts.md.
+  - what `lab/` and `src/` share: [ADR-0011](docs/adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md).
+  - anything served from the cloud: [ADR-0015](docs/adr/0015-publish-forecast-view-as-static-precomputed-output.md). The static, precomputed Forecast View is the only cloud surface.
+  - workflows: [ADR-0016](docs/adr/0016-make-repository-public.md). The repository is public: Actions logs are public, fork PRs must be assumed, and self-hosted runners and push rulesets are out.
 - **Research Workspace (`lab/`)**: `lab/` is a `uv` workspace member that depends unidirectionally on `shiro_mlops` (`src/` must NEVER import `lab`). Use it to read data freezes (`open_freeze`, ADR-0018), run rolling-origin backtests (滾動起點回測), and record hyperparameter studies under `lab/<YYYY-MM-DD>-<topic>/`.
 - **Rules of ML**: [docs/explanation/rules-of-ml.md](docs/explanation/rules-of-ml.md) maps Google's 43 rules onto this repo, with the known gaps. Read it before changing features, training objectives, evaluation or adoption criteria, monitoring, or the training/serving data path.
 - **Roadmap & Work Tickets**: [docs/ROADMAP.md](docs/ROADMAP.md) indexes milestones (goals, acceptance criteria, priority). Work tickets, their Definition of Done and status live in GitHub issues; operational acceptance has its own `ops-acceptance` issues. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
@@ -41,8 +46,11 @@ Always use `uv` for Python virtual environment and dependency management:
 # Sync dependencies
 uv sync --all-extras
 
-# Run test suite (100% mocked offline tests, fast execution)
-uv run pytest tests/ -v
+# While working, run the affected test files; the whole suite takes minutes
+uv run pytest tests/unit/test_task_definition.py -v
+
+# Run the whole offline test suite in parallel, as CI does: once before pushing, one run at a time per machine
+make test
 
 # Sync and test the lab research workspace
 uv sync --package lab
@@ -64,7 +72,7 @@ uv run mypy
 for study in lab/*/study.py; do [ -e "$study" ] || continue; uv run mypy "$study"; done
 
 # Repository convention & Markdown checks (also run in CI)
-uv run python scripts/check_conventions.py python-uv docker-pins action-pins pin-sync terms debt-markers comment-refs lab-data-access lab-artifact-writes doc-dates doc-metadata comment-kinds blob-limits --base origin/dev
+uv run python scripts/check_conventions.py --base origin/dev
 npx markdownlint-cli2 "**/*.md"
 
 # Local API dev server
@@ -83,7 +91,7 @@ uv run uvicorn shiro_mlops.service.api:app --host 0.0.0.0 --port 8000
 
 ### Issue tracker, PR base branch & PR body
 
-GitHub issues via `gh` CLI. Feature/fix PRs use base `dev` (`gh pr create --base dev`); `main` receives only `dev` release merges. Write every PR body with the `mattpocock-skills:pr` skill. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+GitHub issues via `gh` CLI. Feature/fix PRs use base `dev` (`gh pr create --base dev`); `main` receives only `dev` release merges. Write every PR body with the `pr` skill. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
