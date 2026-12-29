@@ -76,7 +76,7 @@ def read_cold_start(
 ) -> ColdStart:
     """The task's stage from one snapshot of its model versions and its minimum accumulation."""
     versions = models.snapshot(task_id)
-    decided = _named_model(versions, models)
+    decided = _recorded_model_stage(versions, models)
     if decided is not None:
         return decided
     match readiness.outcome:
@@ -85,7 +85,7 @@ def read_cold_start(
         case AccumulationOutcome.BELOW_MINIMUM_ACCUMULATION:
             return ColdStart(ColdStartStage.ACCUMULATING, readiness.reason)
         case AccumulationOutcome.MINIMUM_ACCUMULATION_REACHED:
-            return _lost_gate(versions) or ColdStart(
+            return _awaiting_winner_stage(versions) or ColdStart(
                 ColdStartStage.AWAITING_FIRST_TRAINING,
                 f"{readiness.reason} No platform training result has a gate verdict yet; the "
                 f"next {TaskPipelineNames(task_id).training_job} run produces the first candidate.",
@@ -100,7 +100,7 @@ def read_issuing_decision(task_id: str, *, models: ModelVersions) -> ScheduleDec
     accumulation stage.
     """
     versions = models.snapshot(task_id)
-    decided = _named_model(versions, models) or _lost_gate(versions)
+    decided = _recorded_model_stage(versions, models) or _awaiting_winner_stage(versions)
     if decided is None:
         return ScheduleDecision(
             f"No platform training result of {task_id} has a gate verdict yet, and no model serves."
@@ -116,10 +116,10 @@ def read_training_decision(task: TaskDefinition, *, runtime: TaskRuntime) -> Sch
     return ScheduleDecision(None if readiness.ready else readiness.reason)
 
 
-def _named_model(versions: TaskModelVersions, models: ModelVersions) -> ColdStart | None:
+def _recorded_model_stage(versions: TaskModelVersions, models: ModelVersions) -> ColdStart | None:
     """The stage of a task whose records name a serving or a platform model; ``None`` when neither."""
     if versions.serving is not None:
-        return _serving(versions, versions.serving, models)
+        return _serving_model_stage(versions, versions.serving, models)
     if versions.platform is not None:
         return ColdStart(
             ColdStartStage.AWAITING_ACTIVATION,
@@ -130,7 +130,7 @@ def _named_model(versions: TaskModelVersions, models: ModelVersions) -> ColdStar
     return None
 
 
-def _serving(
+def _serving_model_stage(
     versions: TaskModelVersions, serving: RecordedActivation, models: ModelVersions
 ) -> ColdStart:
     sha256, provenance = serving.model_sha256, serving.activation.provenance
@@ -150,7 +150,7 @@ def _serving(
     )
 
 
-def _lost_gate(versions: TaskModelVersions) -> ColdStart | None:
+def _awaiting_winner_stage(versions: TaskModelVersions) -> ColdStart | None:
     """Awaiting a winner, when platform training has a verdict; hand-off verdicts do not count."""
     latest = next(
         (
