@@ -19,7 +19,6 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
@@ -44,11 +43,16 @@ from tests.scenarios.gate_builders import (
     HOURS_COVERING_THE_ALERT_LOOKBACK,
     LAST_HOUR,
     LOAD_PATTERN_ANOMALY,
-    SCHEDULED_WRITE_DELAY,
     DayOverDayJump,
+    KnownAt,
     NeverHighLoad,
     ScaledActual,
+    backfilled,
     declaration_for,
+    four_hours_late,
+    late,
+    on_schedule,
+    outage,
     seed_load,
     seed_weather,
     trending_load,
@@ -337,25 +341,19 @@ def test_a_candidate_admitted_on_far_fewer_days_of_a_full_window_fails(
     assert evaluation.verdict is Verdict.FAILED
 
 
-def _written_on_schedule(test_repo: TimeSeriesRepository, hours: int) -> TaskRuntime:
-    """``hours`` of load written as the derivation schedule writes it: hour ``hh`` is known from ``(hh+1):05``.
-
-    At an issue time ``hh:15`` the newest known load hour is therefore ``hh-1``, not ``hh``.
-    """
+def _known_at(
+    test_repo: TimeSeriesRepository, known_at: KnownAt, hours: int = HOURS
+) -> TaskRuntime:
+    """``hours`` of the trending load, each hour known from ``known_at(hour)``."""
     load, weather = trending_load(hours)
-    in_window = load["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
-    _seed(test_repo, load[~in_window], weather)
-    for row in load[in_window].itertuples(index=False):
-        written_at = (row.datetime + SCHEDULED_WRITE_DELAY).to_pydatetime()
-        HourlyActualLoadStore(test_repo.engine, clock=lambda at=written_at: at).write(
-            pd.DataFrame({"datetime": [row.datetime], "load_mw": [row.load_mw]})
-        )
+    seed_weather(test_repo, weather)
+    seed_load(test_repo, load, known_at)
     return task_runtime(test_repo)
 
 
 @pytest.fixture
 def runtime_written_on_schedule(test_repo: TimeSeriesRepository) -> TaskRuntime:
-    return _written_on_schedule(test_repo, HOURS)
+    return _known_at(test_repo, late(on_schedule))
 
 
 def test_origins_before_any_load_was_known_do_not_raise_the_lead_hours_required(
@@ -363,39 +361,12 @@ def test_origins_before_any_load_was_known_do_not_raise_the_lead_hours_required(
 ) -> None:
     """Load back-filled a day into the window: the origins before it have no anchor, so
     serving reaches no lead hour from them, and the 13 days after still decide the verdict."""
-    backfilled_at = AS_OF - timedelta(days=13)
-    seed_weather(test_repo, trending_load(HOURS)[1])
-    backfilled = actual["datetime"] + SCHEDULED_WRITE_DELAY <= pd.Timestamp(backfilled_at)
-    HourlyActualLoadStore(test_repo.engine, clock=lambda: backfilled_at).write(actual[backfilled])
-    for row in actual[~backfilled].itertuples(index=False):
-        written_at = (row.datetime + SCHEDULED_WRITE_DELAY).to_pydatetime()
-        HourlyActualLoadStore(test_repo.engine, clock=lambda at=written_at: at).write(
-            pd.DataFrame({"datetime": [row.datetime], "load_mw": [row.load_mw]})
-        )
+    runtime = _known_at(test_repo, backfilled(AS_OF - timedelta(days=13)))
 
-    evaluation = _evaluate(task_runtime(test_repo), _load_curve_model(actual, A, 1.05), None)
+    evaluation = _evaluate(runtime, _load_curve_model(actual, A, 1.05), None)
 
     assert evaluation.candidate.rejected
     assert evaluation.verdict is Verdict.PASSED
-
-
-def _seed_known_late(
-    test_repo: TimeSeriesRepository, late: pd.Series, known_at: Callable[[pd.Timestamp], datetime]
-) -> TaskRuntime:
-    """The trending load known in time, but the hours ``late`` marks known from ``known_at(hour)``."""
-    load, weather = trending_load(HOURS)
-    _seed(test_repo, load[~late], weather)
-    for written_at, rows in load[late].groupby(load["datetime"][late].map(known_at)):
-        HourlyActualLoadStore(
-            test_repo.engine, clock=lambda at=written_at: at.to_pydatetime()
-        ).write(rows)
-    return task_runtime(test_repo)
-
-
-def _load_outage(test_repo: TimeSeriesRepository, start: datetime, end: datetime) -> TaskRuntime:
-    """Load from ``start`` is known only once the outage is over at ``end``, all at once."""
-    hours = trending_load(HOURS)[0]["datetime"]
-    return _seed_known_late(test_repo, hours.between(start, end, inclusive="left"), lambda _: end)
 
 
 def _stale_refusals(side: ContenderScore) -> int:
@@ -409,7 +380,7 @@ def test_an_outage_leaving_the_window_long_enough_does_not_change_the_verdict_ag
     test_repo: TimeSeriesRepository, actual: pd.DataFrame, factor: float, verdict: Verdict
 ) -> None:
     """A 30-hour outage: its origins past the stale lag are refused, and every day keeps others."""
-    runtime = _load_outage(test_repo, datetime(2026, 11, 19, 10), datetime(2026, 11, 20, 16))
+    runtime = _known_at(test_repo, outage(datetime(2026, 11, 19, 10), datetime(2026, 11, 20, 16)))
 
     evaluation = _evaluate(runtime, _load_curve_model(actual, A, factor), None)
 
@@ -421,8 +392,7 @@ def test_a_window_of_stale_anchors_only_is_inconclusive_against_naive(
     test_repo: TimeSeriesRepository, actual: pd.DataFrame
 ) -> None:
     """Every hour is known four hours late, so serving can predict at no origin of the window."""
-    late = actual["datetime"] > pd.Timestamp(AS_OF - timedelta(days=16))
-    runtime = _seed_known_late(test_repo, late, lambda hour: hour + timedelta(hours=4))
+    runtime = _known_at(test_repo, late(four_hours_late))
 
     evaluation = _evaluate(runtime, _load_curve_model(actual, A, 1.0), None)
 
@@ -435,7 +405,7 @@ def test_anomaly_flags_on_six_days_without_stale_anchors_are_inconclusive_agains
     test_repo: TimeSeriesRepository,
 ) -> None:
     """An outage up to November 25: 14 days of origins, but serving can predict on the last 6."""
-    runtime = _load_outage(test_repo, datetime(2026, 11, 16, 20), datetime(2026, 11, 25))
+    runtime = _known_at(test_repo, outage(datetime(2026, 11, 16, 20), datetime(2026, 11, 25)))
     declaration = declaration_for(
         "unsupervised_reconstruction", LOAD_PATTERN_ANOMALY, FULL_WINDOW_CUTOFF
     )
@@ -545,7 +515,7 @@ def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_lat
     is not scored. The 335 origins have 335 down to 1 target hours left before the last
     actual hour, each counted up to 167: 167 * 168 / 2 + 168 * 167 = 42084 pairs.
     """
-    runtime = _written_on_schedule(test_repo, HOURS_COVERING_THE_ALERT_LOOKBACK)
+    runtime = _known_at(test_repo, late(on_schedule), HOURS_COVERING_THE_ALERT_LOOKBACK)
     golden = read_artifact(ARTIFACTS / "direct_classification" / "format_v1")
     declaration = declaration_for("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF)
     candidate = Contender(A, DeclaredModel(golden.model, declaration))

@@ -15,15 +15,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from shiro_mlops.data.cwa_client import (
-    DEFAULT_CWA_LOCATIONS,
-    CWAObservationBatch,
-    CWAStationObservation,
-)
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.types.base import PredictionData
+from tests.observations import canonical_observation_batch
 
 ARTIFACTS = Path(__file__).parents[1] / "fixtures" / "artifacts"
 HIGH_LOAD_ALERT = "high_load_alert"
@@ -32,8 +28,11 @@ LAST_HOUR = datetime(2026, 11, 30, 23, 0)
 AS_OF = LAST_HOUR + timedelta(minutes=30)
 FULL_WINDOW_CUTOFF = AS_OF - timedelta(days=15)
 HOURS_COVERING_THE_ALERT_LOOKBACK = 24 * 50
-SCHEDULED_WRITE_DELAY = timedelta(hours=1, minutes=5)
-"""The derivation schedule writes the load of hour ``hh`` at ``(hh+1):05``."""
+FIRST_LATE_HOUR = pd.Timestamp(AS_OF - timedelta(days=16))
+"""Two days before the 14-day gate window starts, so no origin of it sees the change to late load."""
+
+KnownAt = Callable[[pd.Timestamp], datetime]
+"""When a load hour becomes known, by the hour."""
 
 
 def trending_load(hours: int) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -54,10 +53,38 @@ def always_known(_hour: pd.Timestamp) -> datetime:
     return datetime(2000, 1, 1)
 
 
+def on_schedule(hour: pd.Timestamp) -> datetime:
+    """The derivation schedule writes the load of hour ``hh`` at ``(hh+1):05``.
+
+    At an issue time ``hh:15`` the newest known load hour is therefore ``hh-1``, not ``hh``.
+    """
+    return hour + timedelta(hours=1, minutes=5)
+
+
+def four_hours_late(hour: pd.Timestamp) -> datetime:
+    """Later than serving accepts, so every load anchor is stale."""
+    return hour + timedelta(hours=4)
+
+
+def late(known_at: KnownAt) -> KnownAt:
+    """``known_at`` for the hours after ``FIRST_LATE_HOUR``; earlier ones are always known."""
+    return lambda hour: known_at(hour) if hour > FIRST_LATE_HOUR else always_known(hour)
+
+
+def outage(start: datetime, end: datetime) -> KnownAt:
+    """Load from ``start`` is known only once the outage is over at ``end``, all at once."""
+    return lambda hour: end if start <= hour < end else always_known(hour)
+
+
+def backfilled(at: datetime) -> KnownAt:
+    """No load is known before ``at``; hours after it are written on schedule."""
+    return lambda hour: max(at, on_schedule(hour))
+
+
 def seed_load(
     repository: TimeSeriesRepository,
     load: pd.DataFrame,
-    known_at: Callable[[pd.Timestamp], datetime] = always_known,
+    known_at: KnownAt = always_known,
 ) -> None:
     """Persist ``load``, each hour known from ``known_at(hour)``."""
     for written_at, rows in load.groupby(load["datetime"].map(known_at)):
@@ -67,29 +94,8 @@ def seed_load(
 
 def seed_weather(repository: TimeSeriesRepository, weather: pd.DataFrame) -> None:
     """Persist ``weather`` as the observations of Taipei's station."""
-    taipei = next(place for place in DEFAULT_CWA_LOCATIONS.values() if place.alias == "Taipei")
-    observations = tuple(
-        CWAStationObservation(
-            observed_at=pd.Timestamp(row.datetime),
-            station_id=taipei.station_id,
-            station_name=taipei.alias,
-            town_code=taipei.geocode,
-            temperature_c=float(row.temperature),
-            relative_humidity_pct=float(row.relative_humidity),
-            air_pressure_hpa=None,
-            precipitation_mm=None,
-            wind_speed_m_s=None,
-            wind_direction_deg=None,
-        )
-        for row in weather.itertuples()
-    )
     repository.cwa_weather_store.upsert_cwa_observation_batch(
-        CWAObservationBatch(
-            fetched_at=weather["datetime"].max().to_pydatetime(),
-            missing_station_ids=(),
-            raw_payload={"fixture": "gate_builders"},
-            observations=observations,
-        )
+        canonical_observation_batch(weather.assign(location="Taipei"))
     )
 
 

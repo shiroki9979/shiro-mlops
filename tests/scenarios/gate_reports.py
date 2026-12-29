@@ -41,12 +41,17 @@ from tests.scenarios.gate_builders import (
     HIGH_LOAD_ALERT,
     HOURS_COVERING_THE_ALERT_LOOKBACK,
     LOAD_PATTERN_ANOMALY,
-    SCHEDULED_WRITE_DELAY,
     DayOverDayJump,
+    KnownAt,
     NeverHighLoad,
     ScaledActual,
     always_known,
+    backfilled,
     declaration_for,
+    four_hours_late,
+    late,
+    on_schedule,
+    outage,
     seed_load,
     seed_weather,
     trending_load,
@@ -54,18 +59,6 @@ from tests.scenarios.gate_builders import (
 
 SAMPLED_ORIGIN_STEP_HOURS = 5
 """Coprime with 24, so the sampled origins still fall on every hour of the day."""
-FIRST_LATE_HOUR = pd.Timestamp(AS_OF - timedelta(days=16))
-"""Load is late only after this hour, a day before the gate window starts."""
-
-KnownAt = Callable[[pd.Timestamp], datetime]
-
-
-def _late(known_at: KnownAt) -> KnownAt:
-    return lambda hour: known_at(hour) if hour > FIRST_LATE_HOUR else always_known(hour)
-
-
-def _on_schedule(hour: pd.Timestamp) -> datetime:
-    return hour + SCHEDULED_WRITE_DELAY
 
 
 def _zero_to_five_hours_late(hour: pd.Timestamp) -> datetime:
@@ -73,23 +66,14 @@ def _zero_to_five_hours_late(hour: pd.Timestamp) -> datetime:
     return hour + timedelta(hours=(hour.day * 5 + hour.hour // 6) % 6)
 
 
-def _outage(start: datetime, end: datetime) -> KnownAt:
-    """Load from ``start`` is known only once the outage is over at ``end``, all at once."""
-    return lambda hour: end if start <= hour < end else always_known(hour)
-
-
-def _backfilled(at: datetime) -> KnownAt:
-    return lambda hour: max(at, _on_schedule(hour))
-
-
 REGIMES: Mapping[str, KnownAt | None] = {
     "即時": always_known,
-    "落後 1 小時": _late(_on_schedule),
-    "落後 0–5 小時交錯（部分過舊）": _late(_zero_to_five_hours_late),
-    "中斷 30 小時（部分過舊）": _outage(datetime(2026, 11, 19, 10), datetime(2026, 11, 20, 16)),
-    "中斷至 11/25（只剩 6 日未過舊）": _outage(datetime(2026, 11, 16, 20), datetime(2026, 11, 25)),
-    "全部過舊（落後 4 小時）": _late(lambda hour: hour + timedelta(hours=4)),
-    "前 1 日沒有負載（之後補入）": _backfilled(AS_OF - timedelta(days=13)),
+    "落後 1 小時": late(on_schedule),
+    "落後 0–5 小時交錯（部分過舊）": late(_zero_to_five_hours_late),
+    "中斷 30 小時（部分過舊）": outage(datetime(2026, 11, 19, 10), datetime(2026, 11, 20, 16)),
+    "中斷至 11/25（只剩 6 日未過舊）": outage(datetime(2026, 11, 16, 20), datetime(2026, 11, 25)),
+    "全部過舊（落後 4 小時）": late(four_hours_late),
+    "前 1 日沒有負載（之後補入）": backfilled(AS_OF - timedelta(days=13)),
     "起點當下都沒有負載": lambda _hour: AS_OF,
     "資料庫沒有負載": None,
 }
@@ -233,10 +217,17 @@ def _evaluate_sampled(
         raise SamplingNotAppliedError(
             f"Sampling every {step} hours did not take effect: the replaced "
             f"gate.evaluation_window returned {sampled or 'nothing (never called)'}, but the gate "
-            f"evaluated {evaluation.origins} origins. Update tests/scenarios/gate_reports.py to "
-            "where the gate gets its origins, or run with --every-hour."
+            f"evaluated {evaluation.origins} origins. Run with --every-hour, which replaces "
+            "nothing, or sample in tests/scenarios/gate_reports.py in a way both commits support."
         )
     return evaluation
+
+
+def _evaluate_all(jobs: Sequence[tuple[Scenario, int]], at_once: int) -> list[dict[str, Any]]:
+    if at_once == 1:
+        return [_report_or_name_the_failure(job) for job in jobs]
+    with ProcessPoolExecutor(at_once) as pool:
+        return list(pool.map(_report_or_name_the_failure, jobs))
 
 
 def _report_or_name_the_failure(job: tuple[Scenario, int]) -> dict[str, Any]:
@@ -281,8 +272,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     step = 1 if args.every_hour else SAMPLED_ORIGIN_STEP_HOURS
     scenarios = [s for s in SCENARIOS if args.only is None or s.name in args.only]
     args.out.unlink(missing_ok=True)
-    with ProcessPoolExecutor(args.jobs) as pool:
-        reports = list(pool.map(_report_or_name_the_failure, [(s, step) for s in scenarios]))
+    reports = _evaluate_all([(scenario, step) for scenario in scenarios], args.jobs)
     result = {
         "source": str(shiro_mlops.__file__),
         "tasks_dir": str(settings.tasks_dir.resolve()),

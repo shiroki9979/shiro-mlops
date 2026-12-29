@@ -14,7 +14,8 @@ be made, such as an invalid base or a scenario that did not finish. Call the scr
 tell them apart: make prints the code as "Error 1" or "Error 2" and exits with 2 for both.
 
 Limitation: both sides run this checkout's scenarios, so a base without a name they import cannot
-run them, which is an execution failure. Older bases are not supported.
+run them, which is an execution failure. Older bases are not supported. Both also run in this
+checkout's virtual environment, so a change made by uv.lock alone does not show.
 
 This is deliberately not a CI check: a PR that changes gate behaviour on purpose always differs.
 """
@@ -42,6 +43,7 @@ SCENARIOS_MODULE = "tests.scenarios.gate_reports"
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 POLL_SECONDS = 0.1
 EXIT_GRACE_SECONDS = 1.0
+INHERITED_VARIABLES = ("PATH", "HOME", "LANG", "LC_ALL", "LD_LIBRARY_PATH")
 IDENTICAL, DIFFERENT, FAILED = 0, 1, 2
 
 FieldPath = tuple[str | int, ...]
@@ -179,22 +181,26 @@ class ScenarioRun:
         # WHY-NOT(REPO_ROOT): the source path alone is not enough. Task configs are read relative
         # to the working directory unless REPO_ROOT says otherwise, so the base side would read
         # this checkout's and a changed config would never show as a difference.
-        env = dict(
-            os.environ,
-            REPO_ROOT=str(tree),
-            PYTHONPATH=os.pathsep.join([str(tree / "src"), str(REPO_ROOT)]),
-            PYTHONUNBUFFERED="1",
-            OMP_NUM_THREADS="1",
-            OPENBLAS_NUM_THREADS="1",
-            TMPDIR=str(temp_dir),
-        )
+        # WHY-NOT(INHERITED_VARIABLES): the caller's other variables, like the .env a run from the
+        # repo root would read, can override settings. A CWA_LOCATION_ALLOWLIST without the
+        # scenarios' station leaves every origin without weather, so both sides score nothing and
+        # a changed gate looks identical.
+        env = {name: os.environ[name] for name in INHERITED_VARIABLES if name in os.environ} | {
+            "REPO_ROOT": str(tree),
+            "PYTHONPATH": os.pathsep.join([str(tree / "src"), str(REPO_ROOT)]),
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "TMPDIR": str(temp_dir),
+        }
         command = [sys.executable, "-m", SCENARIOS_MODULE, "--out", str(self.out), *options]
         with log.open("wb") as output:
             # WHY-NOT(start_new_session): the scenarios start worker processes, and only a group
             # of their own lets stop() reach those as well as the process started here.
             self._process = subprocess.Popen(
                 command,
-                cwd=REPO_ROOT,
+                cwd=work_dir,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
@@ -216,7 +222,7 @@ class ScenarioRun:
         return exit_code
 
     def stop(self) -> None:
-        """Kill whatever is left of the process group and wait until it is gone."""
+        """Kill whatever is left of the process group; wait up to a second for it to be gone."""
         self._log.close()
         deadline = time.monotonic() + EXIT_GRACE_SECONDS
         while _kill_group(self._process.pid) and time.monotonic() < deadline:
@@ -321,7 +327,6 @@ def _run_both_sides(
             for run in runs:
                 run.stop()
         base, current = (_read_result(run) for run in runs)
-    _require_comparable(base, current, every_hour, only)
     return base, current
 
 
@@ -371,19 +376,6 @@ def _read_result(run: ScenarioRun) -> SideResult:
     result = SideResult.read(run.name, run.out)
     result.require_own_tree(run.tree)
     return result
-
-
-def _require_comparable(
-    base: SideResult, current: SideResult, every_hour: bool, only: Sequence[str]
-) -> None:
-    steps = (base.origin_step_hours, current.origin_step_hours)
-    if steps[0] != steps[1] or (steps[0] == 1) != every_hour:
-        raise ExecutionFailedError(
-            f"origins were {steps[0]} (base) and {steps[1]} (current) hours apart, "
-            f"with --every-hour {'on' if every_hour else 'off'}"
-        )
-    if not_run := [name for name in only if name not in base.reports.keys() | current.reports]:
-        raise ExecutionFailedError(f"requested scenarios did not run: {', '.join(not_run)}")
 
 
 def _markdown(

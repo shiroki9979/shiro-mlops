@@ -53,7 +53,8 @@ uv run pytest tests/unit/test_task_definition.py -v
 make test
 
 # Before claiming a gate change keeps behaviour, compare its reports with a base commit's (about 2 minutes)
-# and paste the output into the PR; ARGS="--every-hour" evaluates every hourly origin
+# and paste the output into the PR; ARGS="--every-hour" evaluates every hourly origin. make exits with 2 for
+# both differences and a failed run; scripts/compare_gate_reports.py tells them apart by its exit code
 make compare-reports BASE=<commit>
 
 # Sync and test the lab research workspace

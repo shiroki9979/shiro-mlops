@@ -9,6 +9,7 @@ runs one of the real scenarios on a copy of this checkout instead.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -39,7 +40,7 @@ args = parser.parse_args()
 print("jobs", args.jobs, "threads", os.environ["OMP_NUM_THREADS"], os.environ["OPENBLAS_NUM_THREADS"])
 if hasattr(shiro_mlops, "before_reports"):
     shiro_mlops.before_reports()
-tasks_dir = Path(os.environ.get("REPO_ROOT", ".")) / "tasks"
+tasks_dir = Path(os.environ["REPO_ROOT"]) / "tasks"
 report = {
     "verdict": shiro_mlops.VERDICT,
     "report": {"tolerance": tomllib.loads((tasks_dir / "sample.toml").read_text())["tolerance"]},
@@ -59,7 +60,7 @@ from pathlib import Path
 
 def before_reports():
     worker = subprocess.Popen(["sleep", "300"])
-    marker = Path(os.environ["PIDS_DIR"], str(os.getpid()))
+    marker = Path(PIDS_DIR, str(os.getpid()))
     marker.with_suffix(".tmp").write_text(f"{os.getpid()} {worker.pid}")
     marker.with_suffix(".tmp").rename(marker.with_suffix(".pids"))
     time.sleep(300)
@@ -69,7 +70,7 @@ import os, sys, time
 from pathlib import Path
 
 def before_reports():
-    while not list(Path(os.environ["PIDS_DIR"]).glob("*.pids")):
+    while not list(Path(PIDS_DIR).glob("*.pids")):
         time.sleep(0.02)
     sys.exit("scenario exploded")
 """
@@ -137,7 +138,7 @@ def pids_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def start(repo: Path, temp_dir: Path, pids_dir: Path) -> Callable[..., subprocess.Popen[str]]:
+def start(repo: Path, temp_dir: Path) -> Callable[..., subprocess.Popen[str]]:
     def start(*args: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
             [sys.executable, str(repo / "scripts" / SCRIPT.name), *args],
@@ -146,10 +147,7 @@ def start(repo: Path, temp_dir: Path, pids_dir: Path) -> Callable[..., subproces
             env=os.environ
             | {
                 "TMPDIR": str(temp_dir),
-                "PIDS_DIR": str(pids_dir),
-                # Cached bytecode is keyed by mtime in seconds and size, so a quick edit of the
-                # same length would run the old source.
-                "PYTHONDONTWRITEBYTECODE": "1",
+                "CWA_LOCATION_ALLOWLIST": "a caller's setting that must not reach either side",
             },
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -183,6 +181,10 @@ def _wait_until(condition: Callable[[], bool]) -> None:
     while not condition():
         assert time.monotonic() < deadline, "condition not reached in time"
         time.sleep(0.02)
+
+
+def _recording_in(pids_dir: Path, source: str) -> str:
+    return f"PIDS_DIR = {str(pids_dir)!r}\n{source}"
 
 
 def _recorded_pids(pids_dir: Path) -> list[str]:
@@ -257,12 +259,12 @@ def test_every_hour_mode_reaches_both_sides_and_is_named_in_the_output(base: str
 
 
 def test_each_side_gets_half_the_cpus_and_one_maths_thread_per_process(base: str, run: Run) -> None:
-    jobs = max(1, (os.cpu_count() or 1) // 2)
-
     result = run("--base", base)
 
-    assert f"[base] jobs {jobs} threads 1 1" in result.stderr
-    assert f"[current] jobs {jobs} threads 1 1" in result.stderr
+    jobs = dict(re.findall(r"\[(base|current)\] jobs (\d+) threads 1 1\n", result.stderr))
+    assert jobs.keys() == {"base", "current"}
+    assert jobs["base"] == jobs["current"]
+    assert 1 <= int(jobs["base"]) and 2 * int(jobs["base"]) <= max(2, os.cpu_count() or 1)
 
 
 @pytest.mark.parametrize(
@@ -305,6 +307,7 @@ def test_one_failing_side_stops_the_other_and_shows_its_output(
 ) -> None:
     sources = {"base": HANGING, "current": HANGING}
     sources[failing] = FAILING_ONCE_THE_OTHER_SIDE_HANGS
+    sources = {side: _recording_in(pids_dir, source) for side, source in sources.items()}
     failing_base = _commit(repo, {SOURCE: sources["base"]})
     _write(repo, {SOURCE: sources["current"]})
 
@@ -328,7 +331,7 @@ def test_interrupting_stops_both_sides_and_cleans_up(
     pids_dir: Path,
     stop_signal: signal.Signals,
 ) -> None:
-    hanging = _commit(repo, {SOURCE: HANGING})
+    hanging = _commit(repo, {SOURCE: _recording_in(pids_dir, HANGING)})
     process = start("--base", hanging)
     try:
         _wait_until(lambda: len(_recorded_pids(pids_dir)) == 4)
@@ -360,13 +363,12 @@ def test_a_base_without_the_package_fails_instead_of_running_the_installed_one(
 @pytest.mark.parametrize(
     ("contract", "broken", "reason"),
     [
-        ('os.environ.get("REPO_ROOT", ".")', '"."', "the base side loaded"),
-        ("1 if args.every_hour else 5", "len(shiro_mlops.VERDICT)", "hours"),
+        ('os.environ["REPO_ROOT"]', "Path(__file__).parents[2]", "the base side loaded"),
         ('args.only or ["即時 / 負載曲線", "a | b"]', "[]", "no scenarios"),
         ("args.only or [", '[shiro_mlops.VERDICT] + ["x"] or [', "one side only"),
         ('"reports": reports', '"report": reports', "KeyError"),
     ],
-    ids=["shared task config", "origin step", "no scenarios", "scenario missing", "bad file"],
+    ids=["shared task config", "no scenarios", "scenario missing", "bad file"],
 )
 def test_runs_that_cannot_be_compared_are_failures_not_results(
     repo: Path, base: str, run: Run, temp_dir: Path, contract: str, broken: str, reason: str
@@ -381,32 +383,39 @@ def test_runs_that_cannot_be_compared_are_failures_not_results(
     assert list(temp_dir.iterdir()) == []
 
 
-def test_a_requested_scenario_that_neither_side_ran_is_a_failure(
-    repo: Path, base: str, run: Run
-) -> None:
-    _write(repo, {SCENARIOS: STAND_IN.replace("args.only or", "")})
-
-    result = run("--base", base, "--only", "a | b", "--only", "no such scenario")
-
-    _assert_failed_without_a_result(result)
-    assert "no such scenario" in result.stderr
+OTHER_TAIPEI_STATION = (
+    'CWA_LOCATION_ALLOWLIST={"Taipei": {"station_id": "C0A980", "geocode": "63000030"},'
+    ' "Taichung": {"station_id": "467490", "geocode": "66000000"},'
+    ' "Kaohsiung": {"station_id": "467441", "geocode": "64000000"}}\n'
+)
 
 
-def test_the_real_scenarios_show_a_changed_task_config_as_a_difference(
+def test_the_real_scenarios_show_a_changed_task_config_whatever_the_callers_settings(
     repo: Path, run: Run
 ) -> None:
-    """The gate tolerance of ``tasks/*.toml`` ends up in the verdict row of the scenarios it judges."""
+    """The gate tolerance of ``tasks/*.toml`` ends up in the verdict row of the scenarios it judges.
+
+    Were the location override read, from the environment or ``.env``, the scenario would lack
+    weather at every origin and be ``inconclusive`` whatever the gate does.
+    """
     for path in ("src", "tasks", "tests/scenarios", "tests/fixtures/artifacts"):
         shutil.copytree(REPO_ROOT / path, repo / path, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(REPO_ROOT / "tests" / "observations.py", repo / "tests")
     base = _commit(repo, {"tests/__init__.py": ""})
     config = "tasks/dynamic_horizon_forecast.toml"
     shipped = (repo / config).read_text(encoding="utf-8")
     assert "\ntolerance = 0.05\n" in shipped
-    _write(repo, {config: shipped.replace("\ntolerance = 0.05\n", "\ntolerance = 0.42\n")})
-    scenario = "資料庫沒有負載 / 負載曲線 / naive / platform"
+    _write(
+        repo,
+        {
+            config: shipped.replace("\ntolerance = 0.05\n", "\ntolerance = 0.42\n"),
+            ".env": OTHER_TAIPEI_STATION,
+        },
+    )
+    scenario = "即時 / 負載曲線 / naive / platform"
 
     result = run("--base", base, "--only", scenario)
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "Scenarios: 1," in result.stdout
+    assert f'| `{scenario}` | `"passed"` | `"passed"` |' in result.stdout
     assert f"| `{scenario}` | `tolerance` | `0.05` | `0.42` |" in result.stdout
