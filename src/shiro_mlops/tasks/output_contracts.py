@@ -222,7 +222,7 @@ class HighLoadAlert:
     max_horizon_hours: ClassVar[int] = MAX_HORIZON_HOURS
     core_metric: ClassVar[str] = "f1"
     higher_is_better: ClassVar[bool] = True
-    scorer_version: ClassVar[int] = 1
+    scorer_version: ClassVar[int] = 2
     scored_on: ClassVar[ScoredOn] = ScoredOn.FORECAST_PAIRS
     health_model: ClassVar[type[HighLoadAlertHealth]] = HighLoadAlertHealth
     label: ClassVar[HighLoadThreshold] = HighLoadThreshold(window_days=28, quantile=0.9)
@@ -244,8 +244,9 @@ class HighLoadAlert:
         ).reset_index(drop=True)
 
     def score(self, predictions: pd.DataFrame, actual_load: pd.DataFrame) -> Score:
-        """F1 of the verdicts (never the probabilities) against the contract's labels."""
-        labelled = self.labels(predictions, actual_load)
+        """F1 of the verdicts (never the probabilities) at lead hours 1..168 against the labels."""
+        scorable = _scorable_pairs(predictions, actual_load, self.max_horizon_hours)
+        labelled = self.labels(scorable, actual_load)
         actual = labelled["label"].astype(bool).to_numpy()
         if not actual.any():
             return Score(core_metric=None, metrics={"pairs": float(len(labelled))})
