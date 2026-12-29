@@ -11,8 +11,6 @@ whom to evaluate against stay real.
 
 from __future__ import annotations
 
-import json
-import shutil
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -23,32 +21,26 @@ from dagster import DagsterInstance, Definitions, RunRequest, build_sensor_conte
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.data.activation_store import (
-    Activation,
-    ActivationBasis,
-    ActivationStore,
-    Provenance,
-)
-from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
-from shiro_mlops.data.handoff_store import HandoffStore
+from shiro_mlops.data.activation_store import Provenance
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.model_versions import ModelNotServableError
 from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     ScoringStandIn,
+    handoff_provenance,
     record_activation,
+    record_submission,
     record_verdict,
     store_golden_artifact,
+    write_desired_state,
 )
 
-GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
 TASK = DYNAMIC_HORIZON_FORECAST
 TODAY = datetime(2026, 12, 2, 9, 0)
 YESTERDAY = TODAY - timedelta(days=1)
@@ -62,108 +54,39 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "REPO_ROOT", tmp_path / "repo")
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
     for task_id in deployed_tasks():
-        _desire(task_id, pinned=None)
+        write_desired_state(settings.serving_dir, task_id)
     monkeypatch.setattr(pipeline, "sensor_evaluation_time", lambda: TODAY)
-
-
-def _desire(task_id: str, *, pinned: str | None) -> None:
-    lines = [f'pinned_model = "{pinned}"'] if pinned else []
-    lines.append("auto_train = true")
-    (settings.serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", "utf-8")
-
-
-def _store(root: Path, cutoff_hour: int, provenance: dict[str, Any] | None = None) -> str:
-    staging = root / ".staging"
-    shutil.copytree(GOLDEN, staging)
-    path = staging / DECLARATION_FILE
-    declaration = json.loads(path.read_text(encoding="utf-8"))
-    declaration["training_cutoff"] = f"2026-09-20T{cutoff_hour:02d}:00:00"
-    if provenance is not None:
-        declaration["provenance"] = provenance
-    path.write_text(json.dumps(declaration), encoding="utf-8")
-    sha256 = model_directory_sha256(staging)
-    target = model_directory(root, TASK, sha256)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging.rename(target)
-    return sha256
 
 
 def _submit(engine: Engine, cutoff_hour: int = 1, *, on_dev: bool = True, at=YESTERDAY) -> str:
     """A package as ``submit`` leaves it: stored under its hash, one submission recorded."""
-    sha256 = _store(
+    sha256 = store_golden_artifact(
         settings.handoffs_dir,
-        cutoff_hour,
-        {
-            "origin": "handoff",
-            "freeze_sha256": "f" * 64,
-            "frozen_at": "2026-09-21T00:00:00",
-            "source_revision": "a" * 40,
-            "study_directory": "lab/2026-09-21-recipe-study",
-        },
-    )
-    _resubmit(engine, sha256, on_dev=on_dev, at=at)
-    return sha256
-
-
-def _resubmit(engine: Engine, sha256: str, *, on_dev: bool = True, at=YESTERDAY) -> None:
-    HandoffStore(engine, clock=lambda: at).record(
         TASK,
-        sha256,
-        source_revision="a" * 40,
-        freeze_sha256="f" * 64,
-        source_revision_on_dev=on_dev,
+        training_cutoff=_cutoff(cutoff_hour),
+        provenance=handoff_provenance(),
     )
+    record_submission(engine, TASK, sha256, on_dev=on_dev, at=at)
+    return sha256
 
 
 def _serving_platform_model(engine: Engine, cutoff_hour: int) -> str:
-    sha256 = _store(settings.models_dir, cutoff_hour)
-    won = _verdict(engine, sha256, None, Verdict.PASSED, Provenance.PLATFORM, at=YESTERDAY)
-    ActivationStore(engine).append(
-        Activation(
-            task_id=TASK,
-            model_sha256=sha256,
-            provenance=Provenance.PLATFORM,
-            basis=ActivationBasis.GATE,
-            basis_record_id=won,
-            platform_commit=None,
-            activated_at=YESTERDAY,
-        )
-    )
+    """A platform model that beat the naive baseline and serves."""
+    sha256 = store_golden_artifact(settings.models_dir, TASK, training_cutoff=_cutoff(cutoff_hour))
+    won = record_verdict(engine, TASK, sha256, at=YESTERDAY)
+    record_activation(engine, TASK, sha256, basis_record_id=won.id, at=YESTERDAY)
     return sha256
 
 
+def _cutoff(hour: int) -> str:
+    """A training cutoff that makes the artifact distinct."""
+    return f"2026-09-20T{hour:02d}:00:00"
+
+
 def _verdict(
-    engine: Engine,
-    candidate: str,
-    opponent: str | None,
-    verdict: Verdict,
-    provenance: Provenance = Provenance.HANDOFF,
-    *,
-    at: datetime,
-) -> int:
-    return (
-        GateVerdictStore(engine)
-        .append(
-            GateVerdict(
-                task_id=TASK,
-                candidate_sha256=candidate,
-                candidate_provenance=provenance,
-                opponent_sha256=opponent,
-                verdict=verdict,
-                scorer_version=1,
-                core_metric="mape",
-                tolerance=None if provenance is Provenance.HANDOFF else 0.05,
-                candidate_core_metric=None,
-                opponent_core_metric=None,
-                naive_core_metric=None,
-                window_start=None,
-                window_end=None,
-                report={"reason": "fixture"},
-                evaluated_at=at,
-            )
-        )
-        .id
-    )
+    engine: Engine, candidate: str, opponent: str | None, verdict: Verdict, *, at: datetime
+) -> None:
+    record_verdict(engine, TASK, candidate, opponent, verdict, provenance=Provenance.HANDOFF, at=at)
 
 
 def _checked(engine: Engine, sha256: str, *, at: datetime = YESTERDAY) -> None:
@@ -282,7 +205,7 @@ def test_the_same_bytes_submitted_again_are_checked_again_but_keep_their_verdict
     sha256 = _submit(engine, at=YESTERDAY - timedelta(days=3))
     _checked(engine, sha256, at=YESTERDAY - timedelta(days=3))
     _verdict(engine, sha256, None, Verdict.FAILED, at=YESTERDAY - timedelta(days=3))
-    _resubmit(engine, sha256, at=YESTERDAY)
+    record_submission(engine, TASK, sha256, at=YESTERDAY)
     scored = _scored(monkeypatch, Verdict.PASSED)
 
     _tick_and_run(test_repo)
@@ -359,7 +282,7 @@ def test_a_package_the_platform_can_no_longer_serve_fails_its_reevaluation(
     """It was servable when checked. A re-evaluation records no new check, but loading still checks."""
     engine = test_repo.engine
     sha256 = store_golden_artifact(settings.handoffs_dir, TASK, max_horizon_hours=24)
-    _resubmit(engine, sha256, at=YESTERDAY - timedelta(days=3))
+    record_submission(engine, TASK, sha256, at=YESTERDAY - timedelta(days=3))
     _checked(engine, sha256, at=YESTERDAY - timedelta(days=3))
     _verdict(engine, sha256, None, Verdict.INCONCLUSIVE, at=YESTERDAY - timedelta(days=3))
     scored = _scored(monkeypatch, Verdict.PASSED)
@@ -406,7 +329,7 @@ def test_a_pinned_package_whose_pass_is_stale_is_evaluated_once_against_the_serv
 ) -> None:
     engine = test_repo.engine
     sha256, b = _passed_against_a_then_b_serves(engine)
-    _desire(TASK, pinned=sha256)
+    write_desired_state(settings.serving_dir, TASK, pinned=sha256)
     scored = _scored(monkeypatch, Verdict.PASSED)
 
     (request,) = _tick_and_run(test_repo)
@@ -439,7 +362,7 @@ def test_a_stale_pin_judged_inconclusive_is_evaluated_again_the_next_day_once(
     """Spec: ``inconclusive`` is evaluated again daily against the model serving then."""
     engine = test_repo.engine
     sha256, b = _passed_against_a_then_b_serves(engine)
-    _desire(TASK, pinned=sha256)
+    write_desired_state(settings.serving_dir, TASK, pinned=sha256)
     scored = _scored(monkeypatch, Verdict.INCONCLUSIVE)
     launched: set[str] = set()
 
@@ -463,7 +386,7 @@ def test_a_package_is_evaluated_at_most_once_a_day_even_when_the_serving_model_c
     evaluation is the next day's, against C, though both reasons are due then."""
     engine = test_repo.engine
     sha256, b = _passed_against_a_then_b_serves(engine)
-    _desire(TASK, pinned=sha256)
+    write_desired_state(settings.serving_dir, TASK, pinned=sha256)
     scored = _scored(monkeypatch, Verdict.INCONCLUSIVE)
     launched: set[str] = set()
 
@@ -521,7 +444,7 @@ def test_a_pass_reached_today_that_goes_stale_is_evaluated_again_the_same_day_on
     _on(monkeypatch, TODAY)
     morning = _launch_new(test_repo, launched)
     b = _serving_platform_model(engine, 2)
-    _desire(TASK, pinned=sha256)
+    write_desired_state(settings.serving_dir, TASK, pinned=sha256)
     _on(monkeypatch, TODAY + timedelta(hours=6))
     after_the_pin = _launch_new(test_repo, launched)
     _on(monkeypatch, TODAY + timedelta(hours=7))

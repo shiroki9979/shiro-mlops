@@ -32,7 +32,7 @@ from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.model_versions import open_model_versions
-from tests.helpers import record_activation, record_verdict
+from tests.helpers import handoff_provenance, record_activation, record_verdict
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
 TASK = DYNAMIC_HORIZON_FORECAST
@@ -101,13 +101,9 @@ class Host:
         path = directory / DECLARATION_FILE
         declaration = json.loads(path.read_text(encoding="utf-8"))
         declaration["training_cutoff"] = f"2026-09-20T{cutoff_hour:02d}:00:00"
-        declaration["provenance"] = {
-            "origin": "handoff",
-            "freeze_sha256": freeze_sha256,
-            "frozen_at": FROZEN_AT,
-            "source_revision": source_revision,
-            "study_directory": "lab/2026-09-21-recipe-study",
-        }
+        declaration["provenance"] = handoff_provenance(
+            freeze_sha256=freeze_sha256, frozen_at=FROZEN_AT, source_revision=source_revision
+        )
         path.write_text(json.dumps(declaration), encoding="utf-8")
         return directory
 

@@ -10,7 +10,6 @@ gate judges is covered by ``tests/unit/test_gate_judgement.py`` and
 
 from __future__ import annotations
 
-import ast
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,12 +20,6 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
-from shiro_mlops.data.worktree_update_store import (
-    UpdateMethod,
-    UpdateOutcome,
-    WorktreeUpdate,
-    WorktreeUpdateStore,
-)
 from shiro_mlops.tasks import candidate_evaluation
 from shiro_mlops.tasks.candidate_evaluation import (
     CandidateEvaluator,
@@ -41,13 +34,16 @@ from shiro_mlops.tasks.servability import ServabilityRule
 from tests.helpers import (
     ScoringStandIn,
     golden_model,
+    handoff_provenance,
     model_versions_in,
     record_activation,
     record_verdict,
+    record_worktree_update,
     store_golden_artifact,
     task_runtime,
     write_desired_state,
 )
+from tests.source_scan import direct_imports, forbidden_imports, package_of
 
 TASK = deployed_task(DYNAMIC_HORIZON_FORECAST)
 AS_OF = datetime(2026, 12, 1, 9, 0)
@@ -84,15 +80,8 @@ def package(tmp_path: Path) -> str:
 
 
 def _store_package(tmp_path: Path, **declared: object) -> str:
-    provenance = {
-        "origin": "handoff",
-        "freeze_sha256": "f" * 64,
-        "frozen_at": "2026-09-21T00:00:00",
-        "source_revision": "a" * 40,
-        "study_directory": "lab/2026-09-21-recipe-study",
-    }
     return store_golden_artifact(
-        tmp_path / "handoffs", TASK.task_id, provenance=provenance, **declared
+        tmp_path / "handoffs", TASK.task_id, provenance=handoff_provenance(), **declared
     )
 
 
@@ -219,18 +208,7 @@ def test_before_any_model_serves_a_package_is_gated_against_the_naive_baseline(
 def test_the_recorded_check_names_the_commit_the_host_runs(
     evaluator: CandidateEvaluator, runtime: TaskRuntime, sqlite_engine: Engine, package: str
 ) -> None:
-    WorktreeUpdateStore(sqlite_engine).append(
-        WorktreeUpdate(
-            from_commit="b" * 40,
-            to_commit="c" * 40,
-            target_commit="c" * 40,
-            method=UpdateMethod.FULL,
-            outcome=UpdateOutcome.SUCCEEDED,
-            forced=False,
-            detail="",
-            updated_at=EARLIER,
-        )
-    )
+    record_worktree_update(sqlite_engine, "c" * 40, at=EARLIER)
 
     evaluator.evaluate_handoff(TASK, package, runtime, source_revision_on_dev=False, as_of=AS_OF)
 
@@ -587,23 +565,9 @@ def test_a_platform_model_that_does_not_load_leaves_the_check_and_no_verdict(
 
 def test_the_module_knows_neither_dagster_nor_mlflow_nor_the_settings() -> None:
     """Direct imports only: ``shiro_mlops.tasks.input_catalog`` reads the settings for itself."""
-    tree = ast.parse(Path(candidate_evaluation.__file__).read_text(encoding="utf-8"))
-    imported = {
-        name
-        for node in ast.walk(tree)
-        for name in (
-            [alias.name for alias in node.names]
-            if isinstance(node, ast.Import)
-            else [node.module or "", *(f"{node.module}.{alias.name}" for alias in node.names)]
-            if isinstance(node, ast.ImportFrom)
-            else []
-        )
-    }
+    path = Path(candidate_evaluation.__file__)
+    source, package = path.read_text(encoding="utf-8"), package_of(path)
 
-    assert "shiro_mlops.tasks.gate" in imported
-    assert not {
-        name
-        for name in imported
-        if name.split(".")[0] in {"dagster", "mlflow"}
-        or name.startswith(("shiro_mlops.core.config", "shiro_mlops.pipelines"))
-    }
+    assert "shiro_mlops.tasks.gate" in direct_imports(source, package)
+    forbidden = ("dagster", "mlflow", "shiro_mlops.core.config", "shiro_mlops.pipelines")
+    assert forbidden_imports(source, package, forbidden) == []

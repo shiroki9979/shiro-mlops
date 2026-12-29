@@ -24,6 +24,7 @@ from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.servability import ServabilityRule, ServabilityStage, check_servability
 from shiro_mlops.tasks.types.base import PredictionData, TaskModel
 from shiro_mlops.tasks.types.recursive_regression import RecursiveRegression
+from tests.helpers import handoff_provenance
 
 GOLDEN_V1 = (
     Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"
@@ -63,16 +64,7 @@ def _set(*location: str | int, value: object) -> Edit:
 
 
 def _handoff(*, frozen_at: str) -> Edit:
-    return _set(
-        "provenance",
-        value={
-            "origin": "handoff",
-            "freeze_sha256": "f" * 64,
-            "frozen_at": frozen_at,
-            "source_revision": "a" * 40,
-            "study_directory": "lab/2026-09-21-recipe-study",
-        },
-    )
+    return _set("provenance", value=handoff_provenance(frozen_at=frozen_at))
 
 
 def _declaring(edit: Edit) -> Callable[[Path], None]:

@@ -54,6 +54,7 @@ from shiro_mlops.data.gate_verdict_store import (
     RecordedGateVerdict,
     Verdict,
 )
+from shiro_mlops.data.handoff_store import HandoffStore, RecordedHandoff
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import (
@@ -68,6 +69,12 @@ from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationBatch,
     TaipowerUnitGenerationSnapshot,
     parse_unit_generation_payload,
+)
+from shiro_mlops.data.worktree_update_store import (
+    UpdateMethod,
+    UpdateOutcome,
+    WorktreeUpdate,
+    WorktreeUpdateStore,
 )
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
@@ -338,6 +345,18 @@ def store_golden_artifact(root: Path, task_id: str, **declared: Any) -> str:
         return store_directory(root, task_id, source).sha256
 
 
+def handoff_provenance(**fields: str) -> dict[str, str]:
+    """The provenance a hand-off package declares; ``fields`` overrides any the test is about."""
+    return {
+        "origin": "handoff",
+        "freeze_sha256": "f" * 64,
+        "frozen_at": "2026-09-21T00:00:00",
+        "source_revision": "a" * 40,
+        "study_directory": "lab/2026-09-21-recipe-study",
+        **fields,
+    }
+
+
 def gate_verdict(
     task_id: str,
     candidate: str,
@@ -438,6 +457,36 @@ def record_verdict(engine: Engine, *args: Any, **kwargs: Any) -> RecordedGateVer
 def record_activation(engine: Engine, *args: Any, **kwargs: Any) -> RecordedActivation:
     """Write an activation; the arguments after ``engine`` are ``activation``'s."""
     return ActivationStore(engine).append(activation(*args, **kwargs))
+
+
+def record_submission(
+    engine: Engine, task_id: str, sha256: str, *, on_dev: bool = True, at: datetime
+) -> RecordedHandoff:
+    """Write the record ``submit`` leaves of a package that declares ``handoff_provenance()``."""
+    provenance = handoff_provenance()
+    return HandoffStore(engine, clock=lambda: at).record(
+        task_id,
+        sha256,
+        source_revision=provenance["source_revision"],
+        freeze_sha256=provenance["freeze_sha256"],
+        source_revision_on_dev=on_dev,
+    )
+
+
+def record_worktree_update(engine: Engine, commit: str, *, at: datetime) -> None:
+    """Record that a full update moved the host to ``commit``."""
+    WorktreeUpdateStore(engine).append(
+        WorktreeUpdate(
+            from_commit="0" * 40,
+            to_commit=commit,
+            target_commit=commit,
+            method=UpdateMethod.FULL,
+            outcome=UpdateOutcome.SUCCEEDED,
+            forced=False,
+            detail="",
+            updated_at=at,
+        )
+    )
 
 
 def model_versions_in(
