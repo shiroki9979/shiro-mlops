@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from dagster import AssetKey, build_schedule_context
+from dagster._core.errors import ScheduleExecutionError
 from sqlalchemy import text
 
 from shiro_mlops.data.gate_verdict_store import Verdict
@@ -41,14 +42,14 @@ pytestmark = pytest.mark.usefixtures("isolated_models_dir")
 
 
 def _evaluate(instance, repository: TimeSeriesRepository, tick: datetime | None = TICK):
-    resources = {"time_series_repo": repository}
-    if tick is None:
-        context = build_schedule_context(instance=instance, resources=resources)
-    else:
-        context = build_schedule_context(
-            instance=instance, scheduled_execution_time=tick, resources=resources
-        )
-    return issued_forecast_schedule.evaluate_tick(context)
+    # WHY-NOT(context): 以 with 關閉，理由同 tests/unit/test_task_schedules.py 的 _tick：tick 失敗時未關閉的
+    # context 會活過 instance，讓同一個行程的其他測試失敗。
+    with build_schedule_context(
+        instance=instance,
+        scheduled_execution_time=tick,
+        resources={"time_series_repo": repository},
+    ) as context:
+        return issued_forecast_schedule.evaluate_tick(context)
 
 
 def test_schedule_issues_at_a_quarter_past_every_taiwan_hour() -> None:
@@ -144,6 +145,20 @@ def test_schedule_issues_whatever_the_load_table_holds(
     execution = _evaluate(dagster_instance, test_repo)
 
     assert len(execution.run_requests) == 1
+
+
+def test_unreadable_gate_verdicts_fail_the_tick_while_a_model_serves(
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
+) -> None:
+    """Issuing reads one snapshot, verdicts included: the hour is lost, so the tick fails, never skips."""
+    install_model_double(model_host)
+    with test_repo.engine.begin() as connection:
+        connection.execute(text("DROP TABLE gate_verdict"))
+
+    with pytest.raises(ScheduleExecutionError) as failed:
+        _evaluate(dagster_instance, test_repo)
+
+    assert "gate_verdict" in str(failed.value.user_exception)
 
 
 def test_schedule_issues_from_the_activated_model_after_the_dagster_instance_is_rebuilt(
