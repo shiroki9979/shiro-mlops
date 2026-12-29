@@ -97,6 +97,9 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Claude Code subagent worktrees
+/.claude/worktrees/
+
 # IDE & OS
 .DS_Store
 Thumbs.db
