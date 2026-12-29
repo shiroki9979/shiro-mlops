@@ -1,45 +1,57 @@
-"""Cold-start stage of one ML task and what each of its schedules does about it (#288).
+"""Cold-start stage of one ML task and what its schedules do about it (#288, #569).
 
-Three facts decide it: the minimum-accumulation gate, whether the model store holds
-the model the task's newest activation names (the "model directory" side), and
-whether the training record (the ``{task_id}__model`` materialization) exists. Schedules take their decision and
-skip reason from here instead of probing those facts themselves, so the stage
-names in docs/reference/dagster-schedules.md hold for every schedule.
+The stage answers one question: does the task have a serving model? The platform records
+(activations and gate verdicts) and the model store, read as one snapshot
+(``ModelVersions.snapshot``), answer it before the minimum accumulation is asked, so a task
+that serves never falls back to accumulating. Dagster's event log is not read: a
+materialization says that training finished, not that its result won the gate or serves.
 
-Only presence counts: no model is loaded and no hash compared. Training records a
-materialization whether or not its result won the gate and never makes a model serve;
-the reconciler (``shiro_mlops.tasks.reconciler``) activates a winner later, and a pinned
-model serves whatever training did. Comparing hashes would call each of those a mismatch.
+Only the presence of the serving model's directory counts: no model is loaded, no hash
+compared and no servability check made. The one failure is a serving model that is not
+stored; every other stage without a serving model is a normal wait.
+
+Schedules take their decision and skip reason from here, each from the inputs its own run
+needs: training from the minimum accumulation alone, issuing from the snapshot alone. The
+stage names are those of docs/reference/dagster-schedules.md §1.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, auto
-from pathlib import Path
 
-from dagster import AssetKey, DagsterInstance, RunRequest, SkipReason
+from dagster import RunRequest, SkipReason
 
+from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.tasks.accumulation import AccumulationOutcome, TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
+from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+
+# SYNC(docs/how-to/recover-training-after-load-cold-start.md): 還原現役模型的步驟在該指南第 7 節
+RESTORE_MODEL_GUIDE = "docs/how-to/recover-training-after-load-cold-start.md section 7"
 
 
 class ColdStartStage(Enum):
-    """Where one task stands; exactly one applies.
+    """Where one task stands, in the order they are judged; the first that applies holds."""
 
-    The three accumulation stages apply only while neither side holds a model.
-    Once a model exists, the stage stays ``TRAINED`` or ``RECORD_DIRECTORY_MISMATCH``
-    even if the gate closes again, so the stages are not one linear chain.
-    """
-
+    SERVING = auto()
+    SERVING_MODEL_NOT_STORED = auto()
+    AWAITING_ACTIVATION = auto()
     BLOCKED_BY_LEGACY_ROWS = auto()
     ACCUMULATING = auto()
+    AWAITING_GATE_WINNER = auto()
     AWAITING_FIRST_TRAINING = auto()
-    TRAINED = auto()
-    RECORD_DIRECTORY_MISMATCH = auto()
+
+
+@dataclass(frozen=True)
+class ColdStart:
+    """A task's cold-start stage and the reason it is there."""
+
+    stage: ColdStartStage
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -59,136 +71,101 @@ class ScheduleDecision:
         return request
 
 
-@dataclass(frozen=True)
-class ModelPresence:
-    """Whether the training record and the model store each hold a model of one task.
+def read_cold_start(
+    task_id: str, *, readiness: TrainingLoadReadiness, models: ModelVersions
+) -> ColdStart:
+    """The task's stage from one snapshot of its model versions and its minimum accumulation."""
+    versions = models.snapshot(task_id)
+    decided = _named_model(versions, models)
+    if decided is not None:
+        return decided
+    match readiness.outcome:
+        case AccumulationOutcome.BLOCKED_BY_LEGACY_ROWS:
+            return ColdStart(ColdStartStage.BLOCKED_BY_LEGACY_ROWS, readiness.reason)
+        case AccumulationOutcome.BELOW_MINIMUM_ACCUMULATION:
+            return ColdStart(ColdStartStage.ACCUMULATING, readiness.reason)
+        case AccumulationOutcome.MINIMUM_ACCUMULATION_REACHED:
+            return _lost_gate(versions) or ColdStart(
+                ColdStartStage.AWAITING_FIRST_TRAINING,
+                f"{readiness.reason} No platform training result has a gate verdict yet; the "
+                f"next {TaskPipelineNames(task_id).training_job} run produces the first candidate.",
+            )
 
-    ``installed`` means the newest activation names a directory the store holds.
 
-    Read without the accumulation gate, so a decision that only needs one side's
-    model never queries the load store.
+def read_issuing_decision(task_id: str, *, models: ModelVersions) -> ScheduleDecision:
+    """Issue while the serving model is stored; otherwise skip for the stage's reason.
+
+    The load table is never read, so a task whose training result lost the gate and whose
+    minimum accumulation is unmet skips for the lost gate, while its stage is an
+    accumulation stage.
     """
-
-    names: TaskPipelineNames
-    directory: Path
-    recorded: bool
-    installed: bool
-
-    def issuing(self, schedule: str) -> ScheduleDecision:
-        """Only the directory counts: issuing loads the model from it and never reads the record."""
-        return _needs_model(self, self.installed, schedule=schedule, training="training")
-
-
-@dataclass(frozen=True)
-class ColdStart:
-    """A task's cold-start stage, its reason, and each schedule's decision."""
-
-    models: ModelPresence
-    readiness: TrainingLoadReadiness
-
-    @property
-    def stage(self) -> ColdStartStage:
-        if self.models.recorded and self.models.installed:
-            return ColdStartStage.TRAINED
-        if self.models.recorded or self.models.installed:
-            return ColdStartStage.RECORD_DIRECTORY_MISMATCH
-        match self.readiness.outcome:
-            case AccumulationOutcome.BLOCKED_BY_LEGACY_ROWS:
-                return ColdStartStage.BLOCKED_BY_LEGACY_ROWS
-            case AccumulationOutcome.BELOW_MINIMUM_ACCUMULATION:
-                return ColdStartStage.ACCUMULATING
-            case AccumulationOutcome.MINIMUM_ACCUMULATION_REACHED:
-                return ColdStartStage.AWAITING_FIRST_TRAINING
-
-    @property
-    def reason(self) -> str:
-        names = self.models.names
-        match self.stage:
-            case ColdStartStage.BLOCKED_BY_LEGACY_ROWS | ColdStartStage.ACCUMULATING:
-                return self.readiness.reason
-            case ColdStartStage.AWAITING_FIRST_TRAINING:
-                return (
-                    f"{self.readiness.reason} No model trained yet; the next "
-                    f"{names.training_job} run trains the first one."
-                )
-            case ColdStartStage.TRAINED:
-                return (
-                    f"Trained: {names.model} has a materialization and "
-                    f"{self.models.directory} holds the activated model."
-                )
-            case ColdStartStage.RECORD_DIRECTORY_MISMATCH:
-                return _describe_mismatch(self.models)
-
-    @property
-    def training(self) -> ScheduleDecision:
-        return _gate_decision(self.readiness)
-
-
-def _gate_decision(readiness: TrainingLoadReadiness) -> ScheduleDecision:
-    """Only the gate counts: retraining is itself the remedy for a mismatch."""
-    if not readiness.ready:
-        return ScheduleDecision(readiness.reason)
-    return ScheduleDecision()
+    versions = models.snapshot(task_id)
+    decided = _named_model(versions, models) or _lost_gate(versions)
+    if decided is None:
+        return ScheduleDecision(
+            f"No platform training result of {task_id} has a gate verdict yet, and no model serves."
+        )
+    if decided.stage is ColdStartStage.SERVING:
+        return ScheduleDecision()
+    return ScheduleDecision(decided.reason)
 
 
 def read_training_decision(task: TaskDefinition, *, runtime: TaskRuntime) -> ScheduleDecision:
-    """Query only the gate, so an unreadable training record or model directory never stops training."""
-    return _gate_decision(check_training_readiness(task, runtime))
+    """Read only the minimum accumulation, so unreadable records or models never stop training."""
+    readiness = check_training_readiness(task, runtime)
+    return ScheduleDecision(None if readiness.ready else readiness.reason)
 
 
-def read_model_presence(
-    task_id: str, *, instance: DagsterInstance, models: ModelVersions
-) -> ModelPresence:
-    """Probe the training record and the activated model's directory; loads no model."""
-    names = TaskPipelineNames(task_id)
-    return ModelPresence(
-        names=names,
-        directory=models.platform_models_directory(task_id),
-        recorded=instance.get_latest_materialization_event(AssetKey(names.model)) is not None,
-        installed=models.snapshot(task_id).serving_is_stored,
-    )
+def _named_model(versions: TaskModelVersions, models: ModelVersions) -> ColdStart | None:
+    """The stage of a task whose records name a serving or a platform model; ``None`` when neither."""
+    if versions.serving is not None:
+        return _serving(versions, versions.serving, models)
+    if versions.platform is not None:
+        return ColdStart(
+            ColdStartStage.AWAITING_ACTIVATION,
+            f"Platform model {versions.platform.sha256} won the gate and has not served yet; "
+            "the next reconciliation decides whether it does (see the "
+            f"'{versions.task_id} desired state' line of the smoke check).",
+        )
+    return None
 
 
-def read_cold_start(
-    task: TaskDefinition,
-    *,
-    runtime: TaskRuntime,
-    instance: DagsterInstance,
-    models: ModelVersions,
+def _serving(
+    versions: TaskModelVersions, serving: RecordedActivation, models: ModelVersions
 ) -> ColdStart:
-    """Read all three facts for one task; the gate is summarized, never the full load history."""
+    sha256, provenance = serving.model_sha256, serving.activation.provenance
+    directory = models.directory(versions.task_id, sha256, provenance)
+    if versions.serving_is_stored:
+        return ColdStart(
+            ColdStartStage.SERVING,
+            f"{provenance.value} model {sha256} serves by activation {serving.id} and is "
+            f"stored in {directory}.",
+        )
     return ColdStart(
-        models=read_model_presence(task.task_id, instance=instance, models=models),
-        readiness=check_training_readiness(task, runtime),
+        ColdStartStage.SERVING_MODEL_NOT_STORED,
+        f"The serving model {sha256} is not stored: {directory} does not exist. Restore the "
+        "directory of the same SHA-256 there, or pin a model that served before in "
+        f"serving/{versions.task_id}.toml ({len(versions.rollback_sha256s)} still stored); "
+        f"see {RESTORE_MODEL_GUIDE}.",
     )
 
 
-def _needs_model(
-    models: ModelPresence, has_needed_model: bool, *, schedule: str, training: str
-) -> ScheduleDecision:
-    """Run when the side the schedule's asset reads holds a model; otherwise say what is missing."""
-    if has_needed_model:
-        return ScheduleDecision()
-    if models.recorded or models.installed:
-        return ScheduleDecision(_describe_mismatch(models))
-    return ScheduleDecision(
-        f"No {models.names.model} materialization yet; {schedule} waits for "
-        f"the first successful {training} run."
+def _lost_gate(versions: TaskModelVersions) -> ColdStart | None:
+    """Awaiting a winner, when platform training has a verdict; hand-off verdicts do not count."""
+    latest = next(
+        (
+            recorded.verdict
+            for recorded in reversed(versions.verdicts)
+            if recorded.verdict.candidate_provenance is Provenance.PLATFORM
+        ),
+        None,
     )
-
-
-def _describe_mismatch(models: ModelPresence) -> str:
-    if models.recorded:
-        missing = (
-            f"the model directory {models.directory} holds no model installed by the model "
-            f"store under the newest activation, while {models.names.model} has a materialization"
-        )
-    else:
-        missing = (
-            f"the training record has no {models.names.model} materialization, while "
-            f"{models.directory} holds the activated model"
-        )
-    return (
-        f"Training record and model directory disagree: {missing}. "
-        f"Run {models.names.training_job} once to train, install and record a model again."
+    if latest is None:
+        return None
+    return ColdStart(
+        ColdStartStage.AWAITING_GATE_WINNER,
+        "No training result has won the gate yet. The latest was "
+        f"{latest.verdict.value} at {latest.evaluated_at.isoformat()}: {latest.report['reason']}; "
+        f"the next {TaskPipelineNames(versions.task_id).training_job} run produces another "
+        "candidate.",
     )

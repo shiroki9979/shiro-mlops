@@ -48,7 +48,7 @@ from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.pipelines.cold_start import ColdStart, ColdStartStage, read_model_presence
+from shiro_mlops.pipelines.cold_start import ColdStartStage, read_cold_start
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
     HOURLY_ACTUAL_LOAD_ASSET,
@@ -176,10 +176,16 @@ PLATFORM_MODEL_CLEANUP_SCHEDULES: dict[str, ExpectedSchedule] = {
 }
 
 
-# WHY-NOT(_MODEL_STATUS): 兩邊都沒有模型的三個階段刻意不列出、回報 WAIT，首次訓練前本來就沒有模型，不算失敗。
+# WHY-NOT(_MODEL_STATUS): 還沒有現役模型的階段都是正常的等待，判 FAIL 會讓 make host-update 在有結果勝出
+# 之前每次都記為失敗；只有現役模型的成品遺失才是故障。
 _MODEL_STATUS = {
-    ColdStartStage.TRAINED: CheckStatus.PASS,
-    ColdStartStage.RECORD_DIRECTORY_MISMATCH: CheckStatus.FAIL,
+    ColdStartStage.SERVING: CheckStatus.PASS,
+    ColdStartStage.SERVING_MODEL_NOT_STORED: CheckStatus.FAIL,
+    ColdStartStage.AWAITING_ACTIVATION: CheckStatus.WAIT,
+    ColdStartStage.BLOCKED_BY_LEGACY_ROWS: CheckStatus.WAIT,
+    ColdStartStage.ACCUMULATING: CheckStatus.WAIT,
+    ColdStartStage.AWAITING_GATE_WINNER: CheckStatus.WAIT,
+    ColdStartStage.AWAITING_FIRST_TRAINING: CheckStatus.WAIT,
 }
 
 
@@ -397,7 +403,7 @@ def _serving_model(
 
 
 def check_issued_forecast_ticks(deployment: Deployment) -> list[CheckResult]:
-    """What the next issuing tick does, for example skipping until the first trained model."""
+    """What the next issuing tick does, for example skipping until a model serves."""
     return [_check_tick(deployment, name) for name in ISSUED_FORECAST_SCHEDULES]
 
 
@@ -615,23 +621,20 @@ def _check_model(
     readiness: TrainingLoadReadiness,
     check_name: str,
 ) -> CheckResult:
-    """The cold-start stage the schedules read: a record/directory mismatch fails without --require-ready."""
+    """The cold-start stage; a serving model that is not stored fails without --require-ready."""
     try:
-        models = read_model_presence(
-            task.task_id,
-            instance=deployment.instance,
-            models=_model_versions(deployment),
+        cold_start = read_cold_start(
+            task.task_id, readiness=readiness, models=_model_versions(deployment)
         )
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return CheckResult(
             check_name,
             CheckStatus.FAIL,
-            f"Cannot read the training record or model directory: {_summarize(error)}",
+            f"Cannot read the platform records or the model store: {_summarize(error)}",
         )
-    cold_start = ColdStart(models=models, readiness=readiness)
     return CheckResult(
         check_name,
-        _MODEL_STATUS.get(cold_start.stage, CheckStatus.WAIT),
+        _MODEL_STATUS[cold_start.stage],
         f"{cold_start.stage.name}: {cold_start.reason}",
     )
 

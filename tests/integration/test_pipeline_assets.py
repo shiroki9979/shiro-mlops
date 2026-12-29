@@ -51,6 +51,12 @@ from shiro_mlops.pipelines.assets import (
     raw_cwa_township_forecast,
 )
 from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
+from shiro_mlops.pipelines.smoke_check import (
+    CheckStatus,
+    Deployment,
+    check_downstream_readiness,
+    exit_code,
+)
 from shiro_mlops.pipelines.task_pipelines import (
     TaskPipelineNames,
     build_task_pipeline,
@@ -61,7 +67,7 @@ from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.monitoring import read_published_report
 from shiro_mlops.tasks.servability import check_servability
@@ -415,7 +421,10 @@ def test_model_materialization_records_the_trained_model_hash_verdict_and_mlflow
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A manual run reads as of now, long after the data: no origin to score, so inconclusive."""
+    """A manual run reads as of now, long after the data: no origin to score, so inconclusive.
+
+    The task then awaits a gate winner, which is a wait and not a failure (#569).
+    """
     job_defs = _trainable_task_definitions(
         test_repo, trainable_load, trainable_weather, tmp_path, monkeypatch
     )
@@ -437,6 +446,21 @@ def test_model_materialization_records_the_trained_model_hash_verdict_and_mlflow
     assert log_training_run.call_args.kwargs["tags"]["gate_verdict"] == "inconclusive"
     assert training.output_for_node(NAMES.model)["model_path"] is None
     assert ActivationStore(test_repo.engine).latest(DYNAMIC_HORIZON_FORECAST) is None
+
+    (model_line,) = (
+        result
+        for result in check_downstream_readiness(
+            Deployment(job_defs, test_repo, dagster_instance, now=LAST_LOAD_HOUR),
+            {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)},
+        )
+        if result.name == f"{DYNAMIC_HORIZON_FORECAST} model"
+    )
+    assert model_line.status is CheckStatus.WAIT
+    assert model_line.detail.startswith("AWAITING_GATE_WINNER: ")
+    assert f"inconclusive at {verdict.evaluated_at.isoformat()}" in model_line.detail
+    assert verdict.report["reason"] in model_line.detail
+    assert exit_code([model_line], require_ready=False) == 0
+    assert exit_code([model_line], require_ready=True) == 1
 
 
 def _train_with_n_estimators(
