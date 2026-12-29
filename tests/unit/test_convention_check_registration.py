@@ -121,16 +121,20 @@ def test_the_docstring_describes_exactly_the_registered_checks() -> None:
 
 @pytest.mark.parametrize("check", CHECKS)
 def test_a_check_dropped_from_ci_is_reported_as_missing(check: str) -> None:
+    current = _drift(_checks_run_by(CI_WORKFLOW.read_text(encoding="utf-8")))
+
     drift = _drift(_checks_run_by(_workflow_without(check)))
 
-    assert drift == {"missing": {check}, "unregistered": set()}
+    assert drift == {**current, "missing": current["missing"] | {check}}
 
 
 @pytest.mark.parametrize("check", CHECKS)
 def test_a_check_dropped_from_the_docstring_is_reported_as_missing(check: str) -> None:
+    current = _drift(_checks_described_in(check_conventions.__doc__))
+
     drift = _drift(_checks_described_in(_docstring_without(check)))
 
-    assert drift == {"missing": {check}, "unregistered": set()}
+    assert drift == {**current, "missing": current["missing"] | {check}}
 
 
 @pytest.mark.parametrize(
