@@ -244,7 +244,7 @@ class HighLoadAlert:
         ).reset_index(drop=True)
 
     def score(self, predictions: pd.DataFrame, actual_load: pd.DataFrame) -> Score:
-        """F1 of the verdicts (never the probabilities) against the contract's labels."""
+        """F1 of the verdicts (never the probabilities) at lead hours 1..168 against the labels."""
         scorable = _scorable_pairs(predictions, actual_load, self.max_horizon_hours)
         labelled = self.labels(scorable, actual_load)
         actual = labelled["label"].astype(bool).to_numpy()
