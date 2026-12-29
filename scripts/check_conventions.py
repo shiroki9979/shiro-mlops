@@ -508,7 +508,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-    parser.add_argument("checks", nargs="+", choices=list(CHECKS))
+    parser.add_argument(
+        "checks", nargs="*", metavar="check", help=f"any of {', '.join(CHECKS)} (default: all)"
+    )
     range_checks = ", ".join(CHECKS_REQUIRING_BASE)
     parser.add_argument(
         "--base", help=f"base ref for {range_checks}, e.g. origin/dev or a PR base SHA"
@@ -517,6 +519,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--head", default="HEAD", help=f"head ref for {range_checks} (default: HEAD)"
     )
     args = parser.parse_args(argv)
+    for name in args.checks:
+        if name not in CHECKS:
+            parser.error(f"unknown check {name!r} (choose from {', '.join(CHECKS)})")
+    args.checks = args.checks or list(CHECKS)
     for name in CHECKS_REQUIRING_BASE:
         if name in args.checks and not args.base:
             parser.error(f"{name} requires --base")
