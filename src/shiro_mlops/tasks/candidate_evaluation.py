@@ -157,7 +157,7 @@ class CandidateEvaluator:
         self._record_check(task, sha256, Provenance.HANDOFF, report)
         if not report.servable or verdicts:
             return CheckedHandoff(report, None)
-        return CheckedHandoff(report, self._gate_handoff(task, sha256, runtime, as_of=as_of))
+        return CheckedHandoff(report, self.reevaluate_handoff(task, sha256, runtime, as_of=as_of))
 
     def reevaluate_handoff(
         self, task: TaskDefinition, sha256: str, runtime: TaskRuntime, *, as_of: datetime
@@ -166,7 +166,17 @@ class CandidateEvaluator:
 
         Raises a ``ModelLoadError`` before any verdict when either side does not load.
         """
-        return self._gate_handoff(task, sha256, runtime, as_of=as_of)
+        candidate = self._models.load_handoff(task, sha256)
+        activation = self._models.serving_activation(task.task_id)
+        serving = None if activation is None else self._models.load_serving(task, activation)
+        match = GateMatch(
+            task,
+            Contender(candidate.sha256, candidate.model),
+            _opponent(serving),
+            Provenance.HANDOFF,
+            as_of=as_of,
+        )
+        return self._gate(match, runtime)
 
     def _record_check(
         self, task: TaskDefinition, sha256: str, provenance: Provenance, report: ServabilityReport
@@ -205,21 +215,6 @@ class CandidateEvaluator:
             return ReplacedModel(replaced.sha256, removed=False, kept_because=str(error))
         removed = self._models.remove_replaced_platform_model(task_id, replaced.sha256, desired)
         return ReplacedModel(replaced.sha256, removed=removed)
-
-    def _gate_handoff(
-        self, task: TaskDefinition, sha256: str, runtime: TaskRuntime, *, as_of: datetime
-    ) -> GateOutcome:
-        candidate = self._models.load_handoff(task, sha256)
-        activation = self._models.serving_activation(task.task_id)
-        serving = None if activation is None else self._models.load_serving(task, activation)
-        match = GateMatch(
-            task,
-            Contender(candidate.sha256, candidate.model),
-            _opponent(serving),
-            Provenance.HANDOFF,
-            as_of=as_of,
-        )
-        return self._gate(match, runtime)
 
     def _gate(self, match: GateMatch, runtime: TaskRuntime) -> GateOutcome:
         return gate_candidate(
