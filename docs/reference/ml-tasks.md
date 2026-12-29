@@ -197,6 +197,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `TaskModelVersions` | 內容 |
 | :--- | :--- |
 | `serving`、`serving_sha256` | 現役模型：最新一筆生效紀錄（`RecordedActivation`，帶 SHA、出處種類與紀錄本身）與它的 SHA；沒有生效紀錄時為 `None` |
+| `serving_is_stored` | 現役模型的目錄是否在它的出處種類的存放區；沒有生效紀錄時為 `False`。冷啟動階段（[Dagster 排程](dagster-schedules.md)第 1 項）以此區分「服務中」與「現役模型不在存放區」 |
 | `platform`、`platform_sha256` | 平台模型：`platform_model`（§8.4）對讀到的紀錄重播的結果；冷啟動時為 `None` |
 | `served(sha256)`、`latest_activation(sha256)` | 是否有任何一筆生效紀錄指到這個 SHA，以及其中最近的一筆。只看紀錄，成品被清掉後仍然成立 |
 | `is_stored(sha256, provenance)`、`stored_sha256s(provenance)` | 該出處種類的存放區有沒有這個 SHA 的目錄，以及全部的 SHA（排序）；不驗雜湊 |
@@ -238,10 +239,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
   | `adopt_existing(task_id)` | 既有模型接軌（§4） | Dagster 的 `platform_model_versions` |
 
 - **不載入的查詢**：
-  - `serving_model_is_stored(task_id) -> bool`：最新一筆生效紀錄指到的目錄（依出處種類）是否存在，不載入、不計算雜湊；在任務的共享鎖內讀，接軌途中不會誤判。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
   - `handoff_is_stored(task_id, sha256) -> bool`：交付包的目錄是否存在，不讀紀錄、不計算雜湊；`delete-freeze`（§10.1）以此判斷哪些交付包還留著。
   - `check_handoff(task, sha256, *, source_revision_on_dev) -> ServabilityReport`：交付包的可服務檢查，含祖先規則（§10.2）；不寫紀錄。
-  - `platform_models_directory(task_id) -> Path`：該任務平台模型的存放位置，只供給人看的訊息使用。
+  - `directory(task_id, sha256, provenance) -> Path`：一份模型依出處種類的存放位置，不論目錄是否存在，只供給人看的訊息使用。
 
 ## 5. 輸出契約（`tasks/output_contracts.py`）
 

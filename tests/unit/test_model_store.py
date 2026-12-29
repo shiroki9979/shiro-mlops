@@ -237,7 +237,7 @@ def test_a_task_without_activations_serves_no_model_from_a_read_only_root(
     """A task never trained has no lock file either; a reader must not try to create one."""
     _mount_read_only(monkeypatch, root)
 
-    assert not models.serving_model_is_stored(_TASK_ID)
+    assert not models.snapshot(_TASK_ID).serving_is_stored
 
 
 @pytest.mark.parametrize("trained", [True, False], ids=["trained", "never trained"])
@@ -264,14 +264,14 @@ def test_the_serving_model_is_the_newest_activation_even_beside_newer_files(
     models.store_platform_model(_TASK_ID, _RecordingModel("v2"))
 
     assert models.snapshot(_TASK_ID).serving_sha256 == first.sha256
-    assert models.serving_model_is_stored(_TASK_ID)
+    assert models.snapshot(_TASK_ID).serving_is_stored
 
 
 def test_stored_files_without_an_activation_serve_nothing(models: ModelVersions) -> None:
     models.store_platform_model(_TASK_ID, _RecordingModel("v1"))
 
     assert models.snapshot(_TASK_ID).serving_sha256 is None
-    assert not models.serving_model_is_stored(_TASK_ID)
+    assert not models.snapshot(_TASK_ID).serving_is_stored
 
 
 def test_an_activation_whose_directory_is_gone_has_no_model(
@@ -281,7 +281,7 @@ def test_an_activation_whose_directory_is_gone_has_no_model(
     _activate(activations, saved.sha256)
     shutil.rmtree(saved.directory)
 
-    assert not models.serving_model_is_stored(_TASK_ID)
+    assert not models.snapshot(_TASK_ID).serving_is_stored
 
 
 def _legacy_install(root: Path, version: str, *, declared: bool = True) -> str:
@@ -338,7 +338,7 @@ def test_a_model_saved_before_the_artifact_format_is_neither_moved_nor_registere
 
     assert activations.history(_TASK_ID) == ()
     assert _task_entries(root) == ["version.txt"]
-    assert not models.serving_model_is_stored(_TASK_ID)
+    assert not models.snapshot(_TASK_ID).serving_is_stored
 
 
 def test_a_task_without_a_model_has_nothing_to_adopt(
@@ -368,7 +368,7 @@ def test_an_adoption_interrupted_after_registering_finishes_without_a_second_row
 
     assert [row.model_sha256 for row in activations.history(_TASK_ID)] == [sha256]
     assert _task_entries(root) == [sha256]
-    assert models.serving_model_is_stored(_TASK_ID)
+    assert models.snapshot(_TASK_ID).serving_is_stored
 
 
 def _write_files(directory: Path, files: dict[str, bytes]) -> Path:

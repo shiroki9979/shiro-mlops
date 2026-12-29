@@ -1,13 +1,14 @@
 """Offline tests for the container smoke check of schedules and downstream readiness."""
 
 import gc
+import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from dagster import (
-    AssetMaterialization,
     AssetSelection,
     DagsterInstance,
     Definitions,
@@ -17,6 +18,7 @@ from dagster import (
 from sqlalchemy import create_engine, text
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.data.gate_verdict_store import Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import all_assets, defs
 from shiro_mlops.pipelines.smoke_check import (
@@ -25,6 +27,7 @@ from shiro_mlops.pipelines.smoke_check import (
     FORECAST_VIEW_EXPORT_SCHEDULES,
     ISSUED_FORECAST_SCHEDULES,
     PLATFORM_MODEL_CLEANUP_SCHEDULES,
+    CheckResult,
     CheckStatus,
     Deployment,
     check_downstream_readiness,
@@ -44,7 +47,9 @@ from tests.helpers import (
     ModelHost,
     derived_hourly_load,
     install_model_double,
+    make_model_store_unreadable,
     override_task_policies,
+    record_verdict,
     unactivated_model_double,
     write_derived_load,
 )
@@ -187,9 +192,6 @@ def test_recovered_stack_reports_both_ticks_triggering(
     )
     for task_id in deployed_tasks():
         install_model_double(model_host, task_id)
-        dagster_instance.report_runless_asset_event(
-            AssetMaterialization(TaskPipelineNames(task_id).model)
-        )
 
     pipelines = build_task_pipelines(deployed_tasks())
     refreshed = Definitions(
@@ -286,9 +288,6 @@ def test_task_scope_is_ready_while_another_task_still_accumulates(
         test_repo.engine, derived_hourly_load(TEST_MIN_LOAD_HOURS, datetime(2026, 9, 26, 23, 0))
     )
     install_model_double(model_host)
-    dagster_instance.report_runless_asset_event(
-        AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
-    )
     deployment = Deployment(_scoped_definitions(), test_repo, dagster_instance, NOW)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
 
@@ -422,7 +421,7 @@ def test_issued_forecast_tick_waits_for_the_first_model_without_launching_a_run(
     tick = _issued_tick(results)
     assert tick.status is CheckStatus.WAIT
     assert "would skip" in tick.detail
-    assert "dynamic_horizon_forecast__model" in tick.detail
+    assert "No platform training result of dynamic_horizon_forecast" in tick.detail
     assert dagster_instance.get_runs() == []
 
 
@@ -430,9 +429,6 @@ def test_issued_forecast_tick_would_issue_once_a_model_exists_without_launching_
     test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
 ) -> None:
     install_model_double(model_host)
-    dagster_instance.report_runless_asset_event(
-        AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
-    )
 
     results = run_smoke_check(
         Deployment(defs, test_repo, dagster_instance, NOW), task_id=DYNAMIC_HORIZON_FORECAST
@@ -542,84 +538,76 @@ def _ready_deployment(test_repo: TimeSeriesRepository, dagster_instance) -> Depl
     return Deployment(_scoped_definitions(), test_repo, dagster_instance, NOW)
 
 
-def test_record_without_model_directory_fails_without_require_ready(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
-) -> None:
-    """Instance kept but data/models removed: the model line names the missing directory."""
-    deployment = _ready_deployment(test_repo, dagster_instance)
-    dagster_instance.report_runless_asset_event(
-        AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
+def _forecast_readiness(deployment: Deployment) -> list[CheckResult]:
+    """The readiness lines of the dynamic horizon forecast, with its policies as they stand now."""
+    return check_downstream_readiness(
+        deployment, {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     )
-    scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
-
-    results = check_downstream_readiness(deployment, scope)
-
-    model = _model_line(results)
-    assert model.status is CheckStatus.FAIL
-    assert "model directory" in model.detail
-    assert "holds no model" in model.detail
-    assert "Run dynamic_horizon_forecast__training_job once" in model.detail
-    assert exit_code(results, require_ready=False) == 1
 
 
-def test_model_directory_without_record_fails_and_keeps_load_lines_unchanged(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
+def _serves(host: ModelHost) -> None:
+    """No materialization exists, as after the dagster_home volume was removed."""
+    install_model_double(host)
+
+
+def _serves_a_model_whose_files_are_gone(host: ModelHost) -> None:
+    shutil.rmtree(install_model_double(host).directory)
+
+
+def _has_a_winner_no_activation_names(host: ModelHost) -> None:
+    winner = unactivated_model_double(host).sha256
+    record_verdict(host.engine, DYNAMIC_HORIZON_FORECAST, winner, at=NOW)
+
+
+def _lost_the_gate(host: ModelHost) -> None:
+    record_verdict(host.engine, DYNAMIC_HORIZON_FORECAST, "1" * 64, verdict=Verdict.FAILED, at=NOW)
+
+
+def _has_no_record(host: ModelHost) -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("arrange", "status", "stage"),
+    [
+        (_serves, CheckStatus.PASS, "SERVING"),
+        (_serves_a_model_whose_files_are_gone, CheckStatus.FAIL, "SERVING_MODEL_NOT_STORED"),
+        (_has_a_winner_no_activation_names, CheckStatus.WAIT, "AWAITING_ACTIVATION"),
+        (_lost_the_gate, CheckStatus.WAIT, "AWAITING_GATE_WINNER"),
+        (_has_no_record, CheckStatus.WAIT, "AWAITING_FIRST_TRAINING"),
+    ],
+)
+def test_the_model_line_reports_the_stage_and_only_a_missing_serving_model_fails(
+    test_repo: TimeSeriesRepository,
+    dagster_instance,
+    min_hours: int,
+    model_host: ModelHost,
+    arrange: Callable[[ModelHost], None],
+    status: CheckStatus,
+    stage: str,
 ) -> None:
-    """dagster_home volume removed but data/models kept: the model line names the missing record."""
     deployment = _ready_deployment(test_repo, dagster_instance)
-    scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
-    before = {result.name: result for result in check_downstream_readiness(deployment, scope)}
-    install_model_double(model_host)
+    arrange(model_host)
 
-    results = {result.name: result for result in check_downstream_readiness(deployment, scope)}
+    model = _model_line(_forecast_readiness(deployment))
 
-    model = results["dynamic_horizon_forecast model"]
-    assert model.status is CheckStatus.FAIL
-    assert "training record has no dynamic_horizon_forecast__model materialization" in model.detail
-    assert "Run dynamic_horizon_forecast__training_job once" in model.detail
-    for line in (
-        "dynamic_horizon_forecast load accumulation",
-        "dynamic_horizon_forecast load freshness",
-    ):
-        assert results[line] == before[line]
-    assert exit_code(results.values(), require_ready=False) == 1
+    assert model.status is status
+    assert model.detail.startswith(f"{stage}: ")
+    assert exit_code([model], require_ready=False) == (status is CheckStatus.FAIL)
+    assert exit_code([model], require_ready=True) == (status is not CheckStatus.PASS)
 
 
-def test_a_stored_model_no_activation_names_with_record_fails(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
+def test_the_model_line_waits_for_the_legacy_rows_to_be_removed(
+    legacy_upgraded_engine, dagster_instance, min_hours: int, isolated_models_dir: Path
 ) -> None:
-    """Only the newest activation names the serving model; other stored files count as none."""
-    deployment = _ready_deployment(test_repo, dagster_instance)
-    unactivated_model_double(model_host)
-    dagster_instance.report_runless_asset_event(
-        AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
+    repository = TimeSeriesRepository(engine=legacy_upgraded_engine, auto_init=False)
+
+    model = _model_line(
+        _forecast_readiness(Deployment(_scoped_definitions(), repository, dagster_instance, NOW))
     )
-    scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
 
-    model = _model_line(check_downstream_readiness(deployment, scope))
-
-    assert model.status is CheckStatus.FAIL
-    assert "holds no model installed by the model store" in model.detail
-
-
-def test_trained_task_model_line_passes_and_waits_before_first_training(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
-) -> None:
-    deployment = _ready_deployment(test_repo, dagster_instance)
-    scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
-
-    untrained = _model_line(check_downstream_readiness(deployment, scope))
-    install_model_double(model_host)
-    dagster_instance.report_runless_asset_event(
-        AssetMaterialization(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).model)
-    )
-    trained = _model_line(check_downstream_readiness(deployment, scope))
-
-    assert untrained.status is CheckStatus.WAIT
-    assert untrained.detail.startswith("AWAITING_FIRST_TRAINING: ")
-    assert "dynamic_horizon_forecast__training_job" in untrained.detail
-    assert trained.status is CheckStatus.PASS
-    assert trained.detail.startswith("TRAINED: ")
+    assert model.status is CheckStatus.WAIT
+    assert model.detail.startswith("BLOCKED_BY_LEGACY_ROWS: ")
 
 
 def test_task_scope_reports_only_the_scoped_task_model_line(
@@ -639,24 +627,36 @@ def test_task_scope_reports_only_the_scoped_task_model_line(
     assert other_tasks
 
 
-def test_unreadable_model_directory_fails_the_model_line_only(
-    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, isolated_models_dir: Path
+def _drop_gate_verdicts(repository: TimeSeriesRepository) -> str:
+    with repository.engine.begin() as connection:
+        connection.execute(text("DROP TABLE gate_verdict"))
+    return "no such table: gate_verdict"
+
+
+def _break_the_model_store(_repository: TimeSeriesRepository) -> str:
+    make_model_store_unreadable(settings.models_dir)
+    return "Too many levels of symbolic links"
+
+
+@pytest.mark.parametrize("break_it", [_drop_gate_verdicts, _break_the_model_store])
+def test_unreadable_records_or_models_fail_the_model_line_only_and_say_why(
+    test_repo: TimeSeriesRepository,
+    dagster_instance,
+    min_hours: int,
+    break_it: Callable[[TimeSeriesRepository], str],
 ) -> None:
     deployment = _ready_deployment(test_repo, dagster_instance)
-    # 自我指向的 symlink 讓開啟模型鎖檔失敗（ELOOP），以 root 執行時權限位元擋不住讀取。
-    lock = isolated_models_dir / f".{DYNAMIC_HORIZON_FORECAST}.lock"
-    isolated_models_dir.mkdir(parents=True)
-    lock.symlink_to(lock)
-    scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
+    why = break_it(test_repo)
 
-    results = {result.name: result for result in check_downstream_readiness(deployment, scope)}
+    results = _forecast_readiness(deployment)
 
-    model = results["dynamic_horizon_forecast model"]
+    model = _model_line(results)
     assert model.status is CheckStatus.FAIL
-    assert "Cannot read the training record or model directory" in model.detail
-    assert results["dynamic_horizon_forecast load accumulation"].status is CheckStatus.PASS
-    assert results["dynamic_horizon_forecast load freshness"].status is CheckStatus.PASS
-    assert len(results) == 5
+    assert "Cannot read the platform records or the model store" in model.detail
+    assert why in model.detail
+    others = [result for result in results if result is not model]
+    assert len(others) == 4
+    assert {result.status for result in others} == {CheckStatus.PASS}
 
 
 def test_failing_tick_closes_the_instance_it_opened(
