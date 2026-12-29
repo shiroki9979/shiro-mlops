@@ -223,19 +223,6 @@ class ModelVersions:
             source_revision_on_dev=lambda _: source_revision_on_dev,
         )
 
-    def serving_model_is_stored(self, task_id: str) -> bool:
-        """Whether the newest activation names a stored directory; loads nothing and compares no hash."""
-        # WHY-NOT(reading): 接軌先寫生效紀錄、再把目錄移到定位，兩步都在這把鎖內；
-        # 不持鎖就讀，會把接軌中的模型誤判為不在存放區。
-        with self._store.reading(task_id, Provenance.PLATFORM):
-            serving = self._activations.latest(task_id)
-            return (
-                serving is not None
-                and self._store.directory(
-                    task_id, serving.model_sha256, serving.activation.provenance
-                ).is_dir()
-            )
-
     def handoff_is_stored(self, task_id: str, sha256: str) -> bool:
         """Whether a hand-off package is stored; reads no record and compares no hash."""
         return self._store.directory(task_id, sha256, Provenance.HANDOFF).is_dir()

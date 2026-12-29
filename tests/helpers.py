@@ -551,6 +551,18 @@ def unactivated_model_double(
     return host.versions.store_platform_model(task_id, _ModelFilesDouble())
 
 
+def make_model_store_unreadable(models_root: Path, task_id: str = DYNAMIC_HORIZON_FORECAST) -> None:
+    """Make every read of the task's stored models raise ``OSError``.
+
+    The lock file becomes a symlink to itself, so opening it fails (ELOOP) even for root,
+    whom permission bits do not stop.
+    """
+    models_root.mkdir(parents=True, exist_ok=True)
+    lock = models_root / f".{task_id}.lock"
+    lock.unlink(missing_ok=True)
+    lock.symlink_to(lock)
+
+
 def write_derived_load(
     engine: Engine, hourly_load: pd.DataFrame, *, subject: str = NATIONWIDE_SUBJECT
 ) -> None:

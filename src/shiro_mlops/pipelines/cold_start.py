@@ -145,7 +145,7 @@ def read_model_presence(
         names=names,
         directory=models.platform_models_directory(task_id),
         recorded=instance.get_latest_materialization_event(AssetKey(names.model)) is not None,
-        installed=models.serving_model_is_stored(task_id),
+        installed=models.snapshot(task_id).serving_is_stored,
     )
 
 
