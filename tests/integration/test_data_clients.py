@@ -11,20 +11,11 @@ from shiro_mlops.data.cwa_client import CWAClient
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 
 
-def test_cwa_client_nested_payload_mocked(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cwa_client_nested_payload_mocked() -> None:
     """Test CWAClient with realistic nested Station/WeatherElement JSON fixture."""
-    with open(FIXTURES_DIR / "cwa_obs_nested_sample.json", encoding="utf-8") as f:
-        mock_nested_json = f.read()
-
-    class MockResponse:
-        status_code = 200
-        text = mock_nested_json
-
-        def raise_for_status(self) -> None:
-            pass
-
-    cwa_client = CWAClient(api_key="test_key")
-    monkeypatch.setattr(httpx.Client, "get", lambda *args, **kwargs: MockResponse())
+    payload = (FIXTURES_DIR / "cwa_obs_nested_sample.json").read_bytes()
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=payload))
+    cwa_client = CWAClient(api_key="test_key", transport=transport)
 
     batch = cwa_client.fetch_observation_batch()
     assert len(batch.observations) == 1

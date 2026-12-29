@@ -615,7 +615,12 @@ def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_lat
     test_repo: TimeSeriesRepository,
 ) -> None:
     """The trained classifier refuses target hours past 168 from the anchor, so the gate
-    asks it for no more, and judges it on the lead hours it serves."""
+    asks it for no more, and judges it on the lead hours it serves.
+
+    With the anchor an hour behind the issue time, serving covers leads 0 to 167, and lead 0
+    is not scored. The 335 origins have 335 down to 1 target hours left before the last
+    actual hour, each counted up to 167: 167 * 168 / 2 + 168 * 167 = 42084 pairs.
+    """
     runtime = _written_on_schedule(test_repo, HOURS_COVERING_THE_ALERT_LOOKBACK)
     golden = read_artifact(ARTIFACTS / "direct_classification" / "format_v1")
     declaration = _declaration("direct_classification", HIGH_LOAD_ALERT, FULL_WINDOW_CUTOFF)
@@ -628,6 +633,8 @@ def test_a_trained_high_load_alert_model_is_gated_when_load_is_known_an_hour_lat
 
     assert not evaluation.candidate.rejected
     assert evaluation.verdict is not Verdict.INCONCLUSIVE
+    assert evaluation.candidate.score.metrics["pairs"] == 42084
+    assert evaluation.naive.metrics["pairs"] == 42084
 
 
 @dataclass(frozen=True)

@@ -102,20 +102,10 @@ def test_upsert_rejects_corrupted_payload_without_writing(
     assert count == 0
 
 
-def test_upsert_rejects_invalid_snapshot_directly(
-    test_repo: TimeSeriesRepository,
-) -> None:
-    """直接傳入非法 snapshot 至 repository 時應拋出 ValueError。"""
-    snapshot = supply_demand_snapshot()
-    object.__setattr__(snapshot, "curr_load_wan_kw", float("nan"))
-    with pytest.raises(ValueError, match="curr_load_wan_kw"):
-        test_repo.supply_demand_store.upsert(snapshot)
-
-
 def test_standalone_taipower_supply_demand_repository_lifecycle(
     sqlite_engine: Engine,
 ) -> None:
-    """獨立 TaipowerSupplyDemandRepository 應可獨立初始化、驗證、冪等 upsert 與 fetch。"""
+    """獨立 TaipowerSupplyDemandRepository 應可獨立初始化、冪等 upsert 與 fetch。"""
     repo = TaipowerSupplyDemandRepository(engine=sqlite_engine)
     snapshot = supply_demand_snapshot()
 
@@ -138,12 +128,6 @@ def test_standalone_taipower_supply_demand_repository_lifecycle(
     assert updated is not None
     assert updated.curr_load_wan_kw == pytest.approx(3400.0)
     assert updated.curr_util_rate_pct == pytest.approx(82.0)
-
-    # 驗證直接防禦拒絕非法數值
-    invalid_snapshot = supply_demand_snapshot(datetime(2026, 9, 5, 18, 0))
-    object.__setattr__(invalid_snapshot, "curr_load_wan_kw", float("nan"))
-    with pytest.raises(ValueError, match="curr_load_wan_kw"):
-        repo.upsert(invalid_snapshot)
 
 
 def test_supply_demand_snapshot_stores_every_instant_as_aware_utc(

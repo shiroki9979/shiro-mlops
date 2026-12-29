@@ -2,9 +2,9 @@
 
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
-import check_conventions
 import pytest
 from check_conventions import (
     BLOB_SIZE_LIMIT,
@@ -241,82 +241,69 @@ def test_lab_markdown_is_excluded_from_doc_dates(repo: Path) -> None:
     assert check_doc_dates(GitRange(repo, base, head)) == []
 
 
-def test_main_exits_1_when_a_changed_doc_is_stale(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_1_when_a_changed_doc_is_stale(repo: Path) -> None:
     base = _commit(repo, {"docs/guide.md": _doc("2026-10-01")}, "2026-10-01")
     head = _commit(repo, {"docs/guide.md": _doc("2026-10-01", "Revised.")}, "2026-10-25")
 
-    assert main(["doc-dates", "--base", base, "--head", head]) == 1
+    assert main(["doc-dates", "--base", base, "--head", head], repo) == 1
 
 
-def test_main_exits_0_when_changed_docs_are_current(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_0_when_changed_docs_are_current(repo: Path) -> None:
     base = _commit(repo, {"docs/guide.md": _doc("2026-10-01")}, "2026-10-01")
     head = _commit(repo, {"docs/guide.md": _doc("2026-10-25", "Revised.")}, "2026-10-25")
 
-    assert main(["doc-dates", "--base", base, "--head", head]) == 0
+    assert main(["doc-dates", "--base", base, "--head", head], repo) == 0
 
 
-def test_main_exits_2_when_base_ref_cannot_be_resolved(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_2_when_base_ref_cannot_be_resolved(repo: Path) -> None:
     _commit(repo, {"docs/guide.md": _doc("2026-10-01")}, "2026-10-01")
 
-    assert main(["doc-dates", "--base", "missing-ref"]) == 2
+    assert main(["doc-dates", "--base", "missing-ref"], repo) == 2
 
 
 def test_naming_no_check_runs_every_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """AGENTS.md tells agents to run it this way, so a new check needs no edit there."""
     ran: list[str] = []
-    for name in CHECKS:
-        monkeypatch.setitem(CHECKS, name, lambda args, name=name: ran.append(name) or [])
+    for name, check in CHECKS.items():
+        recorder = replace(check, run=lambda _, name=name: ran.append(name) or [])
+        monkeypatch.setitem(CHECKS, name, recorder)
 
     assert main(["--base", "origin/dev"]) == 0
 
     assert ran == list(CHECKS)
 
 
-def test_naming_no_check_without_base_exits_2() -> None:
+def test_naming_no_check_without_base_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main([])
 
     assert exit_info.value.code == 2
+    assert "doc-dates requires --base" in capsys.readouterr().err
 
 
-def test_doc_dates_without_base_exits_2() -> None:
+def test_doc_dates_without_base_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["doc-dates"])
 
     assert exit_info.value.code == 2
+    assert "doc-dates requires --base" in capsys.readouterr().err
 
 
-def test_main_flags_a_tracked_source_debt_marker_without_an_issue(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_flags_a_tracked_source_debt_marker_without_an_issue(repo: Path) -> None:
     _commit(repo, {"src/pkg/load.py": "# TODO: retry on timeout\n"}, "2026-11-16")
 
-    assert main(["debt-markers"]) == 1
+    assert main(["debt-markers"], repo) == 1
 
 
-def test_main_passes_once_the_debt_marker_names_its_issue(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_passes_once_the_debt_marker_names_its_issue(repo: Path) -> None:
     _commit(repo, {"src/pkg/load.py": "# TODO(#123): retry on timeout\n"}, "2026-11-16")
 
-    assert main(["debt-markers"]) == 0
+    assert main(["debt-markers"], repo) == 0
 
 
 def test_comment_refs_fails_on_a_comment_path_that_does_not_exist(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     _commit(
         repo,
         {
@@ -326,14 +313,11 @@ def test_comment_refs_fails_on_a_comment_path_that_does_not_exist(
         "2026-11-21",
     )
 
-    assert main(["comment-refs"]) == 1
+    assert main(["comment-refs"], repo) == 1
     assert "src/pkg/load.py:2: " in capsys.readouterr().err
 
 
-def test_comment_refs_passes_on_existing_paths_and_ignores_paths_in_strings(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_refs_passes_on_existing_paths_and_ignores_paths_in_strings(repo: Path) -> None:
     source = (
         "# Mirrors docs/guide.md and the files under docs/.\n"
         'MISSING = "docs/missing.md"  # Read from src/pkg/load.py.\n'
@@ -341,13 +325,12 @@ def test_comment_refs_passes_on_existing_paths_and_ignores_paths_in_strings(
     )
     _commit(repo, {"docs/guide.md": "# Guide\n", "src/pkg/load.py": source}, "2026-11-21")
 
-    assert main(["comment-refs"]) == 0
+    assert main(["comment-refs"], repo) == 0
 
 
 def test_comment_refs_fails_on_an_adr_number_without_an_adr(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = "# Native formats only (ADR-0001).\nx = 1  # See ADR-0002.\n"
     _commit(
         repo,
@@ -355,16 +338,13 @@ def test_comment_refs_fails_on_an_adr_number_without_an_adr(
         "2026-11-21",
     )
 
-    assert main(["comment-refs"]) == 1
+    assert main(["comment-refs"], repo) == 1
     err = capsys.readouterr().err
     assert "src/pkg/load.py:2: " in err
     assert "src/pkg/load.py:1: " not in err
 
 
-def test_comment_refs_skips_globs_placeholders_and_section_numbers(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_refs_skips_globs_placeholders_and_section_numbers(repo: Path) -> None:
     source = (
         "# Studies live under lab/<YYYY-MM-DD>-<topic>/ and match lab/drafts/*.py.\n"
         "# Each writes docs/{name}.md and scripts/${TOOL}.sh; see docs/guide.md 第 6 節.\n"
@@ -375,20 +355,19 @@ def test_comment_refs_skips_globs_placeholders_and_section_numbers(
         "2026-11-21",
     )
 
-    assert main(["comment-refs"]) == 0
+    assert main(["comment-refs"], repo) == 0
 
 
 def _comment_kinds(repo: Path, before: dict[str, str], after: dict[str, str | None]) -> int:
     """Commit `before`, then `after`, and run comment-kinds over the second commit."""
     base = _commit(repo, before, "2026-11-21")
     head = _commit(repo, after, "2026-11-21")
-    return main(["comment-kinds", "--base", base, "--head", head])
+    return main(["comment-kinds", "--base", base, "--head", head], repo)
 
 
 def test_comment_kinds_fails_on_an_added_untagged_comment(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = {"src/pkg/load.py": "x = 1\n"}
     after = {"src/pkg/load.py": "x = 1\n# --- helpers ---\ny = 2\n"}
 
@@ -398,10 +377,7 @@ def test_comment_kinds_fails_on_an_added_untagged_comment(
     assert "WHY-NOT(<name>): <reason>" in err
 
 
-def test_comment_kinds_passes_when_legacy_comments_are_left_untouched(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_passes_when_legacy_comments_are_left_untouched(repo: Path) -> None:
     legacy = "# Load the rows.\nx = 1  # one row\n"
     before = {"src/pkg/load.py": legacy}
     after = {"src/pkg/load.py": legacy + "y = 2\n"}
@@ -410,9 +386,8 @@ def test_comment_kinds_passes_when_legacy_comments_are_left_untouched(
 
 
 def test_comment_kinds_fails_when_a_modified_line_keeps_its_legacy_trailing_comment(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = {"src/pkg/load.py": "x = 1\nretries = 3  # retry a few times\n"}
     after = {"src/pkg/load.py": "x = 1\nretries = 5  # retry a few times\n"}
 
@@ -420,10 +395,7 @@ def test_comment_kinds_fails_when_a_modified_line_keeps_its_legacy_trailing_comm
     assert "src/pkg/load.py:2: " in capsys.readouterr().err
 
 
-def test_comment_kinds_needs_a_tag_only_on_the_first_line_of_a_block(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_needs_a_tag_only_on_the_first_line_of_a_block(repo: Path) -> None:
     block = (
         "def load():\n"
         "    # WHY-NOT(retries): the upstream rate limit resets every minute, so retrying\n"
@@ -437,9 +409,8 @@ def test_comment_kinds_needs_a_tag_only_on_the_first_line_of_a_block(
 
 
 def test_comment_kinds_checks_a_whole_legacy_block_when_one_of_its_lines_changes(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = {"src/pkg/load.py": "# Load the rows\n# from the cache.\nx = 1\n"}
     after = {"src/pkg/load.py": "# Load the rows\n# from the warm cache.\nx = 1\n"}
 
@@ -448,9 +419,8 @@ def test_comment_kinds_checks_a_whole_legacy_block_when_one_of_its_lines_changes
 
 
 def test_comment_kinds_starts_a_new_block_after_a_blank_line_or_an_indent_change(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "# WHY-NOT(load): rows stay lazy because the cache is larger than memory.\n"
         "\n"
@@ -471,10 +441,7 @@ def test_comment_kinds_starts_a_new_block_after_a_blank_line_or_an_indent_change
     assert "src/pkg/load.py:5: " not in err
 
 
-def test_comment_kinds_passes_every_allowed_kind(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_passes_every_allowed_kind(repo: Path) -> None:
     source = (
         "# ruff: noqa: E501\n"
         "# WHY-NOT(retry.policy): 重試間隔加總必須小於 10 分鐘 slot，否則會和下一輪排程重疊\n"
@@ -515,12 +482,10 @@ def test_comment_kinds_passes_every_allowed_kind(
 )
 def test_comment_kinds_fails_on_malformed_tags_and_unexplained_suppressions(
     repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     line: str,
     expected: str,
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = {"src/pkg/load.py": "y = 2\n"}
     after = {"src/pkg/load.py": "y = 2\n" + line}
 
@@ -530,10 +495,7 @@ def test_comment_kinds_fails_on_malformed_tags_and_unexplained_suppressions(
     assert expected in err
 
 
-def test_comment_kinds_ignores_files_outside_the_package_and_scripts(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_ignores_files_outside_the_package_and_scripts(repo: Path) -> None:
     untagged = "# Arrange\nx = 1\n"
     before = {"README.md": "# Repo\n"}
     after = {
@@ -546,10 +508,7 @@ def test_comment_kinds_ignores_files_outside_the_package_and_scripts(
     assert _comment_kinds(repo, before, after) == 0
 
 
-def test_comment_kinds_checks_scripts_too(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_checks_scripts_too(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     before = {"README.md": "# Repo\n"}
     after = {"scripts/report.py": "# Print the report.\nprint(1)\n"}
 
@@ -557,10 +516,7 @@ def test_comment_kinds_checks_scripts_too(
     assert "scripts/report.py:1: " in capsys.readouterr().err
 
 
-def test_comment_kinds_follows_renames_instead_of_rechecking_every_comment(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_follows_renames_instead_of_rechecking_every_comment(repo: Path) -> None:
     legacy = "".join(f"# Legacy note {n}.\nvalue_{n} = {n}\n" for n in range(10))
     before = {"src/pkg/old.py": legacy}
     after = {"src/pkg/old.py": None, "src/pkg/new.py": legacy + "extra = 1\n"}
@@ -568,11 +524,12 @@ def test_comment_kinds_follows_renames_instead_of_rechecking_every_comment(
     assert _comment_kinds(repo, before, after) == 0
 
 
-def test_comment_kinds_without_base_exits_2() -> None:
+def test_comment_kinds_without_base_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["comment-kinds"])
 
     assert exit_info.value.code == 2
+    assert "comment-kinds requires --base" in capsys.readouterr().err
 
 
 def _why_not(repo: Path, source: str) -> int:
@@ -581,9 +538,8 @@ def _why_not(repo: Path, source: str) -> int:
 
 
 def test_why_not_fails_when_its_name_is_missing_from_the_next_logical_line(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "x = 1\n# WHY-NOT(retries): the upstream rate limit resets every minute.\ntimeout = 30\n"
     )
@@ -596,9 +552,8 @@ def test_why_not_fails_when_its_name_is_missing_from_the_next_logical_line(
 
 
 def test_why_not_fails_when_its_name_appears_only_on_a_later_line(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "x = 1\n"
         "# WHY-NOT(retries): the upstream rate limit resets every minute.\n"
@@ -610,10 +565,7 @@ def test_why_not_fails_when_its_name_appears_only_on_a_later_line(
     assert "next logical line (line 3)" in capsys.readouterr().err
 
 
-def test_why_not_matches_a_name_anywhere_in_a_multi_line_statement(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_matches_a_name_anywhere_in_a_multi_line_statement(repo: Path) -> None:
     source = (
         "x = 1\n"
         "# WHY-NOT(retries): the upstream rate limit resets every minute.\n"
@@ -627,9 +579,8 @@ def test_why_not_matches_a_name_anywhere_in_a_multi_line_statement(
 
 
 def test_why_not_inside_a_call_matches_the_rest_of_that_statement(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "x = 1\n"
         "client = connect(\n"
@@ -647,10 +598,7 @@ def test_why_not_inside_a_call_matches_the_rest_of_that_statement(
     assert "src/pkg/load.py:4: " not in err
 
 
-def test_why_not_matches_a_function_name_on_its_def_line(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_matches_a_function_name_on_its_def_line(repo: Path) -> None:
     source = (
         "x = 1\n"
         "# WHY-NOT(load_rows): rows stay lazy because the cache is larger than memory.\n"
@@ -661,10 +609,7 @@ def test_why_not_matches_a_function_name_on_its_def_line(
     assert _why_not(repo, source) == 0
 
 
-def test_why_not_matches_a_parameter_name_inside_a_decorator(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_matches_a_parameter_name_inside_a_decorator(repo: Path) -> None:
     source = (
         "x = 1\n"
         "# WHY-NOT(retry_policy): 重試間隔加總必須小於 10 分鐘 slot，否則會和下一輪排程重疊\n"
@@ -680,9 +625,8 @@ def test_why_not_matches_a_parameter_name_inside_a_decorator(
 
 
 def test_why_not_matches_the_last_part_of_a_dotted_name(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     matching = "x = 1\n# WHY-NOT(Settings.max_wait): slots are ten minutes.\nself.max_wait = 5\n"
     assert _why_not(repo, matching) == 0
 
@@ -692,9 +636,8 @@ def test_why_not_matches_the_last_part_of_a_dotted_name(
 
 
 def test_why_not_trailing_comment_must_name_code_on_its_own_logical_line(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "x = 1\n"
         "timeout = 30  # WHY-NOT(retries): the upstream rate limit resets every minute.\n"
@@ -707,10 +650,7 @@ def test_why_not_trailing_comment_must_name_code_on_its_own_logical_line(
     assert "'retries' must appear on the same logical line (line 2)" in err
 
 
-def test_why_not_trailing_comment_inside_a_multi_line_statement_passes(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_trailing_comment_inside_a_multi_line_statement_passes(repo: Path) -> None:
     source = (
         "x = 1\n"
         "client = connect(\n"
@@ -723,9 +663,8 @@ def test_why_not_trailing_comment_inside_a_multi_line_statement_passes(
 
 
 def test_why_not_fails_when_no_code_follows_the_block(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = "x = 1\n# WHY-NOT(retries): the upstream rate limit resets every minute.\n"
 
     assert _why_not(repo, source) == 1
@@ -741,9 +680,8 @@ _PROTECTED = (
 
 
 def test_why_not_is_rechecked_when_its_anchor_line_is_renamed(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     renamed = _PROTECTED.replace("retry_policy = 3", "retries = 3")
 
     assert _comment_kinds(repo, {"src/pkg/load.py": _PROTECTED}, {"src/pkg/load.py": renamed}) == 1
@@ -751,9 +689,8 @@ def test_why_not_is_rechecked_when_its_anchor_line_is_renamed(
 
 
 def test_why_not_is_rechecked_when_its_anchor_line_is_deleted(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     deleted = _PROTECTED.replace("retry_policy = 3\n", "")
 
     assert _comment_kinds(repo, {"src/pkg/load.py": _PROTECTED}, {"src/pkg/load.py": deleted}) == 1
@@ -761,9 +698,8 @@ def test_why_not_is_rechecked_when_its_anchor_line_is_deleted(
 
 
 def test_why_not_is_rechecked_when_a_deletion_removes_its_name_from_a_multi_line_anchor(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = (
         "x = 1\n"
         "# WHY-NOT(retry_policy): the upstream rate limit resets every minute.\n"
@@ -779,9 +715,8 @@ def test_why_not_is_rechecked_when_a_deletion_removes_its_name_from_a_multi_line
 
 
 def test_why_not_is_rechecked_when_the_last_line_of_the_file_is_its_deleted_anchor(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = "x = 1\n# WHY-NOT(retry_policy): the upstream limit resets.\nretry_policy = 3\n"
     after = "x = 1\n# WHY-NOT(retry_policy): the upstream limit resets.\n"
 
@@ -789,29 +724,20 @@ def test_why_not_is_rechecked_when_the_last_line_of_the_file_is_its_deleted_anch
     assert "no code follows the comment" in capsys.readouterr().err
 
 
-def test_why_not_passes_when_its_anchor_changes_but_keeps_the_name(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_passes_when_its_anchor_changes_but_keeps_the_name(repo: Path) -> None:
     changed = _PROTECTED.replace("retry_policy = 3", "retry_policy = 5")
 
     assert _comment_kinds(repo, {"src/pkg/load.py": _PROTECTED}, {"src/pkg/load.py": changed}) == 0
 
 
-def test_why_not_is_not_rechecked_for_changes_after_its_anchor(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_is_not_rechecked_for_changes_after_its_anchor(repo: Path) -> None:
     stale = "x = 1\n# WHY-NOT(retries): legacy wording.\nretry_policy = 3\ntimeout = 30\n"
     changed = stale.replace("timeout = 30\n", "")
 
     assert _comment_kinds(repo, {"src/pkg/load.py": stale}, {"src/pkg/load.py": changed}) == 0
 
 
-def test_why_not_above_decorators_matches_the_decorated_definition(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_why_not_above_decorators_matches_the_decorated_definition(repo: Path) -> None:
     source = (
         "x = 1\n"
         "# WHY-NOT(rows): the asset name is the published table name.\n"
@@ -836,9 +762,8 @@ def test_why_not_above_decorators_matches_the_decorated_definition(
 
 
 def test_why_not_above_decorators_ignores_the_definition_body(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "x = 1\n"
         "# WHY-NOT(retries): the upstream rate limit resets every minute.\n"
@@ -854,9 +779,8 @@ def test_why_not_above_decorators_ignores_the_definition_body(
 
 
 def test_why_not_is_rechecked_when_its_decorated_definition_is_renamed(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     before = "# WHY-NOT(rows): the published table name.\n@asset\ndef rows():\n    return 1\n"
     after = before.replace("def rows", "def table_rows")
 
@@ -864,10 +788,7 @@ def test_why_not_is_rechecked_when_its_decorated_definition_is_renamed(
     assert "src/pkg/load.py:1: " in capsys.readouterr().err
 
 
-def test_comment_kinds_accepts_every_linked_debt_marker_and_file_directives(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_kinds_accepts_every_linked_debt_marker_and_file_directives(repo: Path) -> None:
     source = (
         "#!/usr/bin/env python3\n"
         "# -*- coding: utf-8 -*-\n"
@@ -882,9 +803,8 @@ def test_comment_kinds_accepts_every_linked_debt_marker_and_file_directives(
 
 
 def test_comment_kinds_does_not_let_a_file_directive_tag_the_comments_after_it(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = "#!/usr/bin/env python3\n# Print the report.\nprint(1)\n# coding: utf-8\nx = 1\n"
 
     assert _comment_kinds(repo, {"src/pkg/load.py": "x = 1\n"}, {"src/pkg/load.py": source}) == 1
@@ -895,9 +815,8 @@ def test_comment_kinds_does_not_let_a_file_directive_tag_the_comments_after_it(
 
 
 def test_comment_refs_fails_on_a_sync_path_that_does_not_exist(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
     source = (
         "# SYNC(Makefile, scrpts/a.py, docs/missing.md, docs): keep the names in step.\nx = 1\n"
     )
@@ -907,22 +826,19 @@ def test_comment_refs_fails_on_a_sync_path_that_does_not_exist(
         "2026-11-21",
     )
 
-    assert main(["comment-refs"]) == 1
+    assert main(["comment-refs"], repo) == 1
     err = capsys.readouterr().err
     for path in ("Makefile", "scrpts/a.py", "docs/missing.md", "docs"):
         assert err.count(f"SYNC path '{path}'") == 1
     assert "4 convention violation(s)" in err
 
 
-def test_comment_refs_passes_on_sync_paths_that_are_tracked_files(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_comment_refs_passes_on_sync_paths_that_are_tracked_files(repo: Path) -> None:
     source = "# SYNC(Makefile, pyproject.toml, scripts/a.py): keep the names in step.\nx = 1\n"
     files = {"Makefile": "", "pyproject.toml": "", "scripts/a.py": "", "src/pkg/load.py": source}
     _commit(repo, files, "2026-11-21")
 
-    assert main(["comment-refs"]) == 0
+    assert main(["comment-refs"], repo) == 0
 
 
 def test_blob_limits_flags_an_oversized_file_that_a_later_commit_deletes(repo: Path) -> None:
@@ -979,31 +895,26 @@ def test_blob_limits_flags_a_file_renamed_to_a_blocked_extension(repo: Path) -> 
     assert _locations(violations) == [("lab/study.ipynb", 1)]
 
 
-def test_main_exits_1_when_a_commit_adds_a_blocked_file(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_1_when_a_commit_adds_a_blocked_file(repo: Path) -> None:
     base = _commit(repo, {"README.md": "# Repo\n"}, "2026-11-22")
     head = _commit(repo, {"keys/deploy.pem": "-----BEGIN-----\n"}, "2026-11-22")
 
-    assert main(["blob-limits", "--base", base, "--head", head]) == 1
+    assert main(["blob-limits", "--base", base, "--head", head], repo) == 1
 
 
-def test_main_exits_0_when_commits_add_only_allowed_files(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_0_when_commits_add_only_allowed_files(repo: Path) -> None:
     base = _commit(repo, {"README.md": "# Repo\n"}, "2026-11-22")
     head = _commit(repo, {"src/pkg/load.py": "x = 1\n"}, "2026-11-22")
 
-    assert main(["blob-limits", "--base", base, "--head", head]) == 0
+    assert main(["blob-limits", "--base", base, "--head", head], repo) == 0
 
 
-def test_blob_limits_without_base_exits_2() -> None:
+def test_blob_limits_without_base_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["blob-limits"])
 
     assert exit_info.value.code == 2
+    assert "blob-limits requires --base" in capsys.readouterr().err
 
 
 def _merge_adding(repo: Path, files: dict[str, str | bytes]) -> tuple[str, str]:
@@ -1129,12 +1040,8 @@ def test_doc_dates_checks_a_markdown_file_with_a_space_in_its_name(repo: Path) -
     assert _locations(violations) == [("docs/how to.md", 3)]
 
 
-def test_comment_kinds_checks_a_python_file_with_a_space_in_its_path(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_comment_kinds_checks_a_python_file_with_a_space_in_its_path(repo: Path) -> None:
     """git ends the `+++ b/` line of such a path with a tab, which hid the `.py` suffix."""
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
-
     status = _comment_kinds(
         repo, {"scripts/my tool.py": "x = 1\n"}, {"scripts/my tool.py": "# untagged\nx = 1\n"}
     )
@@ -1143,31 +1050,22 @@ def test_comment_kinds_checks_a_python_file_with_a_space_in_its_path(
 
 
 @pytest.mark.parametrize("name", ["tooling/check.mjs", "tooling/legacy.cjs", "infra/a.tftest.hcl"])
-def test_debt_markers_are_checked_in_node_modules_scripts_and_hcl(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_debt_markers_are_checked_in_node_modules_scripts_and_hcl(repo: Path, name: str) -> None:
     _commit(repo, {name: "// TODO: tidy this up\n"}, "2026-11-22")
 
-    assert main(["debt-markers"]) == 1
+    assert main(["debt-markers"], repo) == 1
 
 
-def test_main_exits_1_when_a_tracked_adr_breaks_the_metadata_contract(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_1_when_a_tracked_adr_breaks_the_metadata_contract(repo: Path) -> None:
     _commit(repo, {"docs/adr/0001-title.md": _adr("已接受")}, "2026-10-01")
 
-    assert main(["doc-metadata"]) == 1
+    assert main(["doc-metadata"], repo) == 1
 
 
-def test_main_exits_0_when_tracked_adrs_follow_the_metadata_contract(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_main_exits_0_when_tracked_adrs_follow_the_metadata_contract(repo: Path) -> None:
     _commit(repo, {"docs/adr/0001-title.md": _adr("Accepted")}, "2026-10-01")
 
-    assert main(["doc-metadata"]) == 0
+    assert main(["doc-metadata"], repo) == 0
 
 
 def test_doc_metadata_reads_the_working_tree_of_tracked_docs_only(repo: Path) -> None:
@@ -1182,13 +1080,10 @@ def test_doc_metadata_reads_the_working_tree_of_tracked_docs_only(repo: Path) ->
     ]
 
 
-def test_doc_metadata_reports_a_noncompliant_doc_in_a_new_directory(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(check_conventions, "REPO_ROOT", repo)
+def test_doc_metadata_reports_a_noncompliant_doc_in_a_new_directory(repo: Path) -> None:
     _commit(repo, {"docs/new-area/guide.md": _doc("2026-10-01")}, "2026-10-01")
 
-    assert main(["doc-metadata"]) == 1
+    assert main(["doc-metadata"], repo) == 1
 
 
 def test_terms_skips_docs_research_and_avoid_lines_but_flags_other_lines(repo: Path) -> None:

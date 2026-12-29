@@ -106,7 +106,7 @@ def test_parse_regional_csv_rejects_missing_headers() -> None:
 
 
 def test_regional_snapshot_dataclass_rejects_invalid_values() -> None:
-    """TaipowerRegionalSupplyDemandSnapshot dataclass 應拒絕非約定區域或非有限浮點數。"""
+    """TaipowerRegionalSupplyDemandSnapshot dataclass 應拒絕非約定區域、空的用電量或非有限浮點數。"""
     from shiro_mlops.data.taipower_regional_supply_demand import (
         TaipowerRegionalSupplyDemandSnapshot,
     )
@@ -128,6 +128,16 @@ def test_regional_snapshot_dataclass_rejects_invalid_values() -> None:
             source_time=datetime(2026, 9, 5, 17, 30),
             generation_wan_kw=100.0,
             load_wan_kw=float("nan"),
+            raw_payload={},
+        )
+
+    with pytest.raises(ValueError, match="load_wan_kw"):
+        TaipowerRegionalSupplyDemandSnapshot(
+            observed_at=datetime(2026, 9, 5, 17, 30),
+            region="北部",
+            source_time=datetime(2026, 9, 5, 17, 30),
+            generation_wan_kw=100.0,
+            load_wan_kw=None,
             raw_payload={},
         )
 

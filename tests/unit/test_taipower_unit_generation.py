@@ -287,6 +287,18 @@ def test_unit_generation_snapshot_dataclass_rejects_fake_identities() -> None:
             remark=None,
         )
 
+    with pytest.raises(ValueError, match="unit_name"):
+        TaipowerUnitGenerationSnapshot(
+            observed_at=datetime(2026, 9, 5, 17, 30),
+            unit_type="燃氣",
+            unit_name="None",
+            source_time=datetime(2026, 9, 5, 17, 30),
+            capacity_mw=100.0,
+            net_generation_mw=50.0,
+            capacity_ratio_pct=50.0,
+            remark=None,
+        )
+
 
 def test_parse_unit_generation_payload_rejects_empty_valid_rows() -> None:
     """成功回應中無任何有效機組列時必須失敗。"""

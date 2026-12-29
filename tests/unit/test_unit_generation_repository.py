@@ -132,7 +132,7 @@ def test_upsert_excludes_corrupted_and_fake_identity_rows(
 def test_standalone_taipower_unit_generation_repository_lifecycle(
     sqlite_engine: Engine,
 ) -> None:
-    """獨立 TaipowerUnitGenerationRepository 應可獨立初始化、驗證、冪等 upsert 與 fetch。"""
+    """獨立 TaipowerUnitGenerationRepository 應可獨立初始化、冪等 upsert 與 fetch。"""
     repo = TaipowerUnitGenerationRepository(engine=sqlite_engine)
     batch = unit_generation_batch()
     slot = datetime(2026, 9, 5, 17, 30)
@@ -161,16 +161,6 @@ def test_standalone_taipower_unit_generation_repository_lifecycle(
     assert updated is not None
     target = next(item for item in updated.snapshots if item.unit_name == "大潭CC#1")
     assert target.net_generation_mw == pytest.approx(750.0)
-
-    # 驗證非法機組識別（空白、假標識）直接防禦拒絕
-    invalid_snapshot = batch.snapshots[0]
-    object.__setattr__(invalid_snapshot, "unit_name", "")
-    with pytest.raises(ValueError, match="unit_name"):
-        repo.upsert(batch)
-
-    object.__setattr__(invalid_snapshot, "unit_name", "None")
-    with pytest.raises(ValueError, match="unit_name"):
-        repo.upsert(batch)
 
 
 def test_unit_generation_snapshots_store_every_instant_as_aware_utc(
