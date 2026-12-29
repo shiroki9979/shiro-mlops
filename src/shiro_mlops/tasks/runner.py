@@ -53,7 +53,6 @@ from shiro_mlops.tasks.prediction_inputs import (
 )
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    InputRequirements,
     PredictionData,
     TaskModel,
     Trained,
@@ -280,10 +279,13 @@ def check_task_ready(
     task: TaskDefinition, model: DeclaredModel, runtime: TaskRuntime, *, as_of: datetime
 ) -> Ready | InputsUnavailable:
     """Whether a fresh load anchor and full-horizon weather are available to the model."""
-    request = _readiness_request(task, serving_inputs(model), runtime, as_of)
+    inputs = serving_inputs(model)
+    weather_path = _weather_path(inputs)
     try:
-        data, weather = _prepare_prediction(request)
-        weather = request.weather_path.probe(model, data, weather)
+        prepared = ServingAnchor.resolve(task, runtime, as_of=as_of).prepare(
+            inputs, horizon_hours=weather_path.readiness_horizon_hours
+        )
+        weather = weather_path.probe(model, prepared.data, prepared.weather)
     except TaskUnavailableError as error:
         return InputsUnavailable(str(error))
     return Ready(weather.mode)
@@ -301,10 +303,8 @@ def predict_task(
 
     The declaration alone decides lookback, weather mode and weighted weather (ADR-0019 §2.5).
 
-    Forecast-weather tasks predict ``horizon_hours`` hours after the load anchor;
-    observed-weather tasks score the latest ``horizon_hours`` hours up to the anchor.
-    Either way each outcome weather row and source belongs to the prediction row
-    at the same position. Raises ``MissingLoadHistoryError``,
+    ``ServingAnchor.prepare`` says what ``horizon_hours`` means. Each outcome weather row
+    and source belongs to the prediction row at the same position. Raises ``MissingLoadHistoryError``,
     ``StaleLoadAnchorError``, ``InsufficientLoadHistoryError``, ``WeatherUnavailableError`` or
     ``ObservedInputsIncompleteError`` (all ``TaskUnavailableError``) instead of
     degrading where no substitute exists.
@@ -312,23 +312,6 @@ def predict_task(
     return predict_prepared(
         model, prepare_inputs(task, model, runtime, as_of=as_of, horizon_hours=horizon_hours)
     )
-
-
-@dataclass(frozen=True)
-class PreparedInputs:
-    """Prediction inputs read and admitted for one request; any model declaring the same inputs can use them.
-
-    ``inputs`` is what the declaration asked for, so a caller predicting several models
-    at one ``as_of`` reads the stores once per distinct ``inputs``.
-    """
-
-    request: _ServingRequest
-    data: PredictionData
-    weather: WeightedWeather
-
-    @property
-    def inputs(self) -> ServingInputs:
-        return self.request.inputs
 
 
 def prepare_inputs(
@@ -341,47 +324,127 @@ def prepare_inputs(
 ) -> PreparedInputs:
     """Read and admit the inputs ``model`` declares, as ``predict_task`` does before predicting.
 
-    Raises the same ``TaskUnavailableError`` subclasses as ``predict_task``.
+    Raises what ``ServingAnchor.resolve`` and ``ServingAnchor.prepare`` raise.
     """
-    request = _ServingRequest(task, serving_inputs(model), runtime, as_of, horizon_hours)
-    data, weather = _prepare_prediction(request)
-    return PreparedInputs(request, data, weather)
+    inputs = serving_inputs(model)
+    return ServingAnchor.resolve(task, runtime, as_of=as_of).prepare(
+        inputs, horizon_hours=horizon_hours
+    )
 
 
 def predict_prepared(model: DeclaredModel, prepared: PreparedInputs) -> PredictionOutcome:
-    """Predict on inputs ``prepare_inputs`` read for a model declaring the same inputs."""
-    if serving_inputs(model) != prepared.inputs:
+    """Predict on inputs ``ServingAnchor.prepare`` read; ``model`` must declare those same inputs."""
+    inputs = prepared.inputs
+    if serving_inputs(model) != inputs:
         raise ValueError("The model declares other inputs than the prepared ones")
-    request, data = prepared.request, prepared.data
-    predictions = model.predict(data)
-    weather = request.weather_path.align(predictions, prepared.weather)
+    predictions = model.predict(prepared.data)
+    weather = _weather_path(inputs).align(predictions, prepared.weather)
     return PredictionOutcome(
-        subject=request.task.subject,
-        load_anchor=data.anchor,
+        subject=prepared.subject,
+        load_anchor=prepared.data.anchor,
         mode=weather.mode,
         predictions=predictions,
-        weather=weather.dataframe[[DATETIME_COL, *request.inputs.weather.fields]],
+        weather=weather.dataframe[[DATETIME_COL, *inputs.weather.fields]],
         inputs=weather.inputs,
     )
 
 
 @dataclass(frozen=True)
-class _ServingRequest:
-    """One point-in-time prediction: the task, the model's inputs, the stores, the time, the horizon."""
+class PreparedInputs:
+    """Prediction inputs read and admitted at one ``ServingAnchor``.
+
+    Any model declaring the same ``inputs`` can predict on them, so a caller predicting
+    several models at one forecast time reads the stores once per distinct ``inputs``.
+    """
+
+    subject: str
+    inputs: ServingInputs
+    data: PredictionData
+    weather: WeightedWeather
+
+
+@dataclass(frozen=True)
+class ServingAnchor:
+    """A forecast time ``as_of`` and the load anchor serving predicts from then.
+
+    Get one from ``resolve``, which refuses an anchor serving would refuse; callers check
+    nothing more. Everything it reads is known by ``as_of``.
+    """
 
     task: TaskDefinition
-    inputs: ServingInputs
     runtime: TaskRuntime
     as_of: datetime
-    horizon_hours: int | None
+    load_anchor: pd.Timestamp
 
-    @property
-    def requirements(self) -> InputRequirements:
-        return self.inputs.requirements
+    @classmethod
+    def resolve(
+        cls, task: TaskDefinition, runtime: TaskRuntime, *, as_of: datetime
+    ) -> ServingAnchor:
+        """Take the newest load hour known at ``as_of``, which has no substitute.
 
-    @property
-    def weather_path(self) -> _WeatherPath:
-        return _weather_path(self.requirements)
+        Raises ``MissingLoadHistoryError`` without any, and ``StaleLoadAnchorError`` when it
+        lags ``as_of`` by more than the task allows.
+        """
+        latest = _latest_target(task, runtime.hourly_actual_load, as_of, known_by=as_of)
+        load_anchor = pd.Timestamp(latest.hour)
+        max_lag_hours = task.stale_anchor_max_lag_hours
+        if is_stale_load_anchor(load_anchor, pd.Timestamp(as_of), max_lag_hours):
+            raise StaleLoadAnchorError(
+                f"Stale load anchor: latest actual load at {load_anchor.isoformat()} lags request "
+                f"time {pd.Timestamp(as_of).isoformat()} by more than {max_lag_hours} hours."
+            )
+        return cls(task, runtime, as_of, load_anchor)
+
+    def hours_through(self, target: pd.Timestamp) -> int:
+        """Hours from the load anchor through the ``target`` hour."""
+        return int((target - self.load_anchor) // ONE_HOUR)
+
+    def last_lead_hour(self, max_horizon_hours: int) -> int:
+        """The last lead hour serving reaches when it predicts ``max_horizon_hours`` hours.
+
+        Lead hours count from the hour holding ``as_of``, the horizon from the load anchor,
+        so each hour the anchor is behind costs one.
+        """
+        return max_horizon_hours - self.hours_through(pd.Timestamp(floor_to_hour(self.as_of)))
+
+    def load_history(self, lookback_hours: int) -> pd.DataFrame:
+        """The task's load from ``lookback_hours`` before the load anchor through it."""
+        return _fetch_target(
+            self.task,
+            self.runtime.hourly_actual_load,
+            start=_lookback_start(self.load_anchor, lookback_hours),
+            through=self.load_anchor,
+            known_by=self.as_of,
+        )
+
+    def prepare(self, inputs: ServingInputs, *, horizon_hours: int | None) -> PreparedInputs:
+        """Read ``inputs`` and pass them through the prediction input gate; needs no model.
+
+        ``horizon_hours`` depends on the weather ``inputs`` reads, and always counts from
+        the load anchor, not from ``as_of``:
+
+        - Forecast weather: the hours after the load anchor to predict. Required; ``None``
+          raises ``ValueError``.
+        - Observed weather: the latest hours up to the load anchor to score; ``None`` scores
+          every hour the lookback supports.
+
+        Load is judged before any weather is read. Raises ``InsufficientLoadHistoryError``
+        or ``WeatherUnavailableError``.
+        """
+        requirements, subject = inputs.requirements, self.task.subject
+        history = self.load_history(requirements.lookback_hours)
+        require_load_coverage(requirements, anchor=self.load_anchor, load=history, subject=subject)
+        weather = _weather_path(inputs).read(self, inputs, horizon_hours)
+        data = admit_prediction_inputs(
+            requirements,
+            anchor=self.load_anchor,
+            load=history,
+            weather=weather.dataframe,
+            weather_fields=inputs.weather.fields,
+            horizon_hours=horizon_hours,
+            subject=subject,
+        )
+        return PreparedInputs(subject, inputs, data, weather)
 
 
 @dataclass(frozen=True)
@@ -392,86 +455,47 @@ class _WeatherPath:
     through ``probe``, which raises ``TaskUnavailableError`` when they cannot serve.
     """
 
-    read: Callable[[_ServingRequest, pd.Timestamp, pd.Timestamp], WeightedWeather]
+    read: Callable[[ServingAnchor, ServingInputs, int | None], WeightedWeather]
     align: Callable[[pd.DataFrame, WeightedWeather], WeightedWeather]
     readiness_horizon_hours: int
     probe: Callable[[TaskModel, PredictionData, WeightedWeather], WeightedWeather]
 
 
-def _weather_path(requirements: InputRequirements) -> _WeatherPath:
-    return _WEATHER_PATHS[requirements.weather]
+def _weather_path(inputs: ServingInputs) -> _WeatherPath:
+    return _WEATHER_PATHS[inputs.requirements.weather]
 
 
-def _readiness_request(
-    task: TaskDefinition, inputs: ServingInputs, runtime: TaskRuntime, as_of: datetime
-) -> _ServingRequest:
-    """Readiness proves the horizon its weather path requires, so that horizon sets the request."""
-    horizon_hours = _weather_path(inputs.requirements).readiness_horizon_hours
-    return _ServingRequest(task, inputs, runtime, as_of, horizon_hours)
-
-
-def _prepare_prediction(request: _ServingRequest) -> tuple[PredictionData, WeightedWeather]:
-    task, requirements = request.task, request.requirements
-    hourly_actual_load = request.runtime.hourly_actual_load
-    anchor = _fresh_load_anchor(task, hourly_actual_load, request.as_of)
-    history_start = anchor - timedelta(hours=requirements.lookback_hours)
-    history = _fetch_target(
-        task, hourly_actual_load, start=history_start, through=anchor, known_by=request.as_of
-    )
-    require_load_coverage(requirements, anchor=anchor, load=history, subject=task.subject)
-    weather = request.weather_path.read(request, history_start, anchor)
-    data = admit_prediction_inputs(
-        requirements,
-        anchor=anchor,
-        load=history,
-        weather=weather.dataframe,
-        weather_fields=request.inputs.weather.fields,
-        horizon_hours=request.horizon_hours,
-        subject=task.subject,
-    )
-    return data, weather
-
-
-def _fresh_load_anchor(
-    task: TaskDefinition, hourly_actual_load: HourlyActualLoadStore, as_of: datetime
-) -> pd.Timestamp:
-    """Refuse rather than degrade: actual load has no substitute as the recursion origin."""
-    anchor = pd.Timestamp(_latest_target(task, hourly_actual_load, as_of, known_by=as_of).hour)
-    max_lag_hours = task.stale_anchor_max_lag_hours
-    if is_stale_load_anchor(anchor, pd.Timestamp(as_of), max_lag_hours):
-        raise StaleLoadAnchorError(
-            f"Stale load anchor: latest actual load at {anchor.isoformat()} lags request time "
-            f"{pd.Timestamp(as_of).isoformat()} by more than {max_lag_hours} hours."
-        )
-    return anchor
+def _lookback_start(load_anchor: pd.Timestamp, lookback_hours: int) -> pd.Timestamp:
+    """The first hour serving reads load, and observed weather, from."""
+    return load_anchor - timedelta(hours=lookback_hours)
 
 
 def _resolve_future_weather(
-    request: _ServingRequest, _history_start: pd.Timestamp, anchor: pd.Timestamp
+    at: ServingAnchor, inputs: ServingInputs, horizon_hours: int | None
 ) -> WeightedWeather:
     """Forecasts (or degraded fallbacks) for the hours after the anchor at every reference point.
 
     The one place a reference point's lack of weather coverage becomes the task's
     ``WeatherUnavailableError``, so ``data/`` never depends on the task layer.
     """
-    if request.horizon_hours is None:
+    if horizon_hours is None:
         raise ValueError("Forecast-weather prediction needs an explicit horizon_hours")
-    fields = request.inputs.weather.fields
+    fields = inputs.weather.fields
     try:
         resolutions = [
             PointResolution(
                 point.location.alias,
                 point.weight,
                 resolve_weather(
-                    request.runtime.cwa_weather,
+                    at.runtime.cwa_weather,
                     reference_point=point.location,
-                    start_time=anchor + timedelta(hours=1),
-                    horizon_hours=request.horizon_hours,
-                    as_of=request.as_of,
+                    start_time=at.load_anchor + timedelta(hours=1),
+                    horizon_hours=horizon_hours,
+                    as_of=at.as_of,
                     fields=fields,
                 ),
             )
-            for point in request.inputs.weather.reference_points
+            for point in inputs.weather.reference_points
         ]
     except WeatherCoverageError as error:
         raise WeatherUnavailableError(str(error)) from error
@@ -479,33 +503,34 @@ def _resolve_future_weather(
 
 
 def _observed_weather_until(
-    request: _ServingRequest, start: pd.Timestamp, anchor: pd.Timestamp
+    at: ServingAnchor, inputs: ServingInputs, _horizon_hours: int | None
 ) -> WeightedWeather:
     """Station observations over the load history; observed tasks never degrade (mode normal).
 
     Observations are already known at the anchor, so no forecast release or
     fallback applies; each row's source records when it was observed.
     """
-    weather = request.inputs.weather
+    weather = inputs.weather
+    start = _lookback_start(at.load_anchor, inputs.requirements.lookback_hours)
     points = _observed_points(
-        weather, request.runtime, start=start, end=anchor, known_by=request.as_of
+        weather, at.runtime, start=start, end=at.load_anchor, known_by=at.as_of
     )
     observed = weighted_observations(points, weather.fields)
     observed = observed.dropna(subset=list(weather.fields), how="all")
     if observed.empty:
         raise WeatherUnavailableError(
             f"No observed weather at {', '.join(weather.aliases)} between "
-            f"{start.isoformat()} and {anchor.isoformat()}."
+            f"{start.isoformat()} and {at.load_anchor.isoformat()}."
         )
     observed = observed.assign(
         **{DATETIME_COL: pd.to_datetime(observed[DATETIME_COL]).astype("datetime64[ns]")}
     ).sort_values(DATETIME_COL, ignore_index=True)
     values = point_values_at(points, weather.fields, observed[DATETIME_COL])
-    inputs = tuple(
+    hour_inputs = tuple(
         _observation_inputs(hour_values, observed_at)
         for hour_values, observed_at in zip(values, observed[DATETIME_COL], strict=True)
     )
-    return WeightedWeather(dataframe=observed, inputs=inputs)
+    return WeightedWeather(dataframe=observed, inputs=hour_inputs)
 
 
 def _observed_weather_at(predictions: pd.DataFrame, observed: WeightedWeather) -> WeightedWeather:
