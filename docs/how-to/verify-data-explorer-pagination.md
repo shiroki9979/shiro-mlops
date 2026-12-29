@@ -1,13 +1,13 @@
 # 驗證 Data Explorer v2 分頁與精確窗口
 
 > - Created: 2026-09-27
-> - Last Updated: 2026-10-26
+> - Last Updated: 2026-12-29
 
 在專案根目錄執行離線驗證：
 
 ```bash
 uv sync --all-extras
-uv run pytest tests/ -q
+make test
 uv run ruff check .
 uv run ruff format --check .
 cd frontend

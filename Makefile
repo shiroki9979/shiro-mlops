@@ -24,7 +24,7 @@ help:
 	@echo "  make branch-flow-check BASE=<sha> HEAD=<sha> HEAD_REF=<owner:branch> Judge a PR into main by the stop-loss rule at BASE, as CI's Branch Flow does (defaults: origin/main, HEAD, the current branch)"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
-	@echo "  make test          Run Python test suite with pytest"
+	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per core"
 	@echo "  make lint          Check code style and lint with ruff"
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
@@ -72,8 +72,9 @@ dagster:
 mlflow:
 	uv run mlflow server --backend-store-uri sqlite:///mlflow.db --default-artifact-root ./mlruns --port 5001
 
+# 每個 worker 的數學函式庫只開一條執行緒：LightGBM 與 BLAS 預設各開滿所有核心，worker 之間會互搶 CPU。
 test:
-	uv run pytest tests/ -v
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run pytest tests/ -v -n auto --dist worksteal
 
 lint:
 	uv run ruff check .
