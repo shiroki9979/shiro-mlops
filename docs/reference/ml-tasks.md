@@ -23,7 +23,7 @@
 | `schedule.monitoring` | cron string | 監控排程（`Asia/Taipei`，[Dagster 排程](dagster-schedules.md)）；五個欄位，只接受數字、`*`、範圍、步進與逗號清單，超出欄位範圍即拒絕 |
 | `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
 | `gate.tolerance` | 0 ≤ x < 1，選填 | 評估閘門（§8）給平台訓練結果的相對容忍幅度，預設 `0.05`；省略 `[gate]` 即用預設值 |
-| `training` | table，選填 | 平台訓練的欄位，見下表。沒有這張表的 ML 任務是只能靠釘選上線的任務：不產生 `{task_id}__features`、`{task_id}__model` 與訓練、監控排程，沒有平台模型，只能由釘選的模型服務；它的期望狀態檔必須有 `pinned_model`，且不得 `auto_train = true`（§9.1）。API 回報的任務類型取自載入的成品宣告 |
+| `training` | table，選填 | 平台訓練的欄位，見下表。沒有這張表的 ML 任務是只能靠釘選上線的任務：不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，監控排程照常產生；沒有平台模型，只能由釘選的模型服務；它的期望狀態檔必須有 `pinned_model`，且不得 `auto_train = true`（§9.1）。API 回報的任務類型取自載入的成品宣告 |
 
 `[training]`：
 

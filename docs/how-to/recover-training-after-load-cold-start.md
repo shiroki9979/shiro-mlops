@@ -62,7 +62,7 @@ docker compose -f docker/docker-compose.yml exec dagster-webserver \
 [PASS] image dependencies: worktree matches the image's dependencies
 [PASS] schedule taipower_supply_demand_snapshot_schedule: ... running
 ...（其餘三個擷取排程皆為 PASS）
-[WAIT] schedule issued_forecast_schedule: issued_forecast_job at '15 * * * *' (Asia/Taipei) is registered but not running; turn it on in the Dagster UI after the first successful training run
+[WAIT] schedule issued_forecast_schedule: issued_forecast_job at '15 * * * *' (Asia/Taipei) is registered but not running; turn it on in the Dagster UI after a model serves
 [PASS] schedule forecast_track_record_schedule: forecast_track_record_job at '25 * * * *' (Asia/Taipei), running
 [PASS] schedule forecast_view_export_schedule: forecast_view_export_job at '35 * * * *' (Asia/Taipei), running
 ...（平台模型清理排程、六個任務排程與六個任務 job 皆為 PASS）
@@ -201,5 +201,7 @@ Summary: 27 pass, 17 wait, 0 fail
    ```
 
    指令印出的 SHA-256 必須等於訊息裡的那一個，不同時表示不是同一份。提交會核對交付包引用的凍結檔，並多留一筆提交紀錄；凍結檔已不在時會被拒絕，改做第 4 步。
-4. **還原不了時退回**：釘選一份服務過、而且仍在存放區的模型。訊息裡的 `(N still stored)` 是可退回的份數；做法見 [如何退回、解除釘選與下架 ML 任務](roll-back-or-delist-ml-task.md#3-退回到生效過的模型版本)，選 `data/models/<task_id>/` 或 `data/handoffs/<task_id>/` 下還有目錄的 SHA-256。份數為 0 時沒有可退回的模型，只能還原。
+4. **還原不了時退回**：釘選一份服務過、而且仍在存放區的模型。訊息裡的 `(N still stored)` 是可退回的份數；做法見 [如何退回、解除釘選與下架 ML 任務](roll-back-or-delist-ml-task.md#3-退回到生效過的模型版本)，選 `data/models/<task_id>/` 或 `data/handoffs/<task_id>/` 下還有目錄的 SHA-256。不見的是平台模型時，優先選 `data/models/<task_id>/` 下的 SHA-256：它同時重新成為平台模型，之後的訓練和它比。改選模型交付包時，平台模型仍是不見的那一份，之後的訓練會持續以 `ModelNotStoredError` 失敗，直到依第 2 步還原它（[#542](https://github.com/shiroki9979/shiro-mlops/issues/542)）。
+
+   份數為 0 時沒有可退回的模型，只能還原。例外是不見的現役模型由 `serving/<task_id>.toml` 的 `pinned_model` 釘選，而平台模型仍在 `data/models/<task_id>/` 待命：從未服務過的平台模型不計入份數，也不能釘選，但[解除釘選](roll-back-or-delist-ml-task.md#4-解除釘選)就由它服務。
 5. 執行 `make smoke-check ARGS="--task <task_id>"`，確認 `<task_id> model` 為 `PASS`（`SERVING`），`<task_id> serving model` 也為 `PASS`。API 若已停在啟動失敗，容器會自動重啟並載入還原的模型。
