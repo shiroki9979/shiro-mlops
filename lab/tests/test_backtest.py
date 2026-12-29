@@ -4,6 +4,7 @@ The source database comes from ``lab/tests/sources.py``: rows carry the knowledg
 the platform gives them, so an origin at HH:15 knows load through HH-1:00.
 """
 
+import math
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -142,6 +143,21 @@ def test_lead_times_count_from_the_origin_when_the_load_anchor_lags_it(
     assert report.predictions[ORIGIN_1] == pytest.approx(
         tuple(at_lead.loc[target_hours(ORIGIN_1, HORIZON_HOURS)]), abs=1e-9
     )
+
+
+def test_lead_hours_serving_cannot_reach_are_still_predicted(
+    fast_task: TaskDefinition, runtime: TaskRuntime, data: TrainingData
+) -> None:
+    """At 12:15 the load anchor is 11:00, so serving's 168 hours end at lead 167."""
+    next_week = data.load.assign(datetime=data.load["datetime"] + pd.Timedelta(days=7))
+    unseen = next_week[next_week["datetime"] > LAST_HOUR]
+    through_lead_168 = replace(data, load=pd.concat([data.load, unseen], ignore_index=True))
+
+    report = rolling_origin_backtest(fast_task, through_lead_168, [ORIGIN_1], 168, runtime=runtime)
+
+    predicted = report.predictions[ORIGIN_1]
+    assert len(predicted) == 168
+    assert math.isfinite(predicted[-1])
 
 
 def test_a_missing_forecast_falls_back_and_the_report_marks_the_origin_degraded(

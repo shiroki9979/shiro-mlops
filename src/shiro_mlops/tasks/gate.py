@@ -95,7 +95,7 @@ class Contender:
 
 @dataclass(frozen=True)
 class RejectedOrigin:
-    """An issue time at which the prediction input gate refused a model, and why."""
+    """An issue time refused by ``ServingAnchor`` or the prediction input gate, and why."""
 
     origin: datetime
     reason: str
@@ -396,11 +396,7 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
     tolerance = task.gate.tolerance if provenance is Provenance.PLATFORM else None
     pairs = pair_sufficiency(
         contract,
-        {
-            origin.floor("h"): at.last_lead_hour(contract.max_horizon_hours)
-            for origin, at in anchors.items()
-            if isinstance(at, ServingAnchor)
-        },
+        _last_leads(anchors, contract.max_horizon_hours),
         candidate=runs[0].predicted,
         opponent=None if opponent is None else runs[1].predicted,
         actual=actual,
@@ -576,7 +572,9 @@ class _ForecastScoring:
             hour: pd.DataFrame(
                 {
                     ORIGIN_COL: hour,
-                    DATETIME_COL: pd.date_range(hour + ONE_HOUR, periods=last_lead, freq="h"),
+                    DATETIME_COL: pd.date_range(
+                        hour + ONE_HOUR, periods=max(last_lead, 0), freq="h"
+                    ),
                 }
             )
             for hour, last_lead in last_leads.items()
@@ -726,6 +724,17 @@ def _serving_anchor(
         return ServingAnchor.resolve(task, runtime, as_of=origin.to_pydatetime())
     except TaskUnavailableError as error:
         return error
+
+
+def _last_leads(
+    anchors: Mapping[pd.Timestamp, ServingAnchor | TaskUnavailableError], max_horizon_hours: int
+) -> dict[pd.Timestamp, int]:
+    """The last lead hour serving reaches from each origin's hour, without the refused origins."""
+    return {
+        origin.floor("h"): at.last_lead_hour(max_horizon_hours)
+        for origin, at in anchors.items()
+        if isinstance(at, ServingAnchor)
+    }
 
 
 def _prepare(

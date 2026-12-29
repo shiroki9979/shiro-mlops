@@ -13,13 +13,15 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import read_artifact, task_serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
+    WeatherUnavailableError,
+)
+from shiro_mlops.tasks.runner import (
     MissingLoadHistoryError,
     ServingAnchor,
     StaleLoadAnchorError,
     TaskRuntime,
-    WeatherUnavailableError,
     predict_prepared,
 )
 from tests.helpers import (
@@ -57,9 +59,6 @@ def runtime(test_repo: TimeSeriesRepository) -> TaskRuntime:
         canonical_observation_batch(weather.assign(location="Taipei"))
     )
     return task_runtime(test_repo)
-
-
-# --- 負載起點 ------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -113,9 +112,6 @@ def test_load_written_after_the_forecast_time_is_not_known(
     assert after.load_anchor == pd.Timestamp("2026-09-20 23:00")
 
 
-# --- 時數與提前時數 ------------------------------------------------------------------------
-
-
 def test_hours_through_a_target_count_from_the_load_anchor(
     task: TaskDefinition, runtime: TaskRuntime
 ) -> None:
@@ -139,9 +135,6 @@ def test_the_last_lead_hour_loses_the_hours_the_load_anchor_is_behind(
     at = ServingAnchor.resolve(task, runtime, as_of=as_of)
 
     assert at.last_lead_hour(168) == last_lead_hour
-
-
-# --- 讀取與準備輸入 ------------------------------------------------------------------------
 
 
 def test_load_history_spans_the_lookback_through_the_load_anchor_as_known_then(

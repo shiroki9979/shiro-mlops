@@ -104,6 +104,15 @@ def test_a_lead_hour_reached_from_one_origin_is_required_on_seven_days() -> None
     assert not _on_load_curve(last_leads, {}, None).enough_window
 
 
+def test_an_origin_serving_reaches_no_lead_hour_from_adds_no_pairs() -> None:
+    """An allowed lag above 168 hours admits an anchor so old that its last lead hour is negative."""
+    days = range(1, 8)
+
+    found = _on_load_curve(_last_leads(days) | _last_leads([8], -1), _predicted(days), None)
+
+    assert found == PairSufficiency(enough_window=True, enough_pairs=True)
+
+
 def test_the_naive_baseline_judges_the_window_on_every_origin_serving_can_predict_at() -> None:
     """The candidate is refused at two of eight days: the window is enough, its pairs are not."""
     found = _on_load_curve(_last_leads(WHOLE_WINDOW), _predicted(range(1, 7)), None)

@@ -1,10 +1,11 @@
 """Prediction input gate: the one place that decides whether a load anchor's inputs can predict.
 
-Serving (the runner) and the rolling-origin backtest (``lab``) each acquire their
-own frames, then hand them here; the gate returns the ``PredictionData`` a task
-type may trust or refuses with a typed reason. It reads no database and does
-not know the request time, so the stale load anchor rule stays with whoever
-picks the anchor (docs/reference/ml-tasks.md §2).
+``ServingAnchor.prepare`` (the runner) hands it the frames it read for serving, the
+evaluation gate and the standard rolling-origin backtest (``lab``); only the
+weather-known backtest supplies its own weather. The gate returns the
+``PredictionData`` a task type may trust or refuses with a typed reason. It reads no
+database and does not know the request time: ``ServingAnchor.resolve`` owns the load
+anchor rule, staleness included (docs/reference/ml-tasks.md §2, §3).
 """
 
 from __future__ import annotations
