@@ -16,7 +16,7 @@ from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.data_explorer.cursor import encode_cursor
-from shiro_mlops.service.data_explorer.datasets import CWA_FORECASTS, HOURLY_LOAD
+from shiro_mlops.service.data_explorer.datasets import CWA_FORECASTS, DATASETS, HOURLY_LOAD, Dataset
 from shiro_mlops.service.data_explorer.query import ExplorerQuery
 from shiro_mlops.service.data_explorer.status import MISSED_CYCLE_WARNING
 from tests.helpers import (
@@ -100,6 +100,32 @@ LIST_PATHS = [
     "/data/audits/cwa-observations",
     "/data/audits/cwa-forecasts",
 ]
+
+
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_every_list_is_unavailable_when_disabled(
+    explorer_client, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """未啟用時一律回 404，參數有錯也不例外，不透露端點存在。"""
+    client, _ = explorer_client
+    monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", False)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+
+    responses = [client.get(path, params=params) for params in ({}, {"limit": "abc"})]
+
+    assert [response.status_code for response in responses] == [404, 404]
+
+
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_every_list_refuses_a_non_integer_limit_with_the_same_message(
+    explorer_client, path: str
+) -> None:
+    client, _ = explorer_client
+
+    response = client.get(path, params={"limit": "abc"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "limit must be an integer"
 
 
 @pytest.mark.parametrize("path", LIST_PATHS)
@@ -1106,24 +1132,20 @@ def test_missing_member_filter_matches_the_identifier_literally(
     assert bool(response.json()["items"]) is matches
 
 
-def test_the_load_list_reads_an_empty_limit_as_not_given_like_every_other_list(
-    explorer_client,
+@pytest.mark.parametrize("dataset", DATASETS.values(), ids=lambda dataset: dataset.id)
+def test_every_list_reads_its_declared_parameters_sent_empty_as_not_given(
+    explorer_client, dataset: Dataset
 ) -> None:
     client, repo = explorer_client
     hour = _now().replace(minute=0) - timedelta(hours=2)
     _upsert_hours(repo, [hour])
     window = {"start": rfc3339(hour - timedelta(hours=1)), "end": rfc3339(hour)}
+    empty = dict.fromkeys(("limit", "cursor", *dataset.filter_names), "")
 
-    responses = [
-        client.get(path, params={**window, "limit": ""})
-        for path in ("/data/power/load", "/data/power/supply-demand")
-    ]
+    with_empty = client.get(dataset.api_path, params={**window, **empty})
 
-    assert [response.status_code for response in responses] == [200, 200]
-    assert (
-        responses[0].json()["items"]
-        == client.get("/data/power/load", params=window).json()["items"]
-    )
+    assert with_empty.status_code == 200
+    assert with_empty.json() == client.get(dataset.api_path, params=window).json()
 
 
 @pytest.mark.parametrize("flag", ["true", "TRUE", "1", "yes", "on", "y", "t"])
@@ -1151,6 +1173,47 @@ def test_every_spelling_the_series_accepts_as_true_lists_every_vintage(
     assert len({item["issued_at"] for item in listed.json()["items"]}) == 2
     assert charted.status_code == 200
     assert len(charted.json()["series"]) == 2
+
+
+@pytest.mark.parametrize("flag", ["false", "FALSE", "0", "no", "off", "n", "f"])
+def test_every_spelling_the_series_accepts_as_false_lists_the_latest_vintage(
+    explorer_client, flag: str
+) -> None:
+    client, repo = explorer_client
+    issued = _now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+    repo.cwa_weather_store.upsert_cwa_forecast_releases(
+        [
+            forecast_release(
+                issued - timedelta(hours=offset),
+                (township_forecast(issued + timedelta(hours=1), 28.0 + offset),),
+            )
+            for offset in (0, 6)
+        ]
+    )
+    window = {"start": rfc3339(issued), "end": rfc3339(issued + timedelta(hours=2))}
+
+    listed = client.get("/data/weather/forecasts", params={**window, "all_vintages": flag})
+    charted = client.get("/data/weather/forecasts/series", params={**window, "all_vintages": flag})
+
+    assert listed.status_code == 200
+    assert [item["temperature_c"] for item in listed.json()["items"]] == [28.0]
+    assert charted.status_code == 200
+    assert len(charted.json()["series"]) == 1
+
+
+@pytest.mark.parametrize("flag", ["maybe", "2", " true"])
+@pytest.mark.parametrize("other", [{}, {"cursor": "not-a-cursor"}], ids=["alone", "bad-cursor"])
+def test_the_forecast_list_refuses_an_unreadable_all_vintages_before_database_access(
+    explorer_client, flag: str, other: dict[str, str]
+) -> None:
+    """無法辨識的開關回 422：當成沒開會讓使用者把最新版本誤認為全部版本。"""
+    client, repo = explorer_client
+    repo.engine = _UnreachableEngine()
+
+    response = client.get("/data/weather/forecasts", params={"all_vintages": flag, **other})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "all_vintages must be a boolean"
 
 
 def test_a_regional_page_reads_its_window_present_regions_once(explorer_client) -> None:

@@ -2,8 +2,8 @@
 
 A dataset states its relation, time column, keyset sort, filters, projection, gap and status
 policies once; the list, cursor, series and status seams derive their SQL, bound filters,
-accepted parameters and missing slots from it, so a filter declared here cannot be
-silently dropped by one of them.
+accepted parameters and missing slots from it, and the list endpoint its path and OpenAPI
+parameters, so a filter declared here cannot be silently dropped by one of them.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
 from shiro_mlops.service.data_explorer.series import SeriesOptions, series_flag_conflicts
 from shiro_mlops.service.data_explorer.timefmt import parse_request_storage_time
+from shiro_mlops.service.data_explorer.values import parse_flag
 
 if TYPE_CHECKING:
     from shiro_mlops.service.data_explorer.db import ExplorerDb
@@ -108,10 +109,19 @@ class JsonContains(Filter):
 
 @dataclass(frozen=True, kw_only=True)
 class Flag(Filter):
-    """A switch read by the dataset's version resolution; it adds no SQL of its own."""
+    """A switch read by the dataset's version resolution; it adds no SQL of its own.
+
+    Version resolution runs before any `clause`, so the list request validates it up front.
+    """
 
     def clause(self, db: ExplorerDb, value: str) -> Clauses:
         return [], {}
+
+    def validate(self, value: str) -> None:
+        try:
+            parse_flag(value)
+        except ValueError as exc:
+            raise ExplorerQueryError(f"{self.name} must be a boolean") from exc
 
 
 @dataclass(frozen=True)
@@ -239,6 +249,10 @@ class VersionResolver(Protocol):
 class Dataset:
     """Everything the explorer knows about one dataset.
 
+    `href` is the console page `GET /data/status` links to, without the console's base path;
+    `api_path` is the list endpoint, which the console page need not mirror: both CWA audits
+    share one page. `list_description` is that endpoint's OpenAPI description.
+
     `relation` is what every list, series and gap read selects from: a table name, or a
     parenthesised derived relation with an alias when a column is judged rather than
     stored. `sort` is the newest-first keyset; its first column is `time_column`, and every sort
@@ -260,6 +274,8 @@ class Dataset:
     id: str
     label: str
     href: str
+    api_path: str
+    list_description: str
     # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): maxDays and cadenceSeconds per dataset.
     cadence: timedelta
     max_days: int

@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, SupportsFloat
 
+from pydantic import TypeAdapter
+
 from shiro_mlops.core.storage_time import (
     StoredInstant,
     from_storage_time,
@@ -17,6 +19,7 @@ from shiro_mlops.service.data_explorer.timefmt import format_taiwan_time
 
 # SYNC(frontend/apps/engineering-console/src/components/data-explorer/plot-series.ts): MW_PER_WAN_KW.
 WAN_KW_TO_MW = 10.0
+_BOOL = TypeAdapter(bool)
 
 
 def row_time(row: Mapping[str, Any], column: str) -> datetime:
@@ -61,6 +64,10 @@ def json_list(value: object) -> list[Any]:
 
 
 # SYNC(frontend/apps/engineering-console/src/components/data-explorer/explorer-query-state.ts): TRUTHY_VALUES.
-def is_truthy(value: object) -> bool:
-    """True for every spelling FastAPI's bool validation reads as true on a series endpoint."""
-    return str(value).lower() in {"1", "on", "t", "true", "y", "yes"}
+def parse_flag(value: str) -> bool:
+    """Read a switch by the bool validation FastAPI runs on a series endpoint.
+
+    In any case, `1`, `on`, `t`, `true`, `y` and `yes` are true and `0`, `f`, `false`, `n`,
+    `no` and `off` are false; anything else raises `ValueError`.
+    """
+    return _BOOL.validate_python(value)

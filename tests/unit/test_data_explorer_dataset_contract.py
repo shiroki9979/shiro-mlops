@@ -10,6 +10,7 @@ from shiro_mlops.service.data_explorer.datasets import DATASETS, HOURLY_LOAD, Da
 from shiro_mlops.service.data_explorer.datasets.definition import (
     Exact,
     Filter,
+    Flag,
     InstantEquals,
     OneOf,
 )
@@ -30,6 +31,8 @@ def _valid_value(item: Filter) -> str:
         return item.values[0]
     if isinstance(item, InstantEquals):
         return "2026-08-01T12:00:00.123456+08:00"
+    if isinstance(item, Flag):
+        return "true"
     return "value"
 
 

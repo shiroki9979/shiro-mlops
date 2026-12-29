@@ -1,7 +1,7 @@
 # API 介面規格 (REST Interface)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-28
+> - Last Updated: 2026-12-29
 
 ---
 
@@ -269,6 +269,7 @@ Data Explorer 圖表使用的有界序列查詢。與 list endpoints 相同，�
 
 - 參數一律以列舉驗證；欄位與分組名稱只對應程式內建的 SQL 常數，不從輸入字串組進 SQL。
 - 未宣告的參數（例如 `cursor`、`limit` 或其他資料集的分組參數）即使值為空也回 HTTP 422；值為空的已宣告參數視為沒有給；list endpoints 採同一規則，只是接受 `limit`、`cursor` 而不接受 series 的參數（[data-explorer.md](data-explorer.md) §7）。
+- List endpoints 的參數錯誤一律是字串 `detail`：`limit` 不是整數時為 `limit must be an integer`，`all_vintages` 不是布林時為 `all_vintages must be a boolean`。`all_vintages` 在 list 與 series 接受相同的真假寫法；series 的列舉與布林錯誤維持 FastAPI 驗證錯誤陣列（§5.3）。
 
 ### 5.2 回應 Schema
 
@@ -305,7 +306,7 @@ Data Explorer 圖表使用的有界序列查詢。與 list endpoints 相同，�
 | 手動指定的 `bucket` 讓任一 series 超過 1,200 點，或全部 series 合計超過 10,000 點 | 422 | `{"message": "...", "suggested_bucket": "1d"}`；`suggested_bucket` 為符合上限的最細粒度，沒有任何粒度符合時為 `null` |
 | `auto` 也找不到符合上限的粒度 | 422 | 同上，`suggested_bucket` 為 `null` |
 | 窗口超過 92 天、`start` 晚於 `end`、時間格式錯誤或超出 1970–2199 年、參數值含控制字元、未宣告的參數 | 422 | 字串訊息 |
-| 欄位不在白名單、`bucket` 或 `agg` 不在列舉內（含 `agg=sum`） | 422 | FastAPI 驗證錯誤陣列 |
+| 欄位不在白名單、`bucket` 或 `agg` 不在列舉內（含 `agg=sum`）、`all_vintages` 不是布林 | 422 | FastAPI 驗證錯誤陣列 |
 | TimescaleDB 無法連線 | 503 | `"Persistence unavailable"`；資料庫錯誤原文不進回應，以一行 warning 日誌記錄例外類型與訊息，不帶 traceback，與 [§2](#2-就緒狀態檢查) 相同 |
 
 點數以窗口內預期的 bucket 數計算：`raw` 依資料集節奏（逐時負載 1 小時、10 分鐘快照 10 分鐘），`1h` 與 `1d` 依整點與台北日界，含只涵蓋到部分的邊界 bucket；邊界 bucket 在窗口內沒有任何應到的時段時不計入，也不補 `null` 點。

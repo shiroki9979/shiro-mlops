@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
-from typing import Annotated
+from inspect import Parameter, Signature
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, WithJsonSchema
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -21,12 +22,14 @@ from shiro_mlops.service.data_explorer.datasets import (
     CWA_FORECASTS,
     CWA_OBSERVATION_AUDITS,
     CWA_OBSERVATIONS,
+    DATASETS,
     HOURLY_LOAD,
     NATIONAL_SUPPLY_DEMAND,
     REGIONAL_SUPPLY_DEMAND,
     UNIT_GENERATION,
     Dataset,
 )
+from shiro_mlops.service.data_explorer.datasets.definition import Filter, Flag, OneOf
 from shiro_mlops.service.data_explorer.datasets.power import (
     HourlyLoadSeriesField,
     NationalSeriesField,
@@ -39,6 +42,7 @@ from shiro_mlops.service.data_explorer.datasets.weather import (
     ObservationSeriesField,
 )
 from shiro_mlops.service.data_explorer.errors import DatabaseUnavailableError, ExplorerQueryError
+from shiro_mlops.service.data_explorer.query import MAX_LIMIT
 from shiro_mlops.service.data_explorer.schemas import (
     ListEnvelope,
     SeriesResponse,
@@ -46,7 +50,7 @@ from shiro_mlops.service.data_explorer.schemas import (
 )
 from shiro_mlops.service.data_explorer.series import Agg, Bucket, TooManyPointsError
 
-router = APIRouter(prefix="/data", tags=["data-explorer"])
+router = APIRouter(tags=["data-explorer"])
 logger = logging.getLogger(__name__)
 
 
@@ -54,9 +58,6 @@ def _empty_reads_as(default: object) -> BeforeValidator:
     """A declared parameter sent empty reads as not given (rest-api.md §5.1), so the type
     validation FastAPI runs on it must see the default instead of an empty string."""
     return BeforeValidator(lambda value: default if value == "" else value)
-
-
-_EMPTY_AS_NONE = _empty_reads_as(None)
 
 
 def _without_empty_values(values: object) -> object:
@@ -122,6 +123,81 @@ def _run_list(request: Request, dataset: Dataset) -> ListEnvelope:
         return DatasetQuery(_engine(request)).list(dataset, _query_params(request))
 
 
+_TEXT_REFUSAL: dict[str, Any] = {
+    "description": "Refused parameters, named in the text",
+    "content": {
+        "application/json": {
+            "schema": {"type": "object", "properties": {"detail": {"type": "string"}}}
+        }
+    },
+}
+"""Documents a list's 422; left out, FastAPI documents its own error array, which no list returns."""
+
+
+def register_dataset_endpoints(target: APIRouter, datasets: Iterable[Dataset]) -> None:
+    """Register each dataset's list endpoint on `target`: its path, description and query
+    parameters all come from the declaration, so a filter declared there needs no change here."""
+    for dataset in datasets:
+        target.add_api_route(
+            dataset.api_path,
+            _list_endpoint(dataset),
+            methods=["GET"],
+            name=f"list_{dataset.id}",
+            description=dataset.list_description,
+            response_model=ListEnvelope,
+            responses={422: _TEXT_REFUSAL},
+        )
+
+
+def _list_endpoint(dataset: Dataset) -> Callable[..., ListEnvelope]:
+    def endpoint(request: Request, **declared: object) -> ListEnvelope:
+        del declared
+        return _run_list(request, dataset)
+
+    _declare_parameters(endpoint, _list_parameters(dataset))
+    return endpoint
+
+
+def _declare_parameters(endpoint: Callable[..., object], query: Iterable[Parameter]) -> None:
+    """Set the signature FastAPI validates requests against and documents in OpenAPI."""
+    request = Parameter("request", Parameter.POSITIONAL_OR_KEYWORD, annotation=Request)
+    signature = Signature([request, *query])
+    endpoint.__signature__ = signature  # type: ignore[attr-defined]  # inspect 讀取的選用屬性
+
+
+def _list_parameters(dataset: Dataset) -> list[Parameter]:
+    return [
+        _optional("start", str | None),
+        _optional("end", str | None),
+        *(_optional(item.name, _list_filter_type(item)) for item in dataset.filters),
+        _optional("limit", _text_documented_as(type="integer", minimum=1, maximum=MAX_LIMIT)),
+        _optional("cursor", str | None),
+    ]
+
+
+def _optional(name: str, annotation: object) -> Parameter:
+    return Parameter(name, Parameter.KEYWORD_ONLY, annotation=annotation, default=None)
+
+
+def _list_filter_type(item: Filter) -> object:
+    match item:
+        case OneOf(values=values):
+            return _text_documented_as(type="string", enum=list(values))
+        case Flag():
+            return _text_documented_as(type="boolean")
+        case _:
+            return str | None
+
+
+def _text_documented_as(**schema: object) -> object:
+    """A list parameter OpenAPI describes by `schema` but FastAPI passes on as text.
+
+    The query layer validates it instead, so every refused list parameter is reported in one
+    form: a 422 whose `detail` is a string, after undeclared parameters are named.
+    """
+    return Annotated[str | None, WithJsonSchema(schema)]
+
+
 def _run_series(
     request: Request,
     dataset: Dataset,
@@ -145,7 +221,7 @@ def _field_names(fields: Sequence[StrEnum] | None) -> list[str] | None:
     return [field.value for field in fields] if fields else None
 
 
-@router.get("/status", response_model=StatusResponse)
+@router.get("/data/status", response_model=StatusResponse)
 def get_status(request: Request) -> StatusResponse:
     """Return shared dataset availability, freshness, and completeness."""
     _ensure_enabled()
@@ -153,21 +229,7 @@ def get_status(request: Request) -> StatusResponse:
         return DatasetQuery(_engine(request)).status()
 
 
-@router.get("/power/load", response_model=ListEnvelope)
-def list_hourly_load(
-    request: Request,
-    start: str | None = None,
-    end: str | None = None,
-    subject: str | None = None,
-    limit: Annotated[int | None, _EMPTY_AS_NONE] = None,
-    cursor: str | None = None,
-) -> ListEnvelope:
-    """List persisted hourly electricity load rows."""
-    del start, end, subject, limit, cursor
-    return _run_list(request, HOURLY_LOAD)
-
-
-@router.get("/power/load/series", response_model=SeriesResponse)
+@router.get("/data/power/load/series", response_model=SeriesResponse)
 def hourly_load_series(
     request: Request,
     start: str | None = None,
@@ -193,13 +255,7 @@ def hourly_load_series(
     )
 
 
-@router.get("/power/supply-demand", response_model=ListEnvelope)
-def list_national_supply_demand(request: Request) -> ListEnvelope:
-    """List persisted national supply-demand snapshots."""
-    return _run_list(request, NATIONAL_SUPPLY_DEMAND)
-
-
-@router.get("/power/supply-demand/series", response_model=SeriesResponse)
+@router.get("/data/power/supply-demand/series", response_model=SeriesResponse)
 def national_supply_demand_series(
     request: Request,
     start: str | None = None,
@@ -224,13 +280,7 @@ def national_supply_demand_series(
     )
 
 
-@router.get("/power/regional", response_model=ListEnvelope)
-def list_regional_supply_demand(request: Request) -> ListEnvelope:
-    """List persisted regional supply-demand snapshots."""
-    return _run_list(request, REGIONAL_SUPPLY_DEMAND)
-
-
-@router.get("/power/regional/series", response_model=SeriesResponse)
+@router.get("/data/power/regional/series", response_model=SeriesResponse)
 def regional_supply_demand_series(
     request: Request,
     start: str | None = None,
@@ -255,13 +305,7 @@ def regional_supply_demand_series(
     )
 
 
-@router.get("/power/units", response_model=ListEnvelope)
-def list_unit_generation(request: Request) -> ListEnvelope:
-    """List persisted unit-generation snapshots."""
-    return _run_list(request, UNIT_GENERATION)
-
-
-@router.get("/power/units/series", response_model=SeriesResponse)
+@router.get("/data/power/units/series", response_model=SeriesResponse)
 def unit_generation_series(
     request: Request,
     start: str | None = None,
@@ -292,13 +336,7 @@ def unit_generation_series(
     )
 
 
-@router.get("/weather/observations", response_model=ListEnvelope)
-def list_observations(request: Request) -> ListEnvelope:
-    """List persisted CWA station observations."""
-    return _run_list(request, CWA_OBSERVATIONS)
-
-
-@router.get("/weather/observations/series", response_model=SeriesResponse)
+@router.get("/data/weather/observations/series", response_model=SeriesResponse)
 def observation_series(
     request: Request,
     start: str | None = None,
@@ -323,13 +361,7 @@ def observation_series(
     )
 
 
-@router.get("/weather/forecasts", response_model=ListEnvelope)
-def list_forecasts(request: Request) -> ListEnvelope:
-    """List persisted CWA township forecast vintages."""
-    return _run_list(request, CWA_FORECASTS)
-
-
-@router.get("/weather/forecasts/series", response_model=SeriesResponse)
+@router.get("/data/weather/forecasts/series", response_model=SeriesResponse)
 def forecast_series(
     request: Request,
     start: str | None = None,
@@ -361,19 +393,7 @@ def forecast_series(
     )
 
 
-@router.get("/audits/cwa-observations", response_model=ListEnvelope)
-def list_observation_audits(request: Request) -> ListEnvelope:
-    """List CWA observation batch audit headers without raw payloads."""
-    return _run_list(request, CWA_OBSERVATION_AUDITS)
-
-
-@router.get("/audits/cwa-forecasts", response_model=ListEnvelope)
-def list_forecast_audits(request: Request) -> ListEnvelope:
-    """List CWA forecast release audit headers without raw payloads."""
-    return _run_list(request, CWA_FORECAST_AUDITS)
-
-
-@router.get("/audits/cwa-observations/series", response_model=SeriesResponse)
+@router.get("/data/audits/cwa-observations/series", response_model=SeriesResponse)
 def observation_audit_series(
     request: Request,
     start: str | None = None,
@@ -392,7 +412,7 @@ def observation_audit_series(
     return _run_series(request, CWA_OBSERVATION_AUDITS, bucket=bucket)
 
 
-@router.get("/audits/cwa-forecasts/series", response_model=SeriesResponse)
+@router.get("/data/audits/cwa-forecasts/series", response_model=SeriesResponse)
 def forecast_audit_series(
     request: Request,
     start: str | None = None,
@@ -410,3 +430,6 @@ def forecast_audit_series(
     """
     del start, end, dataset_id, status, missing_geocode
     return _run_series(request, CWA_FORECAST_AUDITS, bucket=bucket)
+
+
+register_dataset_endpoints(router, DATASETS.values())

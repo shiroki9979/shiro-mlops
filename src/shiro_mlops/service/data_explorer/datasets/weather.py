@@ -33,7 +33,7 @@ from shiro_mlops.service.data_explorer.series import SeriesField, SeriesOptions
 from shiro_mlops.service.data_explorer.timefmt import format_taiwan_time
 from shiro_mlops.service.data_explorer.values import (
     format_row_time,
-    is_truthy,
+    parse_flag,
     row_time,
     to_float,
 )
@@ -101,6 +101,8 @@ CWA_OBSERVATIONS = Dataset(
     id="cwa_observations",
     label="CWA 測站觀測",
     href="/data/weather/observations",
+    api_path="/data/weather/observations",
+    list_description="List persisted CWA station observations.",
     cadence=HOURLY,
     max_days=31,
     relation="raw_cwa_station_observation",
@@ -175,10 +177,11 @@ def latest_forecast_version(
 
 
 def _has_explicit_forecast_version(params: Mapping[str, Any]) -> bool:
+    all_vintages = params.get("all_vintages")
     return bool(
         params.get("issued_at")
         or params.get("source_updated_at")
-        or is_truthy(params.get("all_vintages"))
+        or (all_vintages and parse_flag(all_vintages))
     )
 
 
@@ -339,6 +342,8 @@ CWA_FORECASTS = Dataset(
     id="cwa_forecasts",
     label="CWA 鄉鎮預報",
     href="/data/weather/forecasts",
+    api_path="/data/weather/forecasts",
+    list_description="List persisted CWA township forecast vintages.",
     cadence=HOURLY,
     max_days=14,
     relation="raw_cwa_township_forecast",
