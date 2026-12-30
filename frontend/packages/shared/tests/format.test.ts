@@ -86,8 +86,15 @@ describe('formatter reuse', () => {
   it('builds one Intl formatter per locale and options, however many values a table formats', async () => {
     // A fresh module starts with no formatter built, so the count is exact.
     vi.resetModules()
-    const numberFormat = vi.spyOn(Intl, 'NumberFormat')
-    const dateTimeFormat = vi.spyOn(Intl, 'DateTimeFormat')
+    // Vitest 4 constructs a bare constructor spy with the spy itself as new.target, so the instance would get the
+    // spy's empty prototype and no format(); a function implementation returning a real instance keeps output real.
+    const { NumberFormat, DateTimeFormat } = Intl
+    const numberFormat = vi.spyOn(Intl, 'NumberFormat').mockImplementation(function (...args) {
+      return new NumberFormat(...args)
+    })
+    const dateTimeFormat = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (...args) {
+      return new DateTimeFormat(...args)
+    })
     const format = await import('../src/i18n/format')
 
     for (let row = 0; row < 200; row += 1) {
@@ -99,6 +106,8 @@ describe('formatter reuse', () => {
 
     expect(numberFormat).toHaveBeenCalledTimes(2)
     expect(dateTimeFormat).toHaveBeenCalledTimes(2)
+    expect(format.formatLoadMW(32100.54, 'en')).toBe('32,100.5')
+    expect(plainSpaces(format.formatTimestamp(NOON_UTC, 'en'))).toBe('09/09/2026, 20:00:00')
   })
 
   it('keeps each locale and each set of options to its own output when calls interleave', () => {
