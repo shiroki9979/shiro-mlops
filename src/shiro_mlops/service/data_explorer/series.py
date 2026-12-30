@@ -82,9 +82,7 @@ class SeriesOptions:
     `filters` replaces the dataset's own filter clauses only where a request plan needs a
     different reading (the forecast version); it is given the request window so a subquery
     can be bounded by it too. The time window, bucketing, limits and gap-fill come from
-    this module. `slot_lag` is how long after its timestamp a slot is expected to exist
-    (an hourly load row labels the hour it summarises, so it is due only once that hour
-    has ended); the dataset's `ingestion_grace` is added on top.
+    this module.
 
     `count_rows` makes each value the number of rows in the bucket instead of a time
     aggregate of a field: `fields` and `agg` are then not request parameters, the response
@@ -117,7 +115,6 @@ class SeriesOptions:
     group_by_description: str = ""
     filters: SeriesFilters | None = None
     gap_fill: bool = True
-    slot_lag: timedelta = timedelta(0)
     count_rows: bool = False
     member_sum: bool = False
     default_fields: tuple[str, ...] = ()
@@ -390,8 +387,7 @@ class SeriesReader:
     def _fill_slots(self, window: TimeWindow, bucket: Bucket) -> list[datetime]:
         if not self.options.gap_fill:
             return []
-        due_by = now_taiwan() - self.options.slot_lag - self.dataset.ingestion_grace
-        last_due = min(window.end, due_by)
+        last_due = min(window.end, now_taiwan() - self.dataset.arrival_lag)
         return [
             start
             for start in expected_bucket_starts(window, bucket, self.dataset.cadence)

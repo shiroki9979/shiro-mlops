@@ -11,7 +11,6 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import (
     DATASETS,
-    HOURLY_LOAD,
     UNIT_GENERATION,
     Dataset,
 )
@@ -93,14 +92,6 @@ def test_the_four_fixed_cadence_lists_report_missing_slots() -> None:
     ]
 
 
-@pytest.mark.parametrize("dataset", GAP_DATASETS, ids=lambda dataset: dataset.id)
-def test_list_gaps_and_chart_gap_fill_agree_on_when_a_slot_is_due(dataset: Dataset) -> None:
-    """列表缺口與圖表補值對同一時段何時到期的判定一致（逐時負載晚一小時）。"""
-    assert dataset.gaps is not None and dataset.series is not None
-    assert dataset.series.gap_fill
-    assert dataset.gaps.slot_lag == dataset.series.slot_lag
-
-
 @pytest.mark.parametrize(
     ("dataset", "change", "problem"),
     [
@@ -109,13 +100,8 @@ def test_list_gaps_and_chart_gap_fill_agree_on_when_a_slot_is_due(dataset: Datas
             {"filters": (Exact(name="unit_type", narrows_gaps=True),)},
             "unit_type narrows gaps but the dataset declares no gap policy",
         ),
-        (
-            HOURLY_LOAD,
-            {"gaps": replace(HOURLY_LOAD.gaps, slot_lag=timedelta(0))},
-            "gaps and series must share slot_lag",
-        ),
     ],
-    ids=["narrows-without-gaps", "slot-lag"],
+    ids=["narrows-without-gaps"],
 )
 def test_inconsistent_gap_declarations_are_rejected(
     dataset: Dataset, change: dict[str, object], problem: str

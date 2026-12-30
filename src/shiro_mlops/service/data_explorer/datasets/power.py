@@ -61,7 +61,6 @@ HOURLY_LOAD_SERIES = SeriesOptions(
     rejected with 422 and a machine-readable `suggested_bucket`.
     """,
     fields_description="Hourly load fields a series request may name.",
-    slot_lag=LOAD_HOUR_DUE_AFTER,
 )
 
 
