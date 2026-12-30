@@ -1,11 +1,12 @@
 # ADR-0015：預報檢視在雲端只公開預先算好的預報，地端負責全部運算
 
 > - Created: 2026-11-19
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-30
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0004](0004-dagster-asset-based-orchestration.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0013](0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0014](0014-keep-engineering-console-local-and-split-frontend-apps.md)、[GLOSSARY.md](../../GLOSSARY.md)
 > - Supersedes: [ADR-0001](0001-hybrid-topology-boundary.md)、[ADR-0006](0006-timescaledb-local-storage-layer.md)
+> - Superseded by: [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)
 > - Revisions: [Notes](#5-notes)
 
 ---
@@ -38,6 +39,8 @@ M4 要以單一 AWS 展示環境、每月 10 美元以內、AWS 預設網址公�
 - 隨需 `/predict` 只留在地端，供工程主控台的測試推論使用。
 
 ### 2.2 權責邊界
+
+資料擷取、備份與雲端元件的分工已由 [ADR-0021 §2.1](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#21-權責邊界) 取代；預報檢視的部分照舊有效。
 
 - **地端**：資料擷取、特徵、訓練、隨需推論、已發布預報、預報實績、Feast、Dagster I/O、MLflow 與工程主控台。已發布預報的永久紀錄依 ADR-0013 只存在地端。
 - **雲端**：只存放並提供預報檢視的發布產物，包括前端建置產物、最新已發布預報與預報實績的 JSON。雲端不是 Data Lake，也不是地端資料的備份。
@@ -114,9 +117,9 @@ M4 要以單一 AWS 展示環境、每月 10 美元以內、AWS 預設網址公�
 
 - **匯出資產測試**：沒有 S3 設定時只寫地端目錄；輸出不含運行狀態、負載起點、天氣值、天氣來源與模型版本；最新已發布預報只含目標小時晚於預報時刻的步；預報實績含統計截至時刻。
 - **前端測試**：預報檢視不呼叫任何 API；視界從預報時刻截取；時刻超過 24 小時時顯示提示；沒有已發布預報時顯示空狀態。
-- **Terraform 審查**：沒有 ECR、App Runner 與運算資源；地端 IAM 使用者只能寫入資料 prefix，沒有刪除權限；bucket 有 30 天舊版本過期規則；有 Budgets 警示。
+- **Terraform 審查**：主設定沒有 ECR、App Runner 與運算資源；上傳預報檢視的地端 IAM 使用者只能寫入資料 prefix，沒有刪除權限（資料層的使用者見 [ADR-0021 §2.8](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）；bucket 有 30 天舊版本過期規則；有 Budgets 警示。
 - **部署後 smoke check**：首頁與兩份 JSON 回應 200，且預報時刻不超過 24 小時。
-- **Code Review 清單**：雲端不得新增運算資源或讀取地端資料庫的通道；預報檢視不得重新加入 API 呼叫；`as_of` 不得以觀眾當下重新計算。
+- **Code Review 清單**：除了 ADR-0021 的抓取與通知轉送，雲端不得新增運算資源；雲端不得有讀取地端資料庫的通道；預報檢視不得重新加入 API 呼叫；`as_of` 不得以觀眾當下重新計算。
 
 ## 5. Notes
 
@@ -125,3 +128,4 @@ M4 要以單一 AWS 展示環境、每月 10 美元以內、AWS 預設網址公�
 - 實作追蹤：[ROADMAP M4](../ROADMAP.md) TICKET-405（修訂）、TICKET-408–411；TICKET-407 不再需要。
 - 2026-11-20：§2.2 交由 [GitHub #128](https://github.com/shiroki9979/shiro-mlops/issues/128) 的 CloudFront 配置已定案，記錄於 [預報檢視託管規格](../reference/forecast-view-hosting.md)，未另開 ADR（設定可隨時調整，不符合難以逆轉的條件）。重點：同一 bucket 分 `site/` 與 `published/` 兩個 prefix，CI 與地端 key 各寫一個；SPA fallback 用只掛在預設 behavior 的 CloudFront Function，不用 custom error response，讓 `/published/` 缺檔照實回錯誤；快取由 CloudFront 依 behavior 決定，部署不做 invalidation；採隨用隨付與 `PriceClass_200`，固定費率 Free 方案因前提未證實而延後，重新評估條件見 SPEC §8.6。實作追蹤：TICKET-412，並修訂 TICKET-405、408–410。
 - 2026-11-21：Terraform state 與 apply 權責（[GitHub #129](https://github.com/shiroki9979/shiro-mlops/issues/129)）定案，記錄於 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)，未另開 ADR（backend 可 migrate、角色可隨時調整，不符合難以逆轉的條件）。重點：Terraform 分成只由人手動 apply 的 bootstrap 層（state bucket、GitHub OIDC provider、plan 與 apply 角色）與由 CI apply 的主設定；兩層 state 放在同一個專用 S3 bucket 的不同 key，以 S3 原生 lockfile 鎖定；plan 角色只信任 `pull_request` 且唯讀，apply 與網站上傳角色只信任 `main` 分支 push，apply 角色只限 S3、CloudFront、Budgets 與 `shiro-mlops-*` 的 IAM 資源並明確禁止動 bootstrap 層；CI 不 apply 任何刪除或替換；人的管理員操作一律用 IAM Identity Center 短期憑證。實作追蹤：[GitHub #183](https://github.com/shiroki9979/shiro-mlops/issues/183)。
+- 2026-12-30：部分被 [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 取代。§1「地端工作站 24/7 運行」的前提不成立，資料的抓取改由雲端執行；§2.2 的權責邊界（含「雲端不是 Data Lake，也不是地端資料的備份」）、§2.3「憑證」只有一把 key 的敘述，以及 §2.6「雲端不開 log」不再適用，§3 延後的「地端資料的雲端備份」已由該 ADR 決定。§4 的 Terraform 審查與 Code Review 清單已隨之改寫。預報檢視只公開預先算好的預報、匯出方式、公開資料契約、呈現方式與每月 10 美元的總額照舊有效；`ENVIRONMENT=aws` 不恢復。
