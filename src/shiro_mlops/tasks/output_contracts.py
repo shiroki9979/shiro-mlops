@@ -35,7 +35,7 @@ from shiro_mlops.models.evaluator import mean_absolute_percentage_error
 
 ORIGIN_COL = "origin"
 LEAD_HOURS_COL = "lead_hours"
-ONE_HOUR = pd.Timedelta(hours=1)
+_ONE_HOUR = pd.Timedelta(hours=1)
 H = TypeVar("H", bound=BaseModel)
 
 
@@ -77,8 +77,8 @@ class OriginPredictions:
     predicts at that origin on load history carrying it.
     """
 
-    predicted: dict[pd.Timestamp, pd.DataFrame] = field(default_factory=dict)
-    injected: dict[pd.Timestamp, dict[str, pd.DataFrame]] = field(default_factory=dict)
+    predicted: Mapping[pd.Timestamp, pd.DataFrame]
+    injected: Mapping[pd.Timestamp, Mapping[str, pd.DataFrame]] = field(default_factory=dict)
 
 
 class ScoredOn(Protocol):
@@ -113,6 +113,8 @@ class ScoredOn(Protocol):
         """On how many dates the origins of ``last_leads`` pair up, for each thing that must.
 
         ``last_leads`` holds the last lead hour serving reaches from each origin's hour.
+        Without any origin nothing may have to pair up, so the answer can be empty; the
+        caller decides what that means.
         """
         ...
 
@@ -172,7 +174,7 @@ class ForecastPairs:
                 {
                     ORIGIN_COL: hour,
                     DATETIME_COL: pd.date_range(
-                        hour + ONE_HOUR, periods=max(last_lead, 0), freq="h"
+                        hour + _ONE_HOUR, periods=max(last_lead, 0), freq="h"
                     ),
                 }
             )
@@ -670,7 +672,7 @@ def _scorable_pairs(
 ) -> pd.DataFrame:
     """Pairs with actual load at the target and a lead within ``1..max_lead_hours``."""
     targets = pd.DatetimeIndex(pd.to_datetime(predictions[DATETIME_COL]))
-    lead = (targets - pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))) // ONE_HOUR
+    lead = (targets - pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))) // _ONE_HOUR
     pairs = predictions.assign(
         **{
             LEAD_HOURS_COL: np.asarray(lead),

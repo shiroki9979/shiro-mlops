@@ -81,6 +81,13 @@ def test_forecast_pair_days_leave_out_origins_not_asked_about() -> None:
     assert days.to_dict() == {1: 1}
 
 
+@pytest.mark.parametrize("contract", [LOAD_CURVE, HIGH_LOAD_ALERT, ANOMALY_FLAG])
+def test_without_a_common_origin_nothing_pairs_up(contract: OutputContract) -> None:
+    days = contract.scored_on.pair_days({_at(0): _curve(0, [1.0])}, {}, _actual([1.0] * 3))
+
+    assert days.sum() == 0
+
+
 def test_an_hour_whose_actual_load_is_missing_makes_no_pair_for_the_check_nor_the_scorer() -> None:
     predicted = {_at(0): _curve(0, [110.0, 1.0])}
     actual = _actual([100.0, 100.0, float("nan")])
@@ -142,7 +149,7 @@ def test_anomaly_flags_predict_one_hour_whatever_load_is_known() -> None:
 
 
 def test_anomaly_flags_are_also_predicted_under_each_synthetic_anomaly() -> None:
-    history = _actual([1000.0] * 30)
+    history = _actual([1000.0] * 18 + [2000.0] * 12)
 
     injected = {
         name: inject(history)["load_mw"].tolist()
@@ -150,8 +157,9 @@ def test_anomaly_flags_are_also_predicted_under_each_synthetic_anomaly() -> None
     }
 
     assert list(injected) == ["sudden_drop", "pattern_swap", "level_shift"]
-    assert injected["sudden_drop"] == pytest.approx([1000.0] * 24 + [800.0] * 6)
-    assert injected["level_shift"] == pytest.approx([1000.0] * 6 + [1100.0] * 24)
+    assert injected["sudden_drop"] == pytest.approx([1000.0] * 18 + [2000.0] * 6 + [1600.0] * 6)
+    assert injected["pattern_swap"] == [1000.0] * 6 + [2000.0] * 12 + [1000.0] * 12
+    assert injected["level_shift"] == pytest.approx([1000.0] * 6 + [1100.0] * 12 + [2200.0] * 12)
 
 
 def test_anomaly_pair_days_count_the_dates_of_the_predicted_origins_without_actual_load() -> None:

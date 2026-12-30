@@ -14,8 +14,8 @@ final actual load. Nothing a model carries about its own evaluation is trusted.
   refused for both sides and asks for no pairs. Every served lead hour needs pairs on
   ``MIN_PAIR_DAYS`` calendar days of the origins the opponent was admitted at (every one
   with an anchor for the naive baseline), or the verdict is ``inconclusive``: too little
-  data never fails a candidate. A pair is a target hour a model predicted that has actual
-  load.
+  data never fails a candidate. What pairs up is the contract's to say
+  (``ScoredOn.pair_days``); the anomaly flag has no lead hours, only origins to cover.
 - **Common origins and availability**: in a window long enough, a candidate admitted
   at fewer origins than its opponent fails. The core metric is computed only on origins
   both models were admitted at by the prediction input gate; too few days of pairs
@@ -522,13 +522,14 @@ def _predict_at_origins(
     recorded with the runner's reason, for both sides when ``ServingAnchor`` refuses it.
     """
     injections = scored_on.injections
-    runs = [OriginPredictions() for _ in sides]
+    predicted: list[dict[pd.Timestamp, pd.DataFrame]] = [{} for _ in sides]
+    injected: list[dict[pd.Timestamp, dict[str, pd.DataFrame]]] = [{} for _ in sides]
     rejected: list[list[RejectedOrigin]] = [[] for _ in sides]
     for origin, at in anchors.items():
         assert last_actual is not None, "an origin in the window implies actual load"
         hour = origin.floor("h")
         prepared: dict[ServingInputs, PreparedInputs | TaskUnavailableError] = {}
-        for side, run, refused in zip(sides, runs, rejected, strict=True):
+        for index, side in enumerate(sides):
             inputs = serving_inputs(side.model)
             try:
                 if isinstance(at, TaskUnavailableError):
@@ -539,20 +540,19 @@ def _predict_at_origins(
                 found = prepared[inputs]
                 if isinstance(found, TaskUnavailableError):
                     raise found
-                predicted = _labelled(side.model, found, hour)
-                injected = {
+                clean = _labelled(side.model, found, hour)
+                with_injections = {
                     name: _labelled(_with_injected_load(side.model, inject), found, hour)
                     for name, inject in injections.items()
                 }
             except TaskUnavailableError as error:
-                refused.append(RejectedOrigin(origin.to_pydatetime(), str(error)))
+                rejected[index].append(RejectedOrigin(origin.to_pydatetime(), str(error)))
                 continue
-            run.predicted[hour] = predicted
-            if injected:
-                run.injected[hour] = injected
+            predicted[index][hour] = clean
+            injected[index][hour] = with_injections
     return [
-        _Run(run.predicted, run.injected, tuple(refused))
-        for run, refused in zip(runs, rejected, strict=True)
+        _Run(by_origin, by_injection, tuple(refused))
+        for by_origin, by_injection, refused in zip(predicted, injected, rejected, strict=True)
     ]
 
 

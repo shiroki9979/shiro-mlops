@@ -253,11 +253,11 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 - `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
 - `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
-- `scored_on`（`ScoredOn`）：評分器比較的是什麼。閘門只經這個介面預測、配對與評分（§8.1），不依契約種類分支。負載曲線與高負載預警為 `ForecastPairs`（每個提前時數的預測對目標小時的實際負載），異常旗標為 `InjectedWindows`（每個起點最新的時間窗，乾淨的與注入各種合成異常的）。新增契約或新的種類都只需在本模組定義，不必修改閘門。介面只收時數與記憶體內的 DataFrame：
+- `scored_on`（`ScoredOn`）：評分器比較的是什麼。閘門只經這個介面預測、配對與評分（§8.1），不依契約種類分支。負載曲線與高負載預警為 `ForecastPairs`（每個提前時數的預測對目標小時的實際負載），異常旗標為 `InjectedWindows`（每個起點最新的時間窗，乾淨的與注入各種合成異常的）。新增契約或新的種類都只需在本模組定義，不必修改閘門的評分程式；只有新的種類要讓模型在改動負載歷史以外的條件下另外預測時，才要擴充 `injections` 與閘門。介面只收時數與記憶體內的 DataFrame：
   - `horizon_hours(hours_with_load)`：負載起點之後有幾個小時已有實際負載時，要預測幾個小時。
   - `injections`：模型另要在哪些改動過的負載歷史上預測，名稱對應改動的函式；`ForecastPairs` 沒有，`InjectedWindows` 為每種合成異常的 `inject`。
   - `naive_reach(last_leads)`：naive 基準在每個起點涵蓋的目標小時。
-  - `pair_days(predicted, last_leads, actual_load)`：每個要有配對的項目，在幾個不同日期的起點上有配對。`ForecastPairs` 的項目是每個 serving 到得了的提前時數，配對規則與評分器共用同一份實作；`InjectedWindows` 只有一項，即有預測的起點。要幾天才夠由閘門決定。
+  - `pair_days(predicted, last_leads, actual_load)`：每個要有配對的項目，在幾個不同日期的起點上有配對。`ForecastPairs` 的項目是每個 serving 到得了的提前時數，配對規則與評分器共用同一份實作；`InjectedWindows` 只有一項，即有預測的起點。沒有任何起點時結果可能是空的；要幾天才夠、沒有起點算不算足夠由閘門決定。
   - `score(predictions, origins, actual_load)` 與 `naive_score(...)`：模型與 naive 基準在同一組起點上的分數；`predictions` 為 `OriginPredictions(predicted, injected)`，以起點所在小時為鍵。
 - `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
 - `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
