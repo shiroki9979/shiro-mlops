@@ -1,10 +1,10 @@
 # ADR-0018：研究只讀凍結下來的資料副本，並以資料的取得時間判斷當時是否已知
 
 > - Created: 2026-11-25
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-30
 > - Author: Bo-Xue Huang
 > - Status: Accepted
-> - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0012](0012-combine-weather-reference-points-into-weighted-weather.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[GLOSSARY.md](../../GLOSSARY.md)
+> - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0012](0012-combine-weather-reference-points-into-weighted-weather.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)、[GLOSSARY.md](../../GLOSSARY.md)
 > - Supersedes: [ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)
 > - Revisions: [Notes](#5-notes)
 
@@ -12,7 +12,7 @@
 
 ## Plain Language Summary
 
-做回測時，要假裝回到過去某個時刻，只用當時手上有的資料來預測。但現有的查詢只看「這筆資料講的是哪個時間」，不看「系統是什麼時候拿到它的」，所以會用到當時還沒拿到的資料，回測成績比實際好看。因此決定研究一律讀一份凍結下來的資料庫副本，並用每筆資料的寫入時間判斷當時是否已經拿到它。代價是副本比原本的訓練資料檔大得多，研究也不能再直接連正式資料庫。
+做回測時，要假裝回到過去某個時刻，只用當時手上有的資料來預測。但現有的查詢只看「這筆資料講的是哪個時間」，不看「系統是什麼時候拿到它的」，所以會用到當時還沒拿到的資料，回測成績比實際好看。因此決定研究一律讀一份凍結下來的資料庫副本，並用系統最早拿到每筆資料的時間判斷當時是否已經有它。代價是副本比原本的訓練資料檔大得多，研究也不能再直接連正式資料庫。
 
 ## 1. Context
 
@@ -33,6 +33,9 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 本 ADR 的 point-in-time 以知悉時間判定。Feast 等特徵庫的 point-in-time join 以資料時間（event timestamp）判定，兩者不同。
 
 - **預測輸入**：負載起點與歷史、預報版本與預報版本回退、降級替代觀測，一律以 `created_at ≤ T` 判定為已知。
+- **知悉時間怎麼取**（抓取搬上雲端後適用，[ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)）：
+  - **擷取資料**：取產出該列的原始回應的抓取時刻，不取地端匯入時刻。同一列出現在多個原始回應時取最早的抓取時刻，與「值以抓取時刻最晚者為準」分開判定。
+  - **全台逐時實際負載**：取該小時所用樣本中最晚的知悉時間，且不早於該小時結束；每次重算都重新計算。沒有對應快照、無法重新推算的列保留原值。
 - **目標與評估用的實際值**：取凍結時的最終值，不篩知悉時間；事後推算的小時同樣有效。
 - **不追回被覆寫的舊值**：負載重算、測站觀測補值與覆寫都以最終值為準，不做雙時間或歷史表遷移。
 
@@ -54,7 +57,8 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 ### Rationale & Alternatives Considered
 
 - **取捨一：知悉時間的來源**
-  - **選定方案：`created_at`**。所有表都有，從建表起就存在；對只新增的表就是精確的知悉時間。一次性補算的負載小時在當時的起點上也算未知，這與當時 serving 的實際處境一致。
+  - **選定方案：`created_at`**。所有表都有，從建表起就存在；對只新增的表就是精確的知悉時間。抓取搬上雲端後，它記抓取時刻，推算的負載則記樣本中最晚的知悉時間（§2.1）；兩者都只由原始回應決定，資料庫重建前後相同。
+  - **曾採用的方案：推算的負載記推算當下**。理由是補算的小時與當時 serving 的處境一致。改為可重建的資料庫後放棄：地端停機期間的起點會因負載過舊全被拒絕，資料庫遺失後，所有歷史都會變成重算當天才知道。
   - **候選方案 A：資料時間加上排程延遲規則**（例如負載小時 H 視為 H+1h05m 才已知）。不需新欄位，但那是排程模型而不是事實：擷取中斷、重試、手動執行與補算都會讓規則失真，而且規則要隨排程同步維護。未採納。
   - **候選方案 B：把會覆寫的表改為雙時間或另存歷史表**。可以精確回答「T 時表內存的是什麼值」，但要做 schema 遷移，改動前已被覆寫的舊值也找不回來。目標與實際值本來就該用最終值，預測輸入的覆寫幅度又小（ADR-0008 記錄全量重算最大差 7e-12 MW）。未採納。
   - **候選方案 C：由原始保存物重算**。符合「推算而非回補」，但推算門檻沒有逐列記錄，同 slot 重寫的快照也已遺失，重算成本還會隨歷史增長。未採納，因此凍結資料不帶大型原始回應。
@@ -80,6 +84,9 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
   - 凍結檔比訓練表快照大得多，而且隨歷史增長。原始回應已經排除，但實際體積在正式資料上還沒量測。
   - 讀取 SQL 必須持續在 TimescaleDB 與 SQLite 兩種方言下都成立；凍結檔的 schema 在 `raw_payload` 的 NOT NULL 上與正式資料庫不同。
   - 標準回測可用的起點，限於氣象署預報開始入庫之後的時段，比現行「氣象已知」模式少。
+  - **匯入延遲期間偏樂觀**：地端停機或匯入延遲時，回測看得到 serving 當時還沒匯入的資料。這些資料在該時點已由雲端取得，不算偷看未來；serving 當時匯入到哪裡，由已發布預報保存的匯入進度回答。
+  - **修正後的值提早可見**：值取較晚的回應，知悉時間卻取最早的回應，以過去時點為起點的回測會讀到當時還沒有的修正。幅度由擷取端的覆寫計數累積後評估；太大時再改為「值有變動才後移知悉時間」，原始回應都在，可以重新解析。
+  - **負載可能比 serving 早或晚可見**：推算延遲時，回測比 serving 早看到該小時；推算後才抓到晚到的樣本時，知悉時間後移，回測在兩者之間的起點看不到 serving 已用的小時。正常運作時兩者都不發生。
   - `created_at` 是交易開始時間而不是 commit 時間；同一批寫入的知悉時間在秒級內可能略早於實際可見的時刻。
   - 兩份既有研究報告使用舊的訓練表快照，無法以新機制逐位元重現，只能保留為歷史紀錄。
 - **不做／延後範圍（Out of Scope / Deferred）**：
@@ -92,6 +99,7 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 
 - 單元測試（往返等價）：以 SQLite fixture 模擬正式資料庫，凍結後以 `open_freeze` 開啟。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
 - 單元測試（知悉時間）：`created_at` 晚於 T 的列，包括晚到的預報版本、晚補的行政區列與一次性補算的負載小時，不得出現在 `known_by=T` 的預測輸入中。
+- 單元測試（知悉時間的來源）：同一列由多個原始回應產出時，不論匯入順序，`created_at` 都等於最早的抓取時刻；負載的 `created_at` 等於所用樣本中最晚的知悉時間且不早於該小時結束，重算時隨之改寫。
 - 單元測試（凍結檔）：`open_freeze` 回傳的 runtime 寫入時失敗；SHA-256 與清單不符時拋錯；對已存在的凍結時刻再次凍結時拋 `FileExistsError`，原檔不變。
 - 慣例檢查：`lab/` 除了經由 `open_freeze` 之外，不得建構 `TimeSeriesRepository` 或讀取資料庫連線設定。
 - `ops-acceptance`：在正式 TimescaleDB 上實測一次凍結，確認 `REPEATABLE READ` 切面的一致性、凍結耗時與凍結檔體積。
@@ -103,3 +111,4 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 - 2026-11-28：M11 規格定稿，狀態由 `Proposed` 改為 `Accepted`。§3 延後的「凍結資料隨模型交付包搬運」與交付包的可服務檢查，由 [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) 決定保留規則，搬運方式見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
 - 2026-11-30：§4 增加一項單元測試：runner 以知悉時間查詢的每一張表，覆寫既有的列之後 `created_at` 不變。§3 增加一項風險：測站觀測以後到的非空值覆寫先前的空值時 `created_at` 不變，以過去時點為起點的回測會讀到當時還沒有的觀測值，結果偏樂觀。各表沒有記錄覆寫時間，過去的覆寫幅度無法量化；改由擷取端往後記錄每次覆寫的列數，累積後再評估。正文不動。
 - 2026-12-02：M11 落地後只更新指標，決策不變：§2 的負載查詢改寫成現行的方法名（`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`）；2026-11-28 條目指向的研究空間契約 §6 草案已全部落地並刪除，連結改指 ML 任務設定 §10。
+- 2026-12-30：配合 [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，§2.1 加入知悉時間的取法，取捨一改寫負載的部分，§3 增加三項已知偏差，§4 增加一項測試。新規則隨抓取搬上雲端實作；完成前，`created_at` 仍是首次寫入時間，2026-11-30 註記的「覆寫之後 `created_at` 不變」測試照舊有效，完成後由 §4 的新測試取代。已做好的凍結資料不重做，既有研究報告的依據不受影響。
