@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-29
+> - Last Updated: 2026-12-30
 
 Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform for dynamic horizon power load forecasting.
 
@@ -49,12 +49,12 @@ uv sync --all-extras
 # While working, run the affected test files; the whole suite takes minutes
 uv run pytest tests/unit/test_task_definition.py -v
 
-# Run the whole offline test suite in parallel, as CI does: once before pushing, one run at a time per machine
+# Run the whole offline test suite in parallel, as CI does: once before opening a PR or updating an open one,
+# one run at a time per machine
 make test
 
-# Before claiming a gate change keeps behaviour, compare its reports with a base commit's (about 2 minutes)
-# and paste the output into the PR; ARGS="--every-hour" evaluates every hourly origin. make exits with 2 for
-# both differences and a failed run; scripts/compare_gate_reports.py tells them apart by its exit code
+# Before claiming a gate change keeps behaviour, compare its reports with a base commit's and paste the
+# output into the PR
 make compare-reports BASE=<commit>
 
 # Sync and test the lab research workspace
