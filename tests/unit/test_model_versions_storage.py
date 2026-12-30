@@ -109,4 +109,4 @@ def test_the_serving_model_is_looked_for_in_the_store_of_its_provenance(
         sqlite_engine, TASK, sha256, provenance=Provenance.HANDOFF, basis_record_id=1, at=NOW
     )
 
-    assert models.serving_model_is_stored(TASK) is present
+    assert models.snapshot(TASK).serving_is_stored is present

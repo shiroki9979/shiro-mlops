@@ -23,7 +23,7 @@
 | `schedule.monitoring` | cron string | 監控排程（`Asia/Taipei`，[Dagster 排程](dagster-schedules.md)）；五個欄位，只接受數字、`*`、範圍、步進與逗號清單，超出欄位範圍即拒絕 |
 | `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
 | `gate.tolerance` | 0 ≤ x < 1，選填 | 評估閘門（§8）給平台訓練結果的相對容忍幅度，預設 `0.05`；省略 `[gate]` 即用預設值 |
-| `training` | table，選填 | 平台訓練的欄位，見下表。沒有這張表的 ML 任務是只能靠釘選上線的任務：不產生 `{task_id}__features`、`{task_id}__model` 與訓練、監控排程，沒有平台模型，只能由釘選的模型服務；它的期望狀態檔必須有 `pinned_model`，且不得 `auto_train = true`（§9.1）。API 回報的任務類型取自載入的成品宣告 |
+| `training` | table，選填 | 平台訓練的欄位，見下表。沒有這張表的 ML 任務是只能靠釘選上線的任務：不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，監控排程照常產生；沒有平台模型，只能由釘選的模型服務；它的期望狀態檔必須有 `pinned_model`，且不得 `auto_train = true`（§9.1）。API 回報的任務類型取自載入的成品宣告 |
 
 `[training]`：
 
@@ -197,6 +197,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `TaskModelVersions` | 內容 |
 | :--- | :--- |
 | `serving`、`serving_sha256` | 現役模型：最新一筆生效紀錄（`RecordedActivation`，帶 SHA、出處種類與紀錄本身）與它的 SHA；沒有生效紀錄時為 `None` |
+| `serving_is_stored` | 現役模型的目錄是否在它的出處種類的存放區；沒有生效紀錄時為 `False`。冷啟動階段（[Dagster 排程](dagster-schedules.md)第 1 項）以此區分「服務中」與「現役模型不在存放區」 |
 | `platform`、`platform_sha256` | 平台模型：`platform_model`（§8.4）對讀到的紀錄重播的結果；冷啟動時為 `None` |
 | `served(sha256)`、`latest_activation(sha256)` | 是否有任何一筆生效紀錄指到這個 SHA，以及其中最近的一筆。只看紀錄，成品被清掉後仍然成立 |
 | `is_stored(sha256, provenance)`、`stored_sha256s(provenance)` | 該出處種類的存放區有沒有這個 SHA 的目錄，以及全部的 SHA（排序）；不驗雜湊 |
@@ -204,6 +205,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `history`、`verdicts`、`stored` | 讀到的生效紀錄、閘門判定（都是由舊到新）與存放的目錄 |
 
 - **開啟**：`open_model_versions(engine, *, models_root, handoffs_root, serving_dir, clock=taiwan_now) -> ModelVersions`。Dagster（`platform_model_versions`）、API、smoke check 與交付指令都經它建構，各自傳入自己的路徑；`serving_dir` 是期望狀態檔的目錄，`clock` 是寫生效紀錄的時鐘。開啟不接軌：既有模型接軌（§4）是另外一步，只有 Dagster 的 `platform_model_versions` 會做。
+- **快照的鎖**：快照在該任務平台模型的共享鎖（§4）內先列目錄、再讀紀錄。接軌進行中取快照會等它完成，不會在寫生效紀錄與搬目錄之間看到「有生效紀錄、成品不在存放區」。沒有鎖檔時不加鎖，唯讀掛載模型目錄的讀者也能取。持有同一任務排他鎖的程式不得取快照，否則會自我死結。
 - **期望狀態與核對**：`desired_state(task_id)` 讀期望狀態檔（§9.1），`plan`、`reconcile` 把它和一份快照比對（§9.2）。只有這三個操作讀期望狀態檔；檔案讀不到時，快照與它的答案不受影響。
 - **載入**：平台載入模型只有這三個操作，以身分指名，出處種類與根目錄由 `ModelVersions` 決定。強度只有一種：成品在存放區、雜湊等於目錄名、通過可服務檢查（§7，以被指名的 SHA 為 `expected_sha256`），才載入。檢查與載入在任務的同一把共享鎖內進行。
 
@@ -237,10 +239,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
   | `adopt_existing(task_id)` | 既有模型接軌（§4） | Dagster 的 `platform_model_versions` |
 
 - **不載入的查詢**：
-  - `serving_model_is_stored(task_id) -> bool`：最新一筆生效紀錄指到的目錄（依出處種類）是否存在，不載入、不計算雜湊；在任務的共享鎖內讀，接軌途中不會誤判。冷啟動階段（[Dagster 排程 §1](dagster-schedules.md)）以此判斷「模型目錄」一側。
   - `handoff_is_stored(task_id, sha256) -> bool`：交付包的目錄是否存在，不讀紀錄、不計算雜湊；`delete-freeze`（§10.1）以此判斷哪些交付包還留著。
   - `check_handoff(task, sha256, *, source_revision_on_dev) -> ServabilityReport`：交付包的可服務檢查，含祖先規則（§10.2）；不寫紀錄。
-  - `platform_models_directory(task_id) -> Path`：該任務平台模型的存放位置，只供給人看的訊息使用。
+  - `directory(task_id, sha256, provenance) -> Path`：一份模型依出處種類的存放位置，不論目錄是否存在，只供給人看的訊息使用。
 
 ## 5. 輸出契約（`tasks/output_contracts.py`）
 

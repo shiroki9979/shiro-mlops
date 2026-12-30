@@ -83,6 +83,12 @@ FORECAST_RELEASES = FreshnessSource(
 OBSERVATION_AUDIT_SERIES = SeriesOptions(
     fields={"batch_count": SeriesField(sql="1", unit=AUDIT_COUNT_UNIT)},
     group_columns=(AUDIT_STATUS_COLUMN,),
+    description="""Status timeline of CWA observation batches over an exact closed window of up to 92 days.
+
+    One series per `status`; each point counts the batches fetched in that bucket, and `raw`
+    gives one point of value 1 per batch. Buckets without batches are omitted, and `fields`
+    or `agg` are rejected with 422.
+    """,
     gap_fill=False,
     count_rows=True,
 )
@@ -90,6 +96,12 @@ OBSERVATION_AUDIT_SERIES = SeriesOptions(
 FORECAST_AUDIT_SERIES = SeriesOptions(
     fields={"version_count": SeriesField(sql="1", unit=AUDIT_COUNT_UNIT)},
     group_columns=(AUDIT_STATUS_COLUMN,),
+    description="""Status timeline of CWA forecast versions by `issued_at`, over a window of up to 92 days.
+
+    One series per `status`; each point counts the versions issued in that bucket, and `raw`
+    gives one point of value 1 per version, so versions sharing `issued_at` stay separate.
+    Buckets without versions are omitted, and `fields` or `agg` are rejected with 422.
+    """,
     gap_fill=False,
     count_rows=True,
 )
@@ -108,6 +120,8 @@ CWA_OBSERVATION_AUDITS = Dataset(
     id="cwa_observation_audits",
     label="CWA 觀測批次審計",
     href="/data/audits?type=observations",
+    api_path="/data/audits/cwa-observations",
+    list_description="List CWA observation batch audit headers without raw payloads.",
     cadence=HOURLY,
     max_days=31,
     relation=OBSERVATION_BATCHES,
@@ -141,6 +155,8 @@ CWA_FORECAST_AUDITS = Dataset(
     id="cwa_forecast_audits",
     label="CWA 預報版本審計",
     href="/data/audits?type=forecasts",
+    api_path="/data/audits/cwa-forecasts",
+    list_description="List CWA forecast release audit headers without raw payloads.",
     cadence=HOURLY,
     max_days=31,
     relation=FORECAST_RELEASE_HEADERS,

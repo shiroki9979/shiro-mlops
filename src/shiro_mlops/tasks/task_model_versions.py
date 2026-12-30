@@ -57,6 +57,14 @@ class TaskModelVersions:
         return None if serving is None else serving.model_sha256
 
     @property
+    def serving_is_stored(self) -> bool:
+        """Whether the serving model's directory is in the store of its provenance; ``False`` before any activation."""
+        serving = self.serving
+        return serving is not None and self.is_stored(
+            serving.model_sha256, serving.activation.provenance
+        )
+
+    @property
     def platform(self) -> PlatformModel | None:
         """The platform model and the record that made it one; ``None`` before it has one (cold start)."""
         # WHY-NOT(cast): platform_model asks its stores only for ``history``; handing it the records

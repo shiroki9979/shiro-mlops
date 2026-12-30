@@ -1,231 +1,267 @@
-"""Cold-start stage of an ML task from the accumulation gate, activated model and training record."""
+"""Cold-start stage of an ML task, from its platform records, model store and minimum accumulation.
 
-from datetime import datetime
+Each test writes gate verdicts, activations and stored models, then reads the stage, its
+reason and the issuing decision. The stages, their order and their reasons are those of
+docs/reference/dagster-schedules.md §1.
+"""
+
+import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from dagster import AssetMaterialization
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.pipelines.cold_start import ColdStartStage, read_cold_start, read_model_presence
+from shiro_mlops.data.activation_store import Provenance
+from shiro_mlops.data.gate_verdict_store import Verdict
+from shiro_mlops.pipelines.cold_start import (
+    ColdStart,
+    ColdStartStage,
+    ScheduleDecision,
+    read_cold_start,
+    read_issuing_decision,
+)
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
+from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.types import get_task_type
 from tests.helpers import (
     ModelHost,
-    derived_hourly_load,
     install_model_double,
-    task_runtime,
+    record_activation,
+    record_verdict,
+    store_named_model,
     unactivated_model_double,
-    write_derived_load,
 )
 
-LAST_HOUR = datetime(2026, 9, 26, 23, 0)
-NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+TASK = DYNAMIC_HORIZON_FORECAST
+TRAINING_JOB = TaskPipelineNames(TASK).training_job
+T0 = datetime(2026, 9, 27, 0, 0)
+LOSER = "1" * 64
+GUIDE = "docs/how-to/recover-training-after-load-cold-start.md"
+
+ACCUMULATED = TrainingLoadReadiness(
+    valid_hours=24, required_hours=24, legacy_rows=0, latest_hour=T0
+)
+SHORT = TrainingLoadReadiness(valid_hours=23, required_hours=24, legacy_rows=0, latest_hour=T0)
+LEGACY = TrainingLoadReadiness(valid_hours=24, required_hours=24, legacy_rows=1, latest_hour=T0)
+each_unmet_accumulation = pytest.mark.parametrize("readiness", [SHORT, LEGACY])
 
 
-def _cold_start(repository: TimeSeriesRepository, instance, model_host: ModelHost):
-    return read_cold_start(
-        deployed_task(DYNAMIC_HORIZON_FORECAST),
-        runtime=task_runtime(repository),
-        instance=instance,
-        models=model_host.versions,
+def _cold_start(host: ModelHost, readiness: TrainingLoadReadiness = ACCUMULATED) -> ColdStart:
+    return read_cold_start(TASK, readiness=readiness, models=host.versions)
+
+
+def _issuing(host: ModelHost) -> ScheduleDecision:
+    return read_issuing_decision(TASK, models=host.versions)
+
+
+def _lost_the_gate(
+    host: ModelHost,
+    verdict: Verdict = Verdict.INCONCLUSIVE,
+    reason: str = "no origin to score",
+    *,
+    hours: int = 0,
+) -> None:
+    record_verdict(
+        host.engine,
+        TASK,
+        LOSER,
+        verdict=verdict,
+        report={"reason": reason},
+        at=T0 + timedelta(hours=hours),
     )
 
 
-def test_below_minimum_accumulation_without_a_model_is_accumulating(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
+def _hand_off(host: ModelHost, *, stored: bool = True) -> str:
+    """A hand-off package that passed the gate and serves; returns its SHA-256."""
+    sha256 = store_named_model(settings.handoffs_dir, TASK, "handoff")
+    passed = record_verdict(host.engine, TASK, sha256, provenance=Provenance.HANDOFF, at=T0)
+    record_activation(
+        host.engine,
+        TASK,
+        sha256,
+        provenance=Provenance.HANDOFF,
+        basis_record_id=passed.id,
+        at=T0,
+    )
+    if not stored:
+        shutil.rmtree(settings.handoffs_dir / TASK / sha256)
+    return sha256
+
+
+def test_a_stored_serving_model_is_serving_and_issues(model_host: ModelHost) -> None:
+    saved = install_model_double(model_host)
+
+    cold_start = _cold_start(model_host)
+
+    assert cold_start.stage is ColdStartStage.SERVING
+    assert saved.sha256 in cold_start.reason
+    assert _issuing(model_host).runs
+
+
+def test_a_serving_hand_off_is_serving_though_the_platform_never_trained(
+    model_host: ModelHost,
 ) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours - 1, LAST_HOUR))
+    sha256 = _hand_off(model_host)
 
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
+    cold_start = _cold_start(model_host)
 
-    assert cold_start.stage is ColdStartStage.ACCUMULATING
-    assert "23 valid hourly observations" in cold_start.reason
-
-
-def _record(instance) -> None:
-    instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
+    assert cold_start.stage is ColdStartStage.SERVING
+    assert sha256 in cold_start.reason
+    assert _issuing(model_host).runs
 
 
-def test_legacy_rows_without_a_model_block_the_cold_start(
-    legacy_upgraded_engine, dagster_instance, model_host: ModelHost, min_hours: int
+@each_unmet_accumulation
+def test_a_serving_task_stays_serving_when_the_accumulation_falls_short_again(
+    model_host: ModelHost, readiness: TrainingLoadReadiness
 ) -> None:
-    repository = TimeSeriesRepository(engine=legacy_upgraded_engine)
-    write_derived_load(repository.engine, derived_hourly_load(min_hours, LAST_HOUR))
+    """For example after ``min_training_hours`` is raised, or legacy rows are written back."""
+    install_model_double(model_host)
 
-    cold_start = _cold_start(repository, dagster_instance, model_host)
-
-    assert cold_start.stage is ColdStartStage.BLOCKED_BY_LEGACY_ROWS
-    assert "legacy rows" in cold_start.reason
-    assert not cold_start.training.runs
-    assert cold_start.training.skip_reason == cold_start.reason
+    assert _cold_start(model_host, readiness).stage is ColdStartStage.SERVING
 
 
-def test_minimum_accumulation_without_a_model_awaits_the_first_training(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
+def test_a_later_lost_gate_does_not_take_a_serving_task_back(model_host: ModelHost) -> None:
+    install_model_double(model_host)
+    _lost_the_gate(model_host)
+
+    assert _cold_start(model_host).stage is ColdStartStage.SERVING
+
+
+@each_unmet_accumulation
+def test_a_serving_model_missing_from_the_store_comes_before_every_waiting_stage(
+    model_host: ModelHost, readiness: TrainingLoadReadiness
 ) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
+    saved = install_model_double(model_host)
+    shutil.rmtree(saved.directory)
+    record_verdict(model_host.engine, TASK, "2" * 64, at=T0)
 
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
+    assert _cold_start(model_host, readiness).stage is ColdStartStage.SERVING_MODEL_NOT_STORED
+
+
+def test_a_missing_platform_model_is_named_with_both_remedies_and_the_rollback_count(
+    model_host: ModelHost,
+) -> None:
+    for name in ("first", "second"):
+        record_activation(
+            model_host.engine, TASK, store_named_model(settings.models_dir, TASK, name), at=T0
+        )
+    saved = install_model_double(model_host)
+    shutil.rmtree(saved.directory)
+
+    cold_start = _cold_start(model_host)
+
+    assert cold_start.stage is ColdStartStage.SERVING_MODEL_NOT_STORED
+    assert cold_start.reason == (
+        f"The serving model {saved.sha256} is not stored: "
+        f"{settings.models_dir / TASK / saved.sha256} does not exist. Restore the directory "
+        f"of the same SHA-256 there, or pin a model that served before in serving/{TASK}.toml "
+        f"(2 still stored); see {GUIDE} section 7."
+    )
+    assert _issuing(model_host).skip_reason == cold_start.reason
+
+
+def test_a_missing_hand_off_is_looked_for_among_the_hand_off_packages(
+    model_host: ModelHost,
+) -> None:
+    sha256 = _hand_off(model_host, stored=False)
+
+    reason = _cold_start(model_host).reason
+
+    assert str(settings.handoffs_dir / TASK / sha256) in reason
+    assert "(0 still stored)" in reason
+
+
+@pytest.mark.parametrize("readiness", [ACCUMULATED, SHORT, LEGACY])
+def test_a_gate_winner_no_activation_names_awaits_activation(
+    model_host: ModelHost, readiness: TrainingLoadReadiness
+) -> None:
+    winner = unactivated_model_double(model_host).sha256
+    record_verdict(model_host.engine, TASK, winner, at=T0)
+    _lost_the_gate(model_host, hours=1)
+
+    cold_start = _cold_start(model_host, readiness)
+
+    assert cold_start.stage is ColdStartStage.AWAITING_ACTIVATION
+    assert winner in cold_start.reason
+    assert f"'{TASK} desired state'" in cold_start.reason
+    assert _issuing(model_host).skip_reason == cold_start.reason
+
+
+@pytest.mark.parametrize(
+    ("readiness", "stage"),
+    [(SHORT, ColdStartStage.ACCUMULATING), (LEGACY, ColdStartStage.BLOCKED_BY_LEGACY_ROWS)],
+)
+def test_an_unmet_accumulation_comes_before_a_lost_gate_but_issuing_names_the_lost_gate(
+    model_host: ModelHost, readiness: TrainingLoadReadiness, stage: ColdStartStage
+) -> None:
+    """Issuing never reads the load table, so it answers with what the records alone say."""
+    assert _cold_start(model_host, readiness).stage is stage
+
+    _lost_the_gate(model_host)
+
+    cold_start = _cold_start(model_host, readiness)
+    assert cold_start.stage is stage
+    assert cold_start.reason == readiness.reason
+    assert _issuing(model_host).skip_reason == _cold_start(model_host, ACCUMULATED).reason
+
+
+@pytest.mark.parametrize("verdict", [Verdict.FAILED, Verdict.INCONCLUSIVE])
+def test_a_first_training_that_lost_the_gate_awaits_a_winner_and_says_why(
+    model_host: ModelHost, verdict: Verdict
+) -> None:
+    _lost_the_gate(model_host, Verdict.FAILED, "an earlier reason", hours=0)
+    _lost_the_gate(model_host, verdict, "too few pair days", hours=1)
+
+    cold_start = _cold_start(model_host)
+
+    assert cold_start.stage is ColdStartStage.AWAITING_GATE_WINNER
+    assert f"{verdict.value} at 2026-09-27T01:00:00: too few pair days" in cold_start.reason
+    assert "an earlier reason" not in cold_start.reason
+    assert f"the next {TRAINING_JOB} run produces another candidate" in cold_start.reason
+    assert _issuing(model_host).skip_reason == cold_start.reason
+
+
+def test_a_task_without_any_record_awaits_its_first_training(model_host: ModelHost) -> None:
+    cold_start = _cold_start(model_host)
 
     assert cold_start.stage is ColdStartStage.AWAITING_FIRST_TRAINING
-    assert NAMES.training_job in cold_start.reason
-    assert cold_start.training.runs
-
-
-def test_a_model_on_both_sides_is_trained(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
-) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(model_host)
-    _record(dagster_instance)
-
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert cold_start.stage is ColdStartStage.TRAINED
-    assert cold_start.training.runs
-
-
-def test_a_record_without_an_installed_model_is_a_mismatch_that_still_trains(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
-) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    _record(dagster_instance)
-
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert cold_start.stage is ColdStartStage.RECORD_DIRECTORY_MISMATCH
-    assert (
-        f"the model directory {settings.models_dir / DYNAMIC_HORIZON_FORECAST}" in cold_start.reason
+    assert ACCUMULATED.reason in cold_start.reason
+    assert TRAINING_JOB in cold_start.reason
+    assert _issuing(model_host).skip_reason == (
+        f"No platform training result of {TASK} has a gate verdict yet, and no model serves."
     )
-    assert f"Run {NAMES.training_job} once" in cold_start.reason
-    assert cold_start.training.runs
 
 
-def test_an_installed_model_without_a_record_is_a_mismatch_that_still_trains(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
+@pytest.mark.parametrize("verdict", [Verdict.FAILED, Verdict.INCONCLUSIVE, Verdict.PASSED])
+def test_a_verdict_on_a_hand_off_does_not_count_as_platform_training(
+    model_host: ModelHost, verdict: Verdict
 ) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(model_host)
+    record_verdict(
+        model_host.engine, TASK, LOSER, verdict=verdict, provenance=Provenance.HANDOFF, at=T0
+    )
 
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert cold_start.stage is ColdStartStage.RECORD_DIRECTORY_MISMATCH
-    assert f"the training record has no {NAMES.model} materialization" in cold_start.reason
-    assert f"Run {NAMES.training_job} once" in cold_start.reason
-    assert cold_start.training.runs
+    assert _cold_start(model_host).stage is ColdStartStage.AWAITING_FIRST_TRAINING
+    assert "No platform training result" in (_issuing(model_host).skip_reason or "")
 
 
-def test_a_stored_model_no_activation_names_does_not_count_as_a_model(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
-) -> None:
-    """Only the newest activation names the serving model, so presence must agree."""
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
+def test_stored_files_no_record_names_are_no_model(model_host: ModelHost) -> None:
     unactivated_model_double(model_host)
-    _record(dagster_instance)
 
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert cold_start.stage is ColdStartStage.RECORD_DIRECTORY_MISMATCH
-    assert "holds no model installed by the model store" in cold_start.reason
+    assert _cold_start(model_host).stage is ColdStartStage.AWAITING_FIRST_TRAINING
 
 
-def test_a_trained_task_whose_gate_closes_again_stays_trained_but_skips_training(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
+def test_the_stage_is_read_without_loading_the_model(
+    model_host: ModelHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Raising min_training_hours after training: training skips for the accumulation reason."""
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours - 1, LAST_HOUR))
     install_model_double(model_host)
-    _record(dagster_instance)
+    task_type = get_task_type(require_training(deployed_task(TASK)).task_type)
 
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert cold_start.stage is ColdStartStage.TRAINED
-    assert "23 valid hourly observations" in cold_start.training.skip_reason
-
-
-def test_stage_is_read_without_loading_the_model(
-    test_repo: TimeSeriesRepository,
-    dagster_instance,
-    model_host: ModelHost,
-    min_hours: int,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    install_model_double(model_host)
-    _record(dagster_instance)
-    task_type = get_task_type(require_training(deployed_task(DYNAMIC_HORIZON_FORECAST)).task_type)
-
-    def refuse_to_load(directory: Path):
+    def refuse_to_load(directory: Path) -> None:
         raise AssertionError(f"loaded {directory}")
 
     monkeypatch.setattr(task_type, "load", refuse_to_load)
 
-    assert _cold_start(test_repo, dagster_instance, model_host).stage is ColdStartStage.TRAINED
-
-
-ISSUING_SCHEDULE = "issued_forecast_schedule"
-
-
-def _presence(instance, model_host: ModelHost):
-    return read_model_presence(
-        DYNAMIC_HORIZON_FORECAST, instance=instance, models=model_host.versions
-    )
-
-
-def test_issuing_without_a_model_on_either_side_waits_for_the_first_training(
-    dagster_instance, model_host: ModelHost
-) -> None:
-    decision = _presence(dagster_instance, model_host).issuing(ISSUING_SCHEDULE)
-
-    assert decision.skip_reason == (
-        f"No {NAMES.model} materialization yet; {ISSUING_SCHEDULE} waits for "
-        "the first successful training run."
-    )
-
-
-def test_issuing_runs_from_an_installed_model_even_without_a_training_record(
-    dagster_instance, model_host: ModelHost
-) -> None:
-    """The issued forecast loads from the directory, so a rebuilt Dagster instance must not stop it."""
-    install_model_double(model_host)
-
-    assert _presence(dagster_instance, model_host).issuing(ISSUING_SCHEDULE).runs
-
-
-def test_issuing_skips_a_training_record_whose_model_directory_is_gone(
-    dagster_instance, model_host: ModelHost
-) -> None:
-    _record(dagster_instance)
-
-    decision = _presence(dagster_instance, model_host).issuing(ISSUING_SCHEDULE)
-
-    assert "Training record and model directory disagree" in decision.skip_reason
-    assert f"Run {NAMES.training_job} once" in decision.skip_reason
-
-
-def test_issuing_ignores_a_closed_accumulation_gate(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
-) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours - 1, LAST_HOUR))
-    install_model_double(model_host)
-    _record(dagster_instance)
-
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert not cold_start.training.runs
-    assert cold_start.models.issuing(ISSUING_SCHEDULE).runs
-
-
-def test_issuing_skips_with_the_stage_reason_of_a_mismatch(
-    test_repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, min_hours: int
-) -> None:
-    write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    _record(dagster_instance)
-
-    cold_start = _cold_start(test_repo, dagster_instance, model_host)
-
-    assert cold_start.models.issuing(ISSUING_SCHEDULE).skip_reason == cold_start.reason
+    assert _cold_start(model_host).stage is ColdStartStage.SERVING

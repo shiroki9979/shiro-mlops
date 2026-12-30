@@ -1,7 +1,7 @@
 # 營運資料檢視器 (Data Explorer)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-11-29
+> - Last Updated: 2026-12-29
 
 ---
 
@@ -48,7 +48,7 @@
 ## 5. 介面與 API 邊界
 
 - **前端路由**：在 `/console/` 之下提供 `/data/power/load`、`/data/power/supply-demand`、`/data/power/regional`、`/data/power/units`、`/data/weather/observations`、`/data/weather/forecasts` 與 `/data/audits` nested routes，支援重新整理與 deep link。側邊欄在 Data Explorer 啟用時列出上述資料集與 CWA audits。`GET /data/status` 回傳的 `href` 是不含 base path 的工程主控台路由（如 `/data/power/load`），前端產生連結時補上 `/console`。
-- **資料 API**：每個領域 dataset 使用獨立 typed read endpoint：`GET /data/power/load`、`GET /data/power/supply-demand`、`GET /data/power/regional`、`GET /data/power/units`、`GET /data/weather/observations`、`GET /data/weather/forecasts`、`GET /data/audits/cwa-observations` 與 `GET /data/audits/cwa-forecasts`。所有 list endpoints 共用 cursor pagination response envelope。圖表另以 list 路徑加 `/series` 的有界序列 endpoint 讀取（目前為 `GET /data/power/load/series`、`GET /data/power/supply-demand/series`、`GET /data/power/regional/series`、`GET /data/power/units/series`、`GET /data/weather/observations/series`、`GET /data/weather/forecasts/series`、`GET /data/audits/cwa-observations/series` 與 `GET /data/audits/cwa-forecasts/series`），契約見 [rest-api.md](rest-api.md) §5。兩者都不提供任意 SQL 或任意實體資料表查詢。
+- **資料 API**：每個領域 dataset 使用獨立 typed read endpoint：`GET /data/power/load`、`GET /data/power/supply-demand`、`GET /data/power/regional`、`GET /data/power/units`、`GET /data/weather/observations`、`GET /data/weather/forecasts`、`GET /data/audits/cwa-observations` 與 `GET /data/audits/cwa-forecasts`。List 與 series endpoints 的路徑、說明與 OpenAPI 列出的查詢參數都由資料集宣告推導：宣告新增一個篩選、series 欄位或分組選項，端點就接受它，OpenAPI 也列出它；新增資料集不必另寫端點，只有 `GET /data/status` 是手寫的。宣告的 series 預設欄位必須是已宣告的欄位，預設分組必須是分組選項之一，否則宣告時即拋 `ValueError`。API 路徑與 `href` 分開宣告，兩個 audit endpoints 共用同一個主控台頁面。所有 list endpoints 共用 cursor pagination response envelope。圖表另以 list 路徑加 `/series` 的有界序列 endpoint 讀取（目前為 `GET /data/power/load/series`、`GET /data/power/supply-demand/series`、`GET /data/power/regional/series`、`GET /data/power/units/series`、`GET /data/weather/observations/series`、`GET /data/weather/forecasts/series`、`GET /data/audits/cwa-observations/series` 與 `GET /data/audits/cwa-forecasts/series`），契約見 [rest-api.md](rest-api.md) §5。兩者都不提供任意 SQL 或任意實體資料表查詢。
 - **Audit 呈現**：CWA observation 與 forecast 資料頁顯示最新 audit 狀態及 Audit History 連結；`/data/audits` 提供批次歷史與 missing identifiers，但不提供完整 `raw_payload`。
 
 ## 6. 交互與診斷行為
@@ -79,7 +79,7 @@
 - **資料頁的讀取失敗**：列表與圖表卡已有資料時，Refresh 重新讀取失敗會保留已顯示的列或圖，並在上方加一行更新失敗提示（字典鍵 `explorer.results.refreshFailed`、`explorer.chart.refreshFailed`），提示沿用依錯誤種類決定的訊息；帶 cursor 的請求收到 400 時，不論畫面上是否仍有資料都顯示返回第一頁的恢復操作。瀏覽器判定離線時請求暫停，列表與圖表卡比照讀取失敗顯示一般的查詢失敗訊息，不顯示空結果；恢復連線後自動重新讀取。超過明細上限與鄉鎮預報圖缺 `geocode` 時查詢停用，只顯示各自的提示。
 - **開啟條件**：v1 不建立應用層登入與 RBAC。Data Explorer 路由與 API 僅在 local environment 或明確啟用功能旗標時可用；非本機存取必須由內網或 reverse proxy 限制，並使用 same-origin CORS，不得依賴現有 `CORS *` 對外暴露。
 - **顯示範圍**：提供狀態、資料表、篩選、typed detail drawer、當頁 CSV 匯出、首頁的 24 小時小圖，以及八個資料頁表格上方的趨勢圖卡片（六個領域資料集與兩個 CWA audit，語意見 §8）。
-- **HTTP 語意**：無符合資料時回傳 HTTP 200 與空 `items`；資料不完整時仍回傳 HTTP 200 並透過 domain status 揭露；無效 filter 回傳 HTTP 422；未宣告的查詢參數（例如打錯的篩選名稱，或只有 series 才接受的 `bucket`）即使值為空也回傳 HTTP 422，訊息列出這些參數；值為空的已宣告篩選視為沒有篩選。未宣告參數的檢查先於 cursor 檢查，因此同時帶錯 cursor 時仍回 422；無效或不相容 cursor 回傳 HTTP 400；`start`、`end` 與時間篩選只接受 RFC 3339 date-time（`YYYY-MM-DDTHH:MM`，秒、至多六位小數與 `Z`／`±HH:MM` offset 可省略，無 offset 視為台北時間），且須落在 1970 至 2199 年之間；`now`、只有日期或年份、以空白分隔、offset 的 `+` 未經 URL 編碼而變成空白等其他寫法一律回 HTTP 422，不由伺服器猜測。任何參數值含控制字元（U+0000–U+001F、U+007F）回 HTTP 422；cursor 內的排序鍵含控制字元、cursor 超過 4096 字元或巢狀過深則回 HTTP 400。時間窗（沒有 cursor 時）與 cursor 的檢查都在任何資料庫讀取之前完成，TimescaleDB 無法連線時這些請求仍回 422／400；`missing_station_id`、`missing_geocode` 逐字比對識別碼，`%`、`_` 不作萬用字元；`all_vintages` 以 `1`、`true`、`yes`、`on`、`t`、`y`（不分大小寫）為開啟，列表與圖表讀法相同；TimescaleDB 無法連線時回傳 HTTP 503 與固定的 `Persistence unavailable`，錯誤原文只以一行 warning 記入日誌。Series endpoints 沿用同一組語意（無資料回 200 與空 `series`，點數超限另帶 `suggested_bucket`），詳見 [rest-api.md](rest-api.md) §5.3。
+- **HTTP 語意**：無符合資料時回傳 HTTP 200 與空 `items`；資料不完整時仍回傳 HTTP 200 並透過 domain status 揭露；無效 filter 回傳 HTTP 422；八個列表的參數錯誤一律以字串 `detail` 回報，例如 `limit` 不是整數時為 `limit must be an integer`；未宣告的查詢參數（例如打錯的篩選名稱，或只有 series 才接受的 `bucket`）即使值為空也回傳 HTTP 422，訊息列出這些參數；值為空的已宣告篩選視為沒有篩選。未宣告參數的檢查先於 cursor 檢查，因此同時帶錯 cursor 時仍回 422；無效或不相容 cursor 回傳 HTTP 400；`start`、`end` 與時間篩選只接受 RFC 3339 date-time（`YYYY-MM-DDTHH:MM`，秒、至多六位小數與 `Z`／`±HH:MM` offset 可省略，無 offset 視為台北時間），且須落在 1970 至 2199 年之間；`now`、只有日期或年份、以空白分隔、offset 的 `+` 未經 URL 編碼而變成空白等其他寫法一律回 HTTP 422，不由伺服器猜測。任何參數值含控制字元（U+0000–U+001F、U+007F）回 HTTP 422；cursor 內的排序鍵含控制字元、cursor 超過 4096 字元或巢狀過深則回 HTTP 400。時間窗（沒有 cursor 時）與 cursor 的檢查都在任何資料庫讀取之前完成，TimescaleDB 無法連線時這些請求仍回 422／400；`missing_station_id`、`missing_geocode` 逐字比對識別碼，`%`、`_` 不作萬用字元；`all_vintages` 以 `1`、`true`、`yes`、`on`、`t`、`y` 為開啟，以 `0`、`false`、`no`、`off`、`f`、`n` 為關閉（皆不分大小寫），列表與圖表讀法相同；其他值回 HTTP 422，列表的訊息為 `all_vintages must be a boolean`，且與未宣告參數一樣先於 cursor 與時間窗檢查；TimescaleDB 無法連線時回傳 HTTP 503 與固定的 `Persistence unavailable`，錯誤原文只以一行 warning 記入日誌。Series endpoints 沿用同一組語意（無資料回 200 與空 `series`，點數超限另帶 `suggested_bucket`），詳見 [rest-api.md](rest-api.md) §5.3。
 - **時間範圍上限**：10 分鐘快照與機組資料單次最多查詢 7 天；逐時負載、測站觀測與 audits 最多 31 天；鄉鎮預報有效時間最多 14 天。更長歷史必須移動有界時間視窗取得。Series endpoints 的窗口上限另為 92 天，與列表上限無關；窗口超過列表上限時前端不送 list 請求（§3 時間窗口）。
 
 ## 8. 圖表與聚合語意

@@ -6,10 +6,16 @@ from dataclasses import replace
 import pytest
 
 from shiro_mlops.service.data_explorer.dataset_query import validate_list_request
-from shiro_mlops.service.data_explorer.datasets import DATASETS, HOURLY_LOAD, Dataset
+from shiro_mlops.service.data_explorer.datasets import (
+    DATASETS,
+    HOURLY_LOAD,
+    UNIT_GENERATION,
+    Dataset,
+)
 from shiro_mlops.service.data_explorer.datasets.definition import (
     Exact,
     Filter,
+    Flag,
     InstantEquals,
     OneOf,
 )
@@ -30,6 +36,8 @@ def _valid_value(item: Filter) -> str:
         return item.values[0]
     if isinstance(item, InstantEquals):
         return "2026-08-01T12:00:00.123456+08:00"
+    if isinstance(item, Flag):
+        return "true"
     return "value"
 
 
@@ -143,3 +151,27 @@ def test_inconsistent_dataset_declarations_are_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=problem):
         replace(HOURLY_LOAD, **change)
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (
+            {"default_fields": ("net_generation_mw", "capacity_mv")},
+            "default_fields must be declared fields, not capacity_mv",
+        ),
+        (
+            {"group_options": {"none": ()}},
+            "group_options must offer the default grouping, group_columns",
+        ),
+    ],
+    ids=["default-fields", "default-grouping"],
+)
+def test_series_defaults_the_declaration_does_not_offer_are_rejected(
+    change: dict[str, object], problem: str
+) -> None:
+    """預設值打錯字時宣告就報錯，不留到請求時才出現。"""
+    assert UNIT_GENERATION.series is not None
+
+    with pytest.raises(ValueError, match=problem):
+        replace(UNIT_GENERATION, series=replace(UNIT_GENERATION.series, **change))

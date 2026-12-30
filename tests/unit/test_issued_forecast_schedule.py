@@ -1,11 +1,15 @@
 """Contract tests for the issued forecast schedule and job (ADR-0013)."""
 
+import shutil
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from dagster import AssetKey, AssetMaterialization, build_schedule_context
+from dagster import AssetKey, build_schedule_context
+from dagster._core.errors import ScheduleExecutionError
+from sqlalchemy import text
 
+from shiro_mlops.data.gate_verdict_store import Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_TICK_TAG
@@ -20,35 +24,32 @@ from shiro_mlops.pipelines.schedules import (
     HOURLY_ACTUAL_LOAD_ASSET,
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
-from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from tests.helpers import ModelHost, install_model_double, selected_asset_names, task_jobs
+from tests.helpers import (
+    ModelHost,
+    install_model_double,
+    record_verdict,
+    selected_asset_names,
+    task_jobs,
+    unactivated_model_double,
+)
 
-NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
 # 2026-11-20 02:15 UTC 即台灣 10:15，發布時刻不取整點。
 TICK = datetime(2026, 11, 20, 2, 15, tzinfo=ZoneInfo("UTC"))
+ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 
 pytestmark = pytest.mark.usefixtures("isolated_models_dir")
 
 
 def _evaluate(instance, repository: TimeSeriesRepository, tick: datetime | None = TICK):
-    resources = {"time_series_repo": repository}
-    if tick is None:
-        context = build_schedule_context(instance=instance, resources=resources)
-    else:
-        context = build_schedule_context(
-            instance=instance, scheduled_execution_time=tick, resources=resources
-        )
-    return issued_forecast_schedule.evaluate_tick(context)
-
-
-def _record(instance) -> None:
-    instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
-
-
-def _train(instance, host: ModelHost) -> None:
-    install_model_double(host)
-    _record(instance)
+    # WHY-NOT(context): 以 with 關閉，理由同 tests/unit/test_task_schedules.py 的 _tick：tick 失敗時未關閉的
+    # context 會活過 instance，讓同一個行程的其他測試失敗。
+    with build_schedule_context(
+        instance=instance,
+        scheduled_execution_time=tick,
+        resources={"time_series_repo": repository},
+    ) as context:
+        return issued_forecast_schedule.evaluate_tick(context)
 
 
 def test_schedule_issues_at_a_quarter_past_every_taiwan_hour() -> None:
@@ -59,20 +60,11 @@ def test_schedule_issues_at_a_quarter_past_every_taiwan_hour() -> None:
     assert schedule.job_name == "issued_forecast_job"
 
 
-def test_schedule_skips_until_the_forecast_model_has_been_trained(
-    dagster_instance, test_repo: TimeSeriesRepository
-) -> None:
-    execution = _evaluate(dagster_instance, test_repo)
-
-    assert execution.run_requests == []
-    assert NAMES.model in execution.skip_message
-
-
 def test_schedule_tick_becomes_the_taiwan_local_issue_time(
     dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
     """The tick reaches the asset as a run tag, never as config an operator could type in."""
-    _train(dagster_instance, model_host)
+    install_model_double(model_host)
 
     execution = _evaluate(dagster_instance, test_repo)
 
@@ -89,7 +81,7 @@ def test_schedule_evaluated_without_a_tick_requests_nothing(
     dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
     """Only a scheduled tick has an issue time; a manual evaluation must not issue."""
-    _train(dagster_instance, model_host)
+    install_model_double(model_host)
 
     execution = _evaluate(dagster_instance, test_repo, tick=None)
 
@@ -97,15 +89,76 @@ def test_schedule_evaluated_without_a_tick_requests_nothing(
     assert execution.skip_message
 
 
-def test_schedule_without_a_model_on_either_side_keeps_its_skip_message(
+def test_schedule_skips_with_a_fixed_reason_before_any_training_result_met_the_gate(
     dagster_instance, test_repo: TimeSeriesRepository
 ) -> None:
     execution = _evaluate(dagster_instance, test_repo)
 
+    assert execution.run_requests == []
     assert execution.skip_message == (
-        f"No {NAMES.model} materialization yet; issued_forecast_schedule waits for "
-        "the first successful training run."
+        "No platform training result of dynamic_horizon_forecast has a gate verdict yet, and "
+        "no model serves."
     )
+
+
+def test_schedule_skips_with_the_verdict_of_a_first_training_that_lost_the_gate(
+    dagster_instance, test_repo: TimeSeriesRepository
+) -> None:
+    record_verdict(
+        test_repo.engine,
+        DYNAMIC_HORIZON_FORECAST,
+        "1" * 64,
+        verdict=Verdict.INCONCLUSIVE,
+        report={"reason": "too few pair days"},
+        at=ISSUED_AT,
+    )
+
+    execution = _evaluate(dagster_instance, test_repo)
+
+    assert execution.run_requests == []
+    assert "inconclusive at 2026-11-20T10:15:00: too few pair days" in execution.skip_message
+
+
+def test_schedule_skips_while_the_gate_winner_awaits_activation(
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
+) -> None:
+    winner = unactivated_model_double(model_host).sha256
+    record_verdict(test_repo.engine, DYNAMIC_HORIZON_FORECAST, winner, at=ISSUED_AT)
+
+    execution = _evaluate(dagster_instance, test_repo)
+
+    assert execution.run_requests == []
+    assert winner in execution.skip_message
+    assert "'dynamic_horizon_forecast desired state'" in execution.skip_message
+
+
+@pytest.mark.parametrize("load", ["unreadable", "short"])
+def test_schedule_issues_whatever_the_load_table_holds(
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository, load: str
+) -> None:
+    """No hour is stored, so the minimum accumulation is unmet; or the table cannot be read at all."""
+    install_model_double(model_host)
+    if load == "unreadable":
+        with test_repo.engine.begin() as connection:
+            connection.execute(text("DROP TABLE raw_taipower_load"))
+
+    execution = _evaluate(dagster_instance, test_repo)
+
+    assert len(execution.run_requests) == 1
+
+
+def test_unreadable_gate_verdicts_fail_the_tick_while_a_model_serves(
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
+) -> None:
+    """Issuing reads one snapshot, verdicts included: the hour is lost, so the tick fails, never skips."""
+    install_model_double(model_host)
+    with test_repo.engine.begin() as connection:
+        connection.execute(text("DROP TABLE gate_verdict"))
+
+    with pytest.raises(ScheduleExecutionError) as failed:
+        _evaluate(dagster_instance, test_repo)
+
+    assert "gate_verdict" in str(failed.value.user_exception)
 
 
 def test_schedule_issues_from_the_activated_model_after_the_dagster_instance_is_rebuilt(
@@ -120,17 +173,18 @@ def test_schedule_issues_from_the_activated_model_after_the_dagster_instance_is_
     assert request.run_key == "2026-11-20T10:15:00"
 
 
-def test_schedule_skips_a_training_record_whose_model_directory_was_removed(
-    dagster_instance, test_repo: TimeSeriesRepository
+def test_schedule_skips_and_names_a_serving_model_that_is_not_stored(
+    dagster_instance, model_host: ModelHost, test_repo: TimeSeriesRepository
 ) -> None:
-    """A run would only fail loading the model, so the tick names the mismatch instead."""
-    _record(dagster_instance)
+    """A run would only fail loading the model, so the tick names what is missing instead."""
+    saved = install_model_double(model_host)
+    shutil.rmtree(saved.directory)
 
     execution = _evaluate(dagster_instance, test_repo)
 
     assert execution.run_requests == []
-    assert "Training record and model directory disagree" in execution.skip_message
-    assert f"Run {NAMES.training_job} once" in execution.skip_message
+    assert str(saved.directory) in execution.skip_message
+    assert "training_job" not in execution.skip_message
 
 
 def test_issued_forecast_job_selects_only_the_issued_forecast() -> None:

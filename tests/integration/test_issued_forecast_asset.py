@@ -340,8 +340,8 @@ def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
 
     assert not result.success
     failure = _failure(result)
-    assert "Training record and model directory disagree" in failure.description
-    assert f"Run {NAMES.training_job} once" in failure.description
+    assert f"The serving model {trained.sha256} is not stored" in failure.description
+    assert NAMES.training_job not in failure.description
     assert failure.metadata["issued_at"] == MetadataValue.text(ISSUED_AT.isoformat())
     assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
 

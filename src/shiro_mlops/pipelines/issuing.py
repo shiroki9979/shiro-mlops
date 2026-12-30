@@ -8,9 +8,11 @@ already on record is never forecast again or overwritten, whether the record is
 found before forecasting or only when writing.
 
 The schedule and the issue read the same decision on whether a model can issue
-(``issuing_decision``): only the model the newest activation names counts, never the
-accumulation gate. The issue loads that model through ``ModelVersions``, which refuses
-one the platform cannot serve, and records its SHA-256.
+(``issuing_decision``), which comes from the task's cold-start stage: the platform records
+and the model store count, never the minimum accumulation, the load store or Dagster's
+event log. The issue loads the serving model through ``ModelVersions``, which refuses one
+the platform cannot serve, and records its SHA-256. The Dagster instance is read only for
+the MLflow version note.
 """
 
 from dataclasses import dataclass
@@ -21,7 +23,7 @@ from dagster import DagsterInstance
 from shiro_mlops.core.constants import DATETIME_COL, MAX_HORIZON_HOURS
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
-from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_model_presence
+from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_issuing_decision
 from shiro_mlops.pipelines.task_pipelines import latest_recorded_model
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import LoadedModel
@@ -54,8 +56,9 @@ class AlreadyIssued:
 
 @dataclass(frozen=True)
 class ModelUnavailable:
-    """No model can issue: none is installed (``reason`` is the schedule's skip reason), or the
-    installed one does not hash to its name or is not servable (``reason`` says why)."""
+    """No model can issue: none serves or the serving one is not stored (``reason`` is the
+    schedule's skip reason), or it does not hash to its name or is not servable (``reason``
+    says why)."""
 
     reason: str
 
@@ -81,7 +84,7 @@ def issue_forecast(
     """Forecast as of ``issued_at`` and keep it, unless that issue time is already on record."""
     if store.exists(issued_at):
         return AlreadyIssued()
-    loaded = _load_model(instance, models)
+    loaded = _load_model(models)
     if isinstance(loaded, ModelUnavailable):
         return loaded
     try:
@@ -105,20 +108,18 @@ def issue_forecast(
     return Issued(forecast)
 
 
-def issuing_decision(instance: DagsterInstance, *, models: ModelVersions) -> ScheduleDecision:
-    """Model presence only: issuing never queries the accumulation gate or the load store for it."""
-    return read_model_presence(ISSUED_FORECAST_TASK, instance=instance, models=models).issuing(
-        ISSUED_FORECAST_SCHEDULE
-    )
+def issuing_decision(models: ModelVersions) -> ScheduleDecision:
+    """Whether the issued forecast's task has a stored serving model, or why it cannot issue."""
+    return read_issuing_decision(ISSUED_FORECAST_TASK, models=models)
 
 
-def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel | ModelUnavailable:
+def _load_model(models: ModelVersions) -> LoadedModel | ModelUnavailable:
     """Load only when issuing may run; otherwise answer with the issuing schedule's skip reason.
 
     The decision is read again when loading finds nothing: the directory can vanish
     between the decision and the load, and the second read names what is missing now.
     """
-    decision = issuing_decision(instance, models=models)
+    decision = issuing_decision(models)
     if decision.runs:
         serving = models.serving_activation(ISSUED_FORECAST_TASK)
         if serving is not None:
@@ -128,7 +129,7 @@ def _load_model(instance: DagsterInstance, models: ModelVersions) -> LoadedModel
                 pass
             except ModelLoadError as error:
                 return ModelUnavailable(str(error))
-        decision = issuing_decision(instance, models=models)
+        decision = issuing_decision(models)
     return ModelUnavailable(
         decision.skip_reason
         or f"{ISSUED_FORECAST_TASK} model changed while loading; the next tick loads it again."

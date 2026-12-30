@@ -26,6 +26,7 @@ export type ExplorerGroupOption = keyof Messages['explorer']['chart']['groupOpti
 // What a dataset supplies to get a chart card; bucketing, limits and gap bands are shared.
 export interface ExplorerChartConfig {
   type: ExplorerChartType
+  // SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py, src/shiro_mlops/service/data_explorer/datasets/weather.py, src/shiro_mlops/service/data_explorer/datasets/audits.py): each Dataset's api_path plus `/series`.
   seriesApiPath: string
   // Default `fields`; URL `fields` among `fieldOptions` take precedence, and a chart without them always draws these.
   fields: ExplorerFieldKey[]
@@ -67,6 +68,7 @@ export interface ExplorerDatasetConfig {
   id: ExplorerDatasetId
   path: string
   navGroup: ExplorerNavGroup
+  // SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py, src/shiro_mlops/service/data_explorer/datasets/weather.py, src/shiro_mlops/service/data_explorer/datasets/audits.py): each Dataset's api_path, the list endpoint.
   apiPath: string
   columns: ExplorerFieldKey[]
   filters: ExplorerFilterField[]
@@ -113,7 +115,7 @@ function auditStatusChart(seriesApiPath: string, countField: ExplorerFieldKey): 
 
 export const POWER_UNIT = 'MW'
 const PERCENT_UNIT = '%'
-// SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py): NationalSeriesField and its units.
+// SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py): NATIONAL_SERIES fields and their units.
 const NATIONAL_FIELD_OPTIONS: ChartFieldOption[] = [
   { field: 'curr_load_mw', unit: POWER_UNIT },
   { field: 'real_hr_maxi_sply_capacity_mw', unit: POWER_UNIT },
@@ -127,7 +129,7 @@ const NATIONAL_FIELD_OPTIONS: ChartFieldOption[] = [
   { field: 'yday_peak_resv_capacity_mw', unit: POWER_UNIT },
   { field: 'yday_peak_resv_rate_pct', unit: PERCENT_UNIT },
 ]
-// SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py): RegionalSeriesField and its units.
+// SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py): REGIONAL_SERIES fields and their units.
 const REGIONAL_FIELD_OPTIONS: ChartFieldOption[] = [
   { field: 'load_mw', unit: POWER_UNIT },
   { field: 'generation_mw', unit: POWER_UNIT },
@@ -211,7 +213,7 @@ export const EXPLORER_DATASETS: ExplorerDatasetConfig[] = [
       seriesApiPath: '/data/power/units/series',
       fields: ['net_generation_mw'],
       colorBy: { group: 'unit_type', palette: 'unit_type' },
-      // SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py): UnitGroupBy, default first.
+      // SYNC(src/shiro_mlops/service/data_explorer/datasets/power.py): UNIT_GENERATION_SERIES group_options, default first.
       groupOptions: ['unit_type', 'none'],
     },
     sparkline: { fields: ['net_generation_mw'], groupBy: 'none' },
