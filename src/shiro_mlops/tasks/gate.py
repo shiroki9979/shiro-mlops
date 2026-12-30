@@ -14,8 +14,8 @@ final actual load. Nothing a model carries about its own evaluation is trusted.
   refused for both sides and asks for no pairs. Every served lead hour needs pairs on
   ``MIN_PAIR_DAYS`` calendar days of the origins the opponent was admitted at (every one
   with an anchor for the naive baseline), or the verdict is ``inconclusive``: too little
-  data never fails a candidate. A pair is a target hour a model predicted that has actual
-  load.
+  data never fails a candidate. What pairs up is the contract's to say
+  (``ScoredOn.pair_days``); the anomaly flag has no lead hours, only origins to cover.
 - **Common origins and availability**: in a window long enough, a candidate admitted
   at fewer origins than its opponent fails. The core metric is computed only on origins
   both models were admitted at by the prediction input gate; too few days of pairs
@@ -35,11 +35,11 @@ final actual load. Nothing a model carries about its own evaluation is trusted.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence, Set
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol, assert_never, cast
+from typing import Any
 
 import pandas as pd
 
@@ -56,13 +56,11 @@ from shiro_mlops.data.hourly_actual_load import ONE_HOUR, floor_to_hour
 from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.output_contracts import (
-    ANOMALY_FLAG,
     ORIGIN_COL,
-    AnomalyFlag,
+    OriginPredictions,
     OutputContract,
     Score,
     ScoredOn,
-    SyntheticAnomaly,
     get_output_contract,
 )
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
@@ -327,19 +325,21 @@ def pair_sufficiency(
     on what the opponent predicted; the naive baseline (``None``), never refused, predicts
     all that serving reaches.
     """
-    scoring = _scoring(contract)
+    scored_on = contract.scored_on
     if opponent is None:
-        in_window, sides = scoring.naive_reach(last_leads), [candidate]
+        in_window, sides = scored_on.naive_reach(last_leads), [candidate]
     else:
         in_window, sides = opponent, [candidate, opponent]
     common = _common_origins(sides)
 
-    def enough(predicted: Mapping[pd.Timestamp, pd.DataFrame], origins: set[pd.Timestamp]) -> bool:
+    def enough(predicted: Mapping[pd.Timestamp, pd.DataFrame], origins: Set[pd.Timestamp]) -> bool:
         leads = {hour: lead for hour, lead in last_leads.items() if hour in origins}
-        return scoring.enough_pairs(predicted, leads, actual)
+        if not leads:
+            return False
+        return bool((scored_on.pair_days(predicted, leads, actual) >= MIN_PAIR_DAYS).all())
 
     return PairSufficiency(
-        enough_window=enough(in_window, set(in_window)),
+        enough_window=enough(in_window, in_window.keys()),
         enough_pairs=all(enough(predicted, common) for predicted in sides),
     )
 
@@ -382,12 +382,12 @@ def evaluate_gate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
         as_of=as_of,
         last_actual_hour=None if last_actual is None else last_actual.to_pydatetime(),
     )
-    scoring = _scoring(contract)
+    scored_on = contract.scored_on
     anchors = {origin: _serving_anchor(task, runtime, origin) for origin in origins}
-    runs = _predict_at_origins(sides, anchors, scoring, last_actual)
+    runs = _predict_at_origins(sides, anchors, scored_on, last_actual)
     common = _common_origins([run.predicted for run in runs])
-    scores = [scoring.score(run, common, actual) for run in runs]
-    naive = scoring.naive(runs[0], common, actual)
+    scores = [scored_on.score(run, common, actual) for run in runs]
+    naive = scored_on.naive_score(runs[0], common, actual)
     opponent_standing = (
         Standing(naive.core_metric)
         if opponent is None
@@ -503,185 +503,17 @@ def gate_candidate(
     return GateOutcome(recorded=recorded, evaluated=True)
 
 
-@dataclass
-class _Run:
-    """One model's predictions at each admitted origin, keyed by the origin's hour."""
+@dataclass(frozen=True)
+class _Run(OriginPredictions):
+    """One model's predictions at each admitted origin, and the origins it was refused at."""
 
-    predicted: dict[pd.Timestamp, pd.DataFrame] = field(default_factory=dict)
-    injected: dict[pd.Timestamp, dict[str, pd.DataFrame]] = field(default_factory=dict)
     rejected: tuple[RejectedOrigin, ...] = ()
-
-
-class _ForecastContract(Protocol):
-    """A contract scoring forecast pairs (``origin``, ``datetime``) against actual load."""
-
-    @property
-    def max_horizon_hours(self) -> int: ...
-
-    def score(self, predictions: pd.DataFrame, actual_load: pd.DataFrame) -> Score: ...
-
-    def naive_baseline(self, pairs: pd.DataFrame, actual_load: pd.DataFrame) -> pd.DataFrame: ...
-
-
-class _Scoring(Protocol):
-    """How the gate predicts a contract's models at an origin, pairs them and scores them."""
-
-    def horizon(self, at: ServingAnchor, last_actual: pd.Timestamp) -> int:
-        """The ``horizon_hours`` to prepare inputs for at ``at``."""
-        ...
-
-    def injections(self) -> Sequence[str]: ...
-
-    def naive_reach(
-        self, last_leads: Mapping[pd.Timestamp, int]
-    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
-        """The hours the naive baseline predicts at every origin of ``last_leads``."""
-        ...
-
-    def enough_pairs(
-        self,
-        predicted: Mapping[pd.Timestamp, pd.DataFrame],
-        last_leads: Mapping[pd.Timestamp, int],
-        actual: pd.DataFrame,
-    ) -> bool:
-        """Whether what was ``predicted`` at the origins of ``last_leads`` holds enough pairs."""
-        ...
-
-    def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score: ...
-
-    def naive(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score: ...
-
-
-@dataclass(frozen=True)
-class _ForecastScoring:
-    """A forecast contract: what serving would predict at each origin, scored on its pairs.
-
-    Lead hours count from the origin's hour, as the contract's scorer and the standard
-    backtest (``lab/backtest.py``) count them. Serving predicts the contract's maximum
-    horizon from the anchor, so an anchor behind the origin's hour leaves the last lead
-    hours unserved; no model is asked for them and none is judged on them.
-    """
-
-    contract: _ForecastContract
-
-    def horizon(self, at: ServingAnchor, last_actual: pd.Timestamp) -> int:
-        return min(self.contract.max_horizon_hours, at.hours_through(last_actual))
-
-    def injections(self) -> Sequence[str]:
-        return ()
-
-    def naive_reach(
-        self, last_leads: Mapping[pd.Timestamp, int]
-    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
-        return {
-            hour: pd.DataFrame(
-                {
-                    ORIGIN_COL: hour,
-                    DATETIME_COL: pd.date_range(
-                        hour + ONE_HOUR, periods=max(last_lead, 0), freq="h"
-                    ),
-                }
-            )
-            for hour, last_lead in last_leads.items()
-        }
-
-    def enough_pairs(
-        self,
-        predicted: Mapping[pd.Timestamp, pd.DataFrame],
-        last_leads: Mapping[pd.Timestamp, int],
-        actual: pd.DataFrame,
-    ) -> bool:
-        """Every served lead hour has targets with actual load from origins on ``MIN_PAIR_DAYS`` dates."""
-        if not last_leads:
-            return False
-        predictions = _frames(predicted, set(last_leads))
-        origin_hours = pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))
-        targets = pd.DatetimeIndex(pd.to_datetime(predictions[DATETIME_COL]))
-        paired = targets.isin(pd.DatetimeIndex(pd.to_datetime(actual[DATETIME_COL])))
-        pairs = pd.DataFrame(
-            {
-                "lead": ((targets - origin_hours) // ONE_HOUR)[paired],
-                "day": origin_hours.date[paired],
-            }
-        )
-        days = pairs.groupby("lead")["day"].nunique()
-        served_leads = range(1, max(last_leads.values()) + 1)
-        return bool((days.reindex(served_leads, fill_value=0) >= MIN_PAIR_DAYS).all())
-
-    def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
-        return self.contract.score(_frames(run.predicted, common), actual)
-
-    def naive(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
-        pairs = _frames(run.predicted, common)
-        if pairs.empty:
-            return Score(core_metric=None)
-        naive = self.contract.naive_baseline(pairs[[ORIGIN_COL, DATETIME_COL]], actual)
-        return self.contract.score(naive, actual)
-
-
-@dataclass(frozen=True)
-class _AnomalyScoring:
-    """The anomaly flag scores each origin's newest window, clean and with each anomaly injected."""
-
-    contract: AnomalyFlag
-
-    def horizon(self, at: ServingAnchor, last_actual: pd.Timestamp) -> int:
-        return 1
-
-    def injections(self) -> Sequence[str]:
-        return tuple(SyntheticAnomaly)
-
-    def naive_reach(
-        self, last_leads: Mapping[pd.Timestamp, int]
-    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
-        return {hour: pd.DataFrame({ORIGIN_COL: [hour]}) for hour in last_leads}
-
-    def enough_pairs(
-        self,
-        predicted: Mapping[pd.Timestamp, pd.DataFrame],
-        last_leads: Mapping[pd.Timestamp, int],
-        actual: pd.DataFrame,
-    ) -> bool:
-        """Origins on ``MIN_PAIR_DAYS`` dates were predicted at; each scores one window."""
-        return len({hour.date() for hour in last_leads if hour in predicted}) >= MIN_PAIR_DAYS
-
-    def score(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
-        return self.contract.score(
-            _frames(run.predicted, common),
-            {
-                kind: _frames({o: run.injected[o][kind] for o in run.injected}, common)
-                for kind in SyntheticAnomaly
-            },
-        )
-
-    def naive(self, run: _Run, common: set[pd.Timestamp], actual: pd.DataFrame) -> Score:
-        never = self.contract.naive_baseline(_frames(run.predicted, common))
-        return self.contract.score(never, dict.fromkeys(SyntheticAnomaly, never))
-
-
-def _scoring(contract: OutputContract[Any]) -> _Scoring:
-    """How the gate scores ``contract``, by what its scorer compares (``scored_on``)."""
-    shape = contract.scored_on
-    if shape is ScoredOn.FORECAST_PAIRS:
-        return _ForecastScoring(cast(_ForecastContract, contract))
-    if shape is ScoredOn.INJECTED_WINDOWS:
-        return _AnomalyScoring(cast(AnomalyFlag, contract))
-    assert_never(shape)
-
-
-def _frames(
-    by_origin: Mapping[pd.Timestamp, pd.DataFrame], origins: set[pd.Timestamp]
-) -> pd.DataFrame:
-    frames = [frame for origin, frame in sorted(by_origin.items()) if origin in origins]
-    if not frames:
-        return pd.DataFrame(columns=[ORIGIN_COL, DATETIME_COL])
-    return pd.concat(frames, ignore_index=True)
 
 
 def _predict_at_origins(
     sides: Sequence[Contender],
     anchors: Mapping[pd.Timestamp, ServingAnchor | TaskUnavailableError],
-    scoring: _Scoring,
+    scored_on: ScoredOn,
     last_actual: pd.Timestamp | None,
 ) -> list[_Run]:
     """Each side's predictions at every origin through the runner's standard path.
@@ -689,36 +521,39 @@ def _predict_at_origins(
     Sides declaring the same inputs share one read of them per origin. A refused origin is
     recorded with the runner's reason, for both sides when ``ServingAnchor`` refuses it.
     """
-    runs = [_Run() for _ in sides]
+    injections = scored_on.injections
+    predicted: list[dict[pd.Timestamp, pd.DataFrame]] = [{} for _ in sides]
+    injected: list[dict[pd.Timestamp, dict[str, pd.DataFrame]]] = [{} for _ in sides]
     rejected: list[list[RejectedOrigin]] = [[] for _ in sides]
     for origin, at in anchors.items():
         assert last_actual is not None, "an origin in the window implies actual load"
         hour = origin.floor("h")
         prepared: dict[ServingInputs, PreparedInputs | TaskUnavailableError] = {}
-        for side, run, refused in zip(sides, runs, rejected, strict=True):
+        for index, side in enumerate(sides):
             inputs = serving_inputs(side.model)
             try:
                 if isinstance(at, TaskUnavailableError):
                     raise at
                 if inputs not in prepared:
-                    prepared[inputs] = _prepare(at, inputs, scoring.horizon(at, last_actual))
+                    horizon = scored_on.horizon_hours(at.hours_through(last_actual))
+                    prepared[inputs] = _prepare(at, inputs, horizon)
                 found = prepared[inputs]
                 if isinstance(found, TaskUnavailableError):
                     raise found
-                predicted = _labelled(side.model, found, hour)
-                injected = {
-                    kind: _labelled(_injected(side.model, kind), found, hour)
-                    for kind in scoring.injections()
+                clean = _labelled(side.model, found, hour)
+                with_injections = {
+                    name: _labelled(_with_injected_load(side.model, inject), found, hour)
+                    for name, inject in injections.items()
                 }
             except TaskUnavailableError as error:
-                refused.append(RejectedOrigin(origin.to_pydatetime(), str(error)))
+                rejected[index].append(RejectedOrigin(origin.to_pydatetime(), str(error)))
                 continue
-            run.predicted[hour] = predicted
-            if injected:
-                run.injected[hour] = injected
-    for run, refused in zip(runs, rejected, strict=True):
-        run.rejected = tuple(refused)
-    return runs
+            predicted[index][hour] = clean
+            injected[index][hour] = with_injections
+    return [
+        _Run(by_origin, by_injection, tuple(refused))
+        for by_origin, by_injection, refused in zip(predicted, injected, rejected, strict=True)
+    ]
 
 
 def _serving_anchor(
@@ -757,21 +592,21 @@ def _labelled(model: DeclaredModel, prepared: PreparedInputs, hour: pd.Timestamp
 
 @dataclass(frozen=True)
 class _InjectedLoad:
-    """Predicts on load history carrying one synthetic anomaly; never saved."""
+    """Predicts on the load history ``inject`` returns; never saved."""
 
     model: TaskModel
-    kind: str
+    inject: Callable[[pd.DataFrame], pd.DataFrame]
 
     def predict(self, data: PredictionData) -> pd.DataFrame:
         return self.model.predict(
-            dataclasses.replace(
-                data, load_history=ANOMALY_FLAG.inject(data.load_history, self.kind)
-            )
+            dataclasses.replace(data, load_history=self.inject(data.load_history))
         )
 
     def save(self, directory: Path) -> None:
         raise TypeError("A model with injected load is never saved")
 
 
-def _injected(model: DeclaredModel, kind: str) -> DeclaredModel:
-    return DeclaredModel(_InjectedLoad(model.model, kind), model.declaration)
+def _with_injected_load(
+    model: DeclaredModel, inject: Callable[[pd.DataFrame], pd.DataFrame]
+) -> DeclaredModel:
+    return DeclaredModel(_InjectedLoad(model.model, inject), model.declaration)

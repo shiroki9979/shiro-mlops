@@ -18,9 +18,10 @@ Like task types, this module never reads storage (tests/unit/test_task_type_impo
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from types import MappingProxyType
 from typing import Any, ClassVar, Protocol, TypeVar
 
@@ -34,6 +35,7 @@ from shiro_mlops.models.evaluator import mean_absolute_percentage_error
 
 ORIGIN_COL = "origin"
 LEAD_HOURS_COL = "lead_hours"
+_ONE_HOUR = pd.Timedelta(hours=1)
 H = TypeVar("H", bound=BaseModel)
 
 
@@ -67,21 +69,211 @@ class Score:
     metrics: Mapping[str, float] = field(default_factory=dict)
 
 
-class ScoredOn(StrEnum):
-    """What a contract's scorer compares; the evaluation gate pairs predictions by it."""
+@dataclass(frozen=True)
+class OriginPredictions:
+    """One model's predictions at each origin it was admitted at, keyed by the origin's hour.
 
-    FORECAST_PAIRS = "forecast_pairs"
-    """Each lead hour's prediction against the actual load of its target hour."""
-    INJECTED_WINDOWS = "injected_windows"
+    ``injected`` holds, for each of the contract's ``ScoredOn.injections``, what the model
+    predicts at that origin on load history carrying it.
+    """
+
+    predicted: Mapping[pd.Timestamp, pd.DataFrame]
+    injected: Mapping[pd.Timestamp, Mapping[str, pd.DataFrame]] = field(default_factory=dict)
+
+
+class ScoredOn(Protocol):
+    """What a contract's scorer compares: how to predict for it, what pairs up, and the scores.
+
+    The evaluation gate asks only this of a contract, so a contract comparing something new
+    brings its own implementation and leaves the gate alone. How many days of pairs are
+    enough, and which origins are common, is the gate's to decide.
+    """
+
+    @property
+    def injections(self) -> Mapping[str, Callable[[pd.DataFrame], pd.DataFrame]]:
+        """The changes to the load history each model also predicts under, by name."""
+        ...
+
+    def horizon_hours(self, hours_with_load: int) -> int:
+        """How many hours to predict from a load anchor followed by ``hours_with_load`` hours of load."""
+        ...
+
+    def naive_reach(
+        self, last_leads: Mapping[pd.Timestamp, int]
+    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
+        """The hours the naive baseline predicts at every origin of ``last_leads``."""
+        ...
+
+    def pair_days(
+        self,
+        predicted: Mapping[pd.Timestamp, pd.DataFrame],
+        last_leads: Mapping[pd.Timestamp, int],
+        actual_load: pd.DataFrame,
+    ) -> pd.Series:
+        """On how many dates the origins of ``last_leads`` pair up, for each thing that must.
+
+        ``last_leads`` holds the last lead hour serving reaches from each origin's hour.
+        Without any origin nothing may have to pair up, so the answer can be empty; the
+        caller decides what that means.
+        """
+        ...
+
+    def score(
+        self,
+        predictions: OriginPredictions,
+        origins: Set[pd.Timestamp],
+        actual_load: pd.DataFrame,
+    ) -> Score:
+        """The model's score on ``origins``."""
+        ...
+
+    def naive_score(
+        self,
+        predictions: OriginPredictions,
+        origins: Set[pd.Timestamp],
+        actual_load: pd.DataFrame,
+    ) -> Score:
+        """The naive baseline's score on what ``predictions`` holds at ``origins``."""
+        ...
+
+
+class _ForecastContract(Protocol):
+    """A contract scoring forecasts (``origin``, ``datetime``) against actual load."""
+
+    @property
+    def max_horizon_hours(self) -> int: ...
+
+    def score(self, predictions: pd.DataFrame, actual_load: pd.DataFrame) -> Score: ...
+
+    def naive_baseline(self, pairs: pd.DataFrame, actual_load: pd.DataFrame) -> pd.DataFrame: ...
+
+
+@dataclass(frozen=True)
+class ForecastPairs:
+    """Each lead hour's prediction against the actual load of its target hour.
+
+    Lead hours count from the origin's hour. Serving predicts the contract's maximum
+    horizon from the load anchor, so an anchor behind the origin's hour leaves the last
+    lead hours unserved; no pairs are asked for there.
+    """
+
+    contract: _ForecastContract
+
+    @property
+    def injections(self) -> Mapping[str, Callable[[pd.DataFrame], pd.DataFrame]]:
+        return {}
+
+    def horizon_hours(self, hours_with_load: int) -> int:
+        return min(self.contract.max_horizon_hours, hours_with_load)
+
+    def naive_reach(
+        self, last_leads: Mapping[pd.Timestamp, int]
+    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
+        return {
+            hour: pd.DataFrame(
+                {
+                    ORIGIN_COL: hour,
+                    DATETIME_COL: pd.date_range(
+                        hour + _ONE_HOUR, periods=max(last_lead, 0), freq="h"
+                    ),
+                }
+            )
+            for hour, last_lead in last_leads.items()
+        }
+
+    def pair_days(
+        self,
+        predicted: Mapping[pd.Timestamp, pd.DataFrame],
+        last_leads: Mapping[pd.Timestamp, int],
+        actual_load: pd.DataFrame,
+    ) -> pd.Series:
+        """One entry for each lead hour from 1 to the furthest in ``last_leads``."""
+        pairs = _scorable_pairs(
+            _frames(predicted, last_leads.keys()), actual_load, self.contract.max_horizon_hours
+        )
+        dates = pd.to_datetime(pairs[ORIGIN_COL]).dt.normalize()
+        days = dates.groupby(pairs[LEAD_HOURS_COL]).nunique()
+        return days.reindex(range(1, max(last_leads.values(), default=0) + 1), fill_value=0)
+
+    def score(
+        self,
+        predictions: OriginPredictions,
+        origins: Set[pd.Timestamp],
+        actual_load: pd.DataFrame,
+    ) -> Score:
+        return self.contract.score(_frames(predictions.predicted, origins), actual_load)
+
+    def naive_score(
+        self,
+        predictions: OriginPredictions,
+        origins: Set[pd.Timestamp],
+        actual_load: pd.DataFrame,
+    ) -> Score:
+        pairs = _frames(predictions.predicted, origins)
+        if pairs.empty:
+            return Score(core_metric=None)
+        naive = self.contract.naive_baseline(pairs[[ORIGIN_COL, DATETIME_COL]], actual_load)
+        return self.contract.score(naive, actual_load)
+
+
+@dataclass(frozen=True)
+class InjectedWindows:
     """The newest window at each origin, clean and with each ``SyntheticAnomaly`` injected."""
+
+    contract: AnomalyFlag
+
+    @property
+    def injections(self) -> Mapping[str, Callable[[pd.DataFrame], pd.DataFrame]]:
+        return {kind: partial(self.contract.inject, kind=kind) for kind in SyntheticAnomaly}
+
+    def horizon_hours(self, hours_with_load: int) -> int:
+        return 1
+
+    def naive_reach(
+        self, last_leads: Mapping[pd.Timestamp, int]
+    ) -> Mapping[pd.Timestamp, pd.DataFrame]:
+        return {hour: pd.DataFrame({ORIGIN_COL: [hour]}) for hour in last_leads}
+
+    def pair_days(
+        self,
+        predicted: Mapping[pd.Timestamp, pd.DataFrame],
+        last_leads: Mapping[pd.Timestamp, int],
+        actual_load: pd.DataFrame,
+    ) -> pd.Series:
+        """One entry: each origin predicted at scores one window, which needs no actual load."""
+        return pd.Series([len({hour.date() for hour in last_leads if hour in predicted})])
+
+    def score(
+        self,
+        predictions: OriginPredictions,
+        origins: Set[pd.Timestamp],
+        actual_load: pd.DataFrame,
+    ) -> Score:
+        injected = predictions.injected
+        return self.contract.score(
+            _frames(predictions.predicted, origins),
+            {
+                kind: _frames({origin: injected[origin][kind] for origin in injected}, origins)
+                for kind in SyntheticAnomaly
+            },
+        )
+
+    def naive_score(
+        self,
+        predictions: OriginPredictions,
+        origins: Set[pd.Timestamp],
+        actual_load: pd.DataFrame,
+    ) -> Score:
+        never = self.contract.naive_baseline(_frames(predictions.predicted, origins))
+        return self.contract.score(never, dict.fromkeys(SyntheticAnomaly, never))
 
 
 class OutputContract(Protocol[H]):
     """What every output contract defines beside its own scorer and naive baseline.
 
     ``scorer_version`` goes up whenever the scorer's definition changes, so gate
-    verdicts reached under an older version count as stale. ``scored_on`` names the
-    shape of the scorer's arguments, which tells the gate how to score the contract.
+    verdicts reached under an older version count as stale. ``scored_on`` is how the
+    evaluation gate reaches the scorer and the naive baseline.
     """
 
     name: ClassVar[str]
@@ -90,8 +282,10 @@ class OutputContract(Protocol[H]):
     core_metric: ClassVar[str]
     higher_is_better: ClassVar[bool]
     scorer_version: ClassVar[int]
-    scored_on: ClassVar[ScoredOn]
     health_model: ClassVar[type[H]]
+
+    @property
+    def scored_on(self) -> ScoredOn: ...
 
     def assess_health(self, thresholds: H, metrics: Mapping[str, float]) -> HealthAssessment: ...
 
@@ -120,9 +314,12 @@ class LoadCurve:
     core_metric: ClassVar[str] = "mape"
     higher_is_better: ClassVar[bool] = False
     scorer_version: ClassVar[int] = 1
-    scored_on: ClassVar[ScoredOn] = ScoredOn.FORECAST_PAIRS
     health_model: ClassVar[type[LoadCurveHealth]] = LoadCurveHealth
     naive_lag_hours: ClassVar[int] = MAX_HORIZON_HOURS
+
+    @property
+    def scored_on(self) -> ScoredOn:
+        return ForecastPairs(self)
 
     def score(self, predictions: pd.DataFrame, actual_load: pd.DataFrame) -> Score:
         """MAPE (%) per lead hour 1..168, then their equal-weight mean, so no lead dominates."""
@@ -223,10 +420,13 @@ class HighLoadAlert:
     core_metric: ClassVar[str] = "f1"
     higher_is_better: ClassVar[bool] = True
     scorer_version: ClassVar[int] = 2
-    scored_on: ClassVar[ScoredOn] = ScoredOn.FORECAST_PAIRS
     health_model: ClassVar[type[HighLoadAlertHealth]] = HighLoadAlertHealth
     label: ClassVar[HighLoadThreshold] = HighLoadThreshold(window_days=28, quantile=0.9)
     naive_lag_hours: ClassVar[int] = MAX_HORIZON_HOURS
+
+    @property
+    def scored_on(self) -> ScoredOn:
+        return ForecastPairs(self)
 
     def labels(self, pairs: pd.DataFrame, actual_load: pd.DataFrame) -> pd.DataFrame:
         """Each pair's threshold at its origin and whether its target's actual load exceeds it.
@@ -340,13 +540,16 @@ class AnomalyFlag:
     core_metric: ClassVar[str] = RECALL_METRIC
     higher_is_better: ClassVar[bool] = True
     scorer_version: ClassVar[int] = 1
-    scored_on: ClassVar[ScoredOn] = ScoredOn.INJECTED_WINDOWS
     health_model: ClassVar[type[AnomalyFlagHealth]] = AnomalyFlagHealth
     max_false_positive_rate: ClassVar[float] = 0.05
     injection_hours: ClassVar[int] = HOURS_PER_DAY
     sudden_drop_hours: ClassVar[int] = 6
     sudden_drop_fraction: ClassVar[float] = 0.2
     level_shift_fraction: ClassVar[float] = 0.1
+
+    @property
+    def scored_on(self) -> ScoredOn:
+        return InjectedWindows(self)
 
     def inject(self, load_history: pd.DataFrame, kind: str) -> pd.DataFrame:
         """``load_history`` with one synthetic anomaly in the ``injection_hours`` ending at its last hour.
@@ -469,9 +672,7 @@ def _scorable_pairs(
 ) -> pd.DataFrame:
     """Pairs with actual load at the target and a lead within ``1..max_lead_hours``."""
     targets = pd.DatetimeIndex(pd.to_datetime(predictions[DATETIME_COL]))
-    lead = (targets - pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))) // pd.Timedelta(
-        hours=1
-    )
+    lead = (targets - pd.DatetimeIndex(pd.to_datetime(predictions[ORIGIN_COL]))) // _ONE_HOUR
     pairs = predictions.assign(
         **{
             LEAD_HOURS_COL: np.asarray(lead),
@@ -480,6 +681,16 @@ def _scorable_pairs(
     )
     in_range = pairs[LEAD_HOURS_COL].between(1, max_lead_hours)
     return pairs[in_range].dropna(subset=[LOAD_MW_COL])
+
+
+def _frames(
+    by_origin: Mapping[pd.Timestamp, pd.DataFrame], origins: Set[pd.Timestamp]
+) -> pd.DataFrame:
+    """The frames at ``origins`` in one, oldest origin first."""
+    frames = [frame for origin, frame in sorted(by_origin.items()) if origin in origins]
+    if not frames:
+        return pd.DataFrame(columns=[ORIGIN_COL, DATETIME_COL])
+    return pd.concat(frames, ignore_index=True)
 
 
 def _flagged_fraction(verdicts: pd.DataFrame) -> float:

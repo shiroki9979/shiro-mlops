@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-29
+> - Last Updated: 2026-12-30
 
 ---
 
@@ -253,7 +253,12 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 - `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
 - `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
-- `scored_on`（`ScoredOn`）：評分器比較的是什麼，閘門依它決定怎麼預測與配對（§8.1）。負載曲線與高負載預警為 `forecast_pairs`（每個提前時數的預測對目標小時的實際負載），異常旗標為 `injected_windows`（每個起點最新的時間窗，乾淨的與注入各種合成異常的）。新增同一種的契約只需在本模組定義；新的種類另要在閘門加上對應的評分方式。
+- `scored_on`（`ScoredOn`）：評分器比較的是什麼。閘門只經這個介面預測、配對與評分（§8.1），不依契約種類分支。負載曲線與高負載預警為 `ForecastPairs`（每個提前時數的預測對目標小時的實際負載），異常旗標為 `InjectedWindows`（每個起點最新的時間窗，乾淨的與注入各種合成異常的）。新增契約或新的種類都只需在本模組定義，不必修改閘門的評分程式；只有新的種類要讓模型在改動負載歷史以外的條件下另外預測時，才要擴充 `injections` 與閘門。介面只收時數與記憶體內的 DataFrame：
+  - `horizon_hours(hours_with_load)`：負載起點之後有幾個小時已有實際負載時，要預測幾個小時。
+  - `injections`：模型另要在哪些改動過的負載歷史上預測，名稱對應改動的函式；`ForecastPairs` 沒有，`InjectedWindows` 為每種合成異常的 `inject`。
+  - `naive_reach(last_leads)`：naive 基準在每個起點涵蓋的目標小時。
+  - `pair_days(predicted, last_leads, actual_load)`：每個要有配對的項目，在幾個不同日期的起點上有配對。`ForecastPairs` 的項目是每個 serving 到得了的提前時數，配對規則與評分器共用同一份實作；`InjectedWindows` 只有一項，即有預測的起點。沒有任何起點時結果可能是空的；要幾天才夠、沒有起點算不算足夠由閘門決定。
+  - `score(predictions, origins, actual_load)` 與 `naive_score(...)`：模型與 naive 基準在同一組起點上的分數；`predictions` 為 `OriginPredictions(predicted, injected)`，以起點所在小時為鍵。
 - `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
 - `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
 - `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`tasks/monitoring.py` 的 `monitor_serving`）以這條規則判定重播現役模型得到的分數，核心指標另以契約的 `core_metric` 為鍵放進 `metrics`；評估窗撐不起核心指標時不判定（[Dagster 排程](dagster-schedules.md) 的「監控報告」）。
@@ -405,9 +410,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 ### 8.1 評估窗與評分
 
 - **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
-- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有有負載起點的起點、serving 到得了而且有實際負載的每個目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。兩次檢查由 `pair_sufficiency(contract, last_leads, candidate, opponent, actual) -> PairSufficiency(enough_window, enough_pairs)` 一起算出，只收記憶體內的資料；兩次檢查因對手是 naive 基準或模型而有的差異，只在那裡分支。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
-- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從 `ServingAnchor`（§3）在 `as_of=T` 取得的負載起點（錨點）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。起點到得了的最後一個提前時數是 `last_lead_hour(max_horizon_hours)`；要求配對的提前時數是 1 到評估的起點中最遠的那一個。起點當下沒有任何已知負載，或負載起點過舊時，`ServingAnchor` 拒絕它：雙方都以同一個原因記為被拒，它不列入配對檢查；沒有任何有錨點的起點時配對不足。雙方的錨點相同，宣告相同輸入時共用一次讀取。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另以 §5 的 `inject` 對負載歷史注入三種合成異常各評分一次。`ServingAnchor` 或預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
-- **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
+- **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有有負載起點的起點、serving 到得了而且有實際負載的每個目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。哪些列算是配對由契約的 `scored_on.pair_days`（§5）回答，天數門檻與檢查的順序屬於閘門。兩次檢查由 `pair_sufficiency(contract, last_leads, candidate, opponent, actual) -> PairSufficiency(enough_window, enough_pairs)` 一起算出，只收記憶體內的資料；兩次檢查因對手是 naive 基準或模型而有的差異，只在那裡分支。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
+- **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從 `ServingAnchor`（§3）在 `as_of=T` 取得的負載起點（錨點）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。起點到得了的最後一個提前時數是 `last_lead_hour(max_horizon_hours)`；要求配對的提前時數是 1 到評估的起點中最遠的那一個。起點當下沒有任何已知負載，或負載起點過舊時，`ServingAnchor` 拒絕它：雙方都以同一個原因記為被拒，它不列入配對檢查；沒有任何有錨點的起點時配對不足。雙方的錨點相同，宣告相同輸入時共用一次讀取。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另依 §5 的 `scored_on.injections` 對負載歷史注入三種合成異常各評分一次。`ServingAnchor` 或預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
+- **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準由契約的 `scored_on.naive_score`（§5）在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
 
 ### 8.2 勝出規則（`judge`）
 
