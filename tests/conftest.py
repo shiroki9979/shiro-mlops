@@ -1,5 +1,8 @@
 """Pytest shared fixtures."""
 
+import tests.settings_isolation  # noqa: F401
+
+# isort: split
 import json
 import os
 import sqlite3
