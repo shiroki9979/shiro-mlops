@@ -31,6 +31,9 @@ Older docs and ADRs cite tickets as `TICKET-<nnn>`; those issues keep the ID as 
 
 The `gh issue` and `gh pr` commands in this file need GraphQL, which Claude Code cloud sessions refuse. There, use the REST equivalent through `gh api`, e.g. `gh api repos/<owner>/<repo>/issues/<number>`.
 
+- **Links written from a cloud session**: issue bodies, comments and milestone descriptions written from a Claude Code cloud session are altered on the way out. When a URL and the text after it run 150 bytes or more without whitespace, part of that run is stored inside backticks and the link no longer renders (148 bytes passes). Chinese text has no spaces, so a link followed directly by a sentence, or several links joined by `、`, crosses the limit.
+  - Put a space after the link's closing `)`, or after the punctuation that follows it: `[B1](<url>) （依抓取時刻…`, `[#621](<url>)、 [#625](<url>)`.
+  - After writing, read the result back as HTML and check that no URL sits inside `<code>`: `gh api -H "Accept: application/vnd.github.html+json" repos/<owner>/<repo>/issues/comments/<id> --jq .body_html`.
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
 - **Assign to a milestone**: `gh issue create --milestone "M<n>: <name>" ...` or `gh issue edit <number> --milestone "M<n>: <name>"`. REST takes GitHub's own milestone number, which differs from `M<n>`: find it with `gh api repos/<owner>/<repo>/milestones --jq '.[] | {number, title}'`, then `gh api -X PATCH repos/<owner>/<repo>/issues/<number> -F milestone=<milestone-number>`.
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
