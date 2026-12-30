@@ -75,7 +75,7 @@ function toDataExplorerError(error: unknown): DataExplorerError {
   return new DataExplorerError('other', error instanceof Error ? error.message : String(error))
 }
 
-async function dataExplorerRequest<T>(endpoint: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<T> {
+async function dataExplorerRequest<T>(endpoint: string, schema: z.ZodType<T>): Promise<T> {
   try {
     return await request<T>(endpoint, { method: 'GET' }, schema)
   } catch (error) {

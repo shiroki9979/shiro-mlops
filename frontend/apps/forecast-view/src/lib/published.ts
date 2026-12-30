@@ -15,7 +15,7 @@ export class PublishedReadError extends Error {
 // PublishedReadError.
 export async function readPublished<T>(
   fileName: string,
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  schema: z.ZodType<T>,
 ): Promise<T> {
   let body: unknown
   try {
