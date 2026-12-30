@@ -199,7 +199,7 @@ function declaredFilterValues(dataset: ExplorerDatasetConfig, search: Record<str
   )
 }
 
-// SYNC(src/shiro_mlops/service/data_explorer/values.py): is_truthy.
+// SYNC(src/shiro_mlops/service/data_explorer/values.py): parse_flag.
 const TRUTHY_VALUES = new Set(['1', 'on', 't', 'true', 'y', 'yes'])
 
 function isTruthy(value: unknown): boolean {

@@ -2,8 +2,8 @@
 
 A dataset states its relation, time column, keyset sort, filters, projection, gap and status
 policies once; the list, cursor, series and status seams derive their SQL, bound filters,
-accepted parameters and missing slots from it, so a filter declared here cannot be
-silently dropped by one of them.
+accepted parameters and missing slots from it, and the list and series endpoints their paths
+and OpenAPI parameters, so a filter declared here cannot be silently dropped by one of them.
 """
 
 from __future__ import annotations
@@ -14,8 +14,13 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
-from shiro_mlops.service.data_explorer.series import SeriesOptions, series_flag_conflicts
+from shiro_mlops.service.data_explorer.series import (
+    SeriesOptions,
+    series_flag_conflicts,
+    undeclared_series_defaults,
+)
 from shiro_mlops.service.data_explorer.timefmt import parse_request_storage_time
+from shiro_mlops.service.data_explorer.values import parse_flag
 
 if TYPE_CHECKING:
     from shiro_mlops.service.data_explorer.db import ExplorerDb
@@ -50,6 +55,9 @@ class Filter:
     def clause(self, db: ExplorerDb, value: str) -> Clauses:
         """Validate `value` and return the WHERE clauses that apply it."""
         raise NotImplementedError
+
+    def validate_before_version(self, value: str) -> None:
+        """Refuse a `value` version resolution could not read; other filters wait for `clause`."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -108,10 +116,19 @@ class JsonContains(Filter):
 
 @dataclass(frozen=True, kw_only=True)
 class Flag(Filter):
-    """A switch read by the dataset's version resolution; it adds no SQL of its own."""
+    """A switch read by the dataset's version resolution; it adds no SQL of its own.
+
+    Version resolution runs before any `clause`, so its value is refused before that.
+    """
 
     def clause(self, db: ExplorerDb, value: str) -> Clauses:
         return [], {}
+
+    def validate_before_version(self, value: str) -> None:
+        try:
+            parse_flag(value)
+        except ValueError as exc:
+            raise ExplorerQueryError(f"{self.name} must be a boolean") from exc
 
 
 @dataclass(frozen=True)
@@ -239,6 +256,11 @@ class VersionResolver(Protocol):
 class Dataset:
     """Everything the explorer knows about one dataset.
 
+    `href` is the console page `GET /data/status` links to, without the console's base path;
+    `api_path` is the list endpoint, which the console page need not mirror: both CWA audits
+    share one page. The series endpoint is `api_path` plus `/series`. `list_description` is the
+    list endpoint's OpenAPI description.
+
     `relation` is what every list, series and gap read selects from: a table name, or a
     parenthesised derived relation with an alias when a column is judged rather than
     stored. `sort` is the newest-first keyset; its first column is `time_column`, and every sort
@@ -260,6 +282,9 @@ class Dataset:
     id: str
     label: str
     href: str
+    # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): apiPath per dataset, and seriesApiPath, which adds `/series`.
+    api_path: str
+    list_description: str
     # SYNC(frontend/apps/engineering-console/src/components/data-explorer/catalog.ts): maxDays and cadenceSeconds per dataset.
     cadence: timedelta
     max_days: int
@@ -389,6 +414,7 @@ def _declaration_problems(dataset: Dataset) -> list[str]:
         )
     if dataset.series is not None:
         problems.extend(series_flag_conflicts(dataset.series))
+        problems.extend(undeclared_series_defaults(dataset.series))
         if (
             dataset.gaps is not None
             and dataset.series.gap_fill

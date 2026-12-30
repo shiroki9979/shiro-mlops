@@ -52,13 +52,21 @@ class ListRequest(NamedTuple):
 
 
 def validate_list_request(dataset: Dataset, query: Mapping[str, str]) -> ListRequest:
-    """Reject undeclared parameters, then validate the whole cursor or, without one, the
-    window, before any database read: a version resolver reads the database to pin a version."""
+    """Reject undeclared parameters and unreadable switches, then validate the whole cursor or,
+    without one, the window, before any database read: a version resolver reads the switches,
+    then the database, to pin a version."""
     params = list_params(dataset, query)
+    _validate_before_version(dataset, params)
     cursor_filters = _validate_cursor(dataset, params)
     if cursor_filters is None:
         resolve_window(params.get("start"), params.get("end"), dataset.max_days)
     return ListRequest(params, cursor_filters)
+
+
+def _validate_before_version(dataset: Dataset, params: Mapping[str, str]) -> None:
+    for item in dataset.filters:
+        if item.name in params:
+            item.validate_before_version(params[item.name])
 
 
 def _validate_cursor(dataset: Dataset, params: dict[str, str]) -> dict[str, Any] | None:
