@@ -1,7 +1,7 @@
 # ADR-0019：模型隨附宣告說明自己的輸入與產出，預測程式留在平台並依宣告執行
 
 > - Created: 2026-11-28
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-30
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0003](0003-recursive-multi-step-forecasting.md)、[ADR-0010](0010-persist-models-in-native-non-executable-formats.md)、[ADR-0012](0012-combine-weather-reference-points-into-weighted-weather.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0018](0018-access-research-data-through-data-freezes-and-knowledge-time.md)、[ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md)、[模型交付包的三層形狀契約](../explanation/three-layer-handoff-shape-contract.md)、[研究空間契約](../reference/lab.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -162,5 +162,5 @@ serving、就緒檢查與 smoke check 的輸入需求，一律從**現役模型*
 - 部分取代 [ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)：「更換模型家族須新增任務類型、另立 ADR」由 §2.2 取代；研究結論的採用路徑除了修改任務設定的訓練配方之外，新增交付成品一途（[ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md)）。
 - [ADR-0010](0010-persist-models-in-native-non-executable-formats.md) 的「模型家族」指估計器種類；本 ADR 的註冊單位一律稱任務類型。
 - 決策經 2026-11-24 至 2026-11-27 的設計討論定案（地圖 [GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)，子票 [#275](https://github.com/shiroki9979/shiro-mlops/issues/275)、[#277](https://github.com/shiroki9979/shiro-mlops/issues/277)、[#279](https://github.com/shiroki9979/shiro-mlops/issues/279)、[#388](https://github.com/shiroki9979/shiro-mlops/issues/388)），事實來源為 [#271](https://github.com/shiroki9979/shiro-mlops/issues/271) 的盤點。健康判定規則歸輸出契約，採用[業界用語調查](../research/2026-11-27-ml-governance-terminology.md) §6 的建議。
-- 實作追蹤：[ROADMAP M11](../ROADMAP.md)、[GitHub #456](https://github.com/shiroki9979/shiro-mlops/issues/456)。
+- 實作追蹤：里程碑 M11、[GitHub #456](https://github.com/shiroki9979/shiro-mlops/issues/456)。
 - 2026-12-02：M11 落地後只更新指標，決策不變：§2 開頭指向的研究空間契約 §6 草案已全部落地並刪除，連結改指 ML 任務設定 §1、§6 與 §7。

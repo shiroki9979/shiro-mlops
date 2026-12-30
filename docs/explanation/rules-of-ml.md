@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-28
+> - Last Updated: 2026-12-30
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -48,7 +48,7 @@
 
 簡單的手段用盡之前不要偏離這條路線；每增加一分複雜度，之後的每次推出都會變慢。
 
-本專案的里程碑順序與這條路線一致：先以 M6 重建全台逐時實際負載、讓訓練與排程跑通，再以 M7 把任務抽象經三個實際任務驗證，加權天氣與放假日等新特徵（M3）要等滾動起點回測贏過基線才採用（[ROADMAP](../ROADMAP.md)）。
+本專案的里程碑順序與這條路線一致：先以 M6 重建全台逐時實際負載、讓訓練與排程跑通，再以 M7 把任務抽象經三個實際任務驗證，加權天氣與放假日等新特徵（M3）要等滾動起點回測贏過基線才採用（[GitHub #95](https://github.com/shiroki9979/shiro-mlops/issues/95)）。
 
 原文把系統的生命週期分為三期，第 4 節沿用這個分期：
 
@@ -294,7 +294,7 @@
 原文：*Be aware that identical short-term behavior does not imply identical long-term behavior.*
 
 - **要點**：新系統在並排比較與 A/B 測試中與舊系統幾乎一樣，推出後仍可能出現長期才看得到的差異；原文的例子是只依各文件自身歷史排序的系統，永遠學不會展示新內容。要了解長期行為，只能讓它以上線後取得的資料訓練，這很困難。
-- **對照（部分落實）**：本專案的長期風險來自季節與遞迴。訓練資料只涵蓋數週時，評估起點都落在同一季，夏季冷氣負載等型態要到季節轉換才看得到；遞迴預報的誤差隨步數累積，長視界的表現與前幾步不同（[ADR-0003](../adr/0003-recursive-multi-step-forecasting.md)）。已有的緩解是 M3 採用研究要求評估起點涵蓋至少 7 個日曆日（[ROADMAP](../ROADMAP.md)），以及依提前時數分組的 MAPE。季節轉換的影響只能靠持續累積的預報實績觀察。
+- **對照（部分落實）**：本專案的長期風險來自季節與遞迴。訓練資料只涵蓋數週時，評估起點都落在同一季，夏季冷氣負載等型態要到季節轉換才看得到；遞迴預報的誤差隨步數累積，長視界的表現與前幾步不同（[ADR-0003](../adr/0003-recursive-multi-step-forecasting.md)）。已有的緩解是 M3 採用研究要求評估起點涵蓋至少 7 個日曆日（[GitHub #95](https://github.com/shiroki9979/shiro-mlops/issues/95)），以及依提前時數分組的 MAPE。季節轉換的影響只能靠持續累積的預報實績觀察。
 
 ### 4.7 Phase II：訓練與 serving 偏差（Rule 29–37）
 

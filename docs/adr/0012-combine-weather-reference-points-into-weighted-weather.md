@@ -1,7 +1,7 @@
 # ADR-0012：以加權天氣合成多氣象代表點
 
 > - Created: 2026-11-16
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-30
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0009](0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -65,6 +65,6 @@
 ## 5. Notes
 
 - 決策經 2026-11-16 的設計訪談定案。
-- 實作追蹤：[ROADMAP M3](../ROADMAP.md)、[GitHub #95](https://github.com/shiroki9979/shiro-mlops/issues/95)（切片 #96–#98）。
+- 實作追蹤：里程碑 M3、[GitHub #95](https://github.com/shiroki9979/shiro-mlops/issues/95)（切片 #96–#98）。
 - 採用與否依 lab 的滾動起點回測判定：評估起點至少涵蓋 7 個日曆日，且整體 MAPE 低於基線。
 - 2026-11-16 實作註記：原訂「訓練表保留逐點觀測、於特徵組裝時加權」，實作時發現三個任務類型的觀測對齊規則不同，經確認改為 runner 依整點加權（見候選方案 G）。
