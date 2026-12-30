@@ -5,8 +5,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from dagster import AssetMaterialization, Definitions, build_schedule_context
+from dagster import Definitions, build_schedule_context
 from dagster._core.errors import ScheduleExecutionError
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -15,12 +17,12 @@ from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_
 from shiro_mlops.pipelines.schedules import CWA_INGESTION_ASSETS, TAIPOWER_REALTIME_SNAPSHOT_ASSETS
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_versions import ModelVersions
 from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     ModelHost,
     derived_hourly_load,
     install_model_double,
+    make_model_store_unreadable,
     selected_asset_names,
     task_jobs,
     write_derived_load,
@@ -93,6 +95,34 @@ def test_training_skips_with_accumulation_reason_during_cold_start(
     assert "24 required" in execution.skip_message
 
 
+def test_training_skips_while_legacy_rows_remain_although_accumulation_is_met(
+    legacy_upgraded_engine: Engine, dagster_instance, min_hours: int
+) -> None:
+    write_derived_load(legacy_upgraded_engine, derived_hourly_load(min_hours, LAST_HOUR))
+
+    execution = _tick(
+        NAMES.training_schedule,
+        TimeSeriesRepository(engine=legacy_upgraded_engine),
+        dagster_instance,
+    )
+
+    assert execution.run_requests == []
+    assert "legacy rows" in execution.skip_message
+
+
+def test_training_skips_when_accumulation_falls_short_again_while_a_model_serves(
+    test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
+) -> None:
+    """For example after ``min_training_hours`` is raised: the stage stays serving, training skips."""
+    write_derived_load(test_repo.engine, derived_hourly_load(min_hours - 1, LAST_HOUR))
+    install_model_double(model_host)
+
+    execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
+
+    assert execution.run_requests == []
+    assert "23 valid hourly observations" in execution.skip_message
+
+
 def test_training_triggers_once_accumulation_is_sufficient(
     test_repo: TimeSeriesRepository, dagster_instance, min_hours: int
 ) -> None:
@@ -154,7 +184,6 @@ def test_task_schedules_tag_the_run_with_their_taiwan_local_tick(
 ) -> None:
     """The tick reaches features and monitoring as a run tag, never as config an operator could type in."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    dagster_instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
 
     [request] = _tick(schedule_name, test_repo, dagster_instance).run_requests
 
@@ -172,7 +201,6 @@ def test_task_schedules_without_tick_time_request_an_untagged_undeduplicated_run
 ) -> None:
     """Manual schedule evaluation has no tick for run-key deduplication and must still succeed."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    dagster_instance.report_runless_asset_event(AssetMaterialization(NAMES.model))
     context = build_schedule_context(
         instance=dagster_instance, resources={"time_series_repo": test_repo}
     )
@@ -196,7 +224,7 @@ def test_monitoring_runs_every_tick_without_a_model_or_accumulation(
 def test_training_runs_whatever_the_model_state_once_accumulation_is_met(
     test_repo: TimeSeriesRepository, dagster_instance, min_hours: int, model_host: ModelHost
 ) -> None:
-    """Retraining is the remedy for a mismatch, so the training schedule never waits on it."""
+    """The training schedule reads the minimum accumulation alone, so a serving model does not stop it."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
     install_model_double(model_host)
 
@@ -205,20 +233,17 @@ def test_training_runs_whatever_the_model_state_once_accumulation_is_met(
     assert len(execution.run_requests) == 1
 
 
-def _unreadable(*_args, **_kwargs):
-    raise RuntimeError("cannot read")
-
-
-def test_training_reads_only_the_accumulation_gate(
+def test_training_reads_only_the_minimum_accumulation(
     test_repo: TimeSeriesRepository,
     dagster_instance,
     min_hours: int,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_models_dir: Path,
 ) -> None:
-    """An unreadable training record or model directory cannot break the training tick."""
+    """Unreadable gate verdicts and an unreadable model store cannot break the training tick."""
     write_derived_load(test_repo.engine, derived_hourly_load(min_hours, LAST_HOUR))
-    monkeypatch.setattr(dagster_instance, "get_latest_materialization_event", _unreadable)
-    monkeypatch.setattr(ModelVersions, "serving_model_is_stored", _unreadable)
+    with test_repo.engine.begin() as connection:
+        connection.execute(text("DROP TABLE gate_verdict"))
+    make_model_store_unreadable(isolated_models_dir)
 
     execution = _tick(NAMES.training_schedule, test_repo, dagster_instance)
 
