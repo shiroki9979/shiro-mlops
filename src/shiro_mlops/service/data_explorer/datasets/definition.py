@@ -160,6 +160,9 @@ class GapPolicy:
     A slot is due once it has happened and `slot_lag` plus the dataset's `ingestion_grace`
     have passed since it started. A row fills the slot it falls in, or with `exact_instant`
     only the slot it is stamped at.
+
+    `slot_lag` is for rows that label the period they summarise: an hourly load row cannot be
+    due before its hour has ended. It counts towards `Dataset.arrival_lag`.
     """
 
     exact_instant: bool = False
@@ -272,8 +275,8 @@ class Dataset:
     relation and time column). `update_interval` is how often the source brings a newer
     instant, by default `cadence`: a forecast version is charted hourly but released every few
     hours. `ingestion_grace` is how long after an instant is due its scheduled ingestion may
-    still be storing it: status freshness, list gaps and chart gap-fill all wait that long.
-    `arrival_lag` is the whole wait from an instant to its stored row.
+    still be storing it. `arrival_lag` is the whole wait from an instant to its stored row:
+    status freshness, list gaps and chart gap-fill all wait that long.
     `series` declares the chart series endpoint, and `resolve_version`
     resolves the forecast version both list and series read. Inconsistent declarations
     raise `ValueError`.
@@ -328,7 +331,10 @@ class Dataset:
 
     @property
     def arrival_lag(self) -> timedelta:
-        """How long after its instant a row is expected stored: the gap `slot_lag` plus grace."""
+        """How long after its instant a row is expected stored.
+
+        `ingestion_grace`, plus the gap policy's `slot_lag` when the dataset declares one.
+        """
         slot_lag = self.gaps.slot_lag if self.gaps is not None else timedelta(0)
         return slot_lag + self.ingestion_grace
 
@@ -415,10 +421,4 @@ def _declaration_problems(dataset: Dataset) -> list[str]:
     if dataset.series is not None:
         problems.extend(series_flag_conflicts(dataset.series))
         problems.extend(undeclared_series_defaults(dataset.series))
-        if (
-            dataset.gaps is not None
-            and dataset.series.gap_fill
-            and dataset.gaps.slot_lag != dataset.series.slot_lag
-        ):
-            problems.append("gaps and series must share slot_lag")
     return problems
