@@ -161,9 +161,8 @@ class GapPolicy:
     have passed since it started. A row fills the slot it falls in, or with `exact_instant`
     only the slot it is stamped at.
 
-    `slot_lag` is for rows that label the period they summarise: an hourly load row is due
-    only once its hour has ended. Through `Dataset.arrival_lag` it also delays chart gap-fill
-    and status freshness.
+    `slot_lag` is for rows that label the period they summarise: an hourly load row cannot be
+    due before its hour has ended. It counts towards `Dataset.arrival_lag`.
     """
 
     exact_instant: bool = False
