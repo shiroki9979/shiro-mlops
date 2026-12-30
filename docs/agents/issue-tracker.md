@@ -1,7 +1,7 @@
 # Issue tracker: GitHub
 
 > - Created: 2026-08-25
-> - Last Updated: 2026-12-29
+> - Last Updated: 2026-12-30
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
@@ -15,11 +15,15 @@ Each kind of information has exactly one home, so nothing has to be kept in sync
 | Dependencies between tickets | GitHub native issue dependencies; where they can't be set, a `Blocked by: #<n>, #<n>` line at the top of the body (see **Blocking** below). |
 | Whether a ticket's code is delivered | The issue's open/closed state. |
 | Whether a milestone works in the running environment | An **operational acceptance** issue (below). |
-| Milestone goals, acceptance criteria, cross-milestone priority and its reasons | [`docs/ROADMAP.md`](../ROADMAP.md). It carries no status column and no ticket bodies. |
+| Which milestones are unfinished, what belongs to each, and progress | [GitHub Milestones](https://github.com/shiroki9979/shiro-mlops/milestones) (see **Milestones** below). |
+| Milestone goals, scope and acceptance criteria | The milestone's tracking issue; criteria proven in the running environment go in its operational acceptance issue. |
+| Order between milestones, and why | Native issue dependencies between the issues that wait on each other; the reason goes in the blocked issue's body. |
 | What the system does now: schemas, API, schedules, task config | [`docs/reference/`](../reference/), changed in the same PR as the code it describes. |
 | Why a hard-to-reverse choice was made | [`docs/adr/`](../adr/). |
 
-**Operational acceptance (營運驗收)**: closing a ticket only means its code merged. When a milestone also has to be proven with production data in the running environment (an accumulation threshold reached, a first training run, `/ready` returning 200), open a separate issue titled `[營運驗收] <milestone>: <what is proven>` with the label `ops-acceptance`. Its body states the threshold, the steps, and a checklist of evidence; the evidence (command output, run IDs, responses) is posted as comments, and the issue is closed only once the evidence is in. Keep it standalone rather than a sub-issue of an already-closed tracking issue, and link it from the milestone row in `docs/ROADMAP.md`.
+**Operational acceptance (營運驗收)**: closing a ticket only means its code merged. When a milestone also has to be proven with production data in the running environment (an accumulation threshold reached, a first training run, `/ready` returning 200), open a separate issue titled `[營運驗收] <milestone>: <what is proven>` with the label `ops-acceptance`. Its body states the threshold, the steps, and a checklist of evidence; the evidence (command output, run IDs, responses) is posted as comments, and the issue is closed only once the evidence is in. Keep it standalone rather than a sub-issue of an already-closed tracking issue, and assign it to the milestone it proves.
+
+**Milestones**: one GitHub milestone per unfinished `M<n>`, titled `M<n>: <name>`. Its description is a one-sentence goal plus links to the tracking and operational acceptance issues; the criteria themselves stay in those issues. Assign the tracking issue, every sub-issue and the operational acceptance issues to it, including ones opened later. Close the milestone once all of them are closed: a closed tracking issue alone means the code merged, not that the milestone is proven. M1, M2, M5, M8 and M9 finished before milestones moved to GitHub and have none, so the next new milestone is M13.
 
 Older docs and ADRs cite tickets as `TICKET-<nnn>`; those issues keep the ID as a title prefix (e.g. `[TICKET-403] ...`), so searching the ID finds them. New tickets are referred to by issue number only.
 
@@ -28,6 +32,7 @@ Older docs and ADRs cite tickets as `TICKET-<nnn>`; those issues keep the ID as 
 The `gh issue` and `gh pr` commands in this file need GraphQL, which Claude Code cloud sessions refuse. There, use the REST equivalent through `gh api`, e.g. `gh api repos/<owner>/<repo>/issues/<number>`.
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
+- **Assign to a milestone**: `gh issue create --milestone "M<n>: <name>" ...` or `gh issue edit <number> --milestone "M<n>: <name>"`. REST takes GitHub's own milestone number, which differs from `M<n>`: find it with `gh api repos/<owner>/<repo>/milestones --jq '.[] | {number, title}'`, then `gh api -X PATCH repos/<owner>/<repo>/issues/<number> -F milestone=<milestone-number>`.
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
 - **List issues**: `gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
 - **Make an issue a sub-issue of a parent**: `gh issue create --parent <parent> ...`, or `gh issue edit <parent> --add-sub-issue <child>` afterwards (`gh` 2.94+). Older `gh`: `gh api --method POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` (database id, as in **Blocking** below). Without sub-issues, put `Part of #<parent>` at the top of the child body.

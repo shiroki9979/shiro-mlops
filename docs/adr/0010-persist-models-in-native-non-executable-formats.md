@@ -1,7 +1,7 @@
 # ADR-0010：模型以原生非執行格式保存
 
 > - Created: 2026-09-27
-> - Last Updated: 2026-11-28
+> - Last Updated: 2026-12-30
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0009](0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[資料契約 §5 Dagster Artifact 序列化與信任邊界](../reference/data-contracts.md#5-dagster-artifact-序列化與信任邊界)
@@ -51,5 +51,5 @@
 
 ## 5. Notes
 
-- 實作併入 ROADMAP M7 的任務類型介面切片（[GitHub #66](https://github.com/shiroki9979/shiro-mlops/issues/66)，見 ADR-0009）。
+- 實作併入里程碑 M7 的任務類型介面切片（[GitHub #66](https://github.com/shiroki9979/shiro-mlops/issues/66)，見 ADR-0009）。
 - 2026-11-28：適用範圍、§4 Compliance 與 §3 延後項目中的「完整性雜湊」被 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) §2.7 取代：規則擴大到模型交付包並寫成精確定義，檢查改為靜態允許清單與執行期 audit hook 兩道測試，載入前先比對目錄雜湊；簽章仍延後。各格式的選擇照舊有效。正文不動。
