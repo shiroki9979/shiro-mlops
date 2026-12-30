@@ -18,7 +18,7 @@
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
         "recharts": "^2.15.1",
-        "zod": "^3.24.2",
+        "zod": "^4.6.6",
         "zustand": "^5.0.3"
     },
     "devDependencies": {
@@ -36,6 +36,6 @@
         "typescript": "~5.7.3",
         "vite": "^6.4.6",
         "vite-plugin-svgr": "^4.3.0",
-        "vitest": "^3.0.5"
+        "vitest": "^4.1.11"
     }
 }

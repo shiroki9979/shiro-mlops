@@ -1,7 +1,7 @@
 # shiro-mlops Frontend
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-30
 
 React 19 + TypeScript + Vite + TanStack 的 pnpm workspace，依 [ADR-0014](../docs/adr/0014-keep-engineering-console-local-and-split-frontend-apps.md) 拆成兩個應用與一個共用套件：
 
@@ -23,7 +23,7 @@ frontend/
 - **路由與狀態**：TanStack Router, TanStack Query v5, Zustand v5
 - **資料視覺化**：Recharts（預報檢視）
 - **樣式與元件**：Tailwind CSS v4, Radix UI Primitives, Lucide Icons, Sonner
-- **型別與驗證**：Zod v3
+- **型別與驗證**：Zod v4
 - **測試框架**：Vitest, React Testing Library, Mock Service Worker (MSW v2)
 
 ## 頁面導航架構

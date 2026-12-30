@@ -25,7 +25,7 @@ export class InvalidResponseError extends Error {
 export async function request<T>(
   endpoint: string,
   options: RequestInit = {},
-  schema?: z.ZodType<T, z.ZodTypeDef, unknown>,
+  schema?: z.ZodType<T>,
 ): Promise<T> {
   const url = `${API_BASE_URL}${endpoint}`
   const headers = new Headers(options.headers)
