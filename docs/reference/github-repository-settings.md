@@ -1,7 +1,7 @@
 # GitHub 儲存庫設定
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-11-27
+> - Last Updated: 2026-12-30
 
 ---
 
@@ -49,8 +49,8 @@ fork PR 的 workflow 執行時：
 | Dependabot | Dependabot alerts | 開啟 | 依賴項有已知漏洞時發出 alert。以 commit SHA 固定的 action、容器映像與 Terraform provider 都不會產生 alert，這些項目靠 version updates 收到更新 |
 | Dependabot | Malware alerts | 關閉 | 依賴項是已知惡意套件時發出 alert；要開時直接切換即可 |
 | Dependabot | Dependabot auto-triage rules | GitHub 預設規則（1 條） | 未自訂規則 |
-| Dependabot | Dependabot security updates | 關閉 | 單人維護的儲存庫只看 alert，再由人決定是否升級 |
-| Dependabot | Grouped security updates | 關閉 | 只在開啟 security updates 時有作用 |
+| Dependabot | Dependabot security updates | 開啟 | alert 有修正版時，Dependabot 自動開 PR 升到修正版，仍由人審查後合併。涵蓋 alert 涵蓋的所有 ecosystem，包括 `dependabot.yml` 沒列的 `uv` 與 `npm`。PR 的形式見下方 |
+| Dependabot | Grouped security updates | 開啟 | 同一 ecosystem 的 security updates 合成一個 PR，可跨多個目錄 |
 | Dependabot | Dependabot version updates | 開啟 | 由 [`.github/dependabot.yml`](../../.github/dependabot.yml) 設定：每月一次，同一 ecosystem 的更新合成一個 PR，避免大量更新 PR。涵蓋範圍見下方 |
 | Code Security | CodeQL analysis | Default setup | 語言由 GitHub 自動偵測；結果不列入 rulesets 的必要檢查 |
 | AI Scan | AI Scan for repositories、AI Scan for pull requests、Scan for AI applications | 關閉 | 會消耗 AI credits |
@@ -83,7 +83,19 @@ Dependabot PR 觸發的 workflow 拿不到 Actions secrets，只有唯讀的 `GI
 | Node | `frontend/package.json` 的 `engines.node` | `frontend/Dockerfile` 建置時比對 `engines.node`，Dependabot 更新 `node` 映像後，要在同一個 PR 調高 `engines.node`，否則 CI 的映像建置會失敗 |
 | Terraform CLI | `ci.yml` 的 `TERRAFORM_VERSION` | 無；須滿足兩層 `main.tf` 的 `required_version` |
 
-升級步驟：action 的 SHA 與映像 digest 見 `scripts/check_conventions.py` 中 `action-pins` 與 `docker-pins` 的說明；provider lock 檔見 [Terraform state 與部署權責](terraform-state-and-deployment.md)。Python 與前端套件（`uv.lock`、`pnpm-lock.yaml`）不在 version updates 範圍內，只靠 alerts。
+升級步驟：action 的 SHA 與映像 digest 見 `scripts/check_conventions.py` 中 `action-pins` 與 `docker-pins` 的說明；provider lock 檔見 [Terraform state 與部署權責](terraform-state-and-deployment.md)。Python 與前端套件（`uv.lock`、`pnpm-lock.yaml`）不在 version updates 範圍內，只在出現 alert 時由 security updates 開 PR。
+
+### Dependabot security updates 的 PR
+
+security updates 依 alert 開 PR，不照 version updates 的排程，也不受 `cooldown` 限制。PR 開在預設分支 `dev`。`dependabot.yml` 沒有列出的 ecosystem（`uv`、`npm`）沿用 GitHub 的預設值，PR 形式和 version updates 不同：
+
+| 項目 | version updates | security updates（`uv`、`npm`） |
+| :--- | :--- | :--- |
+| commit 訊息 | `build(deps): ...` | `chore(deps): ...`，只動 dev 依賴時為 `chore(deps-dev): ...` |
+| 標籤 | 不加 | `dependencies`，加上 ecosystem 標籤（`python:uv`、`javascript`）。這些標籤不在 [triage 標籤](../agents/triage-labels.md)裡 |
+| 分組 | 依 `groups` 設定 | 同一 ecosystem 一個 PR，標題為 `Bump the <ecosystem> group across <n> directories with <m> updates` |
+
+合成的 PR 可能帶有 major 升級，Dependabot 只改版本與 lock 檔，不改程式碼。例如 #618 把 zod 與 vitest 都由 3 升到 4，型別檢查與測試失敗，程式修正在 #622 補上後才合併。
 
 ## 4. 維護者帳號
 
