@@ -61,7 +61,7 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 
 | 角色 | 名稱（輸出） | 信任的 `sub` | 權限 |
 | :--- | :--- | :--- | :--- |
-| plan 角色（bootstrap 層） | `shiro-mlops-terraform-plan`（`terraform_plan_role_arn`） | `repo:shiroki9979/shiro-mlops:pull_request` | AWS 託管 `ReadOnlyAccess`；inline policy `shiro-mlops-terraform-plan-state` 允許 state bucket 的 `s3:ListBucket` 與三層 state key 的 `s3:GetObject`；inline policy `shiro-mlops-terraform-plan-data-denials` 只有下方「資料層的 Deny」中兩個角色共用的四項。沒有任何寫入權限，也沒有 lockfile 權限 |
+| plan 角色（bootstrap 層） | `shiro-mlops-terraform-plan`（`terraform_plan_role_arn`） | `repo:shiroki9979/shiro-mlops:pull_request` | AWS 託管 `ReadOnlyAccess`；inline policy `shiro-mlops-terraform-plan-state` 允許 state bucket 的 `s3:ListBucket` 與三層 state key 的 `s3:GetObject`；inline policy `shiro-mlops-terraform-plan-data-denials` 只有下方「資料層的 Deny」中兩個角色共用的五項。沒有任何寫入權限，也沒有 lockfile 權限 |
 | apply 角色（bootstrap 層） | `shiro-mlops-terraform-apply`（`terraform_apply_role_arn`） | `repo:shiroki9979/shiro-mlops:ref:refs/heads/main` | 見下方 |
 | 網站上傳角色（主設定） | `shiro-mlops-site-deploy`（`site_deploy_role_arn`） | 同 apply 角色 | 只能列出、寫入與刪除預報檢視 bucket 的 `site/*`（[預報檢視的雲端託管 §1](forecast-view-hosting.md#1-s3-配置與寫入權限)） |
 
@@ -80,7 +80,7 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
   | `DenyStateBucketChanges` | Deny | state bucket 本身除 `s3:ListBucket` 以外的所有動作：刪除 bucket、修改 versioning、加密、public access block、bucket policy 等設定 |
   | `DenyOidcProviderChanges` | Deny | OIDC provider 除 `iam:GetOpenIDConnectProvider` 與 `iam:ListOpenIDConnectProviderTags` 以外的所有動作 |
   | `DenyBootstrapRoles` | Deny | plan 與 apply 角色本身的 `iam:*` |
-  | `DenyDataBucketChanges` 等六項 | Deny | 見下方「資料層的 Deny」 |
+  | `DenyDataBucketChanges` 等七項 | Deny | 見下方「資料層的 Deny」 |
 
   `LookUpOidcProvider` 是 IAM 權限「只限 `shiro-mlops-*`」以外刻意加上的例外：主設定的 data source 依 URL 查找 OIDC provider 時須列出帳號內所有 provider，這三個動作都是唯讀，且無法限定在 `shiro-mlops-*` 名稱的資源上，因此 `Resource` 為 `*`；provider 的修改仍由 `DenyOidcProviderChanges` 禁止。
 
@@ -98,12 +98,14 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 | `DenyDataParameterValues` | plan、apply | `ssm:GetParameter`、`ssm:GetParameters`、`ssm:GetParametersByPath`、`ssm:GetParameterHistory` | `/shiro-mlops/data` 路徑本身與其下的參數，任何區域 |
 | `DenyParameterPathReads` | plan、apply | `ssm:GetParametersByPath` | 所有路徑 |
 | `DenyDataLambdaLogEvents` | plan、apply | `logs:GetLogEvents`、`logs:FilterLogEvents`、`logs:StartQuery`、`logs:StartLiveTail` | log group `/aws/lambda/shiro-mlops-data-*` 與其 log stream，任何區域 |
+| `DenyLogQueryResults` | plan、apply | `logs:GetQueryResults`、`logs:GetLogRecord` | 所有資源 |
 | `DenyDataLayerIam` | apply | `iam:*` | 名稱為 `shiro-mlops-data-*` 的 user、role 與 policy |
 
 - **`DenyParameterPathReads`**：對上層路徑（`/` 或 `/shiro-mlops`）遞迴呼叫 `GetParametersByPath` 會回傳下層的參數，AWS 不逐一檢查下層參數的權限，只擋 `/shiro-mlops/data/*` 擋不住這條路。Terraform 不為任何一層呼叫它，因此對所有路徑禁止。
+- **`DenyLogQueryResults`**：Logs Insights 查詢的結果含 log 事件，`ReadOnlyAccess` 允許這兩個動作；管理員查過資料層 Lambda 的 log group 後，查詢結果裡就有它的 log 行。這兩個動作的請求只帶查詢 ID 或紀錄指標，不帶 log group 名稱，因此對所有資源禁止，不依賴 AWS 如何把請求對應到 log group。Terraform 不為任何一層呼叫它們。
 - **刻意不擋的**：plan 角色讀取原始回應的物件（公開資料）；兩個角色讀取資料 bucket、參數與 log group 的設定，例如 `s3:GetBucketPolicy`、`ssm:DescribeParameters` 與 `logs:DescribeLogGroups`，plan 資料層需要它們。plan 角色的 Deny 一律列出動作名稱，不用萬用字元或 `NotAction`，以免連設定的讀取一起擋掉。
 - **`DenyDataLayerIam`**：資料層的身分也符合 `ManageProjectIam` 的 `shiro-mlops-*`；沒有這項，apply 角色就能放寬資料層使用者與 Lambda 角色的權限，或替資料層使用者建立 access key，繞過對資料 bucket 的 Deny。
-- **apply 角色本來就沒有** SSM 與 CloudWatch Logs 的權限，共用的三項對它是防範日後放寬 policy 時漏掉。
+- **apply 角色本來就沒有** SSM 與 CloudWatch Logs 的權限，共用的 Deny 中這兩個服務的四項對它是防範日後放寬 policy 時漏掉。
 - 這些 Deny 以管理員執行 IAM 政策模擬實測，屬於營運驗收。
 
 ### 殘餘風險

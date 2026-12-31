@@ -305,7 +305,7 @@ run "ci_roles_may_not_read_backups_secret_parameters_or_data_lambda_logs" {
       ] :
       [
         for s in jsondecode(policy).Statement : s
-        if contains(["DenyDataBackupReads", "DenyDataParameterValues", "DenyParameterPathReads", "DenyDataLambdaLogEvents"], s.Sid)
+        if contains(["DenyDataBackupReads", "DenyDataParameterValues", "DenyParameterPathReads", "DenyDataLambdaLogEvents", "DenyLogQueryResults"], s.Sid)
         ] == [
         {
           Sid      = "DenyDataBackupReads"
@@ -334,9 +334,15 @@ run "ci_roles_may_not_read_backups_secret_parameters_or_data_lambda_logs" {
           Action   = ["logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:StartLiveTail"]
           Resource = "arn:aws:logs:*:111122223333:log-group:/aws/lambda/shiro-mlops-data-*"
         },
+        {
+          Sid      = "DenyLogQueryResults"
+          Effect   = "Deny"
+          Action   = ["logs:GetQueryResults", "logs:GetLogRecord"]
+          Resource = "*"
+        },
       ]
     ])
-    error_message = "Both CI roles must be denied reading backup objects (any version), the values of parameters under /shiro-mlops/data/ (also through a recursive path read), and the log events of shiro-mlops-data-* Lambda functions."
+    error_message = "Both CI roles must be denied reading backup objects (any version), the values of parameters under /shiro-mlops/data/ (also through a recursive path read), the log events of shiro-mlops-data-* Lambda functions, and the results of any Logs Insights query (GetQueryResults, GetLogRecord), which can hold those events."
   }
 }
 

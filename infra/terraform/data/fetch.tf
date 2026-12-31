@@ -136,8 +136,13 @@ resource "aws_lambda_function" "fetch" {
   depends_on = [aws_cloudwatch_log_group.fetch, aws_iam_role_policy.fetch]
 }
 
-# A run that raises (every attempt failed, or the write failed) is retried twice; a run still
-# waiting after 10 minutes is dropped, since the next schedule fetches the source again.
+# A run that raises (every attempt failed, or the write failed) is resent 1 minute later and again
+# 2 minutes after that; an event older than 10 minutes is dropped instead.
+# SYNC(src/shiro_mlops/raw_responses/sources.json): a CWA run that uses up its retries waits
+# 30 + 60 + 120 = 210 seconds, so its second resend would start no earlier than 600 seconds after
+# the event and never runs: one resend, 8 attempts in all. A Taipower run waits 10 + 20 + 40 = 70
+# seconds and gets both resends, as does a run of any source that fails at once. After that the
+# next schedule fetches the source again: Taipower every 10 minutes, CWA hourly.
 resource "aws_lambda_function_event_invoke_config" "fetch" {
   function_name                = aws_lambda_function.fetch.function_name
   maximum_retry_attempts       = 2

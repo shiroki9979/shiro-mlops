@@ -153,6 +153,16 @@ locals {
         "logs:StartLiveTail"
       ]
       Resource = "arn:aws:logs:*:${local.account_id}:log-group:${local.data_log_group_prefix}*"
+    },
+    {
+      # The results of a Logs Insights query someone else ran hold log events, and ReadOnlyAccess
+      # allows reading them. Each request names a query id or a record pointer, not a log group,
+      # so the deny is on every resource and does not depend on how the request is matched to a
+      # log group. No layer's Terraform plan calls either action.
+      Sid      = "DenyLogQueryResults"
+      Effect   = "Deny"
+      Action   = ["logs:GetQueryResults", "logs:GetLogRecord"]
+      Resource = "*"
     }
   ]
 
