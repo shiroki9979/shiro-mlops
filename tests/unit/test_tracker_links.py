@@ -22,7 +22,7 @@ from tracker_links import (
 )
 
 ISSUE = "https://github.com/acme/widgets/issues"
-LONG_SENTENCE = "與這裡的名稱相容，但其中「備份那張票多半會先建立這一層」已不成立：這一層由本票建立，備份那張票沿用。"
+LONG_SENTENCE = "與這裡的名稱相容，但其中「備份那張票多半會先建立這一層」已不成立：這一層由這裡建立，備份那張票沿用。"
 
 
 def padded_to(byte_count: int) -> str:
@@ -31,7 +31,7 @@ def padded_to(byte_count: int) -> str:
 
 
 def test_a_url_stored_inside_padded_backticks_is_a_wrapped_link() -> None:
-    text = f"本票較早的[命名留言](`` {ISSUE}/590#issuecomment-1 ``)與這裡的名稱相容。"
+    text = f"稍早的那則[命名留言](`` {ISSUE}/590#issuecomment-1 ``)與這裡的名稱相容。"
 
     assert wrapped_links(text) == [f"{ISSUE}/590#issuecomment-1"]
 
@@ -69,9 +69,9 @@ def test_unwrapping_peels_spans_wrapped_again_by_later_writes() -> None:
 
 
 def test_a_link_followed_by_a_long_unbroken_sentence_gets_a_space_after_it() -> None:
-    text = f"本票較早的[命名留言]({ISSUE}/590#issuecomment-1){LONG_SENTENCE}"
+    text = f"稍早的那則[命名留言]({ISSUE}/590#issuecomment-1){LONG_SENTENCE}"
 
-    assert space_links(text) == f"本票較早的[命名留言]({ISSUE}/590#issuecomment-1) {LONG_SENTENCE}"
+    assert space_links(text) == f"稍早的那則[命名留言]({ISSUE}/590#issuecomment-1) {LONG_SENTENCE}"
 
 
 def test_the_space_goes_after_the_punctuation_that_follows_the_link() -> None:
@@ -406,7 +406,7 @@ def test_a_cloud_session_writes_text_that_ends_with_the_footer_or_accepts_it(
 
 @pytest.mark.usefixtures("local_session")
 def test_repair_unwraps_and_spaces_what_is_stored(capsys: pytest.CaptureFixture[str]) -> None:
-    github = FakeGitHub(stored=f"本票較早的[命名留言](`` {ISSUE}/590 ``){LONG_SENTENCE}")
+    github = FakeGitHub(stored=f"稍早的那則[命名留言](`` {ISSUE}/590 ``){LONG_SENTENCE}")
 
     assert run(github, "repair", "--comment", "88") == 0
 
@@ -415,7 +415,7 @@ def test_repair_unwraps_and_spaces_what_is_stored(capsys: pytest.CaptureFixture[
             "PATCH",
             "repos/acme/widgets/issues/comments/88",
             "body",
-            f"本票較早的[命名留言]({ISSUE}/590) {LONG_SENTENCE}",
+            f"稍早的那則[命名留言]({ISSUE}/590) {LONG_SENTENCE}",
         )
     ]
 
