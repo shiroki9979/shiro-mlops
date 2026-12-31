@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from shiro_mlops import freeze as freeze_module
@@ -27,6 +28,7 @@ from shiro_mlops.freeze import (
     open_freeze_regional_supply_demand,
     read_freeze_manifest,
 )
+from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.runner import (
@@ -50,6 +52,7 @@ from tests.helpers import (
     unit_generation_batch,
     write_derived_load,
 )
+from tests.raw_import_objects import LOCATIONS, objects_holding, one_object_of_every_source
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 HOURS = 24 * 28
@@ -160,7 +163,10 @@ def test_readiness_and_prediction_read_from_a_freeze_equal_the_source(
 
 
 def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
-    """``freeze`` as the program made it before migration 0013 (ADR-0018 keeps old freezes)."""
+    """``freeze`` as the program made it before migration 0013 (ADR-0018 keeps old freezes).
+
+    It also lacks what came later: migration 0014 and the raw-response import's two tables.
+    """
     headers_that_always_had_one = {"raw_cwa_observation_batch", "raw_cwa_forecast_release"}
     connection = sqlite3.connect(freeze)
     with connection:
@@ -172,7 +178,9 @@ def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
         for table, column in added:
             if table not in headers_that_always_had_one:
                 connection.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
-        connection.execute("DELETE FROM schema_migration WHERE id = '0013_add_row_fetch_times'")
+        for table in ("raw_import_object", "raw_import_status"):
+            connection.execute(f"DROP TABLE {table}")
+        connection.execute("DELETE FROM schema_migration WHERE id >= '0013'")
     connection.close()
     manifest = json.loads(manifest_path(freeze).read_text(encoding="utf-8"))
     manifest["sha256"] = hashlib.sha256(freeze.read_bytes()).hexdigest()
@@ -317,6 +325,25 @@ def test_only_regional_snapshots_keep_their_raw_payload(
         frozen,
         "SELECT DISTINCT raw_payload IS NULL FROM raw_taipower_regional_supply_demand_snapshot",
     ) == [(0,)]
+
+
+def test_imported_rows_which_hold_no_whole_response_are_frozen(
+    sqlite_engine: Engine, tmp_path: Path
+) -> None:
+    objects = objects_holding(one_object_of_every_source())
+    import_raw_responses(sqlite_engine, objects, locations=LOCATIONS)
+
+    frozen = freeze_data(
+        sqlite_engine,
+        tmp_path / "freezes",
+        git_revision=GIT_REVISION,
+        clock=lambda: datetime(2026, 12, 21),
+    )
+
+    counts = read_freeze_manifest(frozen).row_counts
+    assert counts["raw_cwa_forecast_release"] == 2
+    assert counts["raw_taipower_regional_supply_demand_snapshot"] == 2
+    assert open_freeze_regional_supply_demand(frozen).fetch(datetime(2026, 12, 20, 9, 0))
 
 
 def test_regional_snapshots_read_from_a_freeze_equal_the_source_and_cannot_be_written(

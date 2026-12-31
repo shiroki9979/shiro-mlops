@@ -124,12 +124,12 @@ def _parsed(
     source: Source, listed: ListedObject, times: ResponseTimes, raw: bytes, locations: Locations
 ) -> ExaminedObject:
     declaration = SOURCE_IMPORTS[source.id]
-    # WHY-NOT(declaration): any exception, not the parsers' own types. The response is outside
-    # data, and one no parser foresaw must be recorded and passed over, or it would stop every
-    # later import at the same object. Writing the rows is not covered.
     try:
         rows = declaration.parse(raw, times, locations)
         warnings = tuple(_storable(warning) for warning in declaration.warnings(rows))
+    # WHY-NOT(Exception): not the parsers' own types. The response is outside data, and one no
+    # parser foresaw must be recorded and passed over, or it would stop every later import at the
+    # same object. Writing the rows is not covered.
     except Exception as error:
         reason = f"{type(error).__name__}: {error}"
         return _unparseable(source, listed, times.fetched_at, times.slot, reason)

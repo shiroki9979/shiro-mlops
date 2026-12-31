@@ -18,6 +18,8 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.core.storage_time import from_storage_time
+from shiro_mlops.data.taipower_supply_demand_repository import TaipowerSupplyDemandRepository
+from shiro_mlops.data.taipower_unit_generation_repository import TaipowerUnitGenerationRepository
 from shiro_mlops.raw_import.declarations import SOURCE_IMPORTS
 from shiro_mlops.raw_import.importer import (
     ImportReport,
@@ -248,6 +250,10 @@ def whole_responses_are_not_stored_but_regional_rows_are(engine: Engine) -> None
                 text(f"SELECT COUNT(*), SUM(CASE WHEN raw_payload IS NULL THEN 1 END) FROM {table}")
             ).one()
         assert stored == empty > 0, table
+    supply_demand_row = TaipowerSupplyDemandRepository(engine, auto_init=False).fetch(SLOT)
+    unit_batch = TaipowerUnitGenerationRepository(engine, auto_init=False).fetch(SLOT)
+    assert supply_demand_row is not None and supply_demand_row.raw_payload is None
+    assert unit_batch is not None and unit_batch.raw_payload is None
     region_rows = stored_rows(engine, "raw_taipower_regional_supply_demand_snapshot")
     assert ["1100.0" in row["raw_payload"] for row in region_rows].count(True) == 1
 
