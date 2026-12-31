@@ -475,7 +475,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ## 7. 外部資料原始回應（`shiro_mlops.raw_responses`）
 
-[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫與 boto3／botocore，不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式目前只供本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行，雲端部署與匯入由後續的票接上。
+[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫與 boto3／botocore，不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行；匯入由後續的票接上。
 
 ### 7.1 來源清單 `src/shiro_mlops/raw_responses/sources.json`
 

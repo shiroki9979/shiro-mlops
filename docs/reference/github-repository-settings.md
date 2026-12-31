@@ -69,7 +69,7 @@ fork PR 的 workflow 執行時：
 | `github-actions` | `/` | `.github/workflows/` 裡每個 `uses:` 的 SHA，以及同一行的 `# vX.Y.Z` 註解 | 一個 PR |
 | `docker` | `/docker`、`/frontend` | Dockerfile 的 `FROM` 映像，tag 與 digest 一起更新。`python` 只接受 patch 更新；`node` 不接受 major 更新 | 每個目錄一個 PR |
 | `docker-compose` | `/docker` | `docker-compose.yml` 的 `image:`，tag 與 digest 一起更新 | 一個 PR |
-| `terraform` | `/infra/terraform`、`/infra/terraform/bootstrap`、`/infra/terraform/data` | AWS provider 與三層的 `.terraform.lock.hcl`，依 lock 檔已列出的平台重算 hash | 三層合成一個 PR（`group-by: dependency-name`） |
+| `terraform` | `/infra/terraform`、`/infra/terraform/bootstrap`、`/infra/terraform/data` | AWS provider（三層）、archive provider（只有資料層）與三層的 `.terraform.lock.hcl`，依 lock 檔已列出的平台重算 hash | 三層合成一個 PR（`group-by: dependency-name`） |
 
 Dependabot PR 觸發的 workflow 拿不到 Actions secrets，只有唯讀的 `GITHUB_TOKEN`。PR 開進 `dev` 時跑的檢查都不需要 secret。
 
