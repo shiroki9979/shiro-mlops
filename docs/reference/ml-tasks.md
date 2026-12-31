@@ -562,7 +562,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 | 子命令 | 行為 |
 | :--- | :--- |
-| `submit <dir>` | 依序：讀宣告，必須是 `handoff` 出處而且 `task_id` 是已部署的 ML 任務；被引用的凍結檔 `DATA_DIR/lab/freezes/<frozen_at>.sqlite` 必須存在而且 SHA-256 等於宣告的 `freeze_sha256`；`git fetch origin dev` 後檢查 `source_revision` 是否為 `origin/dev` 的祖先（本機沒有這個 commit 也算不是）；以 `ModelVersions.store_handoff`（§4.2）複製進 `DATA_DIR/handoffs/<task_id>/<sha256>/` 並重新雜湊；寫一筆 `model_handoff`（[資料契約 §3.10](data-contracts.md#310-交付紀錄-model_handoff)），記下祖先檢查的結果。祖先檢查未通過照樣存放與記錄，由正式的可服務檢查判 `servability-source-revision-not-on-dev`。印出存放位置與 SHA-256 |
+| `submit <dir>` | 依序：讀宣告，必須是 `handoff` 出處而且 `task_id` 是已部署的 ML 任務；被引用的凍結檔 `DATA_DIR/lab/freezes/<frozen_at>.sqlite` 必須存在而且 SHA-256 等於宣告的 `freeze_sha256`；凍結檔旁的清單必須讀得出來，而且沒有標明未驗證的來源（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy) 的 `unverified_sources`；沒有這個鍵時視為已驗證）；`git fetch origin dev` 後檢查 `source_revision` 是否為 `origin/dev` 的祖先（本機沒有這個 commit 也算不是）；以 `ModelVersions.store_handoff`（§4.2）複製進 `DATA_DIR/handoffs/<task_id>/<sha256>/` 並重新雜湊；寫一筆 `model_handoff`（[資料契約 §3.10](data-contracts.md#310-交付紀錄-model_handoff)），記下祖先檢查的結果。祖先檢查未通過照樣存放與記錄，由正式的可服務檢查判 `servability-source-revision-not-on-dev`。印出存放位置與 SHA-256 |
 | `status <sha256> [--json]` | 印出人看的報告，`--json` 改印 JSON：研究出處、各次交付時刻、最新的可服務檢查（`servable`、`stage`、違規）、最新的閘門判定（值、原因、對手 SHA 或 naive 基準、評分器版本、核心指標名稱、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點）、`pending_days`、`awaiting_verdict`、`ever_activated`、現役模型 SHA，以及 `rollback_sha256s`。研究者把報告貼進釘選的 PR |
 | `serving <task_id>` | 印出該 ML 任務現役模型的 SHA-256（最新一筆生效紀錄；沒有時印空行） |
 | `delete <sha256>` | 只刪除從未生效、而且不在等待判定的交付包的成品；紀錄都保留。生效過的由 `ModelVersions.delete_handoff`（§4.2）拒絕，等待判定的由本指令依交付紀錄拒絕；兩者都成立時回報生效過 |
