@@ -14,6 +14,7 @@ from tracker_links import (
     FOOTER,
     deleted_branch_links,
     main,
+    named_blockers,
     repo_slug,
     space_links,
     unsavable_urls,
@@ -283,6 +284,149 @@ def test_scan_passes_when_every_link_renders_and_resolves(
 
     assert run(github, "scan") == 0
     assert "no wrapped links, no links to deleted branches" in capsys.readouterr().out
+
+
+def test_a_blocked_by_section_names_the_first_issue_of_each_item() -> None:
+    body = (
+        "## What to build\n\n見 #588。\n\n## Blocked by\n\n"
+        f"- [匯入原始回應]({ISSUE}/593)\n"
+        "- #594 合併後：否則關卡會拒絕所有起點（#428），#594 也會延後。\n\n"
+        "## 參考\n\n- #600\n"
+    )
+
+    assert named_blockers(body, "acme/widgets") == {593, 594}
+
+
+@pytest.mark.parametrize(
+    ("body", "blockers"),
+    [
+        ("Blocked by: #12, #34\n\n本文。", {12, 34}),
+        ("## Blocked by\n\nNone (can start immediately)\n", set()),
+        ("## What to build\n\n等 #12 合併。", None),
+        (None, None),
+    ],
+    ids=["line", "none", "no-section", "empty-body"],
+)
+def test_blockers_are_read_only_from_a_blocked_by_line_or_section(
+    body: str | None, blockers: set[int] | None
+) -> None:
+    assert named_blockers(body, "acme/widgets") == blockers
+
+
+def ticket(number: int, **fields: Any) -> dict[str, Any]:
+    return {
+        "number": number,
+        "html_url": f"{ISSUE}/{number}",
+        "state": "open",
+        "body": None,
+        "labels": [],
+        "milestone": None,
+        "issue_dependencies_summary": {"blocked_by": 0},
+        **fields,
+    }
+
+
+@pytest.mark.usefixtures("local_session")
+def test_scan_reports_open_blockers_that_the_body_and_the_dependencies_disagree_on(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = "## Blocked by\n\n- #593\n- #594\n- #590\n"
+    github = FakeGitHub(
+        pages=scan_pages(
+            issues=[
+                [
+                    ticket(590, state="closed"),
+                    ticket(591, state="closed"),
+                    ticket(593),
+                    ticket(594),
+                    ticket(602),
+                    ticket(595, body=body, issue_dependencies_summary={"blocked_by": 2}),
+                ]
+            ],
+            issues__595__dependencies__blocked_by=[
+                [
+                    {"number": 593, "state": "open"},
+                    {"number": 602, "state": "open"},
+                    {"number": 591, "state": "closed"},
+                ]
+            ],
+        )
+    )
+
+    assert run(github, "scan") == 1
+
+    out = capsys.readouterr().out
+    assert f"{ISSUE}/595: Blocked by names #594, which is not a native dependency" in out
+    assert f"{ISSUE}/595: native dependency #602 is not named in Blocked by" in out
+    assert "#590" not in out
+    assert "#591" not in out
+    assert "#593" not in out
+    assert "2 blocker(s) out of step" in out
+
+
+@pytest.mark.usefixtures("local_session")
+def test_scan_leaves_closed_tickets_and_bodies_without_a_blocked_by_section_alone(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = FakeGitHub(
+        pages=scan_pages(
+            issues=[
+                [
+                    ticket(1),
+                    ticket(2, body="等 #1。", issue_dependencies_summary={"blocked_by": 1}),
+                    ticket(3, state="closed", body="Blocked by: #1"),
+                    ticket(4, body="Blocked by: #1", pull_request={}),
+                ]
+            ],
+        )
+    )
+
+    assert run(github, "scan") == 0
+
+
+@pytest.mark.usefixtures("local_session")
+def test_scan_reports_an_acceptance_issue_missing_from_its_milestone_description(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    acceptance = {"labels": [{"name": "ops-acceptance"}], "milestone": {"number": 7}}
+    milestone = "https://github.com/acme/widgets/milestone/7"
+    github = FakeGitHub(
+        pages=scan_pages(
+            issues=[
+                [
+                    ticket(602, **acceptance),
+                    ticket(625, state="closed", **acceptance),
+                    ticket(626, milestone={"number": 7}),
+                    ticket(700, labels=[{"name": "ops-acceptance"}], milestone={"number": 8}),
+                ]
+            ],
+            milestones=[
+                [
+                    {
+                        "number": 7,
+                        "state": "open",
+                        "html_url": milestone,
+                        "description": f"目標。追蹤 #588，營運驗收 [切換]({ISSUE}/602)。",
+                    },
+                    {
+                        "number": 8,
+                        "state": "closed",
+                        "html_url": f"{milestone}8",
+                        "description": "",
+                    },
+                ]
+            ],
+        )
+    )
+
+    assert run(github, "scan") == 1
+
+    out = capsys.readouterr().out
+    assert f"{milestone}: description does not link operational acceptance issue #625" in out
+    assert "#602" not in out
+    assert "#626" not in out
+    assert "#700" not in out
+    assert "1 acceptance issue(s) missing from a milestone description" in out
 
 
 @pytest.mark.usefixtures("local_session")
