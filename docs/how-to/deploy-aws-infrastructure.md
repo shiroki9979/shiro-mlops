@@ -321,7 +321,7 @@ make -C ../.. cloud-smoke ARGS="--base-url $(terraform output -raw forecast_view
 
 首次與之後的套用步驟相同。首次套用前資料層的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗，這是預期的結果。首次套用前先依下方「寫入與更換氣象署金鑰」寫入金鑰：套用後排程立刻開始，金鑰不存在時氣象署來源的每次執行都會失敗。
 
-plan 時 Terraform 從 `src/` 組出 Lambda 的 zip，寫到 `infra/terraform/data/build/fetch.zip`（不進版控）；同一個 commit 在任何工作目錄組出的 zip 雜湊都相同，所以本機的 plan 與 CI 的 plan 一致。
+Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terraform/data/build/fetch.zip`，不需要另外建置（[雲端抓取的資源 §3](../reference/cloud-fetch.md#3-lambda)）。
 
 1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。腳本以第 3 節的 `state.s3.tfbackend` 初始化資料層，資料層的 state 存放在 state bucket 的 `data/terraform.tfstate`，不需要搬移 state。有變更時結束碼為 1，stdout 的摘要列出待套用的資源與 output，確認正是預期的那些：
 
@@ -373,13 +373,13 @@ unset CWA_API_KEY
 抓取正在失敗、等不及一般的 release 時：
 
 1. **從已推送的修正分支套用**：修正先推送到 GitHub 的分支，讓套用的程式碼有紀錄可查。在本機 checkout 這個分支，依「首次與之後的套用」的步驟 1、2 plan 並套用，確認 plan 只含預期的變更（通常只有 Lambda 的程式碼與 `CODE_VERSION`）。
-2. **隨後經一般流程合進 `main`**：修正分支經 PR 合進 `dev`，再由 release PR 合進 `main`。合回前 release PR 的資料層 plan 會顯示與已套用版本的差異而失敗，這是設計：雲端執行的程式碼最終必須等於 `main`。
+2. **隨後經一般流程合進 `main`**：修正分支經 PR 合進 `dev`，再由 release PR 合進 `main`。合回前 release PR 的資料層 plan 會顯示與已套用版本的差異而失敗，合進 `main` 的程式碼等於已套用的版本後才通過（[Terraform state 與部署權責 §6](../reference/terraform-state-and-deployment.md#6-pr-plan)）。
 
 套用後的版本反而出錯時，**回退**：checkout 前一個正常的版本（例如上一次的 `main`），同樣以步驟 1、2 plan 並套用。接著把出錯的變更 revert 並經一般流程合進 `main`，否則下一個 release PR 的資料層 plan 會失敗。
 
 ### 清理寫錯的物件
 
-bucket policy 對所有身分拒絕刪除物件與物件版本，管理員也不例外；這是刻意保留的餘地：bucket policy 本身不受保護，只有管理員能改。需要清理寫錯的物件時，從 `infra/terraform/data/` 依序執行：
+bucket policy 對所有身分拒絕刪除物件與物件版本，管理員也不例外，因此清理前要先暫時改 policy（原因見[雲端抓取的資源 §2](../reference/cloud-fetch.md#2-原始回應-bucket)）。需要清理寫錯的物件時，從 `infra/terraform/data/` 依序執行：
 
 1. **暫時移除刪除的 Deny**：取出目前的 policy，去掉 `DenyObjectDeletion` 後寫回，`DenyWritesWithoutIfNoneMatch` 保留：
 
