@@ -216,7 +216,7 @@ def test_rows_known_only_after_the_freeze_instant_are_not_frozen(
     after = FROZEN_AT + pd.Timedelta(seconds=1)
     write_derived_load(
         source.engine,
-        pd.DataFrame({"datetime": [datetime(2026, 9, 21, 0)], "load_mw": [31000.0]}),
+        pd.DataFrame({"datetime": [datetime(2026, 9, 21, 1)], "load_mw": [31000.0]}),
         known_at=after,
     )
 

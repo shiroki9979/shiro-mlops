@@ -14,9 +14,9 @@ definition, not rows, so the smoke check can tell an upgrade missing ``NOT NULL`
 Callers pass and receive Taiwan-local hours in a ``datetime`` column;
 the stored column name ``time`` stays inside this module.
 A row's ``created_at`` is its knowledge time (知悉時間, ADR-0018 §2.1), which the derivation
-takes from the samples behind the hour; every write takes it as the ``known_at`` column and
-overwrites the stored one, and no write records when it ran. The prediction input reads take
-a required ``known_by`` and keep only rows known by then, while ``None`` reads every row, as
+takes from the samples behind the hour: every write stores the ``known_at`` column it is
+given, also over an existing row, and none records when it ran. The prediction input reads
+take a required ``known_by`` and keep only rows known by then, while ``None`` reads every row, as
 training does.
 """
 

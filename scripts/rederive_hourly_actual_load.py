@@ -56,7 +56,8 @@ def _reject_partial_hours(start: datetime, end: datetime) -> None:
     """Both edges must be whole Taiwan-local hours, given without a UTC offset.
 
     An edge inside an hour would derive that hour from only the samples after it; the
-    partial mean is then stored as the hour's load, and filling free hours later never overwrites it.
+    partial mean is then stored as the hour's load, and filling free hours later never
+    overwrites it.
     """
     for option, moment in (("--start", start), ("--end", end)):
         if moment.tzinfo is not None:
