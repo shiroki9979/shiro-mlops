@@ -930,6 +930,29 @@ def test_pin_sync_reports_a_provider_locked_to_different_versions_in_two_layers(
     ]
 
 
+def test_pin_sync_reports_a_data_layer_lock_file_behind_the_other_two(tmp_path: Path) -> None:
+    repo = _pinned_repo(tmp_path)
+    data_layer = repo / "infra" / "terraform" / "data"
+    data_layer.mkdir()
+    (data_layer / ".terraform.lock.hcl").write_text(
+        'provider "registry.terraform.io/hashicorp/aws" {\n'
+        '  version     = "5.99.0"\n'
+        '  constraints = "~> 5.0"\n'
+        "}\n"
+    )
+
+    assert [(violation.path, violation.line) for violation in check_pin_sync(repo)] == [
+        ("infra/terraform/.terraform.lock.hcl", 2),
+        ("infra/terraform/bootstrap/.terraform.lock.hcl", 2),
+        ("infra/terraform/data/.terraform.lock.hcl", 2),
+    ]
+    assert check_pin_sync(repo)[2].message == (
+        "provider registry.terraform.io/hashicorp/aws pins disagree: 5.99.0 here, "
+        "5.100.0 at infra/terraform/.terraform.lock.hcl:2, "
+        "5.100.0 at infra/terraform/bootstrap/.terraform.lock.hcl:2; update every copy together"
+    )
+
+
 def test_pin_sync_compares_uv_image_variants_by_release_and_leaves_loose_pins_to_action_pins(
     tmp_path: Path,
 ) -> None:

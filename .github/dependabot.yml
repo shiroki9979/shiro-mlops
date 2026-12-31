@@ -63,12 +63,13 @@ updates:
       include: scope
     labels: []
 
-  # Both layers lock the same provider version, so group-by raises them in one PR. Dependabot
-  # rehashes the lock files for the platforms they already list.
+  # All three layers lock the same provider version, so group-by raises them in one PR.
+  # Dependabot rehashes the lock files for the platforms they already list.
   - package-ecosystem: terraform
     directories:
       - /infra/terraform
       - /infra/terraform/bootstrap
+      - /infra/terraform/data
     schedule:
       interval: monthly
     cooldown:

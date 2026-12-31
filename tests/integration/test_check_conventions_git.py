@@ -987,6 +987,9 @@ def test_blob_limits_flags_a_merge_resolution_that_differs_from_both_parents(rep
         "infra/terraform/tfplan",
         "infra/terraform/tfplan.json",
         "infra/terraform/bootstrap/TFPLAN",
+        "infra/terraform/bootstrap/tfplan.json",
+        "infra/terraform/data/tfplan",
+        "infra/terraform/data/tfplan.json",
         "infra/terraform/Terraform.TFSTATE.Backup",
     ],
 )
