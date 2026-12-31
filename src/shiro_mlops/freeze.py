@@ -189,9 +189,9 @@ def freeze_after_import(
     """
     unverified: Sequence[UnverifiedSource] = ()
     if settings.raw_import_enabled:
-        # WHY-NOT(_require_this_programs_migrations): freeze_data checks again, but only after the
-        # import, which would by then have written to tables of another schema.
         with source.connect() as reading:
+            # WHY-NOT(_require_this_programs_migrations): freeze_data checks again, but only after
+            # the import, which would by then have written to tables of another schema.
             _require_this_programs_migrations(reading)
         imported = import_at_run_start(
             source,
