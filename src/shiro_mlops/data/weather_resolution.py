@@ -51,7 +51,11 @@ class ForecastMode(StrEnum):
 
 
 class WeatherSourceKind(StrEnum):
-    """Where one weather value came from; a closed set, each kind known to substitute or not."""
+    """Where one weather value came from; a closed set, each kind known to substitute or not.
+
+    ``climatology`` is the 歷史同期平均 (GLOSSARY): the station's mean at the same hour
+    over the days around the target date and around the same date one year earlier.
+    """
 
     THREE_DAY = "three_day"
     WEEKLY = "weekly"
@@ -254,6 +258,7 @@ def _interval_value(
     return candidates.iloc[-1][column], candidates.iloc[-1]
 
 
+_CLIMATOLOGY_WINDOW = timedelta(days=21)
 _CLIMATOLOGY_MIN_DAYS = 7
 _OBSERVATION_COLUMN_ALIASES = {
     "temperature_c": TEMPERATURE_COL,
@@ -261,11 +266,21 @@ _OBSERVATION_COLUMN_ALIASES = {
 }
 
 
+def _climatology_windows(moment: pd.Timestamp) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """The first and last day of each climatology window for ``moment``, the earliest first."""
+    target_day = moment.normalize()
+    return [
+        (center - _CLIMATOLOGY_WINDOW, center + _CLIMATOLOGY_WINDOW)
+        for center in (target_day - pd.DateOffset(years=1), target_day)
+    ]
+
+
 class _ObservationFallback:
     """Substitute values from one reference point's observations, prepared once per resolution.
 
     A previous-day observation is the reading exactly 24 hours before the target hour;
-    climatology is the mean of the same month and hour over at least seven distinct days.
+    climatology is the 歷史同期平均 (GLOSSARY), the mean of the same hour over the days
+    around the target date and around the same date one year earlier.
     """
 
     def __init__(self, observations: pd.DataFrame) -> None:
@@ -276,12 +291,9 @@ class _ObservationFallback:
             work = pd.DataFrame({"observed_at": pd.Series(dtype="datetime64[ns]")})
         self._frame = work
         self._observed_at = pd.DatetimeIndex(work["observed_at"].map(_as_timestamp))
-        # WHY-NOT(_month): 每個 (欄位, 月, 時) 只算一次氣候平均；月、時與日序號先算好，免得每次重算 DatetimeIndex 屬性。
-        self._month = self._observed_at.month.to_numpy()
         self._hour = self._observed_at.hour.to_numpy()
         self._day = self._observed_at.normalize().to_numpy(dtype="datetime64[ns]")
         self._previous_day: dict[str, dict[pd.Timestamp, float | None]] = {}
-        self._climatology: dict[tuple[str, int, int], float | None] = {}
 
     def value(self, moment: pd.Timestamp, column: str) -> tuple[object, WeatherSourceKind | None]:
         if column not in self._frame.columns:
@@ -291,7 +303,7 @@ class _ObservationFallback:
         previous = self._previous_day_values(column).get(moment - timedelta(days=1))
         if pd.notna(previous):
             return previous, WeatherSourceKind.PREVIOUS_DAY_OBSERVATION
-        mean = self._climatology_mean(column, moment.month, moment.hour)
+        mean = self._climatology_mean(column, moment)
         if mean is None:
             return None, None
         return mean, WeatherSourceKind.CLIMATOLOGY
@@ -304,21 +316,17 @@ class _ObservationFallback:
             )
         return self._previous_day[column]
 
-    def _climatology_mean(self, column: str, month: int, hour: int) -> float | None:
-        key = (column, month, hour)
-        if key not in self._climatology:
-            present = (
-                (self._month == month)
-                & (self._hour == hour)
-                & self._frame[column].notna().to_numpy()
-            )
-            days = len(np.unique(self._day[present]))
-            self._climatology[key] = (
-                float(self._frame[column].to_numpy()[present].astype(float).mean())
-                if days >= _CLIMATOLOGY_MIN_DAYS
-                else None
-            )
-        return self._climatology[key]
+    def _climatology_mean(self, column: str, moment: pd.Timestamp) -> float | None:
+        in_window = np.logical_or.reduce(
+            [
+                (self._day >= first) & (self._day <= last)
+                for first, last in _climatology_windows(moment)
+            ]
+        )
+        present = in_window & (self._hour == moment.hour) & self._frame[column].notna().to_numpy()
+        if len(np.unique(self._day[present])) < _CLIMATOLOGY_MIN_DAYS:
+            return None
+        return float(self._frame[column].to_numpy()[present].astype(float).mean())
 
 
 _ForecastProjection: TypeAlias = Callable[
@@ -418,7 +426,7 @@ def resolve_weather(
     )
     fallback = _ObservationFallback(
         store.fetch_cwa_station_observations(
-            start_time=start - timedelta(days=366),
+            start_time=_climatology_windows(start)[0][0],
             end_time=cutoff,
             station_id=reference_point.station_id,
             known_by=cutoff,
