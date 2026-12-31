@@ -122,7 +122,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 缺值小時能否提早補上，取決於區域供需快照是否已入庫：
 
-- **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。滾動起點回測依知悉時間讀取，補算寫入之前的起點仍視該小時為未知，維持被拒絕。
+- **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。滾動起點回測依知悉時間讀取，而補算的小時的知悉時間由樣本推算，不是補算當下（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以補算後，樣本已知之後的起點都視該小時為已知，不再因它被拒絕。
 - **快照沒抓到，或該小時的有效樣本不足**：無法回補，也不內插，只能等 `W` 小時過去。
 
 ## 3. Runner（`tasks/runner.py`）

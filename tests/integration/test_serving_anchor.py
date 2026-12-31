@@ -8,7 +8,6 @@ import pandas as pd
 import pytest
 
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.artifact import read_artifact, task_serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition
@@ -98,12 +97,12 @@ def test_a_forecast_time_without_any_load_is_refused(
     )
 
 
-def test_load_written_after_the_forecast_time_is_not_known(
+def test_load_known_after_the_forecast_time_is_not_used(
     task: TaskDefinition, runtime: TaskRuntime, test_repo: TimeSeriesRepository
 ) -> None:
-    """The 23:00 load is written at 00:05, so 23:15 still starts from 22:00 and 00:15 does not."""
+    """The 23:00 load is known at 00:05, so 23:15 still starts from 22:00 and 00:15 does not."""
     late = pd.DataFrame({"datetime": [datetime(2026, 9, 20, 23, 0)], "load_mw": [31000.0]})
-    HourlyActualLoadStore(test_repo.engine, clock=lambda: datetime(2026, 9, 21, 0, 5)).write(late)
+    write_derived_load(test_repo.engine, late, known_at=datetime(2026, 9, 21, 0, 5))
 
     before = ServingAnchor.resolve(task, runtime, as_of=datetime(2026, 9, 20, 23, 15))
     after = ServingAnchor.resolve(task, runtime, as_of=datetime(2026, 9, 21, 0, 15))
@@ -141,7 +140,7 @@ def test_load_history_spans_the_lookback_through_the_load_anchor_as_known_then(
     task: TaskDefinition, runtime: TaskRuntime, test_repo: TimeSeriesRepository
 ) -> None:
     late = pd.DataFrame({"datetime": [datetime(2026, 9, 20, 23, 0)], "load_mw": [31000.0]})
-    HourlyActualLoadStore(test_repo.engine, clock=lambda: datetime(2026, 9, 21, 0, 5)).write(late)
+    write_derived_load(test_repo.engine, late, known_at=datetime(2026, 9, 21, 0, 5))
     at = ServingAnchor.resolve(task, runtime, as_of=datetime(2026, 9, 20, 23, 15))
 
     history = at.load_history(3)

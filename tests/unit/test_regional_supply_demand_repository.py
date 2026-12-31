@@ -11,7 +11,7 @@ from shiro_mlops.data.taipower_regional_supply_demand import parse_regional_supp
 from shiro_mlops.data.taipower_regional_supply_demand_repository import (
     TaipowerRegionalSupplyDemandRepository,
 )
-from tests.helpers import regional_supply_demand_snapshots
+from tests.helpers import regional_supply_demand_snapshots, store_regional_snapshots
 
 
 def test_upsert_then_fetch_returns_the_regional_snapshots(
@@ -164,6 +164,7 @@ def test_fetch_by_source_time_rejects_rows_without_observed_at() -> None:
             "generation_wan_kw": 1155.4,
             "load_wan_kw": 1091.7,
             "raw_payload": "{}",
+            "created_at": datetime(2026, 9, 5, 9, 1),
         }
     ]
     repository = TaipowerRegionalSupplyDemandRepository(engine=engine, auto_init=False)
@@ -171,6 +172,59 @@ def test_fetch_by_source_time_rejects_rows_without_observed_at() -> None:
     with pytest.raises(ValueError, match="observed_at for region '北部' is NULL"):
         repository.fetch_by_source_time(
             start_time=datetime(2026, 9, 5, 17, 0), end_time=datetime(2026, 9, 5, 18, 0)
+        )
+
+
+FIRST_CAPTURE_HOUR = (datetime(2026, 9, 5, 17), datetime(2026, 9, 5, 18))
+
+
+def test_fetch_by_source_time_hands_out_when_each_snapshot_became_known(
+    sqlite_engine: Engine,
+) -> None:
+    known_at = datetime(2026, 9, 5, 17, 31, 4, 250000)
+    store_regional_snapshots(sqlite_engine, regional_supply_demand_snapshots(), known_at=known_at)
+    repository = TaipowerRegionalSupplyDemandRepository(sqlite_engine, auto_init=False)
+
+    fetched = repository.fetch_by_source_time(*FIRST_CAPTURE_HOUR)
+
+    assert [snapshot.known_at for snapshot in fetched] == [known_at] * 4
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        pytest.param("2026-09-05 09:31:04", datetime(2026, 9, 5, 17, 31, 4), id="ddl-default"),
+        pytest.param(
+            "2026-09-05 09:31:04+00:00", datetime(2026, 9, 5, 17, 31, 4), id="written-by-a-store"
+        ),
+    ],
+)
+def test_a_stored_knowledge_time_without_a_timezone_is_utc(
+    test_repo: TimeSeriesRepository, stored: str, expected: datetime
+) -> None:
+    test_repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots())
+    _overwrite_created_at(test_repo.engine, stored)
+
+    fetched = test_repo.regional_supply_demand_store.fetch_by_source_time(*FIRST_CAPTURE_HOUR)
+
+    assert [snapshot.known_at for snapshot in fetched] == [expected] * 4
+
+
+def test_fetch_by_source_time_rejects_a_row_without_a_knowledge_time(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """The column allows NULL, but no other instant may stand in for it."""
+    test_repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots())
+    _overwrite_created_at(test_repo.engine, None)
+
+    with pytest.raises(ValueError, match="created_at for region '.+' is NULL"):
+        test_repo.regional_supply_demand_store.fetch_by_source_time(*FIRST_CAPTURE_HOUR)
+
+
+def _overwrite_created_at(engine: Engine, stored: str | None) -> None:
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE raw_taipower_regional_supply_demand_snapshot SET created_at = ?", (stored,)
         )
 
 

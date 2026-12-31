@@ -1,7 +1,7 @@
 # ADR-0018：研究只讀凍結下來的資料副本，並以資料的取得時間判斷當時是否已知
 
 > - Created: 2026-11-25
-> - Last Updated: 2026-12-30
+> - Last Updated: 2026-12-31
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0012](0012-combine-weather-reference-points-into-weighted-weather.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -112,3 +112,4 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 - 2026-11-30：§4 增加一項單元測試：runner 以知悉時間查詢的每一張表，覆寫既有的列之後 `created_at` 不變。§3 增加一項風險：測站觀測以後到的非空值覆寫先前的空值時 `created_at` 不變，以過去時點為起點的回測會讀到當時還沒有的觀測值，結果偏樂觀。各表沒有記錄覆寫時間，過去的覆寫幅度無法量化；改由擷取端往後記錄每次覆寫的列數，累積後再評估。正文不動。
 - 2026-12-02：M11 落地後只更新指標，決策不變：§2 的負載查詢改寫成現行的方法名（`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`）；2026-11-28 條目指向的研究空間契約 §6 草案已全部落地並刪除，連結改指 ML 任務設定 §10。
 - 2026-12-30：配合 [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，§2.1 加入知悉時間的取法，取捨一改寫負載的部分，§3 增加三項已知偏差，§4 增加一項測試。新規則隨抓取搬上雲端實作；完成前，`created_at` 仍是首次寫入時間，2026-11-30 註記的「覆寫之後 `created_at` 不變」測試照舊有效，完成後由 §4 的新測試取代。已做好的凍結資料不重做，既有研究報告的依據不受影響。
+- 2026-12-31：§2.1 的全台逐時實際負載規則已實作，負載的 `created_at` 改由樣本推算。§4「知悉時間」一項舉的「一次性補算的負載小時」不再是 `created_at` 晚於 T 的例子：補算的小時只要樣本在 T 之前已知，就會出現在 `known_by=T` 的預測輸入中；改以「有樣本在 T 之後才已知的負載小時」為例。2026-11-30 註記的「覆寫之後 `created_at` 不變」測試不再包含負載，天氣資料表不變。

@@ -16,7 +16,6 @@ from lab.backtest import recursive_regression_params
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
@@ -29,6 +28,7 @@ from tests.helpers import (
     hourly_load_with_weather,
     task_runtime,
     township_forecast,
+    write_derived_load,
 )
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
@@ -81,8 +81,8 @@ def build_source(
         known_at = hour + LOAD_KNOWN_AFTER
         if changed_after is not None and known_at > changed_after:
             load_mw *= 3
-        HourlyActualLoadStore(engine, clock=_at(known_at)).write(
-            pd.DataFrame({"datetime": [hour], "load_mw": [load_mw]})
+        write_derived_load(
+            engine, pd.DataFrame({"datetime": [hour], "load_mw": [load_mw]}), known_at=known_at
         )
     CWAWeatherStore(engine, clock=fixture_clock).upsert_cwa_observation_batch(
         canonical_observation_batch(weather.assign(location="Taipei"))
