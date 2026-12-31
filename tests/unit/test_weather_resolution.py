@@ -15,6 +15,7 @@ from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.weather_resolution import (
     ForecastMode,
     WeatherCoverageError,
+    WeatherResolution,
     WeatherSourceKind,
     WeatherValueSource,
     forecast_mode,
@@ -561,7 +562,7 @@ def _same_hour_observations(days: int, *, hour: int = 12) -> pd.DataFrame:
     )
 
 
-def test_resolver_uses_climatology_once_seven_days_share_the_month_and_hour() -> None:
+def test_resolver_uses_climatology_once_seven_days_around_the_date_share_the_hour() -> None:
     store = _stale_forecast_store(_same_hour_observations(7))
 
     result = resolve_weather(
@@ -613,6 +614,146 @@ def test_climatology_counts_days_not_observations() -> None:
             horizon_hours=1,
             as_of=datetime(2026, 8, 20, 12),
         )
+
+
+@pytest.mark.parametrize(
+    ("as_of", "start", "weekly_end", "substituted"),
+    [
+        (
+            datetime(2026, 12, 31, 15, 15),
+            datetime(2026, 12, 31, 15),
+            datetime(2027, 1, 7, 6),
+            pd.date_range("2027-01-07 06:00", "2027-01-07 14:00", freq="h"),
+        ),
+        (
+            datetime(2027, 1, 25, 7, 15),
+            datetime(2027, 1, 25, 7),
+            datetime(2027, 2, 1, 6),
+            pd.date_range("2027-02-01 06:00", "2027-02-01 06:00", freq="h"),
+        ),
+    ],
+)
+def test_resolver_degrades_when_the_tail_crosses_into_a_month_never_observed(
+    as_of: datetime, start: datetime, weekly_end: datetime, substituted: pd.DatetimeIndex
+) -> None:
+    """Observations began on 2026-09-14, so the month the tail reaches has none yet."""
+    store = _stale_forecast_store(
+        pd.DataFrame(
+            {
+                "observed_at": pd.date_range("2026-09-14 23:00", start, freq="h"),
+                "station_id": "466920",
+                "temperature_c": 18.0,
+                "relative_humidity_pct": 80.0,
+            }
+        )
+    )
+    store.fetch_cwa_forecast_rows.return_value = pd.DataFrame(
+        [
+            {
+                "dataset_id": "F-D0047-091",
+                "issued_at": pd.Timestamp(as_of) - pd.Timedelta(hours=2),
+                "source_updated_at": pd.Timestamp(as_of) - pd.Timedelta(hours=2),
+                "valid_from": pd.Timestamp(start),
+                "valid_to": pd.Timestamp(weekly_end),
+                "geocode": TAIPEI.geocode,
+                "temperature_c": 22.0,
+                "relative_humidity_pct": 70.0,
+            }
+        ]
+    )
+
+    result = resolve_weather(
+        store, reference_point=TAIPEI, start_time=start, horizon_hours=168, as_of=as_of
+    )
+
+    assert result.mode == "degraded"
+    for field, substitute in (("temperature", 18.0), ("relative_humidity", 80.0)):
+        kinds = pd.Series(
+            [source[field].kind for source in result.sources], index=result.dataframe["datetime"]
+        )
+        assert kinds[kinds == "climatology"].index.tolist() == substituted.tolist()
+        assert (kinds.drop(substituted) == "weekly").all()
+        assert result.dataframe[field].tail(len(substituted)).tolist() == pytest.approx(
+            [substitute] * len(substituted)
+        )
+
+
+def _store_noon_temperatures(store: CWAWeatherStore, temperatures: dict[str, float]) -> None:
+    """One Taipei observation at noon on each date."""
+    store.upsert_cwa_observation_batch(
+        canonical_observation_batch(
+            pd.DataFrame(
+                {
+                    "datetime": [pd.Timestamp(f"{day} 12:00") for day in temperatures],
+                    "location": "Taipei",
+                    "temperature": list(temperatures.values()),
+                    "relative_humidity": 75.0,
+                }
+            )
+        )
+    )
+
+
+def _resolve_noon_temperature(store: CWAWeatherStore) -> WeatherResolution:
+    return resolve_weather(
+        store,
+        reference_point=TAIPEI,
+        start_time=datetime(2026, 8, 20, 12),
+        horizon_hours=1,
+        as_of=datetime(2026, 8, 20, 12),
+        fields=("temperature",),
+    )
+
+
+def test_climatology_window_reaches_twenty_one_days_and_no_further(
+    store: CWAWeatherStore,
+) -> None:
+    within = {"2026-07-30": 34.0} | {f"2026-08-0{day}": 27.0 for day in range(1, 7)}
+    _store_noon_temperatures(store, {"2026-07-29": 5.0} | within)
+
+    result = _resolve_noon_temperature(store)
+
+    assert result.sources[0]["temperature"].kind == "climatology"
+    assert result.dataframe.loc[0, "temperature"] == pytest.approx(28.0)
+
+
+def test_climatology_counts_only_days_that_carry_the_field(store: CWAWeatherStore) -> None:
+    """A seventh day observed without a temperature is no evidence of the temperature."""
+    _store_noon_temperatures(
+        store, {f"2026-08-0{day}": 27.0 for day in range(1, 7)} | {"2026-08-07": float("nan")}
+    )
+
+    with pytest.raises(WeatherCoverageError):
+        _resolve_noon_temperature(store)
+
+
+def test_climatology_includes_both_halves_of_the_window_one_year_earlier(
+    store: CWAWeatherStore,
+) -> None:
+    """Last year's 43 days average 25.0; this year's one day of 69.0 lifts the mean to 26.0."""
+    last_year = {
+        f"{day:%Y-%m-%d}": 20.0 if day < pd.Timestamp("2025-08-20") else 30.0
+        for day in pd.date_range("2025-07-30", "2025-09-10")
+    } | {"2025-08-20": 25.0}
+    beyond_the_window = {"2025-07-29": 5.0, "2025-09-11": 5.0}
+    _store_noon_temperatures(store, last_year | beyond_the_window | {"2026-08-10": 69.0})
+
+    result = _resolve_noon_temperature(store)
+
+    assert result.sources[0]["temperature"].kind == "climatology"
+    assert result.dataframe.loc[0, "temperature"] == pytest.approx(26.0)
+
+
+def test_climatology_ignores_observations_learned_after_the_as_of_time(
+    store: CWAWeatherStore, sqlite_engine: Engine
+) -> None:
+    """A seventh day written late was unknown at ``as_of``, so six days remain too few."""
+    _store_noon_temperatures(store, {f"2026-08-0{day}": 27.0 for day in range(1, 7)})
+    late_store = CWAWeatherStore(sqlite_engine, clock=lambda: datetime(2026, 8, 20, 12, 1))
+    _store_noon_temperatures(late_store, {"2026-08-07": 27.0})
+
+    with pytest.raises(WeatherCoverageError):
+        _resolve_noon_temperature(store)
 
 
 def test_resolver_chooses_the_substitute_per_field_when_the_previous_day_lacks_one() -> None:
