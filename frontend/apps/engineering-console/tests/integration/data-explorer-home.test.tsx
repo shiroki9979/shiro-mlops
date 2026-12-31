@@ -123,7 +123,9 @@ describe('Data Explorer home dataset status', () => {
 
   it('shows the previews as failed while offline over a loaded status, then draws them once back online', async () => {
     const user = userEvent.setup()
-    renderPath('/data/power/load')
+    // The load page's chart and its preview send the same query when both open within one second, and
+    // the preview then draws from the cache; the supply-demand chart asks for more fields than its preview.
+    renderPath('/data/power/supply-demand')
     const main = await screen.findByRole('main')
     await within(main).findByRole('heading', { name: m.explorer.datasetStatus.title })
     onlineManager.setOnline(false)
