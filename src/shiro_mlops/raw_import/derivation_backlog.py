@@ -21,7 +21,6 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
 )
 from shiro_mlops.raw_import.ledger import ImportLedger, ImportOutcome, LedgerEntry
 
-REGIONAL_SOURCE = "taipower_regional_supply_demand"
 MARKER_TABLE = "hourly_load_import_marker"
 
 
@@ -44,8 +43,10 @@ class DerivationBacklog:
     between, the next one is handed the same hours again; deriving an hour twice is harmless.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, *, source_ids: Sequence[str]) -> None:
+        """``source_ids`` are the sources the load derives from."""
         self._engine = engine
+        self._source_ids = source_ids
         self._ledger = ImportLedger(engine)
         self._snapshots = TaipowerRegionalSupplyDemandRepository(engine=engine, auto_init=False)
 
@@ -55,10 +56,7 @@ class DerivationBacklog:
         Without a marker that is every hour the ledger reaches.
         """
         completed_before = floor_to_hour(evaluated_at)
-        entries = _up_to_the_evaluated_hour(
-            self._ledger.entries_imported_after(self._marker(), source_ids=[REGIONAL_SOURCE]),
-            completed_before,
-        )
+        entries = self._ledger.entries_imported_after(self._marker(), source_ids=self._source_ids)
         slots = {
             entry.slot
             for entry in entries
@@ -68,7 +66,7 @@ class DerivationBacklog:
             hours=tuple(
                 sorted(hour for hour in self._hours(slots) if hour + ONE_HOUR <= completed_before)
             ),
-            through=entries[-1].imported_at if entries else None,
+            through=_covered_through(entries, completed_before),
         )
 
     def settle(self, imported: ImportedHours) -> None:
@@ -105,17 +103,26 @@ class DerivationBacklog:
         return around | {floor_to_hour(at) for at in self._snapshots.source_times(slots)}
 
 
-def _up_to_the_evaluated_hour(
-    entries: Sequence[LedgerEntry], completed_before: datetime
-) -> list[LedgerEntry]:
-    """``entries``, oldest import first, before the first one fetched after the evaluated hour.
+def _covered_through(entries: Sequence[LedgerEntry], completed_before: datetime) -> datetime | None:
+    """The last import time that deriving the hours before ``completed_before`` covers.
 
-    A run that starts long after its tick finds objects of hours it does not derive. The marker
-    must stop short of them, or no later derivation would look for those hours.
+    ``entries`` come oldest import first. The hour that begins at ``completed_before`` is not
+    derived yet. While it is still running, the next tick's window derives it. An object imported
+    after its end shows a run long after its tick, an old tick run again or one that waited: no
+    later window need reach that hour, so the marker stops short of the first object fetched in
+    it or later.
     """
-    beyond = [
-        entry.imported_at
-        for entry in entries
-        if entry.slot is not None and entry.slot >= completed_before + ONE_HOUR
+    if all(entry.imported_at < completed_before + ONE_HOUR for entry in entries):
+        return entries[-1].imported_at if entries else None
+    left_out = next(
+        (
+            entry.imported_at
+            for entry in entries
+            if entry.slot is not None and entry.slot >= completed_before
+        ),
+        None,
+    )
+    covered = [
+        entry.imported_at for entry in entries if left_out is None or entry.imported_at < left_out
     ]
-    return [entry for entry in entries if not beyond or entry.imported_at < beyond[0]]
+    return covered[-1] if covered else None

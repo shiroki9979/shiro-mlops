@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ArgumentError
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
 from shiro_mlops.core.database import get_timescale_engine
 from shiro_mlops.raw_import.importer import (
     DEFAULT_LOOK_BACK,
@@ -20,7 +21,7 @@ from shiro_mlops.raw_import.importer import (
 )
 from shiro_mlops.raw_import.ingestion_tables import INGESTION_TABLES
 from shiro_mlops.raw_import.object_sources import MirrorWriteError
-from shiro_mlops.raw_import.s3 import MissingDataLayerKeyError, object_source_from_settings
+from shiro_mlops.raw_import.s3 import object_source_from_settings
 from shiro_mlops.raw_responses.sources import load_sources
 
 CLI_DESCRIPTION = (
@@ -38,8 +39,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--database is empty")
     try:
         engine = get_timescale_engine(options.database)
-    except ArgumentError:
-        # WHY-NOT(error): SQLAlchemy's own message is left out; it may quote the URI's password.
+    # WHY-NOT(ValueError): with an unescaped "@" and ":" in the password SQLAlchemy takes part of it
+    # for the port. Neither error's message is printed; both may quote the password.
+    except (ArgumentError, ValueError):
         parser.error("--database is not a database URI")
     if options.rebuild:
         _print_rebuild_target(engine)

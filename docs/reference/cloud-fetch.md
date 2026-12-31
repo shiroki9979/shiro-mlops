@@ -6,7 +6,7 @@
 
 依 [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) §2.2、§2.3 與 §2.8，外部資料由雲端的 Lambda 依排程抓取，原始回應寫進只寫一次的 S3 bucket。本文件記錄 Terraform 資料層（`infra/terraform/data/`）裡抓取用的資源與它們的保護；抓取程式本身、來源清單、物件 key 與中繼資料見[資料契約 §7](data-contracts.md#7-外部資料原始回應shiro_mlopsraw_responses)，資料層的分層、名稱的契約與 CI 角色的 Deny 見 [Terraform state 與部署權責](terraform-state-and-deployment.md)。套用、金鑰的寫入與更換、緊急修正與清理寫錯的物件見[如何部署 AWS 基礎設施 §9](../how-to/deploy-aws-infrastructure.md#9-套用資料層)。
 
-**切換前現行擷取不變**：套用資料層後雲端開始抓取並寫進 bucket，地端仍依 [Dagster 排程](dagster-schedules.md) 自行抓取入庫，兩者互不影響。把 bucket 裡的物件匯入地端資料庫目前只能手動執行，見[資料契約 §8](data-contracts.md#8-原始回應的匯入shiro_mlopsraw_import)。
+**切換前現行擷取不變**：套用資料層後雲端開始抓取並寫進 bucket，沒有設定 `RAW_RESPONSES_S3_BUCKET` 的地端 stack 仍依 [Dagster 排程](dagster-schedules.md) 自行抓取入庫，兩者互不影響。設定後改由匯入把 bucket 裡的物件寫進地端資料庫：讀擷取資料的操作與凍結資料的指令在開頭匯入，也可以手動執行，見[資料契約 §9](data-contracts.md#9-原始回應的匯入shiro_mlopsraw_import)。
 
 ## 1. 資源清單
 
@@ -130,4 +130,4 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 
 Terraform 測試看不到 zip 裡實際寫了什麼，`make infra-check` 因此在 `terraform test` 之後以 `scripts/check_fetch_zip.py` 讀取它組出的 `build/fetch.zip`：項目恰為第 3 節的檔案，沒有 bytecode、測試、其他子套件或目錄項目；每個項目都是權限 `0644` 的一般檔案，內容與 `src/` 的檔案相同。
 
-Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此沒有 lifecycle 規則、託管 policy 與 access key）、bucket 的 `prevent_destroy`，以及沒有任何建立或讀取 SSM 參數的區塊。
+Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此原始回應 bucket 沒有 lifecycle 規則，整層沒有託管 policy 與 access key）、bucket 的 `prevent_destroy`，以及沒有任何建立或讀取 SSM 參數的區塊。

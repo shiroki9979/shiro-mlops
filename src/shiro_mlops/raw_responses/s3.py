@@ -40,7 +40,7 @@ class S3Destination:
                 IfNoneMatch="*",
             )
         except ClientError as error:
-            if _written_by_an_earlier_send(error):
+            if written_by_an_earlier_send(error):
                 logger.info("%s was already written by an earlier send of this request", obj.key)
                 return
             if error.response.get("Error", {}).get("Code") in _KEY_TAKEN_CODES:
@@ -48,10 +48,10 @@ class S3Destination:
             raise
 
 
-# WHY-NOT(_written_by_an_earlier_send): 409 is left out on purpose. It says the other write
+# WHY-NOT(written_by_an_earlier_send): 409 is left out on purpose. It says the other write
 # to the key is still in progress, so that write can still fail and leave no object; calling
 # it written would drop a response that was already fetched.
-def _written_by_an_earlier_send(error: ClientError) -> bool:
+def written_by_an_earlier_send(error: ClientError) -> bool:
     """Whether a 412 on a conditional PutObject came from an earlier send of the same request.
 
     botocore resends a PutObject whose response never arrived. When S3 had completed the

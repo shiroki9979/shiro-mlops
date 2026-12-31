@@ -26,6 +26,7 @@ from shiro_mlops.pipelines.smoke_check import (
     FORECAST_TRACK_RECORD_SCHEDULES,
     FORECAST_VIEW_EXPORT_SCHEDULES,
     ISSUED_FORECAST_SCHEDULES,
+    ON_PREM_BACKUP_SCHEDULES,
     PLATFORM_MODEL_CLEANUP_SCHEDULES,
     CheckResult,
     CheckStatus,
@@ -67,12 +68,13 @@ ISSUED_SCHEDULE = "issued_forecast_schedule"
 ISSUED_WAITS = 2
 TRACK_RECORD_SCHEDULE = "forecast_track_record_schedule"
 EXPORT_SCHEDULE = "forecast_view_export_schedule"
-# 擷取、預報實績、匯出與平台模型清理排程停用時皆為 FAIL；冷啟動時一起開啟。
+# 擷取、預報實績、匯出、平台模型清理與備份排程停用時皆為 FAIL；冷啟動時一起開啟。
 ALWAYS_ON_SCHEDULES = (
     len(EXPECTED_SCHEDULES)
     + len(FORECAST_TRACK_RECORD_SCHEDULES)
     + len(FORECAST_VIEW_EXPORT_SCHEDULES)
     + len(PLATFORM_MODEL_CLEANUP_SCHEDULES)
+    + len(ON_PREM_BACKUP_SCHEDULES)
 )
 ALL_SCHEDULES = frozenset(schedule.name for schedule in defs.schedules)
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
@@ -97,11 +99,6 @@ def test_stopped_schedule_fails_with_instruction() -> None:
     failed = [result for result in results if result.status is CheckStatus.FAIL]
     assert [result.name for result in failed] == ["schedule hourly_actual_load_schedule"]
     assert "not running" in failed[0].detail
-
-
-@pytest.fixture
-def s3_import_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
 
 
 DIRECT_INGESTION_SCHEDULES = {
@@ -293,10 +290,10 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert "[WAIT] dynamic_horizon_forecast desired state: nothing to serve" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     # 每個任務：兩個 job 與監控 tick 通過、累積／模型／訓練 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
-    # 發布排程停用與其 tick 各等待一項；擷取、預報實績與匯出排程未啟動；擷取模式、
-    # 未啟用匯入與 source 約束通過。
+    # 發布排程停用與其 tick 各等待一項；擷取、預報實績、匯出、清理與備份排程未啟動；擷取模式、
+    # 未啟用匯入、source 約束與未設定的備份通過。
     tasks = len(deployed_tasks())
-    passed = 3 * tasks + 3
+    passed = 3 * tasks + 4
     failed = ALWAYS_ON_SCHEDULES + 2 * tasks
     waiting = 5 * tasks + ISSUED_WAITS
     assert report.splitlines()[-1] == f"Summary: {passed} pass, {waiting} wait, {failed} fail"
@@ -352,6 +349,7 @@ def test_task_scope_keeps_ingestion_schedules_and_drops_other_tasks() -> None:
         *(f"schedule {name}" for name in FORECAST_TRACK_RECORD_SCHEDULES),
         *(f"schedule {name}" for name in FORECAST_VIEW_EXPORT_SCHEDULES),
         *(f"schedule {name}" for name in PLATFORM_MODEL_CLEANUP_SCHEDULES),
+        *(f"schedule {name}" for name in ON_PREM_BACKUP_SCHEDULES),
         f"schedule {names.training_schedule}",
         f"schedule {names.monitoring_schedule}",
     ]
@@ -377,7 +375,7 @@ def test_full_run_scoped_to_one_task_reports_only_that_task(
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     failed = ALWAYS_ON_SCHEDULES + 2
-    assert report.splitlines()[-1] == f"Summary: 6 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+    assert report.splitlines()[-1] == f"Summary: 7 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
 
 
 @pytest.mark.parametrize("task_id", [None, DYNAMIC_HORIZON_FORECAST])

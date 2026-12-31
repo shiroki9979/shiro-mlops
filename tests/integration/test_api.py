@@ -1115,7 +1115,7 @@ def test_monitoring_passes_on_the_import_states_and_null_for_a_report_made_witho
         },
         {
             "source_id": "taipower_unit_generation",
-            "state": None,
+            "state": "never_imported",
             "last_verified_at": None,
             "last_error_kind": None,
             "unparseable_count": 0,
@@ -1123,14 +1123,20 @@ def test_monitoring_passes_on_the_import_states_and_null_for_a_report_made_witho
     ]
     publish_report(
         settings.monitoring_dir,
-        {**_published_report(DYNAMIC_HORIZON_FORECAST), "import_status": import_status},
+        {
+            **_published_report(DYNAMIC_HORIZON_FORECAST),
+            "import_outcome": "failed",
+            "import_status": import_status,
+        },
     )
     publish_report(settings.monitoring_dir, _published_report(HIGH_LOAD_ALERT))
 
     entries = _client({}, _fake_runtime()).get("/monitoring").json()["tasks"]
 
     reports = {entry["task_id"]: entry["report"] for entry in entries}
+    assert reports[DYNAMIC_HORIZON_FORECAST]["import_outcome"] == "failed"
     assert reports[DYNAMIC_HORIZON_FORECAST]["import_status"] == import_status
+    assert reports[HIGH_LOAD_ALERT]["import_outcome"] is None
     assert reports[HIGH_LOAD_ALERT]["import_status"] is None
 
 

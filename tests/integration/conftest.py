@@ -2,14 +2,15 @@
 
 import os
 from collections.abc import Generator, Iterator
+from contextlib import contextmanager
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Engine, make_url
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
-
-ISOLATED_SCHEMA = "isolated_acceptance"
+from tests.run_start_imports import ImportingStack, enable_importing
 
 
 @pytest.fixture
@@ -39,15 +40,45 @@ def data_explorer_timescaledb_engine(
 @pytest.fixture
 def isolated_schema_engine(data_explorer_timescaledb_engine: Engine) -> Iterator[Engine]:
     """An engine whose tables live in a schema of their own, so no other test's rows show."""
-    with data_explorer_timescaledb_engine.begin() as connection:
-        connection.execute(text(f"CREATE SCHEMA {ISOLATED_SCHEMA}"))
+    with _schema_of_its_own(data_explorer_timescaledb_engine) as engine:
+        yield engine
+
+
+@pytest.fixture
+def import_timescaledb_engine() -> Iterator[Engine]:
+    """A migrated schema of its own for tests that empty the ingestion tables."""
+    uri = os.getenv("TIMESCALE_INTEGRATION_URI")
+    if uri is None:
+        pytest.skip("Set TIMESCALE_INTEGRATION_URI to run TimescaleDB integration tests.")
+    owner = get_timescale_engine(uri)
+    try:
+        with owner.begin() as connection:
+            connection.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
+        with _schema_of_its_own(owner, "-c timezone=Asia/Taipei") as engine:
+            ensure_timescale_hypertables(engine)
+            yield engine
+    finally:
+        owner.dispose()
+
+
+@contextmanager
+def _schema_of_its_own(owner: Engine, options: str = "") -> Iterator[Engine]:
+    schema = f"isolated_{uuid4().hex}"
+    with owner.begin() as connection:
+        connection.execute(text(f"CREATE SCHEMA {schema}"))
     engine = get_timescale_engine(
-        data_explorer_timescaledb_engine.url.render_as_string(hide_password=False),
-        connect_args={"options": f"-c search_path={ISOLATED_SCHEMA},public"},
+        owner.url.render_as_string(hide_password=False),
+        connect_args={"options": f"-c search_path={schema},public {options}"},
     )
     try:
         yield engine
     finally:
         engine.dispose()
-        with data_explorer_timescaledb_engine.begin() as connection:
-            connection.execute(text(f"DROP SCHEMA {ISOLATED_SCHEMA} CASCADE"))
+        with owner.begin() as connection:
+            connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+
+
+@pytest.fixture
+def importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
+    """A stack whose Dagster runs import, from objects the test adds."""
+    return enable_importing(monkeypatch)

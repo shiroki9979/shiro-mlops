@@ -11,10 +11,10 @@ The schedule and the issue read the same decision on whether a model can issue
 (``issuing_decision``), which comes from the task's cold-start stage: the platform records
 and the model store count, never the minimum accumulation, the load store or Dagster's
 event log. Where this stack imports raw responses, the issue imports before it forecasts and
-keeps how far each source had come; whatever the import comes to, it forecasts on what is
-committed by then (ADR-0021 §2.5). The issue loads the serving model through ``ModelVersions``, which refuses one
-the platform cannot serve, and records its SHA-256. The Dagster instance is read only for
-the MLflow version note.
+keeps how that import ended and how far each source had come; whatever it comes to, the issue
+forecasts on what is committed by then (ADR-0021 §2.5). The issue loads the serving model
+through ``ModelVersions``, which refuses one the platform cannot serve, and records its
+SHA-256. The Dagster instance is read only for the MLflow version note.
 """
 
 from collections.abc import Callable
@@ -24,7 +24,12 @@ from datetime import datetime
 from dagster import DagsterInstance
 
 from shiro_mlops.core.constants import DATETIME_COL, MAX_HORIZON_HOURS
-from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep, SourceAtIssue
+from shiro_mlops.data.issued_forecast import (
+    ImportAtIssue,
+    IssuedForecast,
+    IssuedForecastStep,
+    SourceAtIssue,
+)
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_issuing_decision
 from shiro_mlops.pipelines.task_pipelines import latest_recorded_model
@@ -114,14 +119,13 @@ def issue_forecast(
     return replace(outcome, imported=imported)
 
 
-def _import_state(imported: RunStartImport) -> tuple[SourceAtIssue, ...]:
-    return tuple(
-        SourceAtIssue(
-            source_id=source_id,
-            state=None if record.status is None else record.status.state.value,
-            watermark=record.watermark,
-        )
-        for source_id, record in imported.records.items()
+def _import_state(imported: RunStartImport) -> ImportAtIssue:
+    return ImportAtIssue(
+        outcome=imported.outcome.value,
+        sources=tuple(
+            SourceAtIssue(record.source_id, str(record.state), record.watermark)
+            for record in imported.records.values()
+        ),
     )
 
 
@@ -132,7 +136,7 @@ def _forecast_and_keep(
     runtime: TaskRuntime,
     instance: DagsterInstance,
     models: ModelVersions,
-    import_state: tuple[SourceAtIssue, ...] | None,
+    import_state: ImportAtIssue | None,
 ) -> IssuingOutcome:
     loaded = _load_model(models)
     if isinstance(loaded, ModelUnavailable):
@@ -206,7 +210,7 @@ def _issued_forecast(
     loaded: LoadedModel,
     *,
     mlflow_model_version: str | None,
-    import_state: tuple[SourceAtIssue, ...] | None,
+    import_state: ImportAtIssue | None,
 ) -> IssuedForecast:
     """Keep every step the model produced, unfiltered and without weather."""
     return IssuedForecast(

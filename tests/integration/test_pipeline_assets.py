@@ -1,5 +1,6 @@
 """Integration tests for Dagster ingestion assets and database persistence."""
 
+import json
 import logging
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -92,6 +93,7 @@ from tests.helpers import (
     write_desired_state,
 )
 from tests.scenarios.cwa_overwrite_counts import OVERWRITE_SCENARIOS
+from tests.scenarios.fetch_time import stored_rows
 
 LAST_LOAD_HOUR = datetime(2026, 9, 26, 13, 0)
 # 動態視界預報的 lag 168 先吃掉 7 天，再保留 14 天驗證窗，剩下的才是擬合列。
@@ -198,6 +200,38 @@ def test_incomplete_cwa_forecast_release_is_persisted_before_the_run_fails(
 
     stored = test_repo.cwa_weather_store.fetch_cwa_forecast_rows(geocode="63000050", known_by=None)
     assert sorted(stored["dataset_id"]) == ["F-D0047-089", "F-D0047-091"]
+
+
+def test_direct_cwa_ingestion_keeps_the_whole_responses(test_repo: TimeSeriesRepository) -> None:
+    """Only rows the import writes leave ``raw_payload`` empty (ADR-0021 §2.4)."""
+    batch = CWAObservationBatch(
+        fetched_at=LAST_LOAD_HOUR,
+        missing_station_ids=(),
+        raw_payload={"response": "observations"},
+        observations=(_station_observation("466920", 30.0),),
+    )
+    releases = {
+        dataset_id: replace(
+            forecast_release(LAST_LOAD_HOUR, (township_forecast(LAST_LOAD_HOUR, 30.0),)),
+            dataset_id=dataset_id,
+            raw_payload={"response": dataset_id},
+        )
+        for dataset_id in ("F-D0047-089", "F-D0047-091")
+    }
+    source = FixtureCWASource(batch, forecast_releases=releases)
+
+    with build_asset_context(
+        resources={"time_series_repo": test_repo, CWA_SOURCE: source}
+    ) as context:
+        raw_cwa_station_observation(context)
+        raw_cwa_township_forecast(context)
+
+    [observed] = stored_rows(test_repo.engine, "raw_cwa_observation_batch")
+    assert json.loads(observed["raw_payload"]) == batch.raw_payload
+    forecast = stored_rows(test_repo.engine, "raw_cwa_forecast_release")
+    assert {row["dataset_id"]: json.loads(row["raw_payload"]) for row in forecast} == {
+        dataset_id: release.raw_payload for dataset_id, release in releases.items()
+    }
 
 
 def test_task_features_fail_without_derived_load(test_repo: TimeSeriesRepository) -> None:

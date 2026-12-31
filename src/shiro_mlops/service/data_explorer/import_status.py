@@ -6,8 +6,6 @@ importer (ADR-0021 §2.5).
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
@@ -25,25 +23,13 @@ def read_import_statuses(engine: Engine) -> list[ImportSourceStatus] | None:
 
 def _source_status(record: SourceImportRecord) -> ImportSourceStatus:
     status = record.status
-    if status is None:
-        return ImportSourceStatus(
-            source_id=record.source_id,
-            state="never_imported",
-            last_verified_at=None,
-            last_error_kind=None,
-            last_error_at=None,
-            unparseable_count=0,
-        )
-    error = status.last_error
+    verified_at = None if status is None else status.last_verified_at
+    error = None if status is None else status.last_error
     return ImportSourceStatus(
         source_id=record.source_id,
-        state=status.state.value,
-        last_verified_at=_time_or_none(status.last_verified_at),
+        state=record.state,
+        last_verified_at=None if verified_at is None else format_taiwan_time(verified_at),
         last_error_kind=None if error is None else error.kind.value,
-        last_error_at=None if error is None else _time_or_none(error.at),
-        unparseable_count=status.unparseable_count,
+        last_error_at=None if error is None else format_taiwan_time(error.at),
+        unparseable_count=0 if status is None else status.unparseable_count,
     )
-
-
-def _time_or_none(value: datetime | None) -> str | None:
-    return None if value is None else format_taiwan_time(value)

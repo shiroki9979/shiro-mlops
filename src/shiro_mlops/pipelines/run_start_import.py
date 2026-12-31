@@ -47,9 +47,8 @@ def import_before_reading(
         full_comparison_day=None if full_comparison_as_of is None else full_comparison_as_of.date(),
         time_limit=time_limit,
     )
-    if imported is not None:
-        for source in imported.unverified():
-            context.log.warning("Raw-response import left %s", source)
+    for source in imported.unverified():
+        context.log.warning("Raw-response import left %s", source)
     return imported
 
 

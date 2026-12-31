@@ -1,4 +1,4 @@
-"""Which raw-response sources (``raw_responses/sources.json``) an operation on a task reads.
+"""Which sources of ``src/shiro_mlops/raw_responses/sources.json`` an operation on a task reads.
 
 Derived from what the task or the model declares, never listed task by task: the target series
 is derived from one source, and the weather mode decides the rest. An operation reacts only to

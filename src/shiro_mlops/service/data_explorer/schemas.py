@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from shiro_mlops.raw_import.status import ReportedImportState
 from shiro_mlops.service.data_explorer.status import Completeness, FreshnessState, Overall
 
 
@@ -52,7 +53,7 @@ class ImportSourceStatus(BaseModel):
     """One raw-response source's import state, as its last import left it in the database."""
 
     source_id: str
-    state: Literal["verified", "unreachable", "inconsistent", "never_imported"] = Field(
+    state: ReportedImportState = Field(
         description=(
             "verified: everything the last import listed is ingested or recorded as unparseable; "
             "unreachable: its objects could not be listed or read; inconsistent: a listed object "

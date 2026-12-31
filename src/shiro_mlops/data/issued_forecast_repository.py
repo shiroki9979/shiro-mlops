@@ -9,7 +9,12 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import TAIWAN, from_storage_time, to_storage_time
-from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep, SourceAtIssue
+from shiro_mlops.data.issued_forecast import (
+    ImportAtIssue,
+    IssuedForecast,
+    IssuedForecastStep,
+    SourceAtIssue,
+)
 from shiro_mlops.data.weather_resolution import ForecastMode
 
 logger = logging.getLogger(__name__)
@@ -136,33 +141,40 @@ class IssuedForecastRepository:
         return self.fetch(from_storage_time(latest, column="issued_at"))
 
 
-def _import_state_text(sources: tuple[SourceAtIssue, ...] | None) -> str | None:
-    """The column's JSON object: source id to its state and its watermark with a +08:00 offset."""
-    if sources is None:
+def _import_state_text(at_issue: ImportAtIssue | None) -> str | None:
+    """The column's JSON object; watermarks carry a +08:00 offset."""
+    if at_issue is None:
         return None
     return json.dumps(
         {
-            source.source_id: {
-                "state": source.state,
-                "watermark": None
-                if source.watermark is None
-                else source.watermark.replace(tzinfo=TAIWAN).isoformat(),
-            }
-            for source in sources
+            "outcome": at_issue.outcome,
+            "sources": {
+                source.source_id: {
+                    "state": source.state,
+                    "watermark": None
+                    if source.watermark is None
+                    else source.watermark.replace(tzinfo=TAIWAN).isoformat(),
+                }
+                for source in at_issue.sources
+            },
         }
     )
 
 
-def _import_state(stored: str | None) -> tuple[SourceAtIssue, ...] | None:
+def _import_state(stored: str | None) -> ImportAtIssue | None:
     if stored is None:
         return None
-    return tuple(
-        SourceAtIssue(
-            source_id=source_id,
-            state=source["state"],
-            watermark=None
-            if source["watermark"] is None
-            else datetime.fromisoformat(source["watermark"]).replace(tzinfo=None),
-        )
-        for source_id, source in json.loads(stored).items()
+    document = json.loads(stored)
+    return ImportAtIssue(
+        outcome=document["outcome"],
+        sources=tuple(
+            SourceAtIssue(
+                source_id=source_id,
+                state=source["state"],
+                watermark=None
+                if source["watermark"] is None
+                else datetime.fromisoformat(source["watermark"]).replace(tzinfo=None),
+            )
+            for source_id, source in document["sources"].items()
+        ),
     )

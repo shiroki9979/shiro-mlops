@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Final, Literal
 
 from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import Connection, Engine
@@ -31,6 +31,22 @@ class ImportState(StrEnum):
     VERIFIED = "verified"
     UNREACHABLE = "unreachable"
     INCONSISTENT = "inconsistent"
+
+
+NEVER_IMPORTED: Final = "never_imported"
+ReportedImportState = ImportState | Literal["never_imported"]
+"""What a source's state reads as to anyone outside the import: one with no record is named too."""
+
+
+class AttemptOutcome(StrEnum):
+    """How one import ended. Only ``COMPLETED`` judged every source.
+
+    Without the lock it changed no state; one that failed left the sources it did not get to.
+    """
+
+    COMPLETED = "completed"
+    LOCK_NOT_ACQUIRED = "lock_not_acquired"
+    FAILED = "failed"
 
 
 class ImportErrorKind(StrEnum):
@@ -59,7 +75,8 @@ class ImportStatus:
 
     ``last_error`` stays after a later import verifies the source, as ``last_verified_at`` stays
     after a later one does not. ``last_full_comparison_passed`` is ``None`` until a full listing
-    has completed. ``unparseable_count`` counts every unparseable object in the ledger.
+    has completed, and ``False`` again once an offline import left out a damaged copy.
+    ``unparseable_count`` counts every unparseable object in the ledger.
     """
 
     state: ImportState
@@ -82,6 +99,11 @@ class SourceImportRecord:
     status: ImportStatus | None
     watermark: datetime | None
 
+    @property
+    def state(self) -> ReportedImportState:
+        """The state the last import left it in, or ``never_imported``."""
+        return NEVER_IMPORTED if self.status is None else self.status.state
+
 
 def read_import_records(engine: Engine) -> dict[str, SourceImportRecord]:
     """Every source of the source list, in its order, with its state and watermark."""
@@ -103,25 +125,25 @@ def import_records(conn: Connection) -> dict[str, SourceImportRecord]:
 
 
 def import_status_payload(records: Mapping[str, SourceImportRecord]) -> list[dict[str, Any]]:
-    """The records as JSON, one object per source in order; ``state`` is null before any import.
+    """The records as JSON, one object per source in order.
 
     Times are Taiwan-local ISO strings without an offset, as in the rest of a monitoring report.
     ``last_error_kind`` may be of an earlier import than the one that verified the source.
     """
-    return [
-        {
-            "source_id": source_id,
-            "state": None if record.status is None else record.status.state.value,
-            "last_verified_at": None
-            if record.status is None or record.status.last_verified_at is None
-            else record.status.last_verified_at.isoformat(),
-            "last_error_kind": None
-            if record.status is None or record.status.last_error is None
-            else record.status.last_error.kind.value,
-            "unparseable_count": 0 if record.status is None else record.status.unparseable_count,
-        }
-        for source_id, record in records.items()
-    ]
+    return [_payload(record) for record in records.values()]
+
+
+def _payload(record: SourceImportRecord) -> dict[str, Any]:
+    status = record.status
+    verified_at = None if status is None else status.last_verified_at
+    error = None if status is None else status.last_error
+    return {
+        "source_id": record.source_id,
+        "state": str(record.state),
+        "last_verified_at": None if verified_at is None else verified_at.isoformat(),
+        "last_error_kind": None if error is None else error.kind.value,
+        "unparseable_count": 0 if status is None else status.unparseable_count,
+    }
 
 
 _COLUMNS = (

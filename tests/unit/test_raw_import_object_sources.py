@@ -13,6 +13,7 @@ from botocore.stub import Stubber
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import Settings
+from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError, data_layer_s3_client
 from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.raw_import.object_sources import (
     ListingFailedError,
@@ -22,13 +23,8 @@ from shiro_mlops.raw_import.object_sources import (
     OfflineMirror,
     ReadFailedError,
 )
-from shiro_mlops.raw_import.s3 import (
-    MissingDataLayerKeyError,
-    S3Objects,
-    data_layer_s3_client,
-    object_source_from_settings,
-)
-from shiro_mlops.raw_import.status import ImportState, read_import_records
+from shiro_mlops.raw_import.s3 import S3Objects, object_source_from_settings
+from shiro_mlops.raw_import.status import ImportErrorKind, ImportState, read_import_records
 from shiro_mlops.raw_responses.destinations import METADATA_SUFFIX, LocalDirectoryDestination
 from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.raw_import_objects import (
@@ -180,6 +176,28 @@ def test_a_rebuild_reads_the_mirror_first_and_works_offline_from_it(
     records = read_import_records(sqlite_engine)
     assert {record.status.state for record in records.values()} == {ImportState.UNREACHABLE}
     assert "1 damaged copies" in records[SUPPLY_DEMAND].status.last_error.message
+
+
+def test_a_damaged_copy_an_offline_import_left_out_keeps_the_source_unverified(
+    tmp_path: Path, sqlite_engine: Engine
+) -> None:
+    """A later object moves the watermark past it, out of the next incremental listing's reach."""
+    day = timedelta(days=1)
+    damaged, later = supply_demand(T0 + day), supply_demand(T0 + 3 * day)
+    original, mirrored = _mirrored(tmp_path, supply_demand(T0))
+    assert import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS).all_verified
+    original.add(damaged, later)
+    _written(tmp_path / "mirror", damaged, later)
+    (tmp_path / "mirror" / damaged.key).write_bytes(b"damaged")
+    import_raw_responses(sqlite_engine, OfflineMirror(tmp_path / "mirror"), locations=LOCATIONS)
+
+    import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS)
+
+    status = read_import_records(sqlite_engine)[SUPPLY_DEMAND].status
+    assert status.state is ImportState.INCONSISTENT
+    assert status.last_error.kind is ImportErrorKind.FULL_COMPARISON_NOT_PASSED
+    full = import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS, full_comparison=True)
+    assert full.all_verified and full.sources[0].newly_imported == 1
 
 
 def _client():

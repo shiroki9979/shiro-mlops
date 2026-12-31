@@ -42,6 +42,8 @@ from shiro_mlops.pipelines.run_start_import import import_before_reading, import
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.raw_import.run_start import RunStartImport
 from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
+from shiro_mlops.tasks.declaration import Declaration
+from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.gate import (
     Contender,
@@ -56,7 +58,11 @@ from shiro_mlops.tasks.handoff_evaluation import (
     HandoffEvaluator,
     HandoffRecords,
 )
-from shiro_mlops.tasks.ingested_sources import sources_of_models, sources_of_task
+from shiro_mlops.tasks.ingested_sources import (
+    SERIES_SOURCES,
+    sources_of_models,
+    sources_of_task,
+)
 from shiro_mlops.tasks.output_contracts import Score, get_output_contract
 from shiro_mlops.tasks.runner import TaskRuntime
 
@@ -113,13 +119,20 @@ def evaluate_handoff(context: OpExecutionContext, config: HandoffEvaluationConfi
     task = deployed_tasks()[config.task_id]
     as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
     imported = import_before_reading(
-        context, repository, reads=sources_of_task(task), full_comparison_as_of=as_of
+        context,
+        repository,
+        reads=_sources_read(
+            task,
+            platform_model_versions(repository.engine).handoff_declaration(
+                task.task_id, config.model_sha256
+            ),
+        ),
+        full_comparison_as_of=as_of,
     )
-    if imported is not None:
-        context.add_output_metadata(import_metadata(imported))
+    context.add_output_metadata(import_metadata(imported))
     evaluator = (
         platform_handoff_evaluator(repository.engine)
-        if imported is None or not imported.unverified(imported.records)
+        if imported is None
         else platform_handoff_evaluator(
             repository.engine, evaluate=_inconclusive_unless_verified(imported)
         )
@@ -140,6 +153,13 @@ def evaluate_handoff(context: OpExecutionContext, config: HandoffEvaluationConfi
             f"{recorded.verdict.opponent_sha256 or 'the naive baseline'} "
             f"({'evaluated' if evaluated.gate.evaluated else 'kept'})"
         )
+
+
+def _sources_read(task: TaskDefinition, declared: Declaration | None) -> tuple[str, ...]:
+    """The task's sources and the package's own; its servability check judges what it declares."""
+    if declared is None or declared.inputs.series.name not in SERIES_SOURCES:
+        return sources_of_task(task)
+    return tuple(dict.fromkeys([*sources_of_task(task), *sources_of_models([declared])]))
 
 
 def _inconclusive_unless_verified(imported: RunStartImport) -> GateScoring:

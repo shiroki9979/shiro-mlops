@@ -34,15 +34,31 @@ jobs:
           fetch-depth: 0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          enable-cache: true
+          # Unpacking a cache of every wheel (about 420 MB compressed) takes longer than downloading
+          # them again, and the default, auto, shares one cache key with the jobs that install nothing.
+          enable-cache: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
+
+      # No test reads a Markdown file other than the packaged README.md, so a PR that changes
+      # nothing else skips the two pytest steps, nearly all of this job's time. Every other step
+      # still runs: ruff formats the Python blocks in Markdown, and the convention checks read it.
+      - name: Decide whether the PR changes only Markdown
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          decision="$(scripts/ci_docs_only.sh "$BASE_SHA" "$HEAD_SHA")"
+          echo "$decision"
+          echo "$decision" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         # --all-packages adds the lab workspace member's dependencies, which mypy needs to check lab/.
@@ -72,9 +88,11 @@ jobs:
         run: uv run python scripts/check_conventions.py blob-limits --base "$BASE_SHA" --head "$HEAD_SHA"
 
       - name: Run unit & integration tests
+        if: steps.scope.outputs.docs_only != 'true'
         run: make test
 
       - name: Run lab workspace tests
+        if: steps.scope.outputs.docs_only != 'true'
         run: uv run --package lab pytest lab/tests -v
 
   frontend:
@@ -87,7 +105,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/package.json
 
@@ -137,7 +155,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -151,7 +169,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -165,7 +183,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/package.json
 
@@ -199,7 +217,7 @@ jobs:
           fail: true
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -211,15 +229,17 @@ jobs:
       - name: Check Markdown metadata
         run: uv run --no-project python scripts/check_conventions.py doc-metadata
 
+      # Not on PRs into main: a release PR's range spans every change since the last release, each
+      # already checked in its own PR into dev, and a stop-loss PR changes no doc or Python file.
       - name: Check last-updated dates of changed docs
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref != 'main'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uv run --no-project python scripts/check_conventions.py doc-dates --base "$BASE_SHA" --head "$HEAD_SHA"
 
       - name: Check kinds of changed comments
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref != 'main'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -245,7 +265,7 @@ jobs:
 
       - name: Assume the Terraform plan role
         if: steps.aws.outputs.configured == 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -332,7 +352,7 @@ jobs:
 
       - name: Assume the Terraform apply role
         if: steps.aws.outputs.configured == 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_APPLY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -363,7 +383,7 @@ jobs:
 
       - name: Assume the site deploy role
         if: steps.aws.outputs.configured == 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_SITE_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}

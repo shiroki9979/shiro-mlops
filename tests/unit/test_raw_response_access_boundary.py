@@ -22,6 +22,10 @@ S3_ACCESS = (
     "shiro_mlops.raw_responses.s3",
 )
 EXCEPTIONS = {
+    # 建立資料層身分的 S3 client，本身不發請求；匯入與備份都用它。
+    "src/shiro_mlops/core/data_layer_s3.py",
+    # 只列出與新增備份 bucket 的物件（ADR-0021 §2.7），不讀任何原始回應。
+    "src/shiro_mlops/backup.py",
     # 只上傳預報檢視到它自己的公開 bucket（ADR-0015），不讀任何原始回應。
     "src/shiro_mlops/core/forecast_view_publisher.py",
 }

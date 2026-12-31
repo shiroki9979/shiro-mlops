@@ -67,7 +67,7 @@ fork PR 的 workflow 執行時：
 | Ecosystem | 目錄 | 更新的內容 | 分組 |
 | :--- | :--- | :--- | :--- |
 | `github-actions` | `/` | `.github/workflows/` 裡每個 `uses:` 的 SHA，以及同一行的 `# vX.Y.Z` 註解 | 一個 PR |
-| `docker` | `/docker`、`/frontend` | Dockerfile 的 `FROM` 映像，tag 與 digest 一起更新。`python` 只接受 patch 更新；`node` 不接受 major 更新 | 每個目錄一個 PR |
+| `docker` | `/docker`、`/frontend` | Dockerfile 的 `FROM` 映像，tag 與 digest 一起更新。`python` 只接受 patch 更新；`node` 與 `postgres` 不接受 major 更新（`postgres` 只提供 `pg_dump`，主版本跟隨 compose 的資料庫映像） | 每個目錄一個 PR |
 | `docker-compose` | `/docker` | `docker-compose.yml` 的 `image:`，tag 與 digest 一起更新 | 一個 PR |
 | `terraform` | `/infra/terraform`、`/infra/terraform/bootstrap`、`/infra/terraform/data` | AWS provider（三層）、archive provider（只有資料層）與三層的 `.terraform.lock.hcl`，依 lock 檔已列出的平台重算 hash | 三層合成一個 PR（`group-by: dependency-name`） |
 

@@ -5,17 +5,28 @@ import subprocess
 import sys
 from pathlib import Path
 
+from sqlalchemy.engine import make_url
+
 from shiro_mlops.core.config import Settings, settings
+from tests.settings_isolation import UNREACHABLE_PORT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PATCHED_FOR_EVERY_TEST = {"ENVIRONMENT", "MLFLOW_TRACKING_URI"}
+DATABASE_PORT = "TIMESCALE_PORT"
 
 
 def test_tests_see_the_default_settings() -> None:
     defaults = Settings.model_construct().model_dump(exclude=PATCHED_FOR_EVERY_TEST)
+    shared = settings.model_dump(exclude=PATCHED_FOR_EVERY_TEST)
 
-    assert settings.model_dump(exclude=PATCHED_FOR_EVERY_TEST) == defaults
+    assert shared | {DATABASE_PORT: defaults[DATABASE_PORT]} == defaults
     assert Settings().model_dump(exclude=PATCHED_FOR_EVERY_TEST) == defaults
+
+
+def test_the_shared_settings_never_name_the_hosts_database() -> None:
+    """On the production host, the default address is the production database (#653)."""
+    assert settings.TIMESCALE_PORT == UNREACHABLE_PORT
+    assert make_url(settings.timescale_uri).port != Settings().TIMESCALE_PORT
 
 
 def test_a_callers_settings_do_not_reach_the_tests(tmp_path: Path) -> None:

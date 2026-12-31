@@ -235,10 +235,11 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
     """
     repository = getattr(context.resources, TIME_SERIES_REPO)
     evaluated_at = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+    sources = SERIES_SOURCES[HOURLY_ACTUAL_LOAD_TARGET]
     imported = import_before_reading(
         context,
         repository,
-        reads=SERIES_SOURCES[HOURLY_ACTUAL_LOAD_TARGET],
+        reads=sources,
         full_comparison_as_of=evaluated_at,
     )
     store: HourlyActualLoadStore = repository.hourly_actual_load_store
@@ -250,7 +251,7 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
     if imported is None:
         derivation = store.derive_scheduled(evaluated_at, policy)
     else:
-        backlog = DerivationBacklog(repository.engine)
+        backlog = DerivationBacklog(repository.engine, source_ids=sources)
         pending = backlog.pending(evaluated_at)
         derivation = store.derive_scheduled(evaluated_at, policy, imported_hours=pending.hours)
         backlog.settle(pending)
@@ -264,13 +265,12 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
             gap.end.isoformat(),
             settings.HOURLY_LOAD_CATCHUP_MAX_HOURS,
         )
-    window = derivation.window
+    windows = (*derivation.imported_windows, derivation.window)
     context.log.info(
-        "Derived %s of %s hours in [%s, %s) from %s regional snapshots",
+        "Derived %s of %s hours in %s from %s regional snapshots",
         derivation.written_hours,
-        sum((w.end - w.start) // ONE_HOUR for w in (window, *derivation.imported_windows)),
-        window.start.isoformat(),
-        window.end.isoformat(),
+        sum((window.end - window.start) // ONE_HOUR for window in windows),
+        ", ".join(f"[{window.start.isoformat()}, {window.end.isoformat()})" for window in windows),
         derivation.snapshot_count,
     )
     return derivation.hourly_load
@@ -279,13 +279,11 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
 def _report_import(
     context: AssetExecutionContext, imported: RunStartImport, derivation: ScheduledDerivation
 ) -> None:
-    """Log and record what was imported, and the older hours derived again because of it."""
+    """Record what was imported, and the older hours derived again because of it."""
     windows = [
         {"start": window.start.isoformat(), "end": window.end.isoformat()}
         for window in derivation.imported_windows
     ]
-    if windows:
-        context.log.info("Imported snapshots called for earlier hours too: %s", windows)
     context.add_output_metadata(
         {**import_metadata(imported), "imported_windows": MetadataValue.json(windows)}
     )

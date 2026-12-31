@@ -176,6 +176,15 @@ class FakeObjects:
         for obj in objects:
             self.objects[obj.key] = StoredObject(obj.body, obj.metadata.to_mapping())
 
+    def overwrite(self, source_id: str) -> None:
+        """Change every object of the source in place, so listings disagree with the ledger."""
+        keys = [key for key in self.objects if key.startswith(f"source={source_id}/")]
+        if not keys:
+            raise AssertionError(f"no object of {source_id} to change")
+        for key in keys:
+            stored = self.objects[key]
+            self.objects[key] = StoredObject(stored.body + b"\0", stored.metadata)
+
     def list_objects(self, source: Source, after: str | None) -> Iterator[ListedObject]:
         self.listings.append((source.id, after))
         if source.id in self.failing_listings:

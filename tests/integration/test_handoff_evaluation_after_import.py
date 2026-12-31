@@ -13,6 +13,7 @@ from dagster import DagsterInstance, Definitions, RunConfig
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
@@ -31,7 +32,7 @@ from tests.helpers import (
     write_desired_state,
 )
 from tests.raw_import_objects import FORECAST_089, REGIONS, UNITS, one_object_of_every_source
-from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing, states
+from tests.run_start_imports import NOT_VERIFIED, ImportingStack, states
 
 TASK = DYNAMIC_HORIZON_FORECAST
 EARLIER = datetime(2026, 12, 2, 9, 0)
@@ -48,10 +49,9 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
-    stack = enable_importing(monkeypatch)
-    stack.objects.add(*one_object_of_every_source())
-    return stack
+def importing(importing: ImportingStack) -> ImportingStack:
+    importing.objects.add(*one_object_of_every_source())
+    return importing
 
 
 @pytest.fixture
@@ -167,6 +167,37 @@ def test_a_final_verdict_stands_whatever_the_import(
     assert len(GateVerdictStore(test_repo.engine).for_candidate(TASK, sha256)) == 1
 
 
+def test_a_source_only_the_package_declares_is_waited_for_and_reported_like_the_tasks_own(
+    test_repo: TimeSeriesRepository,
+    importing: ImportingStack,
+    scored: ScoringStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every deployed task's own model reads what its packages do, so the task's side is narrowed."""
+    monkeypatch.setattr(pipeline, "sources_of_task", lambda task: (REGIONS,))
+    sha256 = _submit(test_repo.engine)
+    importing.fail(test_repo.engine, FORECAST_089, "unreachable")
+
+    metadata = _run(test_repo, sha256, EvaluationReason.SUBMITTED)
+
+    assert importing.waiting.waits == [10, 20, 40]
+    assert metadata["raw_import_result"].startswith(f"{FORECAST_089}: unreachable (")
+    assert _newest(test_repo.engine, sha256).verdict is Verdict.INCONCLUSIVE
+
+
+def test_a_package_whose_declaration_cannot_be_read_is_left_to_the_servability_check(
+    test_repo: TimeSeriesRepository, importing: ImportingStack, scored: ScoringStandIn
+) -> None:
+    sha256 = _submit(test_repo.engine)
+    (settings.handoffs_dir / TASK / sha256 / "declaration.json").write_text("{", encoding="utf-8")
+
+    metadata = _run(test_repo, sha256, EvaluationReason.SUBMITTED)
+
+    [check] = ServabilityReportStore(test_repo.engine).for_model(TASK, sha256)
+    assert not check.check.servable
+    assert metadata["raw_import_result"] == "verified"
+
+
 def test_a_package_that_is_not_servable_gets_no_verdict(
     test_repo: TimeSeriesRepository, importing: ImportingStack, scored: ScoringStandIn
 ) -> None:
@@ -191,8 +222,10 @@ def test_a_package_is_gated_when_every_source_its_models_read_is_verified(
     if failing is not None:
         importing.fail(test_repo.engine, failing, "unreachable")
 
+    before = taiwan_now().date()
     metadata = _run(test_repo, sha256, EvaluationReason.SUBMITTED)
 
+    assert importing.calls[-1]["full_comparison_day"] in {before, taiwan_now().date()}
     assert scored.opponents == [None]
     assert _newest(test_repo.engine, sha256).verdict is Verdict.FAILED
     assert metadata["raw_import_result"] == "verified"

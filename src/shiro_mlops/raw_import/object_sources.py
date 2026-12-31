@@ -56,6 +56,10 @@ class UnverifiedObjectError(Exception):
     """The mirror's copy fails its checksum and offline there is no original to replace it."""
 
 
+class DamagedContentError(Exception):
+    """An object's bytes are not the content its metadata records; the message says how."""
+
+
 class MirrorWriteError(RuntimeError):
     """A downloaded object could not be kept in the mirror, so the import stops."""
 
@@ -197,13 +201,26 @@ class MirroredSource:
         return downloaded
 
 
-def content_matches_metadata(stored: StoredObject) -> bool:
-    """Whether the decompressed bytes have the SHA-256 the metadata records."""
-    expected = stored.metadata.get(CONTENT_SHA256_FIELD)
+def verified_content(stored: StoredObject) -> bytes:
+    """The decompressed bytes; raise ``DamagedContentError`` unless the metadata records their SHA-256."""
     try:
-        return hashlib.sha256(gzip.decompress(stored.body)).hexdigest() == expected
-    except (OSError, EOFError, zlib.error):
+        raw = gzip.decompress(stored.body)
+    except (OSError, EOFError, zlib.error) as error:
+        raise DamagedContentError(f"cannot decompress: {error}") from error
+    digest = hashlib.sha256(raw).hexdigest()
+    recorded = stored.metadata.get(CONTENT_SHA256_FIELD)
+    if digest != recorded:
+        raise DamagedContentError(f"content SHA-256 is {digest}, metadata records {recorded}")
+    return raw
+
+
+def content_matches_metadata(stored: StoredObject) -> bool:
+    """Whether ``verified_content`` accepts the object."""
+    try:
+        verified_content(stored)
+    except DamagedContentError:
         return False
+    return True
 
 
 def _md5(body: bytes) -> str:

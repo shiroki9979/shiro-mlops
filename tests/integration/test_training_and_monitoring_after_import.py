@@ -19,6 +19,7 @@ from dagster._core.definitions.job_base import InMemoryJob
 from dagster._core.execution.api import create_execution_plan, execute_run
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
@@ -43,7 +44,7 @@ from tests.raw_import_objects import (
     UNITS,
     one_object_of_every_source,
 )
-from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing, states
+from tests.run_start_imports import NOT_VERIFIED, ImportingStack, states
 
 LOAD_PATTERN_ANOMALY = "load_pattern_anomaly"
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
@@ -51,10 +52,9 @@ HOURS = 24 * 28
 
 
 @pytest.fixture
-def importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
-    stack = enable_importing(monkeypatch)
-    stack.objects.add(*one_object_of_every_source())
-    return stack
+def importing(importing: ImportingStack) -> ImportingStack:
+    importing.objects.add(*one_object_of_every_source())
+    return importing
 
 
 @pytest.fixture
@@ -173,6 +173,17 @@ def test_training_ignores_sources_its_task_does_not_read(
     assert states(_metadata(result, TaskPipelineNames(task_id).features))[source_ids[0]] == how
 
 
+def test_training_asks_for_the_full_comparison_of_its_day(
+    repo: TimeSeriesRepository, dagster_instance: Any, tmp_path: Path, importing: ImportingStack
+) -> None:
+    before = taiwan_now().date()
+
+    _features(repo, dagster_instance, tmp_path, DYNAMIC_HORIZON_FORECAST)
+
+    [call] = importing.calls
+    assert call["full_comparison_day"] in {before, taiwan_now().date()}
+
+
 def test_a_training_run_that_waits_for_more_data_still_says_what_was_imported(
     test_repo: TimeSeriesRepository,
     dagster_instance: Any,
@@ -201,6 +212,7 @@ def test_a_training_run_imports_once_and_its_monitoring_lists_the_states_it_left
     report = read_published_report(settings.monitoring_dir, DYNAMIC_HORIZON_FORECAST)
     assert report is not None
     assert [source["source_id"] for source in report["import_status"]] == list(SOURCES)
+    assert report["import_outcome"] is None, "the monitoring itself imported nothing"
 
 
 def test_monitoring_alone_imports_even_in_a_part_of_the_training_job(
@@ -281,6 +293,40 @@ def test_monitoring_reports_an_unverified_source_without_a_word_in_its_status(
     assert {entry["unparseable_count"] for entry in listed.values()} == {0}
 
 
+@pytest.mark.parametrize("how", NOT_VERIFIED)
+def test_monitoring_alone_says_what_it_imported_and_waits_for_no_source_it_does_not_read(
+    repo: TimeSeriesRepository,
+    dagster_instance: Any,
+    tmp_path: Path,
+    importing: ImportingStack,
+    how: str,
+) -> None:
+    importing.fail(repo.engine, UNITS, how)
+
+    result = _materialize(
+        repo, dagster_instance, tmp_path, _assets(DYNAMIC_HORIZON_FORECAST)[NAMES.monitoring]
+    )
+
+    assert result.success
+    assert importing.waiting.waits == []
+    metadata = _metadata(result, NAMES.monitoring)
+    assert metadata["raw_import_result"] == "verified"
+    assert metadata["raw_import_attempt_count"] == 1
+    assert states(metadata) == {**dict.fromkeys(SOURCES, "verified"), UNITS: how}
+
+
+def test_monitoring_tells_an_import_that_could_not_run_from_the_states_an_earlier_one_left(
+    repo: TimeSeriesRepository, dagster_instance: Any, tmp_path: Path, importing: ImportingStack
+) -> None:
+    assert _monitor(repo, dagster_instance, tmp_path)["import_outcome"] == "completed"
+    importing.break_down()
+
+    report = _monitor(repo, dagster_instance, tmp_path)
+
+    assert report["import_outcome"] == "failed"
+    assert {source["state"] for source in report["import_status"]} == {"verified"}
+
+
 def test_monitoring_where_nothing_is_imported_reports_null(
     repo: TimeSeriesRepository, dagster_instance: Any, tmp_path: Path
 ) -> None:
@@ -290,7 +336,7 @@ def test_monitoring_where_nothing_is_imported_reports_null(
 
     assert "raw_import_sources" not in _metadata(result, NAMES.monitoring)
     report = read_published_report(settings.monitoring_dir, DYNAMIC_HORIZON_FORECAST)
-    assert report is not None and report["import_status"] is None
+    assert report is not None and report["import_status"] is report["import_outcome"] is None
     assert {r.status for r in read_import_records(repo.engine).values()} == {None}
 
 

@@ -30,13 +30,26 @@ class IssuedForecastStep:
 class SourceAtIssue:
     """One source's import state (匯入狀態) and watermark (匯入水位) when a forecast was issued.
 
-    ``state`` is a ``shiro_mlops.raw_import.status.ImportState`` value, ``None`` for a source
-    never imported; ``watermark`` is ``None`` when none of its objects were.
+    ``state`` is a ``shiro_mlops.raw_import.status.ReportedImportState`` value; ``watermark`` is
+    ``None`` when none of the source's objects was imported.
     """
 
     source_id: str
-    state: str | None
+    state: str
     watermark: datetime | None
+
+
+@dataclass(frozen=True)
+class ImportAtIssue:
+    """How the issue's own import ended, and every source as it stood by then.
+
+    ``outcome`` is a ``shiro_mlops.raw_import.status.AttemptOutcome`` value. Unless it is
+    ``completed`` that import did not judge every source, and a state in ``sources`` may be what
+    an earlier import left.
+    """
+
+    outcome: str
+    sources: tuple[SourceAtIssue, ...]
 
 
 @dataclass(frozen=True)
@@ -44,7 +57,7 @@ class IssuedForecast:
     """One issue time's forecast and the model version that produced it.
 
     ``model_sha256`` identifies the loaded model without MLflow;
-    ``mlflow_model_version`` is only a note and may be ``None``. ``import_state`` holds every
+    ``mlflow_model_version`` is only a note and may be ``None``. ``import_state`` covers every
     source of the source list; ``None`` where importing was not enabled, and on forecasts
     issued before it was recorded.
     """
@@ -55,7 +68,7 @@ class IssuedForecast:
     model_sha256: str
     mlflow_model_version: str | None
     steps: tuple[IssuedForecastStep, ...]
-    import_state: tuple[SourceAtIssue, ...] | None = None
+    import_state: ImportAtIssue | None = None
 
     def __post_init__(self) -> None:
         try:

@@ -108,11 +108,15 @@ class Settings(BaseSettings):
     # aws_region output this must equal. Keep the default in sync with that variable's default.
     AWS_DEFAULT_REGION: str = "ap-northeast-1"
 
+    # WHY-NOT(RAW_RESPONSES_S3_BUCKET): AWS_DEFAULT_REGION signs for this bucket and the next one
+    # too, so it must also equal the region in infra/terraform/data/main.tf.
     RAW_RESPONSES_S3_BUCKET: str = ""
     """Bucket the raw-response import reads (ADR-0021 §2.4); empty means this stack uses no S3."""
-
-    # WHY-NOT(DATA_AWS_ACCESS_KEY_ID): not AWS_ACCESS_KEY_ID above. That is the Forecast View's
-    # upload user; the import uses the data layer user's key and fails without one.
+    BACKUP_S3_BUCKET: str = ""
+    """Bucket the on-prem backup writes (ADR-0021 §2.7); empty means no backup, not a failure."""
+    # WHY-NOT(DATA_AWS_ACCESS_KEY_ID): separate from AWS_ACCESS_KEY_ID, which may only upload the
+    # Forecast View. Empty is an error once a data bucket is set, never boto3's default chain
+    # (src/shiro_mlops/core/data_layer_s3.py).
     DATA_AWS_ACCESS_KEY_ID: str = ""
     DATA_AWS_SECRET_ACCESS_KEY: SecretStr = SecretStr("")
 

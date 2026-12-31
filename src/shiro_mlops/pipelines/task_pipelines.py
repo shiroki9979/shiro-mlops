@@ -61,7 +61,11 @@ from shiro_mlops.pipelines.schedules import CWA_OBSERVATION_ASSET, HOURLY_ACTUAL
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.tracking import log_training_run
 from shiro_mlops.raw_import.run_start import RunStartImport
-from shiro_mlops.raw_import.status import SourceImportRecord, read_import_records
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    SourceImportRecord,
+    read_import_records,
+)
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.candidate_evaluation import (
@@ -399,7 +403,7 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
     def monitoring(context: AssetExecutionContext) -> dict[str, Any]:
         engine = getattr(context.resources, TIME_SERIES_REPO).engine
         as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
-        import_records = _import_records(context, names, task, as_of)
+        import_records, import_outcome = _imported_for_report(context, names, task, as_of)
         records = _platform_records(engine, task)
         report = monitor_serving(
             task,
@@ -408,6 +412,7 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
             records,
             as_of=as_of,
             import_records=import_records,
+            import_outcome=import_outcome,
         )
         for warning in report.warnings:
             context.log.warning("%s %s: %s", names.task_id, warning.source, warning.detail)
@@ -418,26 +423,26 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
     return monitoring
 
 
-def _import_records(
+def _imported_for_report(
     context: AssetExecutionContext, names: TaskPipelineNames, task: TaskDefinition, as_of: datetime
-) -> Mapping[str, SourceImportRecord] | None:
-    """Every source's import state for the report, importing first unless this run already did.
+) -> tuple[Mapping[str, SourceImportRecord] | None, AttemptOutcome | None]:
+    """Every source's import state for the report, and how the import made here for it ended.
 
-    A training run imports once, before its features, and its report lists the states as they
-    stand. ``None`` where this stack does not import.
+    A training run imports once, before its features, so its monitoring makes none and lists the
+    states as they stand. Both are ``None`` where this stack does not import.
     """
-    if not settings.raw_import_enabled:
-        return None
     repository = getattr(context.resources, TIME_SERIES_REPO)
-    if _runs_in_this_run(context, names.features):
+    if settings.raw_import_enabled and _runs_in_this_run(context, names.features):
         records = read_import_records(repository.engine)
         context.add_output_metadata(import_state_metadata(records))
-        return records
+        return records, None
     imported = import_before_reading(
         context, repository, reads=sources_of_task(task), full_comparison_as_of=as_of
     )
+    if imported is None:
+        return None, None
     context.add_output_metadata(import_metadata(imported))
-    return None if imported is None else imported.records
+    return imported.records, imported.outcome
 
 
 def _runs_in_this_run(context: AssetExecutionContext, asset_name: str) -> bool:

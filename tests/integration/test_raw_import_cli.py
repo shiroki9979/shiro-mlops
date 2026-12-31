@@ -115,12 +115,28 @@ def test_the_database_password_is_never_printed(capsys: pytest.CaptureFixture[st
     uri = "postgresql+psycopg2://operator:s3cr3t@db.invalid/shiro?password=s3cr3t"
 
     assert cli.main(["--database", uri, "--rebuild"]) == 1
+
+    printed = capsys.readouterr()
+    assert "operator:***@db.invalid/shiro" in printed.out
+    assert "s3cr3t" not in printed.out + printed.err
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "postgresql//operator:s3cr3t@db/shiro",
+        "postgresql+psycopg2://operator:pa@ss:s3cr3t@127.0.0.1/shiro",
+    ],
+    ids=["no scheme", "unescaped @ and : in the password"],
+)
+def test_a_malformed_database_uri_is_a_usage_error_that_does_not_quote_it(
+    uri: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as exit_info:
-        cli.main(["--database", "postgresql//operator:s3cr3t@db/shiro"])
+        cli.main(["--database", uri])
 
     printed = capsys.readouterr()
     assert exit_info.value.code == 2
-    assert "operator:***@db.invalid/shiro" in printed.out
     assert "s3cr3t" not in printed.out + printed.err
 
 

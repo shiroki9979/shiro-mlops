@@ -37,6 +37,7 @@ OTHER_JOBS = {
     "forecast_view_export_job",
     "handoff_evaluation_job",
     "platform_model_cleanup_job",
+    "on_prem_backup_job",
 }
 OTHER_SCHEDULES = {
     *(f"{task_id}__{kind}_schedule" for task_id in deployed_tasks() for kind in TASK_JOBS),
@@ -45,6 +46,7 @@ OTHER_SCHEDULES = {
     "forecast_track_record_schedule",
     "forecast_view_export_schedule",
     "platform_model_cleanup_schedule",
+    "on_prem_backup_schedule",
 }
 
 

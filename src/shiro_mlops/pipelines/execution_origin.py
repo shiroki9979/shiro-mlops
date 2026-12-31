@@ -1,10 +1,10 @@
 """Resolve a Dagster run into its execution origin and as_of.
 
 A schedule tags the run its tick launches with that tick, in Taiwan-local ISO
-time, through ``tick_run_request``; assets never read the tick from config. One
-schedule is the exception: the Forecast View export schedule keys its runs with
-``tick_run_key`` but deliberately carries no tick, so the export's as_of is
-always the run's creation time. The
+time, through ``tick_run_request``; assets never read the tick from config. Two
+schedules are the exception, keying their runs with ``tick_run_key`` but deliberately
+carrying no tick: the Forecast View export, whose as_of is always the run's creation
+time, and the on-prem backup, which has no as_of. The
 tick counts only in the run the scheduler daemon launched for it: one Dagster also
 tagged with the schedule name and with a run key equal to the tick, and not a
 re-execution, which copies the original run's tags. A run launched by hand from the

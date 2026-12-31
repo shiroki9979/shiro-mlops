@@ -1,6 +1,6 @@
 """Data freeze (凍結資料, ADR-0018 §2.2–§2.3): a read-only, same-schema SQLite slice of the store.
 
-A freeze holds the rows of ``FROZEN_TABLES`` first written at or before the freeze instant,
+A freeze holds the rows of ``FROZEN_TABLES`` known (知悉時間) at or before the freeze instant,
 read in one consistent transaction. Research reads it only through ``open_freeze``, which
 returns the runtime the runner reads, so research and serving share one set of queries.
 
@@ -37,7 +37,7 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
 )
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.raw_import.run_start import UnverifiedSource, import_at_run_start
-from shiro_mlops.raw_import.status import STATUS_TABLE, read_import_records
+from shiro_mlops.raw_import.status import read_import_records
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
 from shiro_mlops.tasks.ingested_sources import sources_of_inputs
 from shiro_mlops.tasks.input_catalog import WeatherInput
@@ -191,13 +191,12 @@ def freeze_after_import(
             # WHY-NOT(_require_this_programs_migrations): freeze_data checks again, but only after
             # the import, which would by then have written to tables of another schema.
             _require_this_programs_migrations(reading)
-        imported = import_at_run_start(
+        unverified = import_at_run_start(
             source,
             reads=FROZEN_SOURCES,
             full_comparison_day=clock().date(),
             mirror_directory=mirror_directory,
-        )
-        unverified = () if imported is None else imported.unverified()
+        ).unverified()
     if unverified and not allow_unverified:
         raise UnverifiedImportError(unverified)
     return freeze_data(
@@ -426,10 +425,7 @@ def _warnings(source: Engine, manifest: FreezeManifest) -> list[str]:
 
 
 def _was_imported_into(source: Engine) -> bool:
-    # WHY-NOT(has_table): a stack that never imported may run a program older than this table.
-    return inspect(source).has_table(STATUS_TABLE) and any(
-        record.status is not None for record in read_import_records(source).values()
-    )
+    return any(record.status is not None for record in read_import_records(source).values())
 
 
 def _parser() -> argparse.ArgumentParser:
