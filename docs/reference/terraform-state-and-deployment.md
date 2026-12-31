@@ -125,7 +125,7 @@ job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC tok
 - 「資料層的 Deny」每一項的角色、動作與範圍；plan 角色的 Deny 不涵蓋非備份 bucket 的物件，也不涵蓋 bucket、參數與 log group 設定的讀取。
 - state bucket 開啟 versioning、SSE 與完整的 public access block。
 - 網站上傳角色只能寫 `site/*`；`budget_alert_email` 為 sensitive。
-- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取的資源的斷言見[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取金鑰參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。
+- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取的資源的斷言見[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取金鑰參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。三層的測試之後，`make infra-check` 再以 `scripts/check_fetch_zip.py` 檢查資料層測試組出的 Lambda zip 的實際項目（[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)）。
 
 ## 5. Plan 安全檢查
 

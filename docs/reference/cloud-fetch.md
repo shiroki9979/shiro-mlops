@@ -67,13 +67,13 @@
            + (len(retry_wait_seconds) + 1) × (request_timeout_seconds + download_timeout_seconds 或 0)
   ```
 
-  鄉鎮預報的一次嘗試含 file API 與下載兩段，因此兩個逾時相加。依目前的來源清單，台電 110 秒、觀測 250 秒、鄉鎮預報 490 秒，timeout 為 520 秒。30 秒的餘裕涵蓋逾時沒有限制的部分：urllib 的逾時作用於每一次阻塞的 socket 操作，而非整個請求，另有 S3 寫入與冷啟動。結果超過 Lambda 的上限 900 秒時 plan 失敗，要先縮短該來源的重試或逾時。
+  鄉鎮預報的一次嘗試含 file API 與下載兩段，因此兩個逾時相加。目前的值以 `terraform plan` 中 `aws_lambda_function.fetch` 的 `timeout` 為準，算式在 `infra/terraform/data/fetch.tf` 的 `fetch_worst_case_seconds`。30 秒的餘裕涵蓋逾時沒有限制的部分：urllib 的逾時作用於每一次阻塞的 socket 操作，而非整個請求，另有 S3 寫入與冷啟動。結果超過 Lambda 的上限 900 秒時 plan 失敗，要先縮短該來源的重試或逾時。
 - **冷啟動的 log**：載入 handler 模組時記一行 runtime 的 boto3 與 botocore 版本。只寫一次的寫入需要 botocore 1.35 以上。
 
 ## 4. 排程
 
 - **由來源清單產生**：Terraform 以 `jsondecode(file())` 讀 `src/shiro_mlops/raw_responses/sources.json`，每個來源一個 EventBridge Scheduler 排程，位於 `default` 排程群組。清單增減來源時排程跟著增減，不必改 HCL；排程、重試與逾時都只定義在這份清單。
-- **表示式**：`cron(<cron_minute> * * * ? *)`，時區為 `UTC`，不設彈性時間窗（`OFF`）。分鐘欄位在 UTC 與台灣時間代表相同的時刻（[資料契約 §7.1](data-contracts.md#71-來源清單-srcshiro_mlopsraw_responsessourcesjson)）。目前台電三個來源每 10 分鐘、觀測每小時 :10、兩個鄉鎮預報每小時 :40。
+- **表示式**：`cron(<cron_minute> * * * ? *)`，時區為 `UTC`，不設彈性時間窗（`OFF`）。分鐘欄位在 UTC 與台灣時間代表相同的時刻；各來源的分鐘欄位見[資料契約 §7.1](data-contracts.md#71-來源清單-srcshiro_mlopsraw_responsessourcesjson)。
 - **事件**：`{"source": "<來源識別碼>"}`，以非同步方式呼叫 Lambda。
 
 ### 兩層重試
@@ -110,16 +110,18 @@
 
   不能列出、讀取或刪除物件。沒有 KMS 的 statement：AWS 文件載明 `aws/ssm` 這類 AWS 託管金鑰不能另設存取政策，解密是否成功由營運驗收確認。
 - **排程的角色** `shiro-mlops-data-fetch-scheduler`：只信任 `scheduler.amazonaws.com`，且以 `aws:SourceAccount` 限定本帳號的排程；inline policy 只能對這一個 function `lambda:InvokeFunction`。Scheduler 以角色呼叫，function 不需要另加 resource-based permission。
-- **資料層使用者** `shiro-mlops-data-onprem`：本票加上的 inline policy 只能 `s3:ListBucket` 原始回應 bucket 與 `s3:GetObject` 它的物件，沒有寫入權限。其他票各自加上自己的 policy。
+- **資料層使用者** `shiro-mlops-data-onprem`：讀取原始回應的 inline policy 只能 `s3:ListBucket` 原始回應 bucket 與 `s3:GetObject` 它的物件，沒有寫入權限。其他用途各自加上自己的 policy。
 
 ## 8. 驗證
 
 `make infra-check` 對資料層執行 `terraform test`（`infra/terraform/data/tests/`），以 mock 的 AWS provider plan，archive provider 照實組出 zip。斷言的項目：
 
 - bucket 的名稱、不公開、versioning 與加密；bucket policy 只有兩項 Deny，沒有分段上傳的例外，沒有任何 Allow。
-- Lambda 的 runtime、架構、記憶體、VPC、保留並行數、環境變數與非同步重送；zip 只含第 3 節的檔案且權限為 `0644`。
+- Lambda 的 runtime、架構、記憶體、VPC、保留並行數、環境變數與非同步重送；交給 archive provider 的檔案只有第 3 節所列，權限為 `0644`。
 - timeout 不小於由來源清單算出的最壞情況加 30 秒，且不超過 900 秒。
 - 排程的數量與識別碼等於來源清單，表示式由清單導出、以 UTC 表示、沒有彈性時間窗，Scheduler 的重試為 10 分鐘與 3 次。
 - 各角色與資料層使用者的權限如第 7 節；log group 保留 30 天；名稱符合名稱的契約；output 的值。
 
-Terraform 測試無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此沒有 lifecycle 規則、託管 policy 與 access key）、bucket 的 `prevent_destroy`，以及沒有任何建立或讀取 SSM 參數的區塊。
+Terraform 測試看不到 zip 裡實際寫了什麼，`make infra-check` 因此在 `terraform test` 之後以 `scripts/check_fetch_zip.py` 讀取它組出的 `build/fetch.zip`：項目恰為第 3 節的檔案，沒有 bytecode、測試、其他子套件或目錄項目；每個項目都是權限 `0644` 的一般檔案，內容與 `src/` 的檔案相同。
+
+Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此沒有 lifecycle 規則、託管 policy 與 access key）、bucket 的 `prevent_destroy`，以及沒有任何建立或讀取 SSM 參數的區塊。
