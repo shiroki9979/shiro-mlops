@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from shiro_mlops.raw_responses.destinations import Destination
 from shiro_mlops.raw_responses.formats import matches_format
 from shiro_mlops.raw_responses.http import Response, Transport
-from shiro_mlops.raw_responses.objects import FormatCheck, Origin, build_object
+from shiro_mlops.raw_responses.objects import FormatCheck, Provenance, build_object
 from shiro_mlops.raw_responses.sources import Source
 
 CWA_API_KEY_PARAM = "Authorization"
@@ -23,6 +23,24 @@ logger = logging.getLogger(__name__)
 
 class FetchFailedError(Exception):
     """No attempt got a response that passed the format check."""
+
+
+class MissingApiKeyError(ValueError):
+    """A source that needs the CWA API key was given none; nothing was requested."""
+
+
+def utc_now() -> datetime:
+    """The current time in UTC, to the microsecond."""
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class FetchRuntime:
+    """How a run reaches the source and passes time: the transport, the clock and the sleep."""
+
+    transport: Transport
+    clock: Callable[[], datetime] = utc_now
+    sleep: Callable[[float], None] = time.sleep
 
 
 @dataclass(frozen=True)
@@ -39,39 +57,39 @@ class _Received:
     fetched_at: datetime
 
 
-def utc_now() -> datetime:
-    """The current time in UTC, to the microsecond."""
-    return datetime.now(UTC)
+@dataclass(frozen=True)
+class _Failed:
+    """An attempt that got no HTTP 200; ``reason`` is safe to log."""
+
+    reason: str
 
 
 def fetch_source(
     source: Source,
     *,
     destination: Destination,
-    origin: Origin,
-    code_version: str,
-    transport: Transport,
+    provenance: Provenance,
+    runtime: FetchRuntime,
     api_key: str | None,
-    clock: Callable[[], datetime] = utc_now,
-    sleep: Callable[[float], None] = time.sleep,
 ) -> FetchResult:
     """Fetch ``source`` up to ``source.max_attempts`` times, waiting the listed seconds between.
 
     Every HTTP 200 is written to ``destination``, mismatched ones included; the run ends at the
-    first response that passes the format check. Raises ``FetchFailedError`` when none does,
-    and lets a write failure (``ObjectExistsError`` among them) end the run.
+    first response that passes the format check. Raises ``MissingApiKeyError`` before any request
+    when the source needs the CWA key and ``api_key`` is empty, ``FetchFailedError`` when no
+    response passes, and lets a write failure (``ObjectExistsError`` among them) end the run.
+    ``api_key`` is sent only to sources that need it.
     """
-    if source.requires_cwa_api_key and not api_key:
-        raise ValueError(f"{source.id} needs the CWA API key, and none was given")
+    params = _key_params(source, api_key)
     keys: list[str] = []
     outcome = "not attempted"
     for attempt in range(1, source.max_attempts + 1):
         if attempt > 1:
-            sleep(source.retry_wait_seconds[attempt - 2])
-        received = _attempt(source, transport, api_key, clock)
+            runtime.sleep(source.retry_wait_seconds[attempt - 2])
+        received = _attempt(source, params, runtime)
         progress = f"{source.id} attempt {attempt}/{source.max_attempts}"
-        if isinstance(received, str):
-            outcome = received
+        if isinstance(received, _Failed):
+            outcome = received.reason
             logger.warning("%s failed: %s", progress, outcome)
             continue
         check = (
@@ -79,7 +97,7 @@ def fetch_source(
             if matches_format(source.format, received.body)
             else FormatCheck.MISMATCH
         )
-        obj = build_object(source, received.fetched_at, received.body, check, origin, code_version)
+        obj = build_object(source, received.fetched_at, received.body, check, provenance)
         destination.put(obj)
         keys.append(obj.key)
         logger.info("%s saved %s (format check: %s)", progress, obj.key, check.value)
@@ -92,33 +110,40 @@ def fetch_source(
     )
 
 
-def _attempt(
-    source: Source,
-    transport: Transport,
-    api_key: str | None,
-    clock: Callable[[], datetime],
-) -> _Received | str:
-    """One attempt: the received 200 response, or a loggable reason it failed."""
-    params = {CWA_API_KEY_PARAM: api_key} if source.requires_cwa_api_key and api_key else {}
+def _key_params(source: Source, api_key: str | None) -> dict[str, str]:
+    """The query parameters carrying the key: none unless the source needs it."""
+    if not source.requires_cwa_api_key:
+        return {}
+    if not api_key:
+        raise MissingApiKeyError(f"{source.id} needs the CWA API key, and none was given")
+    return {CWA_API_KEY_PARAM: api_key}
+
+
+def _attempt(source: Source, params: dict[str, str], runtime: FetchRuntime) -> _Received | _Failed:
+    """One attempt: the received 200 response, or why there was none."""
     try:
-        response = transport.get(source.url, params=params, timeout=source.request_timeout_seconds)
+        response = runtime.transport.get(
+            source.url, params=params, timeout=source.request_timeout_seconds
+        )
         if source.redirect_host is not None:
             if response.status != 302:
-                return f"HTTP {response.status} from the file API, expected 302"
+                return _Failed(f"HTTP {response.status} from the file API, expected 302")
             location = _approved_download(response, source.redirect_host)
             if location is None:
-                return "file API redirect is not to the approved HTTPS storage host"
+                return _Failed("file API redirect is not to the approved HTTPS storage host")
             assert source.download_timeout_seconds is not None, (
                 "load_sources pairs it with redirect_host"
             )
-            response = transport.get(location, params={}, timeout=source.download_timeout_seconds)
+            response = runtime.transport.get(
+                location, params={}, timeout=source.download_timeout_seconds
+            )
     # WHY-NOT(Exception): every failure of one attempt is retried rather than raised, and only
     # its type is reported, because exception messages can carry the URL with the key in it.
     except Exception as error:
-        return type(error).__name__
-    fetched_at = clock()
+        return _Failed(type(error).__name__)
+    fetched_at = runtime.clock()
     if response.status != 200:
-        return f"HTTP {response.status}"
+        return _Failed(f"HTTP {response.status}")
     return _Received(body=response.body, fetched_at=fetched_at)
 
 

@@ -46,6 +46,14 @@ class Origin(StrEnum):
 
 
 @dataclass(frozen=True)
+class Provenance:
+    """What produced an object, recorded in its metadata as ``origin`` and ``code-version``."""
+
+    origin: Origin
+    code_version: str
+
+
+@dataclass(frozen=True)
 class ObjectMetadata:
     """What every object says about itself; S3 user metadata and the local sidecar alike."""
 
@@ -137,8 +145,7 @@ def build_object(
     fetched_at: datetime,
     raw: bytes,
     format_check: FormatCheck,
-    origin: Origin,
-    code_version: str,
+    provenance: Provenance,
 ) -> RawResponseObject:
     """The object for one response, its raw bytes gzipped as they arrived."""
     metadata = ObjectMetadata(
@@ -148,8 +155,8 @@ def build_object(
         source_url=source.url,
         content_sha256=hashlib.sha256(raw).hexdigest(),
         format_check=format_check,
-        origin=origin,
-        code_version=code_version,
+        origin=provenance.origin,
+        code_version=provenance.code_version,
     )
     return RawResponseObject(
         key=object_key(source, fetched_at),

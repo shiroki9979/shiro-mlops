@@ -10,6 +10,7 @@ from shiro_mlops.raw_responses.objects import (
     FormatCheck,
     ObjectMetadata,
     Origin,
+    Provenance,
     build_object,
     object_key,
 )
@@ -58,10 +59,10 @@ def test_the_taipower_slot_is_the_fetch_time_floored_to_ten_minutes() -> None:
     fetched_at = datetime(2026, 12, 28, 15, 59, 59, 999999, tzinfo=UTC)
 
     taipower = build_object(
-        TAIPOWER, fetched_at, raw, FormatCheck.MATCH, Origin.LOCAL_FETCH, "0.4.0"
+        TAIPOWER, fetched_at, raw, FormatCheck.MATCH, Provenance(Origin.LOCAL_FETCH, "0.4.0")
     )
     cwa = build_object(
-        FORECAST, fetched_at, b"<a/>", FormatCheck.MATCH, Origin.LOCAL_FETCH, "0.4.0"
+        FORECAST, fetched_at, b"<a/>", FormatCheck.MATCH, Provenance(Origin.LOCAL_FETCH, "0.4.0")
     )
 
     assert taipower.metadata.slot == datetime(2026, 12, 28, 15, 50, tzinfo=UTC)
@@ -73,7 +74,7 @@ def test_an_object_holds_the_gzipped_raw_bytes_and_their_digest() -> None:
     fetched_at = datetime(2026, 12, 28, 15, 55, 30, 123456, tzinfo=UTC)
 
     built = build_object(
-        REGIONAL, fetched_at, raw, FormatCheck.MISMATCH, Origin.CLOUD_FETCH, "abc1234"
+        REGIONAL, fetched_at, raw, FormatCheck.MISMATCH, Provenance(Origin.CLOUD_FETCH, "abc1234")
     )
 
     assert gzip.decompress(built.body) == raw
@@ -93,7 +94,7 @@ def test_an_object_holds_the_gzipped_raw_bytes_and_their_digest() -> None:
 def test_metadata_encodes_to_ascii_strings_with_the_documented_names() -> None:
     fetched_at = datetime(2026, 12, 28, 15, 55, 30, 123456, tzinfo=UTC)
     built = build_object(
-        TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Origin.LOCAL_FETCH, "0.4.0"
+        TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Provenance(Origin.LOCAL_FETCH, "0.4.0")
     )
 
     assert built.metadata.to_mapping() == {
@@ -111,7 +112,9 @@ def test_metadata_encodes_to_ascii_strings_with_the_documented_names() -> None:
 
 def test_cwa_metadata_has_no_slot_entry() -> None:
     fetched_at = datetime(2026, 12, 28, 15, 40, 1, tzinfo=UTC)
-    built = build_object(FORECAST, fetched_at, b"<a/>", FormatCheck.MATCH, Origin.CLOUD_FETCH, "v")
+    built = build_object(
+        FORECAST, fetched_at, b"<a/>", FormatCheck.MATCH, Provenance(Origin.CLOUD_FETCH, "v")
+    )
 
     assert "slot" not in built.metadata.to_mapping()
     assert built.metadata.to_mapping()["source-url"] == FORECAST.url
@@ -121,7 +124,9 @@ def test_cwa_metadata_has_no_slot_entry() -> None:
 def test_metadata_reads_back_equal_to_what_was_encoded(source_id: str) -> None:
     fetched_at = datetime(2026, 12, 28, 15, 55, 30, 5, tzinfo=UTC)
     source = SOURCES[source_id]
-    built = build_object(source, fetched_at, b"x", FormatCheck.MISMATCH, Origin.BACKFILL, "v1")
+    built = build_object(
+        source, fetched_at, b"x", FormatCheck.MISMATCH, Provenance(Origin.BACKFILL, "v1")
+    )
 
     assert ObjectMetadata.from_mapping(built.metadata.to_mapping()) == built.metadata
 
@@ -143,7 +148,7 @@ def test_the_three_origins_are_defined() -> None:
 def test_unreadable_metadata_is_rejected(change: dict[str, str]) -> None:
     fetched_at = datetime(2026, 12, 28, 15, 55, 30, tzinfo=UTC)
     mapping = build_object(
-        TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Origin.LOCAL_FETCH, "v"
+        TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Provenance(Origin.LOCAL_FETCH, "v")
     ).metadata.to_mapping()
 
     with pytest.raises(ValueError):
@@ -154,4 +159,6 @@ def test_a_non_ascii_code_version_is_rejected() -> None:
     fetched_at = datetime(2026, 12, 28, 15, 55, 30, tzinfo=UTC)
 
     with pytest.raises(ValueError, match="ASCII"):
-        build_object(TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Origin.CLOUD_FETCH, "版本")
+        build_object(
+            TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Provenance(Origin.CLOUD_FETCH, "版本")
+        )

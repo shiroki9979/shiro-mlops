@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 import boto3
 import botocore
 
-from shiro_mlops.raw_responses.fetch import fetch_source, utc_now
+from shiro_mlops.raw_responses.fetch import FetchRuntime, fetch_source, utc_now
 from shiro_mlops.raw_responses.http import Transport, UrllibTransport
-from shiro_mlops.raw_responses.objects import Origin
+from shiro_mlops.raw_responses.objects import Origin, Provenance
 from shiro_mlops.raw_responses.s3 import S3Destination
 from shiro_mlops.raw_responses.sources import Source, load_sources
 
@@ -92,12 +92,9 @@ def run(
     result = fetch_source(
         source,
         destination=S3Destination(s3_client, environ[BUCKET_ENV]),
-        origin=Origin.CLOUD_FETCH,
-        code_version=code_version,
-        transport=transport,
+        provenance=Provenance(Origin.CLOUD_FETCH, code_version),
+        runtime=FetchRuntime(transport, clock, sleep),
         api_key=api_key,
-        clock=clock,
-        sleep=sleep,
     )
     return {"source": result.source, "keys": list(result.keys)}
 

@@ -9,14 +9,20 @@ from pathlib import Path
 import pytest
 
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination, ObjectExistsError
-from shiro_mlops.raw_responses.fetch import FetchFailedError, fetch_source
+from shiro_mlops.raw_responses.fetch import (
+    FetchFailedError,
+    FetchRuntime,
+    MissingApiKeyError,
+    fetch_source,
+)
 from shiro_mlops.raw_responses.http import Response
-from shiro_mlops.raw_responses.objects import FormatCheck, Origin
+from shiro_mlops.raw_responses.objects import FormatCheck, Origin, Provenance
 from shiro_mlops.raw_responses.sources import Source, load_sources
 from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect, status
 
 SOURCES = load_sources()
 API_KEY = "CWA-SECRET-KEY-0123"
+PROVENANCE = Provenance(Origin.LOCAL_FETCH, "0.4.0")
 STORAGE_URL = "https://cwaopendata.s3.ap-northeast-1.amazonaws.com/Forecast/F-D0047-089.xml"
 FORECAST_XML = b"<?xml version='1.0' encoding='UTF-8'?><cwaopendata><Dataset/></cwaopendata>"
 TAIPOWER_JSON = b'{"records": [{"name": "\xe5\x8c\x97"}]}'
@@ -46,12 +52,9 @@ def _fetch(
     result = fetch_source(
         source,
         destination=LocalDirectoryDestination(root),
-        origin=Origin.LOCAL_FETCH,
-        code_version="0.4.0",
-        transport=transport,
+        provenance=PROVENANCE,
+        runtime=FetchRuntime(transport, clock, sleeps),
         api_key=api_key if source.requires_cwa_api_key else None,
-        clock=clock,
-        sleep=sleeps,
     )
     return list(result.keys), transport, sleeps
 
@@ -180,12 +183,9 @@ def test_waits_before_each_retry_are_the_source_list_values(tmp_path: Path) -> N
         fetch_source(
             source,
             destination=LocalDirectoryDestination(tmp_path),
-            origin=Origin.LOCAL_FETCH,
-            code_version="0.4.0",
-            transport=FakeTransport(clock, [status(500)] * 4),
+            provenance=PROVENANCE,
+            runtime=FetchRuntime(FakeTransport(clock, [status(500)] * 4), clock, sleeps),
             api_key=API_KEY,
-            clock=clock,
-            sleep=sleeps,
         )
 
     assert sleeps.waits == [30, 60, 120]
@@ -251,16 +251,13 @@ def test_a_cwa_source_without_a_key_fails_before_any_request(tmp_path: Path) -> 
     clock = FakeClock(datetime(2026, 12, 28, tzinfo=UTC))
     transport = FakeTransport(clock, [])
 
-    with pytest.raises(ValueError, match="CWA API key"):
+    with pytest.raises(MissingApiKeyError, match="CWA API key"):
         fetch_source(
             SOURCES["cwa_observation"],
             destination=LocalDirectoryDestination(tmp_path),
-            origin=Origin.LOCAL_FETCH,
-            code_version="0.4.0",
-            transport=transport,
+            provenance=PROVENANCE,
+            runtime=FetchRuntime(transport, clock, Sleeps()),
             api_key=None,
-            clock=clock,
-            sleep=Sleeps(),
         )
 
     assert transport.calls == []

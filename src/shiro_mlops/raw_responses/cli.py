@@ -15,9 +15,15 @@ from pathlib import Path
 
 from shiro_mlops import __version__
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
-from shiro_mlops.raw_responses.fetch import FetchFailedError, fetch_source, utc_now
+from shiro_mlops.raw_responses.fetch import (
+    FetchFailedError,
+    FetchRuntime,
+    MissingApiKeyError,
+    fetch_source,
+    utc_now,
+)
 from shiro_mlops.raw_responses.http import Transport, UrllibTransport
-from shiro_mlops.raw_responses.objects import Origin
+from shiro_mlops.raw_responses.objects import Origin, Provenance
 from shiro_mlops.raw_responses.sources import load_sources
 
 CWA_API_KEY_ENV = "CWA_API_KEY"
@@ -41,21 +47,17 @@ def main(
     parser.add_argument("--output-dir", required=True, type=Path)
     args = parser.parse_args(argv)
     source = sources[args.source]
-    api_key = environ.get(CWA_API_KEY_ENV) or None
-    if source.requires_cwa_api_key and api_key is None:
-        parser.error(f"{source.id} needs the {CWA_API_KEY_ENV} environment variable")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         result = fetch_source(
             source,
             destination=LocalDirectoryDestination(args.output_dir),
-            origin=Origin.LOCAL_FETCH,
-            code_version=__version__,
-            transport=transport or UrllibTransport(),
-            api_key=api_key if source.requires_cwa_api_key else None,
-            clock=clock,
-            sleep=sleep,
+            provenance=Provenance(Origin.LOCAL_FETCH, __version__),
+            runtime=FetchRuntime(transport or UrllibTransport(), clock, sleep),
+            api_key=environ.get(CWA_API_KEY_ENV),
         )
+    except MissingApiKeyError:
+        parser.error(f"{source.id} needs the {CWA_API_KEY_ENV} environment variable")
     except FetchFailedError as error:
         print(error, file=sys.stderr)
         return 1
