@@ -717,6 +717,16 @@ def test_climatology_window_reaches_twenty_one_days_and_no_further(
     assert result.dataframe.loc[0, "temperature"] == pytest.approx(28.0)
 
 
+def test_climatology_counts_only_days_that_carry_the_field(store: CWAWeatherStore) -> None:
+    """A seventh day observed without a temperature is no evidence of the temperature."""
+    _store_noon_temperatures(
+        store, {f"2026-08-0{day}": 27.0 for day in range(1, 7)} | {"2026-08-07": float("nan")}
+    )
+
+    with pytest.raises(WeatherCoverageError):
+        _resolve_noon_temperature(store)
+
+
 def test_climatology_includes_both_halves_of_the_window_one_year_earlier(
     store: CWAWeatherStore,
 ) -> None:

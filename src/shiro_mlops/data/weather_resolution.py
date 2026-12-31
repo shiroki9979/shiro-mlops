@@ -267,7 +267,7 @@ _OBSERVATION_COLUMN_ALIASES = {
 
 
 def _climatology_windows(moment: pd.Timestamp) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """The first and last day of each climatology window for ``moment``, the earliest first."""
+    """The first and last day of each climatology window for ``moment``."""
     target_day = moment.normalize()
     return [
         (center - _CLIMATOLOGY_WINDOW, center + _CLIMATOLOGY_WINDOW)
@@ -279,8 +279,7 @@ class _ObservationFallback:
     """Substitute values from one reference point's observations, prepared once per resolution.
 
     A previous-day observation is the reading exactly 24 hours before the target hour;
-    climatology is the 歷史同期平均 (GLOSSARY), the mean of the same hour over the days
-    around the target date and around the same date one year earlier.
+    climatology is the 歷史同期平均 (GLOSSARY).
     """
 
     def __init__(self, observations: pd.DataFrame) -> None:
@@ -424,9 +423,10 @@ def resolve_weather(
         ),
         cutoff,
     )
+    earliest_observation = min(first for first, _ in _climatology_windows(start))
     fallback = _ObservationFallback(
         store.fetch_cwa_station_observations(
-            start_time=_climatology_windows(start)[0][0],
+            start_time=earliest_observation,
             end_time=cutoff,
             station_id=reference_point.station_id,
             known_by=cutoff,
