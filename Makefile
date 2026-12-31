@@ -5,6 +5,8 @@ FRONTEND_SMOKE_PORT ?= 8080
 RC_SESSION ?= claude-rc-$(notdir $(CURDIR))
 RC_ARGS ?=
 RC_STOP_TIMEOUT ?= 10
+# 同一台機器上的所有 worktree 共用這把鎖，第二個 make test 會等第一個跑完。
+TEST_LOCK ?= $(or $(TMPDIR),/tmp)/shiro-mlops-make-test.lock
 
 # 正式環境只由主要 checkout（data/ 所在處）啟停與更新；開發在 git worktree 的連結工作樹（ADR-0020 §2.8）。
 # 連結工作樹的 git dir 不等於共用的 git dir。compose 的 container_name 固定，在連結工作樹執行會換掉正式環境的容器。
@@ -83,7 +85,8 @@ mlflow:
 # -n auto 依實體核心數開 worker，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
 # 每個 worker 的數學函式庫只開一條執行緒，由 tests/conftest.py 設定。
 test:
-	uv run pytest tests/ -v -n auto --dist worksteal
+	uv run --no-project python scripts/run_exclusive.py "$(TEST_LOCK)" -- \
+		uv run pytest tests/ -v -n auto --dist worksteal
 
 lint:
 	uv run ruff check .

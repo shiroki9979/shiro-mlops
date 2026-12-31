@@ -55,6 +55,11 @@ Checks:
   debt-markers
              TODO/FIXME/HACK/XXX in tracked source files must name their tech-debt issue,
              as in `TODO(#123): ...` (see docs/agents/tech-debt.md).
+  ticket-refs
+             Tracked source files and docs outside docs/agents/ must not point at the ticket
+             they were written for (本票, 這張票, 此票, this ticket): once merged, the words
+             point at nothing. Lab and data docs, and the checker and its tests, are skipped.
+             To fix: name the capability itself, or link the issue as (#123).
   comment-refs
              Tracked Python comments must refer to things that exist: each path in a
              SYNC(...) tag must be a tracked file, other paths starting with a tracked top-level
@@ -267,6 +272,10 @@ DEBT_MARKER_EXEMPT = frozenset(
         "tests/integration/test_check_conventions_git.py",
     }
 )
+
+TICKET_REFERENCE = re.compile(r"本票|這張票|此票|\bthis ticket\b", re.IGNORECASE)
+TICKET_REFERENCE_DOC_EXEMPT_DIRS = ("docs/agents/",)
+"""Agent docs describe ticket workflows, so a ticket is a legitimate subject there."""
 
 # WHY-NOT(PATH_CANDIDATE): glob and placeholder characters continue the match instead of ending
 # it, so a pattern is skipped whole rather than cut down to a concrete-looking directory.
@@ -1378,6 +1387,41 @@ def find_unlinked_debt_markers(text: str) -> list[SourceLine]:
     ]
 
 
+def check_ticket_refs(repo_root: Path) -> list[Violation]:
+    return [
+        Violation(
+            path,
+            hit.line,
+            f"'{hit.text}' points at the ticket this was written for; name the capability or "
+            "link the issue as (#123)",
+        )
+        for path in tracked_files(repo_root)
+        if is_ticket_reference_source(path)
+        for hit in find_ticket_references((repo_root / path).read_text(encoding="utf-8"))
+    ]
+
+
+def is_ticket_reference_source(path: str) -> bool:
+    if path.endswith(".md"):
+        return is_ticket_reference_doc(path)
+    return is_debt_marker_source(path)
+
+
+def is_ticket_reference_doc(path: str) -> bool:
+    parts = Path(path).parts
+    if EXCLUDED_DIRS.intersection(parts) or parts[0] in DOC_SCOPE_EXCLUDED_ROOTS:
+        return False
+    return not path.startswith(TICKET_REFERENCE_DOC_EXEMPT_DIRS)
+
+
+def find_ticket_references(text: str) -> list[SourceLine]:
+    return [
+        SourceLine(number, match.group())
+        for number, line in enumerate(text.splitlines(), start=1)
+        for match in TICKET_REFERENCE.finditer(line)
+    ]
+
+
 def check_comment_refs(repo_root: Path) -> list[Violation]:
     tracked = tracked_files(repo_root)
     tree = TrackedTree(tracked)
@@ -2291,6 +2335,7 @@ CHECKS: dict[str, RepoCheck | RangeCheck] = {
     "doc-dates": RangeCheck(check_doc_dates),
     "doc-metadata": RepoCheck(check_doc_metadata),
     "debt-markers": RepoCheck(check_debt_markers),
+    "ticket-refs": RepoCheck(check_ticket_refs),
     "comment-refs": RepoCheck(check_comment_refs),
     "comment-kinds": RangeCheck(check_comment_kinds),
     "lab-data-access": RepoCheck(check_lab_data_access),
