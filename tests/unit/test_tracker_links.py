@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from tracker_links import (
     FOOTER,
+    deleted_branch_links,
     main,
     repo_slug,
     space_links,
@@ -107,6 +108,41 @@ def test_a_long_url_inside_code_is_not_reported() -> None:
     assert unsavable_urls(f"`{padded_to(200)}`") == []
 
 
+BLOB = "https://github.com/acme/widgets/blob"
+LIVE_REFS = frozenset({"dev", "main", "research/open-question", "v1.2.0"})
+
+
+def test_a_link_into_a_branch_that_no_longer_exists_is_reported() -> None:
+    gone = f"{BLOB}/research/aws-hosting-cost/docs/research/2026-11-18-aws-hosting-cost.md"
+    text = f"研究檔：[aws-hosting-cost.md]({gone})（分支 `research/aws-hosting-cost`，不合併）"
+
+    assert deleted_branch_links(text, "acme/widgets", LIVE_REFS) == [gone]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"{BLOB}/dev/docs/research/2026-11-18-aws-hosting-cost.md",
+        f"{BLOB}/research/open-question/docs/research/draft.md",
+        f"{BLOB}/v1.2.0/README.md",
+        f"{BLOB}/ba55ae7287/docs/explanation/review.md#候選-3",
+        f"{BLOB}/ba55ae7287d7405b999cbbf01c4739a35544b04e/README.md",
+        "https://github.com/acme/widgets/tree/dev",
+        "https://github.com/acme/widgets/issues/12",
+        "https://github.com/other/project/blob/gone-branch/README.md",
+    ],
+    ids=["dev", "live-branch", "tag", "short-sha", "full-sha", "tree", "issue", "other-repo"],
+)
+def test_links_to_live_refs_commits_and_other_pages_are_not_reported(url: str) -> None:
+    assert deleted_branch_links(f"見 [文件]({url})，以及後續。", "acme/widgets", LIVE_REFS) == []
+
+
+def test_a_branch_named_inside_code_is_not_a_link() -> None:
+    text = f"分支網址的寫法是 `{BLOB}/research/gone/README.md`。"
+
+    assert deleted_branch_links(text, "acme/widgets", LIVE_REFS) == []
+
+
 @pytest.mark.parametrize(
     "remote",
     [
@@ -155,6 +191,20 @@ def run(github: FakeGitHub, *argv: str) -> int:
     return main(["--repo", "acme/widgets", *argv], api=github)
 
 
+def scan_pages(repo: str = "acme/widgets", **routes: list[Any]) -> dict[str, list[Any]]:
+    pages: dict[str, list[Any]] = {
+        f"repos/{repo}/branches": [[{"name": "dev"}, {"name": "main"}]],
+        f"repos/{repo}/tags": [[]],
+        f"repos/{repo}/issues": [[]],
+        f"repos/{repo}/issues/comments": [[]],
+        f"repos/{repo}/pulls/comments": [[]],
+        f"repos/{repo}/milestones": [[]],
+    }
+    for route, value in routes.items():
+        pages[f"repos/{repo}/{route.replace('__', '/')}"] = value
+    return pages
+
+
 def wrapped_page_item(html_url: str) -> dict[str, Any]:
     return {"html_url": html_url, "body": f"[a](`` {ISSUE}/1 ``)", "description": None}
 
@@ -164,16 +214,13 @@ def test_scan_reports_each_wrapped_link_with_the_page_that_holds_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     github = FakeGitHub(
-        pages={
-            "repos/acme/widgets/issues": [
+        pages=scan_pages(
+            issues=[
                 [{"html_url": f"{ISSUE}/1", "body": "乾淨的本文"}] * 100,
                 [wrapped_page_item(f"{ISSUE}/2")],
             ],
-            "repos/acme/widgets/issues/comments": [
-                [wrapped_page_item(f"{ISSUE}/2#issuecomment-9")]
-            ],
-            "repos/acme/widgets/pulls/comments": [[]],
-            "repos/acme/widgets/milestones": [
+            issues__comments=[[wrapped_page_item(f"{ISSUE}/2#issuecomment-9")]],
+            milestones=[
                 [
                     {
                         "html_url": "https://github.com/acme/widgets/milestone/3",
@@ -181,49 +228,61 @@ def test_scan_reports_each_wrapped_link_with_the_page_that_holds_it(
                     }
                 ]
             ],
-        }
+        )
     )
 
     assert run(github, "scan") == 1
 
     out = capsys.readouterr().out
-    assert f"{ISSUE}/2: {ISSUE}/1" in out
-    assert f"{ISSUE}/2#issuecomment-9: {ISSUE}/1" in out
-    assert f"https://github.com/acme/widgets/milestone/3: {ISSUE}/95" in out
-    assert "3 wrapped link(s)" in out
+    assert f"{ISSUE}/2: wrapped link: {ISSUE}/1" in out
+    assert f"{ISSUE}/2#issuecomment-9: wrapped link: {ISSUE}/1" in out
+    assert f"https://github.com/acme/widgets/milestone/3: wrapped link: {ISSUE}/95" in out
+    assert "3 wrapped link(s), 0 link(s) to deleted branches" in out
 
 
 @pytest.mark.usefixtures("local_session")
-def test_scan_passes_when_every_link_renders(capsys: pytest.CaptureFixture[str]) -> None:
+def test_scan_reports_links_to_branches_missing_from_the_repository(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gone = f"{BLOB}/research/aws-hosting-cost/docs/research/report.md"
+    kept = f"{BLOB}/research/open-question/docs/research/draft.md"
     github = FakeGitHub(
-        pages={
-            "repos/acme/widgets/issues": [[{"html_url": f"{ISSUE}/1", "body": None}]],
-            "repos/acme/widgets/issues/comments": [[]],
-            "repos/acme/widgets/pulls/comments": [[]],
-            "repos/acme/widgets/milestones": [[]],
-        }
+        pages=scan_pages(
+            branches=[[{"name": "dev"}, {"name": "research/open-question"}]],
+            issues__comments=[
+                [
+                    {
+                        "html_url": f"{ISSUE}/125#issuecomment-4",
+                        "body": f"研究檔：[report.md]({gone})；草稿：[draft.md]({kept})",
+                    }
+                ]
+            ],
+        )
+    )
+
+    assert run(github, "scan") == 1
+
+    out = capsys.readouterr().out
+    assert f"{ISSUE}/125#issuecomment-4: link to a deleted branch: {gone}" in out
+    assert kept not in out
+    assert "0 wrapped link(s), 1 link(s) to deleted branches" in out
+
+
+@pytest.mark.usefixtures("local_session")
+def test_scan_passes_when_every_link_renders_and_resolves(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = FakeGitHub(
+        pages=scan_pages(
+            issues=[[{"html_url": f"{ISSUE}/1", "body": None}]],
+            issues__comments=[
+                [{"html_url": f"{ISSUE}/1#issuecomment-2", "body": f"[a]({BLOB}/dev/README.md)"}]
+            ],
+        )
     )
 
     assert run(github, "scan") == 0
-    assert "no wrapped links" in capsys.readouterr().out
-
-
-@pytest.mark.usefixtures("local_session")
-def test_scan_skips_the_listed_pages_whose_links_cannot_be_saved(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    listed = "https://github.com/shiroki9979/shiro-mlops/pull/401"
-    github = FakeGitHub(
-        pages={
-            "repos/shiroki9979/shiro-mlops/issues": [[wrapped_page_item(listed)]],
-            "repos/shiroki9979/shiro-mlops/issues/comments": [[]],
-            "repos/shiroki9979/shiro-mlops/pulls/comments": [[]],
-            "repos/shiroki9979/shiro-mlops/milestones": [[]],
-        }
-    )
-
-    assert main(["--repo", "shiroki9979/shiro-mlops", "scan"], api=github) == 0
-    assert "1 known" in capsys.readouterr().out
+    assert "no wrapped links, no links to deleted branches" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("local_session")
@@ -242,6 +301,29 @@ def test_write_spaces_the_links_and_confirms_what_github_stored(tmp_path: Any) -
             f"[命名留言]({ISSUE}/590) {LONG_SENTENCE}\n",
         )
     ]
+
+
+@pytest.mark.usefixtures("local_session")
+@pytest.mark.parametrize(
+    ("stored_as", "note"),
+    [
+        (lambda text: text.replace("\n\n\n", "\n\n"), "every link renders\n"),
+        (lambda text: f"{text}\n\n---\n{FOOTER}", "every link renders; the footer was appended\n"),
+        (lambda text: text.replace("一", "二"), "; stored text differs from what was sent\n"),
+    ],
+    ids=["blank-lines", "footer", "other"],
+)
+def test_write_says_how_the_stored_text_differs_from_the_draft(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str], stored_as: Any, note: str
+) -> None:
+    draft = tmp_path / "body.md"
+    draft.write_text("第一段。\n\n\n第二段。\n", encoding="utf-8")
+    github = FakeGitHub(stored="舊的本文")
+    github.rewrite = stored_as
+
+    assert run(github, "write", "--issue", "12", str(draft)) == 0
+
+    assert capsys.readouterr().out.endswith(note)
 
 
 @pytest.mark.usefixtures("local_session")

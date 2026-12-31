@@ -8,7 +8,8 @@ text has no spaces, so a link followed directly by a sentence crosses the limit.
 The same write path appends FOOTER to text that does not end with it, whoever wrote the text.
 
   scan     list every wrapped link in the repository's issues, pull requests, comments and
-           milestone descriptions; CI runs it weekly (.github/workflows/tracker-links.yml)
+           milestone descriptions, and every link into a branch that no longer exists; CI runs
+           it weekly (.github/workflows/tracker-links.yml)
   write    space the links of a draft file, write it to one target, read it back and fail if
            GitHub stored a wrapped link
   repair   unwrap and space the links of what one target already stores, then write as above
@@ -18,6 +19,10 @@ The same write path appends FOOTER to text that does not end with it, whoever wr
 A space after the link's `)` (or after the punctuation that follows it) keeps a run short. A URL
 that is itself 150 bytes or more cannot be saved as a link: use a shorter URL for the same
 content, such as a 10-character commit SHA or the URL without its `#` anchor.
+
+A link into a branch dies when the branch is deleted. Merge the file and link it on `dev`, or
+link the commit: `git log` no longer shows a deleted branch, but
+`gh api "repos/<owner>/<repo>/activity?activity_type=branch_deletion"` still gives its last SHA.
 
 Every call goes through `gh api`, so it needs `gh` and a token (GH_TOKEN in CI).
 Exit code: 0 when clean or written, 1 when a link is wrapped or a write is refused, 2 for invalid
@@ -49,25 +54,12 @@ SOURCES = (
     ("pulls/comments", "", "body"),
     ("milestones", "state=all&", "description"),
 )
-KNOWN_UNSAVABLE = {
-    "https://github.com/shiroki9979/shiro-mlops/issues/250#issuecomment-7075823357": (
-        "report on the deleted branch research/typhoon-and-work-suspension-sources"
-    ),
-    "https://github.com/shiroki9979/shiro-mlops/issues/273#issuecomment-7077909635": (
-        "report on the deleted branch research/point-in-time-reconstructability"
-    ),
-    "https://github.com/shiroki9979/shiro-mlops/issues/276#issuecomment-7154930938": (
-        "ADR-0018 draft on the deleted branch claude/pensive-ritchie-pqmtr8"
-    ),
-    "https://github.com/shiroki9979/shiro-mlops/pull/401": (
-        "report on the deleted branch research/point-in-time-reconstructability"
-    ),
-}
-
 _FENCE = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1[^\n]*$|\Z)", re.S | re.M)
 _TICKS = re.compile(r"`+")
 _RUN = re.compile(r"https?://\S+")
 _URL = re.compile(r"https?://[^\s)）`]+")
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+_REF_PATH = r"/(?:blob|tree)/([\w./%+@~-]+)"
 
 Api = Callable[..., Any]
 
@@ -105,6 +97,18 @@ def unsavable_urls(text: str) -> list[str]:
         if len(match.group().encode()) >= WRAP_BYTES and not _inside(code, match.start())
     ]
     return list(dict.fromkeys(urls))
+
+
+def deleted_branch_links(text: str, repo: str, live_refs: frozenset[str]) -> list[str]:
+    """Return the links outside code into a ref of `repo` that is neither live nor a commit."""
+    code = list(_code_spans(text))
+    pattern = re.compile(rf"https://github\.com/{re.escape(repo)}{_REF_PATH}", re.ASCII)
+    dead = [
+        link.group()
+        for link in pattern.finditer(text)
+        if not _inside(code, link.start()) and not _resolves(link.group(1), live_refs)
+    ]
+    return list(dict.fromkeys(dead))
 
 
 def repo_slug(remote_url: str) -> str:
@@ -202,9 +206,21 @@ def _write(target: _Target, draft: str, api: Api, *, accept_footer: bool) -> int
         for link in wrapped:
             print(f"  {_excerpt(link)}", file=sys.stderr)
         return 1
-    note = "" if stored.rstrip() == sent.rstrip() else "; stored text differs from what was sent"
-    print(f"{target.path}: written, every link renders{note}")
+    print(f"{target.path}: written, every link renders{_difference(sent, stored)}")
     return 0
+
+
+def _difference(sent: str, stored: str) -> str:
+    """Say how the stored text differs from what was sent, blank lines aside."""
+    if _without_blank_lines(stored) == _without_blank_lines(sent):
+        return ""
+    if _without_blank_lines(stored) == _without_blank_lines(f"{sent}\n---\n{FOOTER}"):
+        return "; the footer was appended"
+    return "; stored text differs from what was sent"
+
+
+def _without_blank_lines(text: str) -> list[str]:
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
 
 
 def _refusal(draft: str, *, accept_footer: bool) -> str | None:
@@ -236,22 +252,29 @@ def _refusal(draft: str, *, accept_footer: bool) -> str | None:
 
 
 def _scan(repo: str, api: Api) -> int:
-    found = 0
-    known = 0
+    live_refs = frozenset(
+        ref["name"]
+        for route in ("branches", "tags")
+        for ref in _pages(api, f"repos/{repo}/{route}?per_page={PAGE_SIZE}")
+    )
+    wrapped = 0
+    dead = 0
     for route, query, field in SOURCES:
         for item in _pages(api, f"repos/{repo}/{route}?{query}per_page={PAGE_SIZE}"):
-            wrapped = wrapped_links(item.get(field) or "")
-            if wrapped and item["html_url"] in KNOWN_UNSAVABLE:
-                known += 1
-                continue
-            for link in wrapped:
-                print(f"{item['html_url']}: {_excerpt(link)}")
-            found += len(wrapped)
-    listed = f" ({known} known, listed in KNOWN_UNSAVABLE)" if known else ""
-    if found:
-        print(f"{found} wrapped link(s){listed}; fix each page with `repair`, see --help")
+            text = item.get(field) or ""
+            for link in wrapped_links(text):
+                print(f"{item['html_url']}: wrapped link: {_excerpt(link)}")
+                wrapped += 1
+            for link in deleted_branch_links(text, repo, live_refs):
+                print(f"{item['html_url']}: link to a deleted branch: {link}")
+                dead += 1
+    if wrapped or dead:
+        print(
+            f"{wrapped} wrapped link(s), {dead} link(s) to deleted branches; "
+            "repair wrapped links with `repair`, relink the others to dev or a commit (--help)"
+        )
         return 1
-    print(f"no wrapped links{listed}")
+    print("no wrapped links, no links to deleted branches")
     return 0
 
 
@@ -325,6 +348,13 @@ def _split_point(text: str) -> int | None:
         if url_end < point < run.end():
             return point
     return None
+
+
+def _resolves(ref_and_path: str, live_refs: frozenset[str]) -> bool:
+    """Say whether what follows /blob/ or /tree/ starts with a commit SHA or a live ref."""
+    if _COMMIT.fullmatch(ref_and_path.split("/", 1)[0]):
+        return True
+    return any(ref_and_path == ref or ref_and_path.startswith(f"{ref}/") for ref in live_refs)
 
 
 def _inside(spans: list[tuple[int, int, int]], position: int) -> bool:
