@@ -15,6 +15,7 @@ from shiro_mlops.service.data_explorer.datasets import (
 )
 from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     DatasetLister,
     rfc3339,
     supply_demand_snapshot,
@@ -38,8 +39,12 @@ def test_national_reader_converts_mw_and_preserves_nullable_fields(
     """全台供需 reader 必須以 MW 為主顯示，並保留契約允許的空值與萬瓩欄位。"""
     observed = datetime(2026, 9, 5, 17, 30)
     _freeze_clock(monkeypatch, observed + timedelta(hours=1))
-    test_repo.supply_demand_store.upsert(supply_demand_snapshot(observed - timedelta(minutes=20)))
-    test_repo.supply_demand_store.upsert(supply_demand_snapshot(observed))
+    test_repo.supply_demand_store.upsert(
+        supply_demand_snapshot(observed - timedelta(minutes=20)), fetched_at=FIXTURE_FETCHED_AT
+    )
+    test_repo.supply_demand_store.upsert(
+        supply_demand_snapshot(observed), fetched_at=FIXTURE_FETCHED_AT
+    )
 
     page = DatasetLister(test_repo.engine, NATIONAL_SUPPLY_DEMAND).list(
         {"start": rfc3339(observed - timedelta(hours=1)), "end": rfc3339(observed)}
@@ -80,7 +85,7 @@ def test_regional_reader_marks_incomplete_slots_and_filters_completeness(
             raw_payload={"區域": "北部"},
         )
     )
-    test_repo.regional_supply_demand_store.upsert(rows)
+    test_repo.regional_supply_demand_store.upsert(rows, fetched_at=FIXTURE_FETCHED_AT)
     reader = DatasetLister(test_repo.engine, REGIONAL_SUPPLY_DEMAND)
     params = {"start": rfc3339(complete_slot), "end": rfc3339(observed), "limit": "50"}
 
@@ -108,7 +113,9 @@ def test_unit_generation_reader_preserves_zero_and_nullable_fields(
 ) -> None:
     """機組零發電必須保留，契約允許空值不得被當成缺失。"""
     observed = datetime(2026, 9, 5, 17, 10)
-    test_repo.unit_generation_store.upsert(unit_generation_batch(observed))
+    test_repo.unit_generation_store.upsert(
+        unit_generation_batch(observed), fetched_at=FIXTURE_FETCHED_AT
+    )
     reader = DatasetLister(test_repo.engine, UNIT_GENERATION)
     window = {
         "start": rfc3339(observed - timedelta(hours=1)),

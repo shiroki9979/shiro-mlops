@@ -17,6 +17,7 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
     TaipowerRegionalSupplyDemandRepository,
 )
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     derived_hourly_load,
     derived_load_series,
     insert_legacy_load_row,
@@ -388,7 +389,8 @@ def _store_samples(engine: Engine, start: datetime, count: int) -> None:
             [
                 replace(snapshot, source_time=slot)
                 for snapshot in regional_supply_demand_snapshots(slot)
-            ]
+            ],
+            fetched_at=FIXTURE_FETCHED_AT,
         )
 
 

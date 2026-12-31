@@ -27,6 +27,7 @@ from shiro_mlops.pipelines.assets import raw_taipower_load
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.schedules import hourly_actual_load_job, hourly_actual_load_schedule
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     REEXECUTION,
     derived_hourly_load,
     derived_load_series,
@@ -52,7 +53,7 @@ def _store_samples(repo: TimeSeriesRepository, start: datetime, count: int) -> N
             replace(snapshot, source_time=slot)
             for snapshot in regional_supply_demand_snapshots(slot)
         ]
-        repo.regional_supply_demand_store.upsert(snapshots)
+        repo.regional_supply_demand_store.upsert(snapshots, fetched_at=FIXTURE_FETCHED_AT)
 
 
 def _run_scheduled_tick(

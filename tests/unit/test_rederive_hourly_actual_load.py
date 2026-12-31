@@ -18,6 +18,7 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
     TaipowerRegionalSupplyDemandRepository,
 )
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     create_legacy_load_table,
     forget_schema_migrations,
     insert_legacy_load_row,
@@ -174,7 +175,8 @@ def test_cli_rejects_a_window_that_does_not_start_before_its_end() -> None:
 def _store_snapshots(engine: Engine, hours: list[datetime]) -> None:
     """Store six four-region samples per hour, ten minutes apart."""
     TaipowerRegionalSupplyDemandRepository(engine, auto_init=False).upsert(
-        [snapshot for hour in hours for snapshot in _snapshots_for_hour(hour)]
+        [snapshot for hour in hours for snapshot in _snapshots_for_hour(hour)],
+        fetched_at=FIXTURE_FETCHED_AT,
     )
 
 

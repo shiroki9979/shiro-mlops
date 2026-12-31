@@ -8,6 +8,7 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
+from shiro_mlops.data.fetched_table import FetchedTable
 from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
 from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationBatch,
@@ -18,6 +19,18 @@ logger = logging.getLogger(__name__)
 
 _BATCH_TABLE = "raw_taipower_unit_generation_batch"
 _SNAPSHOT_TABLE = "raw_taipower_unit_generation_snapshot"
+_BATCH = FetchedTable(name=_BATCH_TABLE, key=("observed_at",), values=("raw_payload",))
+_SNAPSHOT = FetchedTable(
+    name=_SNAPSHOT_TABLE,
+    key=("observed_at", "unit_type", "unit_name"),
+    values=(
+        "source_time",
+        "capacity_mw",
+        "net_generation_mw",
+        "capacity_ratio_pct",
+        "remark",
+    ),
+)
 
 
 class TaipowerUnitGenerationRepository:
@@ -44,54 +57,18 @@ class TaipowerUnitGenerationRepository:
         if auto_init:
             ensure_timescale_hypertables(self.engine)
 
-    def upsert(self, batch: TaipowerUnitGenerationBatch) -> int:
+    def upsert(self, batch: TaipowerUnitGenerationBatch, *, fetched_at: datetime) -> int:
         """Upsert a batch's header and unit snapshots in one transaction.
 
         The header is keyed by ``observed_at`` and each snapshot by observed_at and unit
-        identity, so a rerun of the same slot updates both in place.
+        identity. ``fetched_at`` is when the response was received, in Taiwan-local time: the
+        slot's header holds the response fetched last, and each unit the last one that had it.
 
         Returns
         -------
         int
             Number of unit snapshots written.
         """
-        header_stmt = text(
-            f"""
-            INSERT INTO {_BATCH_TABLE} (observed_at, raw_payload)
-            VALUES (:observed_at, :raw_payload)
-            ON CONFLICT (observed_at) DO UPDATE SET
-                raw_payload = EXCLUDED.raw_payload
-            """
-        )
-        snapshot_stmt = text(
-            f"""
-            INSERT INTO {_SNAPSHOT_TABLE} (
-                observed_at,
-                unit_type,
-                unit_name,
-                source_time,
-                capacity_mw,
-                net_generation_mw,
-                capacity_ratio_pct,
-                remark
-            ) VALUES (
-                :observed_at,
-                :unit_type,
-                :unit_name,
-                :source_time,
-                :capacity_mw,
-                :net_generation_mw,
-                :capacity_ratio_pct,
-                :remark
-            )
-            ON CONFLICT (observed_at, unit_type, unit_name) DO UPDATE SET
-                source_time = EXCLUDED.source_time,
-                capacity_mw = EXCLUDED.capacity_mw,
-                net_generation_mw = EXCLUDED.net_generation_mw,
-                capacity_ratio_pct = EXCLUDED.capacity_ratio_pct,
-                remark = EXCLUDED.remark
-            """
-        )
         header = {
             "observed_at": to_storage_time(batch.observed_at),
             "raw_payload": serialize_raw_payload(batch.raw_payload),
@@ -111,8 +88,8 @@ class TaipowerUnitGenerationRepository:
         ]
 
         with self.engine.begin() as conn:
-            conn.execute(header_stmt, header)
-            conn.execute(snapshot_stmt, records)
+            _BATCH.upsert(conn, [header], fetched_at=fetched_at)
+            _SNAPSHOT.upsert(conn, records, fetched_at=fetched_at)
 
         logger.info(
             "Upserted %s unit-generation snapshots for observed_at=%s",

@@ -88,6 +88,7 @@ from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
+from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -221,13 +222,14 @@ def forecast_release(
     forecasts: tuple[CWATownshipForecast, ...],
     *,
     raw_payload: dict[str, Any] | None = None,
+    fetched_at: datetime | None = None,
 ) -> CWAForecastRelease:
-    """集中 release 識別與完整度預設值，讓分頁測試聚焦版本行為。"""
+    """集中 release 識別與完整度預設值，讓分頁測試聚焦版本行為；未指定時視為發布當下抓到。"""
     return CWAForecastRelease(
         dataset_id="F-D0047-089",
         issued_at=pd.Timestamp(issued_at),
         source_updated_at=pd.Timestamp(issued_at),
-        fetched_at=issued_at,
+        fetched_at=fetched_at or issued_at,
         missing_geocodes=(),
         raw_payload=raw_payload or {},
         forecasts=forecasts,

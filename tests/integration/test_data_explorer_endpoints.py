@@ -17,7 +17,7 @@ from shiro_mlops.service.data_explorer.datasets.definition import Exact
 from shiro_mlops.service.data_explorer.query import list_request_params
 from shiro_mlops.service.data_explorer.router import register_dataset_endpoints
 from shiro_mlops.service.data_explorer.series import SeriesField, series_request_params
-from tests.helpers import rfc3339, supply_demand_snapshot
+from tests.helpers import FIXTURE_FETCHED_AT, rfc3339, supply_demand_snapshot
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,9 @@ def test_a_filter_added_to_a_declaration_is_accepted_and_documented_by_its_list(
 ) -> None:
     """新增篩選只需宣告在資料集定義上，list 端點就接受它，OpenAPI 也列出它。"""
     observed = datetime(2026, 9, 5, 17, 30)
-    test_repo.supply_demand_store.upsert(supply_demand_snapshot(observed))
+    test_repo.supply_demand_store.upsert(
+        supply_demand_snapshot(observed), fetched_at=FIXTURE_FETCHED_AT
+    )
     extended = replace(
         NATIONAL_SUPPLY_DEMAND,
         filters=(*NATIONAL_SUPPLY_DEMAND.filters, Exact(name="fore_peak_resv_indicator")),
@@ -87,7 +89,9 @@ def test_a_filter_and_a_field_added_to_a_declaration_are_served_and_documented_b
 ) -> None:
     """新增篩選與欄位只需宣告在資料集定義上，series 端點就接受它們，OpenAPI 也列出它們。"""
     observed = datetime(2026, 9, 5, 17, 30)
-    test_repo.supply_demand_store.upsert(supply_demand_snapshot(observed))
+    test_repo.supply_demand_store.upsert(
+        supply_demand_snapshot(observed), fetched_at=FIXTURE_FETCHED_AT
+    )
     declared = NATIONAL_SUPPLY_DEMAND.series
     assert declared is not None
     new_field = SeriesField(sql="curr_load_wan_kw", unit="萬瓩")

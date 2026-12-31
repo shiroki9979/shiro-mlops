@@ -60,11 +60,22 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 - **時間契約**：
   - 擷取與特徵工程邊界的無時區時間均表示台灣本地時間（`Asia/Taipei`）；帶時區的來源時間保留其原始瞬間。
   - 儲存時刻轉換只經 `shiro_mlops.core.storage_time`，所有 store 與 Data Explorer 皆然：寫入值與查詢參數以 `to_storage_time`（nullable 欄位用 `to_storage_time_or_none`）轉換；半開窗 `[start, end)` 以 `half_open_window` 產生 SQL 條件與參數，無起點的窗以 `window_before` 產生；讀回以 `from_storage_time`、`from_storage_time_series` 轉為無時區的台灣本地時間。
-  - 綁定參數一律為帶時區的 UTC，寫入 `TIMESTAMPTZ` 因此不依賴 session `TimeZone`。此規則只適用於應用程式寫入的時刻欄位；DDL 預設值（下一條以外各表的 `created_at`）與 `legacy_cwa_weather` 不在此列，讀回時無時區的儲存值視為 UTC。
-  - **知悉時間**（GLOSSARY 知悉時間，[ADR-0018 §2.1](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#21-point-in-time-語意)）：`raw_taipower_load`、`raw_cwa_observation_batch`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast` 的 `created_at` 由 store 明確寫入：`HourlyActualLoadStore` 與 `CWAWeatherStore` 以建構時注入的 `clock`（預設為當下的台灣本地時間，`TimeSeriesRepository(clock=...)` 一併傳入）經 `to_storage_time` 綁定，同一次寫入的列共用一個值，不依賴 DDL 預設值。覆寫既有的列（upsert 的 `DO UPDATE`）不改寫 `created_at`，所以它是首次寫入時間；`tests/unit/test_knowledge_time.py` 對這四張表各以覆寫鎖住此前提。
+  - 綁定參數一律為帶時區的 UTC，寫入 `TIMESTAMPTZ` 因此不依賴 session `TimeZone`。此規則只適用於應用程式寫入的時刻欄位；DDL 預設值（下一條沒有列出的表的 `created_at`）與 `legacy_cwa_weather` 不在此列，讀回時無時區的儲存值視為 UTC。
+  - **知悉時間**（GLOSSARY 知悉時間，[ADR-0018 §2.1](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#21-point-in-time-語意)）：記在 `created_at`，由程式明確寫入，不依賴 DDL 預設值。
+    - **八張擷取資料表**（下述「擷取資料表的寫入規則」）：產出這一列的各回應中最早的抓取時刻。
+    - **`raw_taipower_load`**：`HourlyActualLoadStore` 以建構時注入的 `clock`（預設為當下的台灣本地時間，`TimeSeriesRepository(clock=...)` 傳入）寫入，同一次寫入的列共用一個值；覆寫既有的列不改寫 `created_at`，所以它是首次寫入時間，`tests/unit/test_knowledge_time.py` 以覆寫鎖住此前提。
   - **以知悉時間讀取**：預測輸入的讀取有必填的關鍵字參數 `known_by`，只取 `created_at <= known_by` 的列：`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`、`CWAWeatherStore.fetch_cwa_forecast_rows`、`CWAWeatherStore.fetch_cwa_station_observations` 與包裝後者的 `fetch_weather_range`。`known_by=None` 明示讀取全部的列（取最終值），供訓練、排程推算與擷取檢查使用；漏傳 `known_by` 在型別檢查與執行時都會失敗。條件由 `shiro_mlops.core.storage_time.known_by_condition` 產生，同一段 SQL 在 TimescaleDB 與 SQLite 都成立。runner 與 `resolve_weather` 的傳法見 [ML 任務 §3](ml-tasks.md#3-runnertasksrunnerpy)。`CWAWeatherStore.first_forecast_known_at()` 回傳 `raw_cwa_forecast_release` 最早的 `created_at`（沒有預報版本時為 `None`），標準回測以它界定可用起點（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）。
   - NOT NULL 時刻欄位讀到 `NULL` 視為儲存損毀並失敗，不以查詢條件代填；nullable 時刻欄位讀回 `None`。
   - SQLite 只用於測試，時刻以文字保存為單一形式 `YYYY-MM-DD HH:MM:SS[.ffffff]+00:00`（小數秒僅在非零時出現），字串比較、排序與跨表等值 join 因此與 TimescaleDB 的時刻比較一致。測試環境註冊的 SQLite adapter 拒絕無時區或非 UTC 的 datetime 綁定，繞過 `shiro_mlops.core.storage_time` 的寫入或查詢會直接失敗。
+- **擷取資料表的寫入規則**：八張擷取資料表是 `raw_cwa_observation_batch`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast`、`raw_taipower_supply_demand_snapshot`、`raw_taipower_regional_supply_demand_snapshot`、`raw_taipower_unit_generation_batch`、`raw_taipower_unit_generation_snapshot`。每一列的內容只由「產出過它的回應各在何時抓到」決定，與寫入順序、分幾次寫入無關（[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)）。規則由 `src/shiro_mlops/data/fetched_table.py` 的 `FetchedTable.upsert` 實作，八張表共用：
+  - **抓取時刻**：收到該次回應的時刻，一律由呼叫端提供；store 與 parser 不取當下時刻，缺少時失敗。氣象署由 `CWAObservationBatch.fetched_at` 與 `CWAForecastRelease.fetched_at` 帶入，台電三個 repository 的 `upsert` 有必填的關鍵字參數 `fetched_at`。地端擷取以 `CWAClient` 與 `src/shiro_mlops/data/fetch_time.py` 的 `fetch_with_receipt_time` 在收到回應後取得。
+  - **值**：取抓取時刻最晚的回應；較早的回應晚到時不覆寫。抓取時刻相同時可以覆寫，所以同一回應重寫是冪等的，解析器修正後重新解析同一回應也會生效。
+  - **`fetched_at`**：目前的值來自哪個抓取時刻，與值一起更新。
+  - **`created_at`**：最早的抓取時刻，與值分開判定；較早的回應晚到時，值不變而 `created_at` 前移。
+  - **空值不覆寫的欄位**：`raw_cwa_station_observation` 的 `temperature_c` 與 `relative_humidity_pct` 各自取抓取時刻最晚的非空值，並各以 `temperature_c_fetched_at`、`relative_humidity_pct_fetched_at` 記住它來自哪個抓取時刻；沒有值時為 `NULL`。
+  - **缺席的列**：回應裡沒有的測站、行政區、區域或機組，保留舊列與它自己的抓取時刻。
+  - **沒有抓取時刻的列**：遷移 `0013_add_row_fetch_times`（§3.4）之前寫入的列，新欄位為 `NULL`，不回填。它們視為最舊，任何寫入都可覆寫（空值仍不覆寫上述兩欄）；`created_at` 只在新寫入的抓取時刻更早時才改變。
+  - 情境由 `tests/scenarios/fetch_time.py` 定義，SQLite 與 TimescaleDB（opt-in）共用。
 - **Payload 契約**：`raw_payload` 與 `missing_*` 等 `JSONB` 欄位一律以同一份序列化寫入合法 JSON 文字：物件與陣列保存為 JSON 物件與陣列（保留非 ASCII 字元），字串 payload（如氣象署預報原始 XML）保存為 JSON 字串字面值，不得原樣寫入。讀回時 TimescaleDB 的 `JSONB` 與 SQLite 的 `TEXT` 一律以 JSON 文字交給 repository，由對應的反序列化解碼一次還原為原值；engine 不得讓驅動預先解析 `JSONB`，否則字串 payload 會被解碼兩次。
 - **Schema 版本**：基線 DDL（`src/shiro_mlops/core/sql/01_init_hypertables.sql`）加上依序套用的遷移即為現行 schema（[ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)），規則見 §3.4。下列主表結構描述現行 schema。
 - **主表結構**：
@@ -81,7 +92,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - **Hypertable**: `create_hypertable('raw_taipower_load', 'time')`
   2. `raw_cwa_observation_batch`:
      - 每次逐時觀測 API 成功回應保存一筆批次 header；完整來源回應僅在此保存一次，不複製到各測站觀測列。
-     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：實際開始擷取時間，為批次識別。
+     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：抓取時刻，即收到回應的時刻，為批次識別；程式寫入的 `created_at` 與它相同。
      - `missing_station_ids` (JSONB, NOT NULL)：未出現在成功回應中的 allowlist 測站編號，為批次完整度的唯一事實：空陣列即完整，非空即不完整。header 不保存完整度欄位；批次的 `complete`／`incomplete` 由此清單推導，判定與兩個字面值只由 CWA 擷取模組 `shiro_mlops.data.cwa_client` 擁有，以兩種形式提供：由清單推導的 Python 函式，與以清單欄位為參數的 SQL 運算式；Data Explorer 讀取 header 時使用 SQL 形式，不另行定義判定。批次建立時不接受完整度。
      - `raw_payload` (JSONB, NOT NULL)：完整成功回應。
      - **完整度欄位遷移**：舊資料庫的 header 帶有 `status` 欄。遷移 `0004_drop_cwa_header_status_columns` 移除此欄，其他欄位與資料列不變；已移除時不做任何事。PostgreSQL 以 `DROP COLUMN IF EXISTS` 移除：遷移紀錄出現前的程式版本不取遷移鎖，與它同時執行時不因欄位已被移除而失敗。此表不是 hypertable。
@@ -91,14 +102,15 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `station_id` (VARCHAR(16), NOT NULL)：來源 `StationId`。
      - `station_name`、`town_code`：顯示名稱與預報行政區映射資訊，不參與觀測身分判定。
      - typed 氣象欄位為 `temperature_c`、`relative_humidity_pct`、`air_pressure_hpa`、`precipitation_mm`、`wind_speed_m_s`、`wind_direction_deg`，可因來源缺值為 `NULL`。
-     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時更新同一筆資料，`created_at` 不變；`temperature_c` 與 `relative_humidity_pct` 的空值不覆寫已存的值。
+     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時依抓取時刻更新同一筆資料；`temperature_c` 與 `relative_humidity_pct` 的空值不覆寫已存的值。
+     - `fetched_at`、`temperature_c_fetched_at`、`relative_humidity_pct_fetched_at` (TIMESTAMPTZ, NULL)：整列與這兩欄目前的值各來自哪個抓取時刻。
      - **Hypertable**: `create_hypertable('raw_cwa_station_observation', 'observed_at')`。
   4. `raw_cwa_forecast_release`:
      - 每個新 `IssueTime` 保存一筆預報版本 header；完整來源回應僅在此保存一次。
      - `dataset_id` (VARCHAR(16), NOT NULL)：`F-D0047-089` 或 `F-D0047-091`。
      - `issued_at` (TIMESTAMPTZ, NOT NULL)：來源 `IssueTime`，為預報版本識別。
      - `source_updated_at` (TIMESTAMPTZ, NOT NULL)：來源 `Update`；同一發布時間的修正版以此區分。
-     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：最近一次取得此版本的時間。每小時的擷取只要仍取得同一版本，就以該次回應更新 `fetched_at`、`missing_geocodes` 與 `raw_payload`。首次寫入時間記在 `created_at`，重新擷取時不變。Data Explorer 以此欄計算鄉鎮預報與預報版本審計的最新入庫時間與 `ingestion_age_seconds`，所以擷取停止時擷取年齡會持續增加，與看 `issued_at` 的來源年齡分開。
+     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：取得此版本的最晚抓取時刻。每小時的擷取只要仍取得同一版本，就以該次回應更新 `fetched_at`、`missing_geocodes` 與 `raw_payload`。最早的抓取時刻記在 `created_at`。Data Explorer 以此欄計算鄉鎮預報與預報版本審計的最新入庫時間與 `ingestion_age_seconds`，所以擷取停止時擷取年齡會持續增加，與看 `issued_at` 的來源年齡分開。
      - `missing_geocodes` (JSONB, NOT NULL)：未出現在此版本中的 allowlist 行政區代碼；完整度語意與 `status` 欄遷移同觀測批次的 `missing_station_ids`。
      - `raw_payload` (JSONB, NOT NULL)：完整來源回應。
      - **Constraint**: `PRIMARY KEY (dataset_id, issued_at, source_updated_at)`；每小時檢查時以此去重。
@@ -110,11 +122,13 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `geocode` (VARCHAR(16), NOT NULL)：來源行政區代碼；行政區名稱不參與身分判定。
      - typed 氣象欄位為 `temperature_c`、`dew_point_c`、`apparent_temperature_c`、`relative_humidity_pct`、`probability_of_precipitation_pct`、`wind_speed_m_s`、`wind_direction`，可因來源解析度或缺值為 `NULL`。
      - **Constraint**: `PRIMARY KEY (dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode)`；不同預報產品與來源更新不得互相覆寫。
+     - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻；版本重抓時缺少的行政區，其列早於 header 的 `fetched_at`。
      - **Hypertable**: `create_hypertable('raw_cwa_township_forecast', 'valid_from')`。
   6. `raw_taipower_supply_demand_snapshot`:
      - **資料來源**：台電官方開放資料端點 `https://service.taipower.com.tw/data/opendata/apply/file/d006020/001.json`。
      - 保存台電電力供需快照，與 `raw_taipower_load` 的逐時實際負載資料分離，且不得成為既有訓練特徵的輸入。
-     - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間，為唯一鍵；同一排程 tick 重跑時更新同一筆快照。
+     - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間，為唯一鍵；同一排程 tick 重跑時依抓取時刻更新同一筆快照。
+     - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻。
      - `source_publish_time` (TIMESTAMPTZ, NULL)：來源 payload 的預估尖峰發布時間，僅作資料欄位，不參與唯一鍵。
      - 功率欄位以來源單位 `萬瓩` 保存，欄位名使用 `*_wan_kw`；使用率與備轉率使用 `*_pct`。typed 欄位包括目前用電／使用率、預估最大供電能力／尖峰用電／備轉容量／備轉率／指標／尖峰時段、昨日日期與對應尖峰供需資訊，以及實際最高供電能力與尖峰時間。
      - `raw_payload` (JSONB, NOT NULL) 保存完整成功回應；原始字串中的民國曆發布時間同時解析至 `source_publish_time`，並以 `Asia/Taipei` 解讀後寫入 UTC。
@@ -124,7 +138,8 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - 保存北、中、南、東四區的區域發電量與區域用電負載成對快照，與全台 `raw_taipower_supply_demand_snapshot` 及 `raw_taipower_load` 分離，且不得直接成為訓練特徵的輸入；唯一例外為 §1 全台逐時實際負載推算。
      - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間。
      - `region` (VARCHAR(16), NOT NULL)：來源區域名稱，正規化後為 `北部`／`中部`／`南部`／`東部`。
-     - **Constraint**: `PRIMARY KEY (observed_at, region)`；同一排程 tick 重跑時更新同一區域快照。
+     - **Constraint**: `PRIMARY KEY (observed_at, region)`；同一排程 tick 重跑時依抓取時刻更新同一區域快照。
+     - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻。
      - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 CSV `時間` 欄位（`YYYYMMDDTHHMMSS`，以 `Asia/Taipei` 解讀後寫入 UTC）。
      - 功率欄位以來源單位 `萬瓩` 保存：`generation_wan_kw`（可為 NULL）、`load_wan_kw`（必填）。
      - `raw_payload` (JSONB, NOT NULL) 保存該列來源欄位物件。
@@ -136,12 +151,14 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - **`raw_taipower_unit_generation_batch`**（一般資料表，非 hypertable）：
        - `observed_at` (TIMESTAMPTZ, NOT NULL)：與機組快照相同的排程觀測時間，為 batch 識別。
        - `raw_payload` (JSONB, NOT NULL)：該次成功回應的完整 JSON，包含頂層 `DateTime` 與全部 `aaData` 機組列，含解析時略過的列。
-       - **Constraint**: `PRIMARY KEY (observed_at)`；同一排程 tick 重跑時以新回應更新 header。重跑的回應少了某機組時，該機組的快照列不刪除、維持前一次的值，但 header 只保存新回應，因此該列的來源物件不再可追溯。
+       - **Constraint**: `PRIMARY KEY (observed_at)`；同一排程 tick 重跑時 header 保存抓取時刻最晚的回應。該回應少了某機組時，該機組的快照列不刪除，維持最後一次含有它的回應的值，但 header 只保存最晚的回應，因此該列的來源物件不再可追溯。
+       - `fetched_at` (TIMESTAMPTZ, NULL)：header 的回應的抓取時刻。
      - **`raw_taipower_unit_generation_snapshot`**：
        - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間。
        - `unit_type` (VARCHAR(128), NOT NULL)：來源 `機組類型`（去除明顯 HTML 標記後保存）。
        - `unit_name` (VARCHAR(128), NOT NULL)：來源 `機組名稱`，為機組識別之一部分。
-       - **Constraint**: `PRIMARY KEY (observed_at, unit_type, unit_name)`；同一排程 tick 重跑時更新同一機組快照。
+       - **Constraint**: `PRIMARY KEY (observed_at, unit_type, unit_name)`；同一排程 tick 重跑時依抓取時刻更新同一機組快照。
+       - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻；早於 header 的 `fetched_at` 時，表示最晚的回應缺少這部機組。
        - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 payload 的 `DateTime`（以 `Asia/Taipei` 解讀後寫入 UTC）。
        - 功率與比率以來源單位保存：`capacity_mw`、`net_generation_mw`（可為 NULL，含 `N/A` 或 `-`）、`capacity_ratio_pct`（可為 NULL；來源百分比字串去除 `%` 後保存）、`remark`（可為 NULL；空白備註視為空值）。零發電（`0.0`）為合法數值並保留停機／歲修等備註。
      - **回應移入 header 的遷移**：舊資料庫的每個機組列都帶 `raw_payload`，內容為該觀測時刻的完整回應。遷移 `0006_move_unit_generation_payload_to_batch` 為每個 `observed_at` 建立一筆 header，取 `source_time` 最新的一列的 `raw_payload`（同為最新時依 `(unit_type, unit_name)` 取第一列），再移除機組列的 `raw_payload` 欄。同一 tick 重跑時回應少了某機組，該機組列仍帶較早的回應與較早的 `source_time`，因此不會被選為 header。遷移後仍在執行舊版程式的 process 寫入機組快照時會因欄位不存在而失敗；新啟動的舊版程式遇到紀錄表裡的 `0006` 會拒絕啟動（§3.4 不支援降版）。移除欄位不會立即釋放磁碟空間：PostgreSQL 在列被改寫前仍保留已移除欄位的值。回收方式是逐 chunk 執行 `VACUUM FULL`，步驟見[回收機組快照表已移除欄位佔用的磁碟空間](../how-to/reclaim-dropped-unit-payload-space.md)。
@@ -218,6 +235,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0010_create_gate_verdict` | 建立 append-only 的 `gate_verdict` 與拒絕修改、刪除的 trigger（§3.8） |
 | `0011_create_model_load` | 建立 append-only 的 `model_load` 與拒絕修改、刪除的 trigger（§3.9） |
 | `0012_create_model_handoff` | 建立 append-only 的 `model_handoff` 與拒絕修改、刪除的 trigger（§3.10） |
+| `0013_add_row_fetch_times` | 六張擷取資料表補上可為 `NULL` 的 `fetched_at`，`raw_cwa_station_observation` 另加 `temperature_c_fetched_at` 與 `relative_humidity_pct_fetched_at`；既有列不回填（§3 擷取資料表的寫入規則）。`raw_cwa_observation_batch` 與 `raw_cwa_forecast_release` 沿用原有的 `fetched_at` |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。

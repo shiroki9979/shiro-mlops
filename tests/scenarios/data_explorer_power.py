@@ -12,6 +12,7 @@ from shiro_mlops.service.data_explorer.datasets import (
     UNIT_GENERATION,
 )
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     DatasetLister,
     explorer_pages,
     regional_supply_demand_snapshots,
@@ -39,7 +40,8 @@ def assert_national_reader_pages(
     ]
     for index, moment in enumerate(moments):
         test_repo.supply_demand_store.upsert(
-            replace(supply_demand_snapshot(moment), curr_load_wan_kw=1000.0 + index)
+            replace(supply_demand_snapshot(moment), curr_load_wan_kw=1000.0 + index),
+            fetched_at=FIXTURE_FETCHED_AT,
         )
     params = {
         "start": rfc3339(observed - timedelta(minutes=20)),
@@ -67,7 +69,7 @@ def assert_regional_reader_pages(
     rows = regional_supply_demand_snapshots(complete)
     rows += [replace(row, observed_at=newer, load_wan_kw=900.0) for row in rows[:1]]
     rows += [replace(row, observed_at=older, load_wan_kw=800.0) for row in rows[:1]]
-    test_repo.regional_supply_demand_store.upsert(rows)
+    test_repo.regional_supply_demand_store.upsert(rows, fetched_at=FIXTURE_FETCHED_AT)
     reader = DatasetLister(test_repo.engine, REGIONAL_SUPPLY_DEMAND)
     params = {"start": rfc3339(older), "end": rfc3339(observed + timedelta(seconds=1)), "limit": 1}
 
@@ -128,7 +130,8 @@ def assert_unit_reader_pages(
         test_repo.unit_generation_store.upsert(
             TaipowerUnitGenerationBatch(
                 observed_at=slot, raw_payload=seed_batch.raw_payload, snapshots=tuple(slot_rows)
-            )
+            ),
+            fetched_at=FIXTURE_FETCHED_AT,
         )
     reader = DatasetLister(test_repo.engine, UNIT_GENERATION)
     params = {

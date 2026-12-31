@@ -1,7 +1,7 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-29
+> - Last Updated: 2026-12-31
 
 ---
 
@@ -93,7 +93,7 @@
    - **排程**：`10 * * * *`（`Asia/Taipei`）；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避（Dagster 依序等待 30／90／210 秒，約 5.5 分鐘內結束）；重試用盡時 run 必須失敗且不得改動既有資料。
    - **故障邊界**：使用獨立 job 與 schedule，不與台電即時快照、任務訓練或監控工作共用成敗狀態。
    - **來源 port**：觀測與預報資產皆由 `cwa_source` resource 注入來源；正式環境綁定 `CWAClient`（API key 取自 settings），其回傳已 parse 的 typed batch／release。
-   - **覆寫計數**：`raw_cwa_station_observation` 每次 materialization 的 metadata 記下 `row_count`（這一批的測站觀測列數）、`overwritten_null_filled_rows` 與 `overwritten_value_changed_rows`：鍵 `(observed_at, station_id)` 已存在，而且預測輸入讀取的氣溫或相對濕度由空值變成有值、或由有值變成不同的值的列數。計數以寫入前已存的列為準，與寫入在同一個交易內；兩欄變化不同的列兩項都計。空值不覆寫已存的值（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以不計。覆寫時 `created_at` 不變，這兩項計數就是知悉時間近似的誤差來源（[ADR-0018 §5](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#5-notes) 2026-11-30 註記）。只記數量，不保存被覆寫的舊值；缺站而失敗的 run 不產生 materialization，計數只留在 run log。
+   - **覆寫計數**：`raw_cwa_station_observation` 每次 materialization 的 metadata 記下 `row_count`（這一批的測站觀測列數）、`overwritten_null_filled_rows` 與 `overwritten_value_changed_rows`：鍵 `(observed_at, station_id)` 已存在，而且預測輸入讀取的氣溫或相對濕度由空值變成有值、或由有值變成不同的值的列數。計數以寫入前已存的列為準，與寫入在同一個交易內；兩欄變化不同的列兩項都計。空值不覆寫已存的值（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以不計。計的是這次寫入實際造成的變化，因抓取時刻較舊而沒有生效的值不計。覆寫時 `created_at` 仍是最早的抓取時刻，這兩項計數就是知悉時間近似的誤差來源（[ADR-0018 §5](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#5-notes) 2026-11-30 註記）。只記數量，不保存被覆寫的舊值；缺站而失敗的 run 不產生 materialization，計數只留在 run log。
 4. **CWA 鄉鎮預報版本擷取工作**：
    - **排程**：`40 * * * *`（`Asia/Taipei`）；每小時檢查 `F-D0047-089` 與 `F-D0047-091`，以 `(dataset_id, IssueTime, Update)` 去重；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避；重試用盡時 run 必須失敗且不得改動既有預報版本。
    - **故障邊界**：使用獨立 job 與 schedule，不因觀測擷取或其他管線失敗而跳過當次預報版本。

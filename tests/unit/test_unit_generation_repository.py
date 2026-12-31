@@ -14,7 +14,7 @@ from shiro_mlops.data.taipower_unit_generation import parse_unit_generation_payl
 from shiro_mlops.data.taipower_unit_generation_repository import (
     TaipowerUnitGenerationRepository,
 )
-from tests.helpers import unit_generation_batch
+from tests.helpers import FIXTURE_FETCHED_AT, unit_generation_batch
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -24,7 +24,7 @@ def test_upsert_then_fetch_returns_the_unit_generation_batch(
 ) -> None:
     """一次成功回應應以 batch 寫入，讀回同一份完整回應與各機組快照。"""
     batch = unit_generation_batch()
-    assert test_repo.unit_generation_store.upsert(batch) == 4
+    assert test_repo.unit_generation_store.upsert(batch, fetched_at=FIXTURE_FETCHED_AT) == 4
 
     stored = test_repo.unit_generation_store.fetch(datetime(2026, 9, 5, 17, 30))
     assert stored is not None
@@ -46,14 +46,16 @@ def test_upsert_is_idempotent(
     test_repo: TimeSeriesRepository,
 ) -> None:
     """相同機組識別與觀測 slot 重跑時應更新既有快照而非新增列。"""
-    test_repo.unit_generation_store.upsert(unit_generation_batch(datetime(2026, 9, 5, 17, 30)))
+    test_repo.unit_generation_store.upsert(
+        unit_generation_batch(datetime(2026, 9, 5, 17, 30)), fetched_at=FIXTURE_FETCHED_AT
+    )
 
     with open(FIXTURES_DIR / "taipower_unit_generation_sample.json", encoding="utf-8") as f:
         payload = json.load(f)
     payload["aaData"][0]["淨發電量(MW)"] = "700.0"
     payload["aaData"][0]["淨發電量/裝置容量比(%)"] = "94.250%"
     revised = parse_unit_generation_payload(payload, observed_at=datetime(2026, 9, 5, 17, 30))
-    assert test_repo.unit_generation_store.upsert(revised) == 4
+    assert test_repo.unit_generation_store.upsert(revised, fetched_at=FIXTURE_FETCHED_AT) == 4
 
     stored = test_repo.unit_generation_store.fetch(datetime(2026, 9, 5, 17, 30))
     assert stored is not None
@@ -109,7 +111,7 @@ def test_upsert_excludes_corrupted_and_fake_identity_rows(
     batch = parse_unit_generation_payload(payload, observed_at=observed_at)
     assert [snapshot.unit_name for snapshot in batch.snapshots] == ["有效機組A"]
 
-    assert test_repo.unit_generation_store.upsert(batch) == 1
+    assert test_repo.unit_generation_store.upsert(batch, fetched_at=FIXTURE_FETCHED_AT) == 1
 
     stored = test_repo.unit_generation_store.fetch(observed_at)
     assert stored is not None
@@ -138,7 +140,7 @@ def test_standalone_taipower_unit_generation_repository_lifecycle(
     slot = datetime(2026, 9, 5, 17, 30)
 
     assert repo.fetch(slot) is None
-    assert repo.upsert(batch) == 4
+    assert repo.upsert(batch, fetched_at=FIXTURE_FETCHED_AT) == 4
 
     # 驗證讀回與排序
     stored = repo.fetch(slot)
@@ -155,7 +157,7 @@ def test_standalone_taipower_unit_generation_repository_lifecycle(
         payload = json.load(f)
     payload["aaData"][0]["淨發電量(MW)"] = "750.0"
     revised = parse_unit_generation_payload(payload, observed_at=slot)
-    assert repo.upsert(revised) == 4
+    assert repo.upsert(revised, fetched_at=FIXTURE_FETCHED_AT) == 4
 
     updated = repo.fetch(slot)
     assert updated is not None
@@ -167,7 +169,7 @@ def test_unit_generation_snapshots_store_every_instant_as_aware_utc(
     test_repo: TimeSeriesRepository,
 ) -> None:
     """機組快照的觀測時刻與來源時刻皆存為帶 +00:00 的 UTC 字串。"""
-    test_repo.unit_generation_store.upsert(unit_generation_batch())
+    test_repo.unit_generation_store.upsert(unit_generation_batch(), fetched_at=FIXTURE_FETCHED_AT)
 
     with test_repo.engine.connect() as conn:
         stored = conn.exec_driver_sql(

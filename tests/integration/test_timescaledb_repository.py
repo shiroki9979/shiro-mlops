@@ -19,6 +19,7 @@ from shiro_mlops.data.cwa_client import (
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.repository_utils import deserialize_raw_payload
 from shiro_mlops.features.transformers import merge_weather_features
+from tests.observations import FIXTURE_FETCHED_AT
 
 TIMESCALE_INTEGRATION_URI_ENV = "TIMESCALE_INTEGRATION_URI"
 
@@ -155,6 +156,7 @@ def test_string_raw_payload_round_trips_through_timescaledb_jsonb(
         },
         dataset_id="F-D0047-089",
         raw_payload=source_xml,
+        fetched_at=FIXTURE_FETCHED_AT,
     )
     repository = TimeSeriesRepository(engine=timescaledb_engine, auto_init=False)
     delete_release = text(

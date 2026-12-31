@@ -13,7 +13,7 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.data_explorer.db import ExplorerDb
 from shiro_mlops.service.data_explorer.query import TimeWindow
-from tests.helpers import regional_supply_demand_snapshots, rfc3339
+from tests.helpers import FIXTURE_FETCHED_AT, regional_supply_demand_snapshots, rfc3339
 
 
 @contextmanager
@@ -26,7 +26,7 @@ def explorer_http_client(repo: TimeSeriesRepository) -> Iterator[TestClient]:
 
 @contextmanager
 def _regional_rows_in(repo: TimeSeriesRepository, window: TimeWindow, rows: list) -> Iterator[None]:
-    repo.regional_supply_demand_store.upsert(rows)
+    repo.regional_supply_demand_store.upsert(rows, fetched_at=FIXTURE_FETCHED_AT)
     try:
         yield
     finally:

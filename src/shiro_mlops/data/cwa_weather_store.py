@@ -3,12 +3,13 @@
 One observation batch, its header and station rows, is written in one transaction, and
 so is every product of one forecast ingestion run. Callers pass and receive
 observation, issue and validity instants in Taiwan-local time.
-A row's ``created_at`` is the store clock at its first write and is its knowledge time
-(知悉時間, ADR-0018): the prediction input reads take a required ``known_by`` and keep
-only rows written by then, while ``None`` reads every row, as training does.
+A row's values come from the response fetched last and its ``created_at``, the knowledge time
+(知悉時間, ADR-0018), from the one fetched first (src/shiro_mlops/data/fetched_table.py). The
+prediction input reads take a required ``known_by`` and keep only rows known by then, while
+``None`` reads every row, as training does.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -18,7 +19,6 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.constants import LOCATION_COL, RELATIVE_HUMIDITY_COL, TEMPERATURE_COL
-from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import (
     from_storage_time,
     from_storage_time_series,
@@ -31,6 +31,7 @@ from shiro_mlops.data.cwa_client import (
     CWALocation,
     CWAObservationBatch,
 )
+from shiro_mlops.data.fetched_table import FetchedTable
 from shiro_mlops.data.repository_utils import serialize_raw_payload
 
 FORECAST_ROW_COLUMNS = [
@@ -53,13 +54,51 @@ FORECAST_ROW_COLUMNS = [
 FORECAST_TIME_COLUMNS = ("issued_at", "source_updated_at", "valid_from", "valid_to")
 PREDICTION_INPUT_COLUMNS = ("temperature_c", "relative_humidity_pct")
 
+_OBSERVATION_BATCH = FetchedTable(
+    name="raw_cwa_observation_batch",
+    key=("fetched_at",),
+    values=("missing_station_ids", "raw_payload"),
+)
+_STATION_OBSERVATION = FetchedTable(
+    name="raw_cwa_station_observation",
+    key=("observed_at", "station_id"),
+    values=(
+        "station_name",
+        "town_code",
+        "air_pressure_hpa",
+        "precipitation_mm",
+        "wind_speed_m_s",
+        "wind_direction_deg",
+    ),
+    latest_non_null=PREDICTION_INPUT_COLUMNS,
+)
+_FORECAST_RELEASE = FetchedTable(
+    name="raw_cwa_forecast_release",
+    key=("dataset_id", "issued_at", "source_updated_at"),
+    values=("missing_geocodes", "raw_payload"),
+)
+_TOWNSHIP_FORECAST = FetchedTable(
+    name="raw_cwa_township_forecast",
+    key=("dataset_id", "issued_at", "source_updated_at", "valid_from", "valid_to", "geocode"),
+    values=(
+        "location_name",
+        "temperature_c",
+        "dew_point_c",
+        "apparent_temperature_c",
+        "relative_humidity_pct",
+        "probability_of_precipitation_pct",
+        "wind_speed_m_s",
+        "wind_direction",
+    ),
+)
+
 
 @dataclass(frozen=True)
 class ObservationBatchWrite:
     """How one observation batch's station rows met the rows already stored.
 
-    A row counts as overwritten when its key was stored and a prediction input column
-    changes. An empty value never replaces a stored one, so an observation column changes
+    A row counts as overwritten when its key was stored and this write changed a prediction
+    input column, so a response older than the stored one counts nothing. An empty value never replaces a stored one, so an observation column changes
     either from empty to a value or from one value to a different one; a row whose two
     columns change in different ways counts in both.
     """
@@ -74,7 +113,8 @@ class ForecastReleaseWrite:
     """How one ingestion run's forecast rows met the rows of the same versions already stored.
 
     A row counts as overwritten when its version, validity and geocode were stored and a
-    prediction input column now holds a different value, empty included.
+    prediction input column now holds a different value, empty included; a response older
+    than the stored one changes nothing and counts nothing.
     """
 
     rows: int
@@ -153,7 +193,7 @@ def _forecast_window_filter(
     """Keep interpolation endpoints from the same location and forecast vintage.
 
     Under a knowledge time the endpoint is the nearest point known by then, so a point
-    written later never hides an earlier known one.
+    fetched later never hides an earlier known one.
     """
     within_window = f"{bound.column} {bound.operator} :{bound.param}"
     if not include_adjacent_points:
@@ -203,23 +243,18 @@ class CWAWeatherStore:
     passed in; the store never consults the global CWA ingestion catalog.
     """
 
-    def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        """``clock`` gives the Taiwan-local instant a write stamps on the rows it creates."""
+    def __init__(self, engine: Engine) -> None:
         self._engine = engine
-        self._clock = clock
 
     def upsert_cwa_observation_batch(self, batch: CWAObservationBatch) -> ObservationBatchWrite:
         """Persist one canonical CWA observation batch and its typed children atomically.
 
-        Overwrites are counted against the rows stored before the batch, in the same
-        transaction; ``created_at`` keeps each row's first write.
+        Rows follow ``batch.fetched_at``, not the order of the writes. An empty temperature or
+        humidity never replaces a stored one, so each holds the last fetched reading there was.
         """
-        created_at = to_storage_time(self._clock())
         header = {
-            "fetched_at": to_storage_time(batch.fetched_at),
             "missing_station_ids": serialize_raw_payload(list(batch.missing_station_ids)),
             "raw_payload": serialize_raw_payload(batch.raw_payload),
-            "created_at": created_at,
         }
         observation_records = [
             {
@@ -233,48 +268,15 @@ class CWAWeatherStore:
                 "precipitation_mm": observation.precipitation_mm,
                 "wind_speed_m_s": observation.wind_speed_m_s,
                 "wind_direction_deg": observation.wind_direction_deg,
-                "created_at": created_at,
             }
             for observation in batch.observations
         ]
-        header_stmt = text(
-            """
-            INSERT INTO raw_cwa_observation_batch
-                (fetched_at, missing_station_ids, raw_payload, created_at)
-            VALUES (:fetched_at, :missing_station_ids, :raw_payload, :created_at)
-            ON CONFLICT (fetched_at) DO UPDATE SET
-                missing_station_ids = EXCLUDED.missing_station_ids,
-                raw_payload = EXCLUDED.raw_payload
-            """
-        )
-        child_stmt = text(
-            """
-            INSERT INTO raw_cwa_station_observation (
-                observed_at, station_id, station_name, town_code,
-                temperature_c, relative_humidity_pct, air_pressure_hpa,
-                precipitation_mm, wind_speed_m_s, wind_direction_deg, created_at
-            ) VALUES (
-                :observed_at, :station_id, :station_name, :town_code,
-                :temperature_c, :relative_humidity_pct, :air_pressure_hpa,
-                :precipitation_mm, :wind_speed_m_s, :wind_direction_deg, :created_at
-            )
-            ON CONFLICT (observed_at, station_id) DO UPDATE SET
-                station_name = EXCLUDED.station_name,
-                town_code = EXCLUDED.town_code,
-                temperature_c = COALESCE(EXCLUDED.temperature_c, raw_cwa_station_observation.temperature_c),
-                relative_humidity_pct = COALESCE(EXCLUDED.relative_humidity_pct, raw_cwa_station_observation.relative_humidity_pct),
-                air_pressure_hpa = EXCLUDED.air_pressure_hpa,
-                precipitation_mm = EXCLUDED.precipitation_mm,
-                wind_speed_m_s = EXCLUDED.wind_speed_m_s,
-                wind_direction_deg = EXCLUDED.wind_direction_deg
-            """
-        )
         with self._engine.begin() as conn:
-            stored = _stored_observation_inputs(conn, observation_records)
-            conn.execute(header_stmt, header)
-            if observation_records:
-                conn.execute(child_stmt, observation_records)
-        return _observation_batch_write(observation_records, stored)
+            before = _stored_observation_inputs(conn, observation_records)
+            _OBSERVATION_BATCH.upsert(conn, [header], fetched_at=batch.fetched_at)
+            _STATION_OBSERVATION.upsert(conn, observation_records, fetched_at=batch.fetched_at)
+            after = _stored_observation_inputs(conn, observation_records)
+        return _observation_batch_write(len(observation_records), before, after)
 
     def fetch_cwa_station_observations(
         self,
@@ -286,7 +288,7 @@ class CWAWeatherStore:
     ) -> pd.DataFrame:
         """Fetch canonical CWA station observations in Taiwan local time.
 
-        Only rows written by ``known_by`` are read; ``None`` reads every row.
+        Only rows known by ``known_by`` are read; ``None`` reads every row.
         """
         known = known_by_condition(known_by)
         clauses = [known.sql]
@@ -334,39 +336,34 @@ class CWAWeatherStore:
     ) -> ForecastReleaseWrite:
         """Persist all products from one forecast ingestion run in one transaction.
 
-        The hourly run fetches the current version again until CWA issues the next one.
-        A version already stored takes this run's ``fetched_at``, ``missing_geocodes`` and
-        ``raw_payload``, so ``fetched_at`` is the latest fetch of the version; ``created_at``
-        keeps its first write, on the version and on each of its rows. Overwritten rows are
-        counted against the rows stored before this run, in the same transaction.
+        The hourly run fetches the current version again until CWA issues the next one, so
+        a version holds its last fetched response and ``fetched_at`` is its latest fetch;
+        ``created_at`` is the first fetch, of the version and of each of its rows. A township
+        missing from a response keeps the rows of the last response that had it.
         """
-        created_at = to_storage_time(self._clock())
         with self._engine.begin() as conn:
-            writes = [
-                self._upsert_cwa_forecast_release(conn, release, created_at) for release in releases
-            ]
+            writes = [self._upsert_cwa_forecast_release(conn, release) for release in releases]
         return ForecastReleaseWrite(
             rows=sum(write.rows for write in writes),
             overwritten_rows=sum(write.overwritten_rows for write in writes),
         )
 
     def _upsert_cwa_forecast_release(
-        self, conn: Connection, release: CWAForecastRelease, created_at: datetime
+        self, conn: Connection, release: CWAForecastRelease
     ) -> ForecastReleaseWrite:
-        header = {
+        version = {
             "dataset_id": release.dataset_id,
             "issued_at": to_storage_time(release.issued_at),
             "source_updated_at": to_storage_time(release.source_updated_at),
-            "fetched_at": to_storage_time(release.fetched_at),
+        }
+        header = {
+            **version,
             "missing_geocodes": serialize_raw_payload(list(release.missing_geocodes)),
             "raw_payload": serialize_raw_payload(release.raw_payload),
-            "created_at": created_at,
         }
         child_records = [
             {
-                "dataset_id": release.dataset_id,
-                "issued_at": to_storage_time(release.issued_at),
-                "source_updated_at": to_storage_time(release.source_updated_at),
+                **version,
                 "valid_from": to_storage_time(point.valid_from),
                 "valid_to": to_storage_time(point.valid_to),
                 "geocode": point.geocode,
@@ -378,60 +375,14 @@ class CWAWeatherStore:
                 "probability_of_precipitation_pct": point.probability_of_precipitation_pct,
                 "wind_speed_m_s": point.wind_speed_m_s,
                 "wind_direction": point.wind_direction,
-                "created_at": created_at,
             }
             for point in release.forecasts
         ]
-        header_stmt = text(
-            """
-            INSERT INTO raw_cwa_forecast_release (
-                dataset_id, issued_at, source_updated_at, fetched_at,
-                missing_geocodes, raw_payload, created_at
-            ) VALUES (
-                :dataset_id, :issued_at, :source_updated_at, :fetched_at,
-                :missing_geocodes, :raw_payload, :created_at
-            )
-            ON CONFLICT (dataset_id, issued_at, source_updated_at) DO UPDATE SET
-                fetched_at = EXCLUDED.fetched_at,
-                missing_geocodes = EXCLUDED.missing_geocodes,
-                raw_payload = EXCLUDED.raw_payload
-            """
-        )
-        child_stmt = text(
-            """
-            INSERT INTO raw_cwa_township_forecast (
-                dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode,
-                location_name, temperature_c, dew_point_c, apparent_temperature_c,
-                relative_humidity_pct, probability_of_precipitation_pct, wind_speed_m_s,
-                wind_direction, created_at
-            ) VALUES (
-                :dataset_id, :issued_at, :source_updated_at, :valid_from, :valid_to, :geocode,
-                :location_name, :temperature_c, :dew_point_c, :apparent_temperature_c,
-                :relative_humidity_pct, :probability_of_precipitation_pct, :wind_speed_m_s,
-                :wind_direction, :created_at
-            )
-            ON CONFLICT (
-                dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode
-            ) DO UPDATE SET
-                location_name = EXCLUDED.location_name,
-                temperature_c = EXCLUDED.temperature_c,
-                dew_point_c = EXCLUDED.dew_point_c,
-                apparent_temperature_c = EXCLUDED.apparent_temperature_c,
-                relative_humidity_pct = EXCLUDED.relative_humidity_pct,
-                probability_of_precipitation_pct = EXCLUDED.probability_of_precipitation_pct,
-                wind_speed_m_s = EXCLUDED.wind_speed_m_s,
-                wind_direction = EXCLUDED.wind_direction
-            """
-        )
-        stored = _stored_forecast_inputs(conn, header)
-        conn.execute(header_stmt, header)
-        if child_records:
-            conn.execute(child_stmt, child_records)
-        overwritten = sum(
-            _forecast_point_key(record) in stored
-            and stored[_forecast_point_key(record)] != _prediction_inputs(record)
-            for record in child_records
-        )
+        before = _stored_forecast_inputs(conn, version)
+        _FORECAST_RELEASE.upsert(conn, [header], fetched_at=release.fetched_at)
+        _TOWNSHIP_FORECAST.upsert(conn, child_records, fetched_at=release.fetched_at)
+        after = _stored_forecast_inputs(conn, version)
+        overwritten = sum(after[key] != inputs for key, inputs in before.items())
         return ForecastReleaseWrite(rows=len(child_records), overwritten_rows=overwritten)
 
     def fetch_cwa_forecast_rows(
@@ -456,8 +407,8 @@ class CWAWeatherStore:
         ``include_adjacent_points`` adds, per vintage, the nearest point beyond each
         window bound as an interpolation endpoint.
 
-        Only rows written by ``known_by`` are read, so a version or township row
-        stored later is unknown; ``None`` reads every row. Cutoffs and window bounds
+        Only rows known by ``known_by`` are read, so a version or township row
+        fetched later is unknown; ``None`` reads every row. Cutoffs and window bounds
         are Taiwan-local instants or their text; an omitted bound binds no condition.
         """
         filters = _ForecastRowFilter(
@@ -505,7 +456,7 @@ class CWAWeatherStore:
         end_time : datetime | str | None
             End of time filter range (inclusive).
         known_by : datetime | None
-            Read only observations written by then; ``None`` reads every observation.
+            Read only observations known by then; ``None`` reads every observation.
 
         Returns
         -------
@@ -567,21 +518,19 @@ def _stored_observation_inputs(
 
 
 def _observation_batch_write(
-    records: list[dict[str, Any]], stored: dict[tuple[datetime, str], _InputValues]
+    rows: int,
+    before: dict[tuple[datetime, str], _InputValues],
+    after: dict[tuple[datetime, str], _InputValues],
 ) -> ObservationBatchWrite:
-    """Count overwrites as the observation upsert applies them: an empty value keeps the stored one."""
-    null_filled = value_changed = 0
-    for record in records:
-        before = stored.get(_observation_key(record))
-        if before is None:
-            continue
-        written = [
-            (old, new) for old, new in zip(before, _prediction_inputs(record)) if new is not None
-        ]
-        null_filled += any(old is None for old, _ in written)
-        value_changed += any(old is not None and old != new for old, new in written)
+    """Count the stored rows whose prediction inputs the write filled or changed."""
+    changes = [
+        [(old, new) for old, new in zip(inputs, after[key], strict=True) if old != new]
+        for key, inputs in before.items()
+    ]
     return ObservationBatchWrite(
-        rows=len(records), null_filled_rows=null_filled, value_changed_rows=value_changed
+        rows=rows,
+        null_filled_rows=sum(any(old is None for old, _ in row) for row in changes),
+        value_changed_rows=sum(any(old is not None for old, _ in row) for row in changes),
     )
 
 

@@ -8,7 +8,6 @@ import pytest
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
-from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind, WeatherValueSource
@@ -361,12 +360,12 @@ def test_a_load_hour_written_after_as_of_never_anchors_the_forecast(
     assert outcome.load_anchor == ANCHOR
 
 
-def test_a_forecast_version_stored_after_as_of_is_unknown_at_as_of(
+def test_a_forecast_version_fetched_after_as_of_is_unknown_at_as_of(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel, test_repo: TimeSeriesRepository
 ) -> None:
-    """The version issued before as_of but stored after it leaves serving degraded."""
-    late = CWAWeatherStore(test_repo.engine, clock=lambda: FRESH_AS_OF + pd.Timedelta(minutes=1))
-    late.upsert_cwa_forecast_releases([_fresh_forecast_release()])
+    """The version issued before as_of but fetched after it leaves serving degraded."""
+    late = replace(_fresh_forecast_release(), fetched_at=FRESH_AS_OF + pd.Timedelta(minutes=1))
+    test_repo.cwa_weather_store.upsert_cwa_forecast_releases([late])
 
     outcome = predict_task(task, model, runtime, as_of=FRESH_AS_OF, horizon_hours=HORIZON_HOURS)
 
