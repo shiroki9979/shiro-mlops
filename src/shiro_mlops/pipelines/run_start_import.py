@@ -8,18 +8,26 @@ do not import. Where this stack does not import, a run is left exactly as it was
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from dagster import AssetExecutionContext, MetadataValue, OpExecutionContext
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.raw_import.run_start import RunStartImport, import_at_run_start
 from shiro_mlops.raw_import.status import SourceImportRecord, import_status_payload
 
 
+class OnDatabase(Protocol):
+    """The run's repository, of which the import needs only the database."""
+
+    @property
+    def engine(self) -> Engine: ...
+
+
 def import_before_reading(
     context: AssetExecutionContext | OpExecutionContext,
-    repository: TimeSeriesRepository,
+    repository: OnDatabase,
     *,
     reads: Sequence[str],
     full_comparison_as_of: datetime | None,
