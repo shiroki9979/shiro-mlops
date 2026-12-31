@@ -229,15 +229,17 @@ jobs:
       - name: Check Markdown metadata
         run: uv run --no-project python scripts/check_conventions.py doc-metadata
 
+      # Not on PRs into main: a release PR's range spans every change since the last release, each
+      # already checked in its own PR into dev, and a stop-loss PR changes no doc or Python file.
       - name: Check last-updated dates of changed docs
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref != 'main'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uv run --no-project python scripts/check_conventions.py doc-dates --base "$BASE_SHA" --head "$HEAD_SHA"
 
       - name: Check kinds of changed comments
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref != 'main'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
