@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Check infra/ offline: the CloudFront Function and interim Cloudflare Worker tests, then for both
-# Terraform layers (the main configuration and infra/terraform/bootstrap) formatting, a committed
-# provider lock file, configuration validation against the providers only, and `terraform test`
-# plans against a mocked AWS provider. Shared by CI and `make infra-check`; needs node and
+# Check infra/ offline: the CloudFront Function and interim Cloudflare Worker tests, then for all
+# three Terraform layers (the main configuration, infra/terraform/bootstrap and
+# infra/terraform/data) formatting, a committed provider lock file, configuration validation
+# against the providers only, and `terraform test` plans against a mocked AWS provider. Shared by CI and `make infra-check`; needs node and
 # terraform on PATH, but no state backend or AWS credentials.
 #
 # Usage: scripts/infra_check.sh
@@ -16,7 +16,7 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
 readonly TERRAFORM_DIR="${REPO_ROOT}/infra/terraform"
-readonly TERRAFORM_LAYERS=("$TERRAFORM_DIR" "${TERRAFORM_DIR}/bootstrap")
+readonly TERRAFORM_LAYERS=("$TERRAFORM_DIR" "${TERRAFORM_DIR}/bootstrap" "${TERRAFORM_DIR}/data")
 
 check_layer() {
   local layer_dir="$1"
@@ -41,8 +41,7 @@ check_layer() {
   terraform validate
 
   echo "==> Running Terraform tests in ${layer}"
-  # infra/terraform/tests/ and infra/terraform/bootstrap/tests/ plan against
-  # mock_provider "aws", so no AWS credentials are read.
+  # Each layer's tests/ plans against mock_provider "aws", so no AWS credentials are read.
   terraform test
 }
 
@@ -58,7 +57,7 @@ main() {
   # The tests fake S3 and the assets binding, so the directory's npm dependencies are not needed.
   (cd "${REPO_ROOT}/infra/cloudflare-interim" && node --test "src/*.test.mjs")
 
-  echo "==> Checking Terraform formatting in both layers"
+  echo "==> Checking Terraform formatting in every layer"
   terraform fmt -check -recursive
 
   local layer_dir

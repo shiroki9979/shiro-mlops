@@ -1,7 +1,7 @@
 # GitHub 儲存庫設定
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-30
+> - Last Updated: 2026-12-31
 
 ---
 
@@ -69,7 +69,7 @@ fork PR 的 workflow 執行時：
 | `github-actions` | `/` | `.github/workflows/` 裡每個 `uses:` 的 SHA，以及同一行的 `# vX.Y.Z` 註解 | 一個 PR |
 | `docker` | `/docker`、`/frontend` | Dockerfile 的 `FROM` 映像，tag 與 digest 一起更新。`python` 只接受 patch 更新；`node` 不接受 major 更新 | 每個目錄一個 PR |
 | `docker-compose` | `/docker` | `docker-compose.yml` 的 `image:`，tag 與 digest 一起更新 | 一個 PR |
-| `terraform` | `/infra/terraform`、`/infra/terraform/bootstrap` | AWS provider 與兩層的 `.terraform.lock.hcl`，依 lock 檔已列出的平台重算 hash | 兩層合成一個 PR（`group-by: dependency-name`） |
+| `terraform` | `/infra/terraform`、`/infra/terraform/bootstrap`、`/infra/terraform/data` | AWS provider 與三層的 `.terraform.lock.hcl`，依 lock 檔已列出的平台重算 hash | 三層合成一個 PR（`group-by: dependency-name`） |
 
 Dependabot PR 觸發的 workflow 拿不到 Actions secrets，只有唯讀的 `GITHUB_TOKEN`。PR 開進 `dev` 時跑的檢查都不需要 secret。
 
@@ -81,7 +81,7 @@ Dependabot PR 觸發的 workflow 拿不到 Actions secrets，只有唯讀的 `GI
 | TimescaleDB 驗收映像 | `scripts/run-data-explorer-timescaledb-acceptance.sh` | `pin-sync`：必須與 `docker-compose.yml` 的 postgres 映像相同，Dependabot 只更新 compose 那一份 |
 | Nginx smoke 的 stub 映像 | `scripts/ci_nginx_smoke.sh` 的 `STUB_IMAGE` | 無，只有這一份 |
 | Node | `frontend/package.json` 的 `engines.node` | `frontend/Dockerfile` 建置時比對 `engines.node`，Dependabot 更新 `node` 映像後，要在同一個 PR 調高 `engines.node`，否則 CI 的映像建置會失敗 |
-| Terraform CLI | `ci.yml` 的 `TERRAFORM_VERSION` | 無；須滿足兩層 `main.tf` 的 `required_version` |
+| Terraform CLI | `ci.yml` 的 `TERRAFORM_VERSION` | 無；須滿足三層 `main.tf` 的 `required_version` |
 
 升級步驟：action 的 SHA 與映像 digest 見 `scripts/check_conventions.py` 中 `action-pins` 與 `docker-pins` 的說明；provider lock 檔見 [Terraform state 與部署權責](terraform-state-and-deployment.md)。Python 與前端套件（`uv.lock`、`pnpm-lock.yaml`）不在 version updates 範圍內，只在出現 alert 時由 security updates 開 PR。
 
