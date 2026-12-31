@@ -469,9 +469,7 @@ def _allow_null_whole_responses(connection: Connection) -> None:
         if connection.dialect.name == "sqlite":
             _rebuild_with_nullable_raw_payload(connection, table)
         else:
-            connection.execute(
-                text(f"ALTER TABLE {table} ALTER COLUMN raw_payload DROP NOT NULL")
-            )
+            connection.execute(text(f"ALTER TABLE {table} ALTER COLUMN raw_payload DROP NOT NULL"))
 
 
 def _rebuild_with_nullable_raw_payload(connection: Connection, table: str) -> None:
