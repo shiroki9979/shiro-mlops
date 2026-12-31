@@ -197,7 +197,7 @@ def import_at_run_start(
 
 
 def _s3_through_the_mirror(mirror_directory: Path | None) -> ObjectSource:
-    # WHY-NOT(object_source_from_settings): imported here, not at the top. It loads the AWS SDK,
+    # WHY-NOT(data_layer_s3): imported here, not at the top. It and raw_import.s3 load the AWS SDK,
     # which a stack that does not import never needs, and neither does lab/.
     from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
     from shiro_mlops.raw_import.s3 import object_source_from_settings

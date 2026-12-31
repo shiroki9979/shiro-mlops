@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     # aws_region output this must equal. Keep the default in sync with that variable's default.
     AWS_DEFAULT_REGION: str = "ap-northeast-1"
 
-    # WHY-NOT(RAW_RESPONSES_S3_BUCKET, BACKUP_S3_BUCKET): AWS_DEFAULT_REGION signs for these buckets
+    # WHY-NOT(RAW_RESPONSES_S3_BUCKET): AWS_DEFAULT_REGION signs for this bucket and the next one
     # too, so it must also equal the region in infra/terraform/data/main.tf.
     RAW_RESPONSES_S3_BUCKET: str = ""
     """Bucket the raw-response import reads (ADR-0021 §2.4); empty means this stack uses no S3."""

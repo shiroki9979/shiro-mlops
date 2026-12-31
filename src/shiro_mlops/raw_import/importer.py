@@ -456,7 +456,7 @@ class _Import:
                 last_full_comparison_at=now,
                 last_full_comparison_passed=comparison.passed,
             )
-        # WHY-NOT(last_full_comparison_passed): a damaged mirror copy left out offline ends up behind
+        # WHY-NOT(progress.unverified): a damaged mirror copy left out offline ends up behind
         # the watermark once a later object is imported, where no incremental listing looks again.
         if progress.unverified:
             status = replace(status, last_full_comparison_passed=False)
