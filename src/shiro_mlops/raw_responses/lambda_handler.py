@@ -2,7 +2,8 @@
 
 The event is ``{"source": "<source id>"}``. The bucket, the SSM parameter holding the CWA key
 and the code version come from the environment; the key itself is read and decrypted at run
-time, and only for CWA sources.
+time, and only for CWA sources. A cold start logs the runtime's boto3 and botocore versions: the
+zip carries no SDK, and the conditional writes need botocore 1.35 or later.
 """
 
 import logging
@@ -31,8 +32,6 @@ EVENT_SOURCE_FIELD = "source"
 _REQUIRED_ENV = (BUCKET_ENV, CWA_API_KEY_PARAMETER_ENV, CODE_VERSION_ENV)
 _PACKAGE_LOGGER = "shiro_mlops.raw_responses"
 
-# The Lambda runtime bundles its own SDK, and the zip carries none: record which one this cold
-# start got, since conditional writes (IfNoneMatch) need botocore 1.35 or later.
 logging.getLogger(_PACKAGE_LOGGER).setLevel(logging.INFO)
 logging.getLogger(__name__).info("boto3 %s, botocore %s", boto3.__version__, botocore.__version__)
 
