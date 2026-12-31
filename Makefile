@@ -24,7 +24,7 @@ help:
 	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or /predict call (after frontend-build)"
 	@echo "  make published-compat-check BASE=<ref> Check the Forecast View still reads the published JSON fixtures of <ref> (CI: the PR base on PRs into main)"
 	@echo "  make branch-flow-check BASE=<sha> HEAD=<sha> HEAD_REF=<owner:branch> Judge a PR into main by the stop-loss rule at BASE, as CI's Branch Flow does (defaults: origin/main, HEAD, the current branch)"
-	@echo "  make tracker-links-check List links in issues, PRs, comments and milestone descriptions that GitHub stored inside backticks or that point into a deleted branch, as the weekly Tracker Links workflow does"
+	@echo "  make tracker-links-check List what is out of step on the issue tracker (links that no longer render or resolve, blockers, milestone descriptions), as the weekly Tracker Links workflow does"
 	@echo "  make compare-reports BASE=<commit> Run the gate scenarios with the code and task configs of <commit> and of the working tree, and list every report value that differs (ARGS=\"--every-hour | --only <scenario>\")"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
