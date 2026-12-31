@@ -39,8 +39,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--database is empty")
     try:
         engine = get_timescale_engine(options.database)
-    except ArgumentError:
-        # WHY-NOT(error): SQLAlchemy's own message is left out; it may quote the URI's password.
+    except (ArgumentError, ValueError):
+        # WHY-NOT(ValueError): with an unescaped "@" and ":" in the password SQLAlchemy takes part of
+        # it for the port. Neither error's message is printed; both may quote the password.
         parser.error("--database is not a database URI")
     if options.rebuild:
         _print_rebuild_target(engine)
