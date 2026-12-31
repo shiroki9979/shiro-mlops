@@ -179,7 +179,7 @@
 
 本節只列適用性與代價，不下結論。現況要點：
 
-- 任務類型（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）同時擁有訓練、評估、推論與保存；模型以原生非執行格式保存（[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md)）：LightGBM Booster 文字格式，AutoEncoder 為 `.npz`（`allow_pickle=False`）加 JSON，推論以本專案的 numpy 前向計算（[ML 任務 §4](../reference/ml-tasks.md#4-模型保存tasksmodel_storepy)）。
+- 任務類型（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）同時擁有訓練、評估、推論與保存；模型以原生非執行格式保存（[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md)）：LightGBM Booster 文字格式，AutoEncoder 為 `.npz`（`allow_pickle=False`）加 JSON，推論以本專案的 numpy 前向計算（[ML 任務 §4](https://github.com/shiroki9979/shiro-mlops/blob/d1f30bf072/docs/reference/ml-tasks.md#4-模型保存tasksmodel_storepy)）。
 - 每次 `{task_id}__model` 排程訓練都以原子交換覆蓋 `DATA_DIR/models/<task_id>/`，版本識別是目錄的 SHA-256；同時以 artifact URI 建立 MLflow model version（不是 logged model），但 API 與已發布預報只讀檔案目錄、不讀 registry；API 程序啟動時載入每個任務一次（`src/shiro_mlops/service/served_tasks.py`、`src/shiro_mlops/pipelines/tracking.py`、[Dagster 排程](../reference/dagster-schedules.md)）。
 - 本機 compose 已有 MLflow tracking server（Postgres backend），版本以 `uv.lock` 的 3.15.1 鎖住；`lab` 禁止建立或修改 registered model 與 model version（[ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)）。
 - `uv.lock` 已因 `mlflow 3.15.1` 而含 `skops 0.14.0`；ADR-0010 否決 skops 的理由之一是「需新增相依」。

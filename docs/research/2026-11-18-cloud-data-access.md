@@ -275,7 +275,7 @@ SSM 混合節點的計價在 2026 年改變：AWS 公告自 2026-06-30 起移除
 ### 8.3 儲存庫內一手來源
 
 - [ADR-0001](../adr/0001-hybrid-topology-boundary.md)、[ADR-0006](../adr/0006-timescaledb-local-storage-layer.md)、[ADR-0007](../adr/0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md)、[ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)
-- [SPEC §1.5、§2.2、§3、§7.2](../SPEC.md)
+- [SPEC §1.5、§2.2、§3、§7.2](https://github.com/shiroki9979/shiro-mlops/blob/5ee287440b/docs/SPEC.md)
 - `src/shiro_mlops/service/api.py`（`lifespan`、`request_clock`、`_runtime`）
 - `src/shiro_mlops/tasks/runner.py`（`_fresh_load_anchor`、`_resolve_future_weather`、`TaskRuntime`）
 - `src/shiro_mlops/data/weather_resolution.py`（`FORECAST_STALE_AFTER`、366 天觀測讀取）
