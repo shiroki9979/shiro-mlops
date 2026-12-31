@@ -86,6 +86,8 @@ services:
       CWA_API_KEY: ${CWA_API_KEY:-}
       CWA_LOCATION_ALLOWLIST: ${CWA_LOCATION_ALLOWLIST:-}
       DATA_DIR: /workspace/data
+      # 只給 bucket 名稱，讓 API 判定匯入是否啟用；API 不讀 S3，所以不傳資料層的 key（ADR-0021 §2.2）。
+      RAW_RESPONSES_S3_BUCKET: ${RAW_RESPONSES_S3_BUCKET:-}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       MLFLOW_TRACKING_URI: http://mlflow:5000
@@ -142,6 +144,10 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       # 須等於 terraform output aws_region；預設值與 infra/terraform/variables.tf 的 aws_region 同步。
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-northeast-1}
+      # 匯入原始回應（ADR-0021 §2.4）；bucket 留空代表不使用 S3。這組 key 不可退回上面的上傳用 key。
+      RAW_RESPONSES_S3_BUCKET: ${RAW_RESPONSES_S3_BUCKET:-}
+      DATA_AWS_ACCESS_KEY_ID: ${DATA_AWS_ACCESS_KEY_ID:-}
+      DATA_AWS_SECRET_ACCESS_KEY: ${DATA_AWS_SECRET_ACCESS_KEY:-}
       REDIS_HOST: redis
       MLFLOW_TRACKING_URI: http://mlflow:5000
       TIMESCALE_HOST: postgres

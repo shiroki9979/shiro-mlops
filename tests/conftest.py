@@ -110,8 +110,11 @@ def mock_mlflow_offline_backend(
 
 @pytest.fixture(autouse=True)
 def isolate_forecast_view_upload_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A host bucket, AWS key or region must never turn a test's export into a real upload."""
+    """A host bucket, AWS key or region must never turn a test's export or import into a real one."""
     for name in (
+        "RAW_RESPONSES_S3_BUCKET",
+        "DATA_AWS_ACCESS_KEY_ID",
+        "DATA_AWS_SECRET_ACCESS_KEY",
         "FORECAST_VIEW_S3_BUCKET",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",

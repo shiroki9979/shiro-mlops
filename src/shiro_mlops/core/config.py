@@ -79,6 +79,11 @@ class Settings(BaseSettings):
         """Local directory of the Forecast View's published JSON, served under ``/published/``."""
         return self.DATA_DIR / "published"
 
+    @property
+    def raw_responses_dir(self) -> Path:
+        """Root of the local raw responses, each at its object key (ADR-0021 §2.4)."""
+        return self.DATA_DIR / "raw-responses"
+
     # Forecast View export upload (ADR-0015 §2.3). An empty bucket exports locally only.
     FORECAST_VIEW_S3_BUCKET: str = ""
     # The dedicated upload user's key; empty values leave boto3 to its default credential chain.
@@ -87,6 +92,22 @@ class Settings(BaseSettings):
     # The bucket's region: Terraform's aws_region variable (infra/terraform/variables.tf), whose
     # aws_region output this must equal. Keep the default in sync with that variable's default.
     AWS_DEFAULT_REGION: str = "ap-northeast-1"
+
+    # Raw-response import (ADR-0021 §2.4). An empty bucket means this stack does not use S3.
+    RAW_RESPONSES_S3_BUCKET: str = ""
+    # The data layer user's key; the import never falls back to AWS_ACCESS_KEY_ID or boto3's
+    # default credential chain.
+    DATA_AWS_ACCESS_KEY_ID: str = ""
+    DATA_AWS_SECRET_ACCESS_KEY: SecretStr = SecretStr("")
+
+    @property
+    def raw_import_enabled(self) -> bool:
+        """Whether this stack's operations import raw responses before reading ingested data.
+
+        The one judgement every caller asks, instead of reading the bucket setting itself. It
+        needs no key and builds no client. The import command runs either way.
+        """
+        return bool(self.RAW_RESPONSES_S3_BUCKET)
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5001"

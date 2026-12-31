@@ -30,6 +30,7 @@ from shiro_mlops.data.taipower_unit_generation_repository import (
 )
 from tests.helpers import MIGRATIONS_BEFORE_UNIT_BATCH
 from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
+from tests.scenarios.nullable_payload import rows_survive_the_migration_and_accept_null_payloads
 
 ACCEPTANCE_MIGRATION_ID = "9001_acceptance_only"
 ACCEPTANCE_TABLE = "schema_migration_acceptance"
@@ -254,6 +255,12 @@ def test_a_hypertable_row_older_than_its_fetch_times_keeps_its_knowledge_time(
     isolated_baseline_engine: Engine,
 ) -> None:
     a_row_older_than_the_migration_keeps_its_knowledge_time(isolated_baseline_engine)
+
+
+def test_whole_response_columns_become_nullable_and_keep_their_rows(
+    isolated_baseline_engine: Engine,
+) -> None:
+    rows_survive_the_migration_and_accept_null_payloads(isolated_baseline_engine)
 
 
 def test_unit_rows_carrying_the_payload_move_it_to_the_batch_by_migration(

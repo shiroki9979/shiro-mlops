@@ -11,7 +11,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
@@ -234,7 +233,7 @@ class _FrozenContent:
 def _write_freeze(source: Engine, target_file: Path, frozen_at: datetime) -> _FrozenContent:
     target = get_timescale_engine(uri=f"sqlite:///{target_file}")
     try:
-        _create_freeze_schema(target)
+        ensure_timescale_hypertables(target)
         with source.connect() as reading, target.begin() as writing:
             if reading.dialect.name != "sqlite":
                 reading.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
@@ -276,24 +275,6 @@ def _to_the_second(instant: datetime) -> datetime:
     return datetime(
         instant.year, instant.month, instant.day, instant.hour, instant.minute, instant.second
     )
-
-
-def _create_freeze_schema(target: Engine) -> None:
-    """The program's schema, with ``raw_payload`` nullable in the frozen tables that drop it."""
-    ensure_timescale_hypertables(target)
-    with target.begin() as connection:
-        for table in _payload_dropped_tables(connection):
-            create = connection.execute(
-                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name"),
-                {"name": table},
-            ).scalar_one()
-            relaxed, replaced = re.subn(
-                rf"(\b{PAYLOAD_COLUMN}\s+\w+)\s+NOT\s+NULL", r"\1", create, flags=re.IGNORECASE
-            )
-            if replaced != 1:
-                raise RuntimeError(f"Cannot relax NOT NULL on {table}.{PAYLOAD_COLUMN}: {create}")
-            connection.execute(text(f"DROP TABLE {table}"))
-            connection.execute(text(relaxed))
 
 
 def _payload_dropped_tables(connection: Connection) -> list[str]:
