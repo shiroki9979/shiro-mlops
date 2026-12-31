@@ -15,9 +15,10 @@ from shiro_mlops.data.hourly_actual_load import (
 )
 from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
-    TaipowerRegionalSupplyDemandSnapshot,
+    KnownRegionalSupplyDemandSnapshot,
 )
 
+ONE_DAY = timedelta(days=1)
 HOUR_13 = datetime(2026, 9, 26, 13, 0)
 AFTER_HOUR_13 = datetime(2026, 9, 26, 14, 5)
 
@@ -27,17 +28,22 @@ def _sample(
     region_loads_wan_kw: tuple[float, ...] = (1000.0, 900.0, 1100.0, 40.0),
     *,
     observed_at: datetime | None = None,
+    known_at: datetime | None = None,
     regions: tuple[str, ...] = REGIONAL_SUPPLY_DEMAND_REGIONS,
-) -> list[TaipowerRegionalSupplyDemandSnapshot]:
-    """Build regional snapshots for one source time, totaling 30,400 MW by default."""
+) -> list[KnownRegionalSupplyDemandSnapshot]:
+    """Build regional snapshots for one source time, totaling 30,400 MW by default.
+
+    Each is captured, and known, at its source time unless told otherwise.
+    """
     return [
-        TaipowerRegionalSupplyDemandSnapshot(
+        KnownRegionalSupplyDemandSnapshot(
             observed_at=observed_at or source_time,
             region=region,
             source_time=source_time,
             generation_wan_kw=None,
             load_wan_kw=load,
             raw_payload={},
+            known_at=known_at or observed_at or source_time,
         )
         for region, load in zip(regions, region_loads_wan_kw, strict=True)
     ]
@@ -155,6 +161,87 @@ def test_samples_are_bucketed_into_half_open_hours() -> None:
     ]
     assert hourly["sample_count"].tolist() == [4, 1]
     assert hourly["load_mw"].tolist() == [pytest.approx(30400.0), pytest.approx(200000.0)]
+
+
+def test_an_hour_whose_samples_were_all_known_before_it_ended_is_known_at_its_end() -> None:
+    hourly = _derive(_samples_every_ten_minutes(HOUR_13, 6))
+
+    assert hourly["known_at"].tolist() == [pd.Timestamp("2026-09-26 14:00")]
+
+
+def test_an_hour_is_known_once_its_latest_sample_is() -> None:
+    late = HOUR_13 + timedelta(hours=3, minutes=7)
+    snapshots = [
+        *_samples_every_ten_minutes(HOUR_13, 4),
+        *_sample(HOUR_13 + timedelta(minutes=40), known_at=late),
+        *_sample(HOUR_13 + timedelta(minutes=50)),
+    ]
+
+    assert _derive(snapshots)["known_at"].tolist() == [pd.Timestamp("2026-09-26 16:07")]
+
+
+def test_a_sample_captured_in_several_slots_is_known_from_the_first_but_takes_the_last_value() -> (
+    None
+):
+    """The slot captured last is also stored first here: slot order picks the value, not ``known_at``."""
+    repeated = HOUR_13 + timedelta(minutes=50)
+    first_known = HOUR_13 + timedelta(hours=1, minutes=5)
+    snapshots = [
+        *_samples_every_ten_minutes(HOUR_13, 3),
+        *_sample(repeated, observed_at=HOUR_13 + timedelta(hours=1, minutes=20)),
+        *_sample(
+            repeated,
+            (1100.0, 1000.0, 1200.0, 140.0),  # 3440 萬瓩
+            observed_at=HOUR_13 + timedelta(hours=1, minutes=40),
+            known_at=first_known,
+        ),
+    ]
+
+    hourly = _derive(snapshots)
+
+    assert hourly["known_at"].tolist() == [pd.Timestamp(first_known)]
+    assert hourly["load_mw"].tolist() == [pytest.approx((3 * 30400.0 + 34400.0) / 4)]
+
+
+def test_a_sample_whose_regions_arrive_in_different_slots_is_known_once_all_four_are() -> None:
+    """東部 completes the sample at 14:20; the 14:30 slot repeats 北部 and adds nothing."""
+    scattered = HOUR_13 + timedelta(minutes=50)
+    snapshots = [
+        *_samples_every_ten_minutes(HOUR_13, 3),
+        *_sample(
+            scattered,
+            (1000.0, 900.0, 1100.0),
+            observed_at=HOUR_13 + timedelta(hours=1),
+            regions=REGIONAL_SUPPLY_DEMAND_REGIONS[:3],
+        ),
+        *_sample(
+            scattered,
+            (40.0,),
+            observed_at=HOUR_13 + timedelta(hours=1, minutes=20),
+            regions=("東部",),
+        ),
+        *_sample(
+            scattered,
+            (1000.0,),
+            observed_at=HOUR_13 + timedelta(hours=1, minutes=30),
+            regions=("北部",),
+        ),
+    ]
+
+    assert _derive(snapshots)["known_at"].tolist() == [pd.Timestamp("2026-09-26 14:20")]
+
+
+def test_the_order_snapshots_are_read_in_changes_nothing() -> None:
+    snapshots = [
+        *_sample(HOUR_13, (1091.7, 977.5, 1146.3, 38.5)),
+        *_sample(HOUR_13, (1092.4, 978.1, 1145.9, 38.6), observed_at=HOUR_13 + ONE_DAY),
+        *_sample(HOUR_13 + timedelta(minutes=10), (1088.2, 975.6, 1140.7, 38.4)),
+    ]
+
+    derived = _derive(snapshots, min_samples=1)
+    reordered = _derive(snapshots[::-1], min_samples=1)
+
+    pd.testing.assert_frame_equal(derived, reordered, check_exact=True)
 
 
 def test_min_samples_must_be_positive() -> None:
