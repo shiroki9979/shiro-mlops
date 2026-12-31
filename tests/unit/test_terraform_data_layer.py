@@ -1,7 +1,8 @@
 """What the Terraform data layer (infra/terraform/data) may contain.
 
-A Terraform test cannot list a configuration's resources, so these read the resource blocks
-from the layer's .tf files; infra/terraform/data/tests/ asserts the resources' attributes.
+A Terraform test cannot list a configuration's resources or read lifecycle settings, so these
+read the blocks from the layer's .tf files; infra/terraform/data/tests/ asserts the resources'
+attributes.
 """
 
 from __future__ import annotations
@@ -10,22 +11,78 @@ import re
 from pathlib import Path
 
 DATA_LAYER = Path(__file__).resolve().parents[2] / "infra" / "terraform" / "data"
-RESOURCE_BLOCK = re.compile(r'^resource\s+"(?P<type>[^"]+)"\s+"(?P<name>[^"]+)"', re.MULTILINE)
+BLOCK = re.compile(
+    r'^(?P<kind>resource|data|ephemeral)\s+"(?P<type>[^"]+)"\s+"(?P<name>[^"]+)"', re.MULTILINE
+)
 
 
-def _resources() -> list[tuple[str, str]]:
+def _blocks(kind: str) -> list[tuple[str, str]]:
     return [
         (match["type"], match["name"])
         for path in sorted(DATA_LAYER.glob("*.tf"))
-        for match in RESOURCE_BLOCK.finditer(path.read_text(encoding="utf-8"))
+        for match in BLOCK.finditer(path.read_text(encoding="utf-8"))
+        if match["kind"] == kind
     ]
 
 
-def test_the_data_layer_holds_only_the_data_layer_user() -> None:
-    """No policy yet: each ticket that needs the user adds its own (issue #620)."""
-    assert _resources() == [("aws_iam_user", "onprem")]
+def _resources() -> list[tuple[str, str]]:
+    return _blocks("resource")
+
+
+def _resource_body(resource_type: str, name: str) -> str:
+    """The text of one resource block, up to the closing brace at the start of a line."""
+    source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(DATA_LAYER.glob("*.tf")))
+    match = re.search(
+        rf'^resource\s+"{resource_type}"\s+"{name}"\s*\{{\n(?P<body>.*?)^\}}',
+        source,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match, f"no resource {resource_type}.{name} in the data layer"
+    return match["body"]
+
+
+def test_the_data_layer_holds_the_user_and_the_cloud_fetch_resources() -> None:
+    """Issue #590's inventory: no lifecycle rule, no managed policy, no DLQ, no key parameter."""
+    assert sorted(_resources()) == sorted(
+        [
+            ("aws_iam_user", "onprem"),
+            ("aws_iam_user_policy", "onprem_read_raw_responses"),
+            ("aws_s3_bucket", "raw_responses"),
+            ("aws_s3_bucket_public_access_block", "raw_responses"),
+            ("aws_s3_bucket_versioning", "raw_responses"),
+            ("aws_s3_bucket_server_side_encryption_configuration", "raw_responses"),
+            ("aws_s3_bucket_policy", "raw_responses"),
+            ("aws_iam_role", "fetch"),
+            ("aws_iam_role_policy", "fetch"),
+            ("aws_lambda_function", "fetch"),
+            ("aws_lambda_function_event_invoke_config", "fetch"),
+            ("aws_cloudwatch_log_group", "fetch"),
+            ("aws_iam_role", "fetch_scheduler"),
+            ("aws_iam_role_policy", "fetch_scheduler"),
+            ("aws_scheduler_schedule", "fetch"),
+        ]
+    )
 
 
 def test_terraform_never_creates_an_access_key_in_the_data_layer() -> None:
     """A person creates the data-layer user's key, so the secret never enters the state."""
     assert [name for kind, name in _resources() if kind == "aws_iam_access_key"] == []
+
+
+def test_the_raw_responses_bucket_cannot_be_destroyed_by_a_plan() -> None:
+    body = _resource_body("aws_s3_bucket", "raw_responses")
+
+    assert re.search(r"lifecycle\s*\{[^}]*prevent_destroy\s*=\s*true", body)
+    assert "force_destroy" not in body
+
+
+def test_no_block_reads_or_creates_the_cwa_key_parameter() -> None:
+    """Terraform only names the parameter: its value must never enter the plan or the state."""
+    parameter_blocks = [
+        (kind, block_type)
+        for kind in ("resource", "data", "ephemeral")
+        for block_type, _ in _blocks(kind)
+        if block_type.startswith("aws_ssm_")
+    ]
+
+    assert parameter_blocks == []

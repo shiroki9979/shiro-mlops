@@ -5,7 +5,7 @@
 
 ---
 
-依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端公開的只有預報檢視的靜態託管資源；依 [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) §2.8，外部資料的雲端抓取與地端資料的備份另成一層。本文件記錄這些資源的 Terraform 分層、state 的存放與鎖定，以及 GitHub Actions 三個 OIDC 角色的信任與權限；決策經 [GitHub #129](https://github.com/shiroki9979/shiro-mlops/issues/129) 定案，實作於 [GitHub #186](https://github.com/shiroki9979/shiro-mlops/issues/186)，資料層與保護它的規則實作於 [GitHub #620](https://github.com/shiroki9979/shiro-mlops/issues/620)。部署與拆除的操作步驟見[如何部署 AWS 基礎設施](../how-to/deploy-aws-infrastructure.md)。
+依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端公開的只有預報檢視的靜態託管資源；依 [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) §2.8，外部資料的雲端抓取與地端資料的備份另成一層。本文件記錄這些資源的 Terraform 分層、state 的存放與鎖定，以及 GitHub Actions 三個 OIDC 角色的信任與權限；決策經 [GitHub #129](https://github.com/shiroki9979/shiro-mlops/issues/129) 定案，實作於 [GitHub #186](https://github.com/shiroki9979/shiro-mlops/issues/186)，資料層與保護它的規則實作於 [GitHub #620](https://github.com/shiroki9979/shiro-mlops/issues/620)，雲端抓取的資源實作於 [GitHub #590](https://github.com/shiroki9979/shiro-mlops/issues/590)。部署與拆除的操作步驟見[如何部署 AWS 基礎設施](../how-to/deploy-aws-infrastructure.md)。
 
 ## 1. 三層結構
 
@@ -13,13 +13,13 @@
 | :--- | :--- | :--- | :--- |
 | bootstrap 層 | `infra/terraform/bootstrap/` | state bucket、GitHub OIDC provider、plan 角色、apply 角色及其 policy | 只由人以 IAM Identity Center 的管理員短期憑證在本機 apply；CI 沒有任何角色能修改它 |
 | 主設定 | `infra/terraform/` | 預報檢視的 bucket、CloudFront、網站上傳角色、地端上傳用 IAM 使用者、AWS Budgets | CI 以 apply 角色 apply；需要刪除或替換資源時由人在本機 apply |
-| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；目前沒有任何 policy，抓取與備份的資源由之後的票加入 | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
+| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色（[雲端抓取的資源](cloud-fetch.md)）；備份的資源由之後的票加入 | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
 
 - 主設定不建立 OIDC provider，以 data source `aws_iam_openid_connect_provider` 依 URL `https://token.actions.githubusercontent.com` 引用 bootstrap 層建立的 provider；因此必須先 apply bootstrap 層。
 - Terraform 只管理長期資源；`site/` 與 `published/` 的物件不由 Terraform 管理。
-- 只有 bootstrap 層用到帳號 ID（state bucket 名稱與 CI 角色 policy 的 ARN），由目前憑證的身分（`aws_caller_identity`）推得，沒有對應的變數；主設定不需要帳號 ID。資料層之後的資料 bucket 名稱含帳號 ID 時，同樣由目前憑證推得，不寫進 repo。
+- 只有 bootstrap 層用到帳號 ID（state bucket 名稱與 CI 角色 policy 的 ARN），由目前憑證的身分（`aws_caller_identity`）推得，沒有對應的變數；主設定不需要帳號 ID。資料層的資料 bucket 名稱含帳號 ID，同樣由目前憑證推得，不寫進 repo。
 - 變數 `github_repo` 在 bootstrap 層與主設定都預設為 `shiroki9979/shiro-mlops`，是所有角色信任條件中的儲存庫名稱；兩處預設值以 `SYNC` 註解互相指向，須一起修改。資料層沒有變數，plan 它不需要任何 secret。
-- **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy。
+- **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy；目前只有讀取原始回應的 `shiro-mlops-data-onprem-read-raw-responses`（[雲端抓取的資源 §7](cloud-fetch.md#7-角色與權限)）。
 
 ### 名稱的契約
 
@@ -52,7 +52,7 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 - **bootstrap 層的雞生蛋問題**：state bucket 由 bootstrap 層自己建立，因此 bootstrap 層第一次以本機 state apply，再以 `terraform init -migrate-state` 把 state 搬進 state bucket 的 `bootstrap/terraform.tfstate`。拆除時反向把 state 搬回本機。本機 state 以不提交的 `backend_override.tf`（`.gitignore` 已排除 `*_override.tf`）切換。
 - **資料層沒有雞生蛋問題**：state bucket 已存在，資料層第一次 apply 就以 S3 backend 執行。首次 apply 前它的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗；人 apply 後重跑才轉綠（第 6 節）。
 - **離線檢查**：`make infra-check` 對三層都以 `terraform init -backend=false` 初始化，不讀 state，也不需要 AWS 憑證。
-- **provider lock 檔**：三層各自提交 `.terraform.lock.hcl`，記錄 AWS provider 的確切版本與 `linux_amd64`、`linux_arm64`、`darwin_amd64`、`darwin_arm64` 的 hash，三層鎖在同一版本。`make infra-check` 與 `scripts/plan_terraform.sh`（PR plan 與 `main` 的部署）都以 `terraform init -lockfile=readonly` 執行：lock 檔缺少或不再滿足 `required_providers` 時 init 失敗，不會改寫它，因此 release PR 上看到的 plan 與合併後 apply 的 plan 用同一版 provider。`make infra-check` 另外檢查三個 lock 檔都已入版控。Dependabot 每月提出 provider 更新，在同一個 PR 更新三層的 lock 檔（[GitHub 儲存庫設定 §3](github-repository-settings.md#dependabot-version-updates-的範圍)），版本不一致時 `scripts/check_conventions.py pin-sync` 讓 CI 失敗。手動升級 provider 時在三層各執行 `terraform init -backend=false -upgrade`，再以 `terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64` 補齊各平台的 hash，三個 lock 檔在同一個 PR 提交。
+- **provider lock 檔**：三層各自提交 `.terraform.lock.hcl`，記錄 AWS provider 的確切版本與 `linux_amd64`、`linux_arm64`、`darwin_amd64`、`darwin_arm64` 的 hash，三層鎖在同一版本。資料層另外以 `hashicorp/archive`（`~> 2.8`）在 plan 時組出 Lambda 的 zip，只有它的 lock 檔有這個 provider，同樣記錄四個平台的 hash；`pin-sync` 逐一比對各 provider 在所有 lock 檔中的版本，只出現在一個 lock 檔的 provider 不受影響。`make infra-check` 與 `scripts/plan_terraform.sh`（PR plan 與 `main` 的部署）都以 `terraform init -lockfile=readonly` 執行：lock 檔缺少或不再滿足 `required_providers` 時 init 失敗，不會改寫它，因此 release PR 上看到的 plan 與合併後 apply 的 plan 用同一版 provider。`make infra-check` 另外檢查三個 lock 檔都已入版控。Dependabot 每月提出 provider 更新，在同一個 PR 更新三層的 lock 檔（[GitHub 儲存庫設定 §3](github-repository-settings.md#dependabot-version-updates-的範圍)），版本不一致時 `scripts/check_conventions.py pin-sync` 讓 CI 失敗。手動升級 provider 時在三層各執行 `terraform init -backend=false -upgrade`，再以 `terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64` 補齊各平台的 hash，三個 lock 檔在同一個 PR 提交。
 - **已存 plan 不進版控**：`scripts/plan_terraform.sh` 預設把 plan 存成各層目錄的 `tfplan` 與 `tfplan.json`。`.gitignore` 在任何目錄都排除這兩個名稱，`scripts/check_conventions.py blob-limits` 也擋下加入它們的 commit。
 
 ## 3. 角色的信任與權限
@@ -125,7 +125,7 @@ job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC tok
 - 「資料層的 Deny」每一項的角色、動作與範圍；plan 角色的 Deny 不涵蓋非備份 bucket 的物件，也不涵蓋 bucket、參數與 log group 設定的讀取。
 - state bucket 開啟 versioning、SSE 與完整的 public access block。
 - 網站上傳角色只能寫 `site/*`；`budget_alert_email` 為 sensitive。
-- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`。Terraform 測試無法列出設定中的資源，「資料層只有這個使用者、沒有任何 policy 與 access key」由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔的 `resource` 區塊確認。
+- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取的資源的斷言見[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取金鑰參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。
 
 ## 5. Plan 安全檢查
 

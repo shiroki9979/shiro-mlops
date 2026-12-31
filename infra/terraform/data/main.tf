@@ -21,6 +21,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.73"
     }
+    # Builds the fetcher's zip from src/ at plan time (fetch.tf); only this layer uses it.
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.8"
+    }
   }
 }
 
@@ -44,3 +49,8 @@ provider "aws" {
 resource "aws_iam_user" "onprem" {
   name = "shiro-mlops-data-onprem"
 }
+
+# The account id makes the bucket names globally unique without being written into the repo.
+data "aws_caller_identity" "current" {}
+
+data "aws_region" "current" {}
