@@ -24,6 +24,7 @@ _FIELDS = frozenset(
         "cron_minute",
         "retry_wait_seconds",
         "request_timeout_seconds",
+        "download_timeout_seconds",
         "has_slot",
         "requires_cwa_api_key",
         "redirect_host",
@@ -61,6 +62,7 @@ class Source:
     cron_minute: str
     retry_wait_seconds: tuple[int, ...]
     request_timeout_seconds: int
+    download_timeout_seconds: int | None
     has_slot: bool
     requires_cwa_api_key: bool
     redirect_host: str | None
@@ -117,6 +119,7 @@ def _parse_source(entry: Any, index: int) -> Source:
         request_timeout_seconds=_positive_int(
             entry["request_timeout_seconds"], "request_timeout_seconds", source_id
         ),
+        download_timeout_seconds=_download_timeout(entry, source_id),
         has_slot=_bool(entry["has_slot"], "has_slot", source_id),
         requires_cwa_api_key=_bool(
             entry["requires_cwa_api_key"], "requires_cwa_api_key", source_id
@@ -190,6 +193,18 @@ def _positive_int(value: Any, field: str, source_id: str) -> int:
 
 def _is_positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _download_timeout(entry: dict[str, Any], source_id: str) -> int | None:
+    """Set exactly when the source redirects: the download of the file the redirect names."""
+    value = entry["download_timeout_seconds"]
+    if entry["redirect_host"] is None:
+        if value is not None:
+            raise SourceListError(
+                f"{source_id}: 'download_timeout_seconds' is only for a source with redirect_host"
+            )
+        return None
+    return _positive_int(value, "download_timeout_seconds", source_id)
 
 
 def _bool(value: Any, field: str, source_id: str) -> bool:

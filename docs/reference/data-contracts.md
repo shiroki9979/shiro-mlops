@@ -488,7 +488,8 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | `format` | `json`／`csv`／`xml` | 格式檢查的依據（§7.4），也是物件副檔名 |
 | `cron_minute` | 字串 | 每小時觸發的 cron 分鐘欄位：`*/N`（N 整除 60）或 `0`–`59` 的單一分鐘 |
 | `retry_wait_seconds` | 正整數陣列，1–3 個 | 每次重試前的等待秒數；一次執行最多嘗試「個數 + 1」次 |
-| `request_timeout_seconds` | 正整數 | 每個請求的逾時秒數，作用於每一次阻塞的 socket 操作 |
+| `request_timeout_seconds` | 正整數 | 對 `url` 的請求逾時秒數，作用於每一次阻塞的 socket 操作 |
+| `download_timeout_seconds` | 正整數或 `null` | 兩段式抓取中下載轉址目標的逾時秒數；`redirect_host` 不為 `null` 時必填，否則必須為 `null` |
 | `has_slot` | 布林 | 物件是否帶 slot（§7.3） |
 | `requires_cwa_api_key` | 布林 | 是否以查詢參數 `Authorization` 送出氣象署金鑰；為真時 `url` 必須在 `https://opendata.cwa.gov.tw/` 且不帶查詢字串 |
 | `redirect_host` | 字串或 `null` | 只用於氣象署 file API：第一個請求回 302 後，只跟隨到這個 HTTPS 主機，且不帶金鑰；其他來源為 `null`，不跟隨轉址 |
@@ -501,11 +502,11 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
 | `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
 | `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | 每個請求 60 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | 每個請求 60 秒 | 無 | 有 |
+| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
 
 - **排程只有一個欄位**：Dagster 取 `<cron_minute> * * * *`（`Source.cron_expression`），EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
-- **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求（file API 與下載），各自套用 `request_timeout_seconds`。
+- **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
 
 ### 7.2 物件 key 與內容
 

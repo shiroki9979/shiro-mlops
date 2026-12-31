@@ -100,16 +100,18 @@ def _attempt(
 ) -> _Received | str:
     """One attempt: the received 200 response, or a loggable reason it failed."""
     params = {CWA_API_KEY_PARAM: api_key} if source.requires_cwa_api_key and api_key else {}
-    timeout = source.request_timeout_seconds
     try:
-        response = transport.get(source.url, params=params, timeout=timeout)
+        response = transport.get(source.url, params=params, timeout=source.request_timeout_seconds)
         if source.redirect_host is not None:
             if response.status != 302:
                 return f"HTTP {response.status} from the file API, expected 302"
             location = _approved_download(response, source.redirect_host)
             if location is None:
                 return "file API redirect is not to the approved HTTPS storage host"
-            response = transport.get(location, params={}, timeout=timeout)
+            assert source.download_timeout_seconds is not None, (
+                "load_sources pairs it with redirect_host"
+            )
+            response = transport.get(location, params={}, timeout=source.download_timeout_seconds)
     # WHY-NOT(Exception): every failure of one attempt is retried rather than raised, and only
     # its type is reported, because exception messages can carry the URL with the key in it.
     except Exception as error:

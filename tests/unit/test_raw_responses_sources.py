@@ -55,6 +55,7 @@ def test_sources_keep_the_current_clients_urls_formats_timeouts_and_schedules() 
     )
     assert taipower.format is Format.JSON
     assert taipower.request_timeout_seconds == 10
+    assert taipower.download_timeout_seconds is None
     assert taipower.cron_expression == "*/10 * * * *"
     assert taipower.retry_wait_seconds == (10, 20, 40)
     assert taipower.has_slot
@@ -77,7 +78,8 @@ def test_sources_keep_the_current_clients_urls_formats_timeouts_and_schedules() 
     forecast = sources["cwa_forecast_f_d0047_091"]
     assert forecast.url == "https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/F-D0047-091"
     assert forecast.format is Format.XML
-    assert forecast.request_timeout_seconds == 60
+    assert forecast.request_timeout_seconds == 10
+    assert forecast.download_timeout_seconds == 60
     assert forecast.cron_expression == "40 * * * *"
     assert forecast.redirect_host == "cwaopendata.s3.ap-northeast-1.amazonaws.com"
 
@@ -92,7 +94,10 @@ def test_waits_add_up_to_the_agreed_offsets_from_the_first_attempt() -> None:
         assert source.max_attempts == 4
 
 
-@pytest.mark.parametrize("missing", ["id", "url", "format", "cron_minute", "retry_wait_seconds"])
+@pytest.mark.parametrize(
+    "missing",
+    ["id", "url", "format", "cron_minute", "retry_wait_seconds", "download_timeout_seconds"],
+)
 def test_a_source_missing_a_field_fails_to_load(tmp_path: Path, missing: str) -> None:
     document = _shipped_document()
     del document["sources"][0][missing]
@@ -154,9 +159,34 @@ def test_a_keyed_source_outside_the_cwa_api_host_fails_to_load(tmp_path: Path, u
 
 
 def test_a_redirect_without_the_cwa_api_key_fails_to_load(tmp_path: Path) -> None:
-    document = _with_source_change(redirect_host="cwaopendata.s3.ap-northeast-1.amazonaws.com")
+    document = _with_source_change(
+        redirect_host="cwaopendata.s3.ap-northeast-1.amazonaws.com", download_timeout_seconds=60
+    )
 
     with pytest.raises(SourceListError, match="redirect_host"):
+        load_sources(_write_list(tmp_path, document))
+
+
+def _forecast_change(document: dict[str, Any], **change: Any) -> dict[str, Any]:
+    forecast = next(s for s in document["sources"] if s["redirect_host"] is not None)
+    forecast.update(change)
+    return document
+
+
+@pytest.mark.parametrize("timeout", [None, 0, -1, 60.5, "60", True])
+def test_a_redirecting_source_needs_a_positive_download_timeout(
+    tmp_path: Path, timeout: Any
+) -> None:
+    document = _forecast_change(_shipped_document(), download_timeout_seconds=timeout)
+
+    with pytest.raises(SourceListError, match="download_timeout_seconds"):
+        load_sources(_write_list(tmp_path, document))
+
+
+def test_a_download_timeout_without_a_redirect_fails_to_load(tmp_path: Path) -> None:
+    document = _with_source_change(download_timeout_seconds=60)
+
+    with pytest.raises(SourceListError, match="download_timeout_seconds"):
         load_sources(_write_list(tmp_path, document))
 
 

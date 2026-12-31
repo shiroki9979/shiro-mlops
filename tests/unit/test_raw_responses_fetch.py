@@ -204,7 +204,7 @@ def test_the_cwa_key_goes_only_to_the_api_host_and_never_to_the_redirect(tmp_pat
     keys, transport, _ = _fetch(source, [redirect(STORAGE_URL), ok(FORECAST_XML)], tmp_path)
 
     assert [(call.url, call.params, call.timeout) for call in transport.calls] == [
-        (source.url, {"Authorization": API_KEY}, 60),
+        (source.url, {"Authorization": API_KEY}, 10),
         (STORAGE_URL, {}, 60),
     ]
     assert LocalDirectoryDestination(tmp_path).read_metadata(keys[0]).source_url == source.url
