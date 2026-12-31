@@ -1,11 +1,14 @@
 """The Lambda handler and ``python -m shiro_mlops.raw_responses``: configuration and wiring."""
 
 import gzip
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import boto3
+import botocore
 import pytest
 from botocore.stub import ANY, Stubber
 
@@ -22,6 +25,7 @@ from shiro_mlops.raw_responses.lambda_handler import (
 from shiro_mlops.raw_responses.objects import Origin
 from shiro_mlops.raw_responses.sources import load_sources
 from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect
+from tests.source_scan import SRC_DIR
 
 SOURCES = load_sources()
 API_KEY = "CWA-SECRET-KEY-0123"
@@ -228,3 +232,21 @@ def test_the_module_entry_point_exits_non_zero_when_every_attempt_fails(
 
     assert exit_code == 1
     assert "taipower_supply_demand" in capsys.readouterr().err
+
+
+def test_a_cold_start_logs_the_runtime_boto3_and_botocore_versions() -> None:
+    """The Lambda runtime bundles its own SDK; conditional writes need botocore 1.35 or later."""
+    script = (
+        "import logging\n"
+        "logging.basicConfig(level=logging.WARNING, format='%(name)s %(message)s')\n"
+        "import shiro_mlops.raw_responses.lambda_handler\n"
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True, cwd=SRC_DIR
+    )
+
+    assert completed.stderr.splitlines() == [
+        f"shiro_mlops.raw_responses.lambda_handler boto3 {boto3.__version__}, "
+        f"botocore {botocore.__version__}"
+    ]

@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 import boto3
+import botocore
 
 from shiro_mlops.raw_responses.fetch import fetch_source, utc_now
 from shiro_mlops.raw_responses.http import Transport, UrllibTransport
@@ -28,6 +29,12 @@ CWA_API_KEY_PARAMETER_ENV = "CWA_API_KEY_PARAMETER"
 CODE_VERSION_ENV = "CODE_VERSION"
 EVENT_SOURCE_FIELD = "source"
 _REQUIRED_ENV = (BUCKET_ENV, CWA_API_KEY_PARAMETER_ENV, CODE_VERSION_ENV)
+_PACKAGE_LOGGER = "shiro_mlops.raw_responses"
+
+# The Lambda runtime bundles its own SDK, and the zip carries none: record which one this cold
+# start got, since conditional writes (IfNoneMatch) need botocore 1.35 or later.
+logging.getLogger(_PACKAGE_LOGGER).setLevel(logging.INFO)
+logging.getLogger(__name__).info("boto3 %s, botocore %s", boto3.__version__, botocore.__version__)
 
 
 class ConfigurationError(ValueError):
@@ -44,7 +51,7 @@ class GetParameterClient(Protocol):
 
 def handler(event: Any, context: Any) -> dict[str, Any]:
     """AWS Lambda entry point."""
-    logging.getLogger("shiro_mlops.raw_responses").setLevel(logging.INFO)
+    logging.getLogger(_PACKAGE_LOGGER).setLevel(logging.INFO)
     return run(
         event,
         os.environ,
