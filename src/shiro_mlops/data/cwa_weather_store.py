@@ -98,9 +98,10 @@ class ObservationBatchWrite:
     """How one observation batch's station rows met the rows already stored.
 
     A row counts as overwritten when its key was stored and this write changed a prediction
-    input column, so a response older than the stored one counts nothing. An empty value never replaces a stored one, so an observation column changes
-    either from empty to a value or from one value to a different one; a row whose two
-    columns change in different ways counts in both.
+    input column; a value fetched before the stored one changes nothing. An empty value never
+    replaces a stored one, so an observation column changes either from empty to a value or
+    from one value to a different one; a row whose two columns change in different ways counts
+    in both.
     """
 
     rows: int
