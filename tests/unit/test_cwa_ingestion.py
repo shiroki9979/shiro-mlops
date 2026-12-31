@@ -869,3 +869,16 @@ def test_forecast_query_uses_previous_complete_release_when_latest_lacks_request
     )
 
     assert list(rows["temperature_c"]) == [30.0]
+
+
+@pytest.mark.parametrize("unreadable", ["NaT", float("nan"), "yesterday"])
+def test_a_station_with_an_unreadable_time_is_missing_not_stored_without_one(
+    unreadable: object,
+) -> None:
+    payload = _observation_payload()
+    payload["records"]["Station"][0]["ObsTime"] = {"DateTime": unreadable}
+
+    batch = parse_observation_batch(payload, fetched_at=FIXTURE_FETCHED_AT)
+
+    assert batch.observations == ()
+    assert "466920" in batch.missing_station_ids

@@ -1,11 +1,12 @@
 """Repository managing persistence and queries for Taipower regional supply-demand snapshots."""
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import from_storage_time, half_open_window, to_storage_time
@@ -59,21 +60,8 @@ class TaipowerRegionalSupplyDemandRepository:
         if not snapshots:
             return 0
 
-        records = []
-        for snapshot in snapshots:
-            records.append(
-                {
-                    "observed_at": to_storage_time(snapshot.observed_at),
-                    "region": snapshot.region,
-                    "source_time": to_storage_time(snapshot.source_time),
-                    "generation_wan_kw": snapshot.generation_wan_kw,
-                    "load_wan_kw": float(snapshot.load_wan_kw),
-                    "raw_payload": serialize_raw_payload(snapshot.raw_payload),
-                }
-            )
-
         with self.engine.begin() as conn:
-            _SNAPSHOT.upsert(conn, records, fetched_at=fetched_at)
+            self.upsert_in(conn, snapshots, fetched_at=fetched_at)
 
         logger.info(
             "Upserted %s regional supply-demand snapshots for observed_at=%s",
@@ -81,6 +69,27 @@ class TaipowerRegionalSupplyDemandRepository:
             snapshots[0].observed_at.isoformat(),
         )
         return len(snapshots)
+
+    @staticmethod
+    def upsert_in(
+        conn: Connection,
+        snapshots: Sequence[TaipowerRegionalSupplyDemandSnapshot],
+        *,
+        fetched_at: datetime,
+    ) -> None:
+        """``upsert`` inside the caller's transaction."""
+        records = [
+            {
+                "observed_at": to_storage_time(snapshot.observed_at),
+                "region": snapshot.region,
+                "source_time": to_storage_time(snapshot.source_time),
+                "generation_wan_kw": snapshot.generation_wan_kw,
+                "load_wan_kw": float(snapshot.load_wan_kw),
+                "raw_payload": serialize_raw_payload(snapshot.raw_payload),
+            }
+            for snapshot in snapshots
+        ]
+        _SNAPSHOT.upsert(conn, records, fetched_at=fetched_at)
 
     def fetch(self, observed_at: datetime) -> list[TaipowerRegionalSupplyDemandSnapshot]:
         """Fetch regional snapshots for a Taiwan-local observation slot."""

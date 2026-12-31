@@ -403,14 +403,30 @@ bucket policy 對所有身分拒絕刪除物件與物件版本，管理員也不
 
 ### 建立資料層使用者的 access key
 
-access key 由人以 AWS CLI 建立，不經 Terraform，key 因此不進 state。現在沒有程式讀取這把 key，等第一張需要它的票上線時才建立；寫入 `.env` 的變數與確認權限的步驟由那張票補在本節。以第 2 節的管理員短期憑證，在 `infra/terraform/data/` 執行：
+access key 由人以 AWS CLI 建立，不經 Terraform，key 因此不進 state。讀取它的是[原始回應的匯入](../reference/data-contracts.md#8-原始回應的匯入shiro_mlopsraw_import)，要從 S3 匯入時才需要建立。以第 2 節的管理員短期憑證，在 `infra/terraform/data/` 執行：
 
 ```bash
 aws iam create-access-key \
   --user-name "$(terraform output -raw onprem_user_name)"
 ```
 
-回傳的 `AccessKeyId` 與 `SecretAccessKey` 只寫入地端主機的 `.env`（勿提交）。
+回傳的 `AccessKeyId` 與 `SecretAccessKey` 只寫入地端主機的 `.env`（勿提交）：
+
+```bash
+RAW_RESPONSES_S3_BUCKET=<raw_responses_bucket_name 輸出值>
+DATA_AWS_ACCESS_KEY_ID=<AccessKeyId>
+DATA_AWS_SECRET_ACCESS_KEY=<SecretAccessKey>
+```
+
+填了 `RAW_RESPONSES_S3_BUCKET` 的 stack 會改為 S3 匯入模式，不再註冊現行擷取的排程，現行擷取資產也拒絕執行（[Dagster 排程](../reference/dagster-schedules.md)）。切換之前不要在正式的 stack 填它；要先試匯入時，另備一份環境變數，並以 `--database` 指向臨時資料庫。
+
+確認這把 key 列得出物件；同樣在 `infra/terraform/data/` 執行，應印出至多一個物件：
+
+```bash
+AWS_ACCESS_KEY_ID=<AccessKeyId> AWS_SECRET_ACCESS_KEY=<SecretAccessKey> \
+  aws s3api list-objects-v2 --bucket "$(terraform output -raw raw_responses_bucket_name)" \
+  --prefix "source=cwa_observation/" --max-items 1
+```
 
 ---
 

@@ -93,12 +93,13 @@ class CWAObservationBatch:
     """One source response and its canonical observations.
 
     `status` is not a constructor argument: it is derived from `missing_station_ids`.
+    `raw_payload` is `None` on a batch imported from its object (ADR-0021).
     """
 
     fetched_at: datetime
     status: CWAIngestionStatus = field(init=False)
     missing_station_ids: tuple[str, ...]
-    raw_payload: Any
+    raw_payload: Any | None
     observations: tuple[CWAStationObservation, ...]
 
     def __post_init__(self) -> None:
@@ -127,6 +128,7 @@ class CWAForecastRelease:
     """One versioned CWA forecast response and its typed township rows.
 
     `status` is not a constructor argument: it is derived from `missing_geocodes`.
+    `raw_payload` is `None` on a release imported from its object (ADR-0021).
     """
 
     dataset_id: str
@@ -135,7 +137,7 @@ class CWAForecastRelease:
     fetched_at: datetime
     status: CWAIngestionStatus = field(init=False)
     missing_geocodes: tuple[str, ...]
-    raw_payload: Any
+    raw_payload: Any | None
     forecasts: tuple[CWATownshipForecast, ...]
 
     def __post_init__(self) -> None:
@@ -214,9 +216,10 @@ def _taiwan_timestamp(value: Any) -> pd.Timestamp | None:
     if value is None:
         return None
     try:
-        return pd.Timestamp(standardize_taiwan_datetime(pd.Series([value])).iloc[0])
+        timestamp = pd.Timestamp(standardize_taiwan_datetime(pd.Series([value])).iloc[0])
     except (TypeError, ValueError):
         return None
+    return None if pd.isna(timestamp) else timestamp
 
 
 def _station_records(payload: Any) -> list[dict[str, Any]]:
@@ -547,9 +550,9 @@ def _xml_value(element: Element) -> Any:
     return value
 
 
-def _parse_forecast_file_payload(payload: str) -> dict[str, Any]:
-    """Adapt CWA's versioned XML file into the canonical forecast parser input."""
-    root = ElementTree.fromstring(payload)
+def forecast_file_payload(document_xml: str | bytes) -> dict[str, Any]:
+    """Adapt CWA's versioned XML file into ``parse_forecast_release``'s input."""
+    root = ElementTree.fromstring(document_xml)
     document = _xml_value(root)
     dataset = document.get("Dataset") if isinstance(document, dict) else None
     if not isinstance(dataset, dict):
@@ -612,7 +615,7 @@ class CWAClient:
             raise ValueError(f"Unsupported CWA forecast dataset: {dataset_id}")
         raw_payload = self._fetch_forecast_file(self.forecast_urls[dataset_id])
         fetched_at = self._clock()
-        payload = _parse_forecast_file_payload(raw_payload)
+        payload = forecast_file_payload(raw_payload)
         return parse_forecast_release(
             payload,
             dataset_id=dataset_id,

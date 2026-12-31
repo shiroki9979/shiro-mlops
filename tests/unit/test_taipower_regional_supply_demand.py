@@ -8,6 +8,7 @@ import pytest
 from shiro_mlops.data.taipower_regional_supply_demand import (
     RegionalSupplyDemandParseError,
     parse_regional_supply_demand_csv,
+    parse_regional_supply_demand_rows,
 )
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
@@ -150,3 +151,20 @@ def test_regional_snapshot_dataclass_rejects_invalid_values() -> None:
             load_wan_kw=100.0,
             raw_payload={},
         )
+
+
+def test_skipped_regional_rows_are_handed_back_with_their_reasons() -> None:
+    csv_text = (
+        "時間,區域,發電(萬瓩),用電(萬瓩)\n"
+        "20260905T173000,北部,,1091.7\n"
+        "20260905T173000,離島,1.0,2.0\n"
+        "20260905T173000,東部,12.8,\n"
+    )
+
+    rows = parse_regional_supply_demand_rows(csv_text, observed_at=datetime(2026, 9, 5, 17, 30))
+
+    assert [snapshot.region for snapshot in rows.snapshots] == ["北部"]
+    assert rows.skipped_rows == (
+        "row 2: Unknown region: '離島'",
+        "row 3: Missing required field: 用電(萬瓩)",
+    )

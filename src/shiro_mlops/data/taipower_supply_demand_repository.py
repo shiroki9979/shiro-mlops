@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 import pandas as pd
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import (
@@ -15,7 +15,10 @@ from shiro_mlops.core.storage_time import (
     to_storage_time_or_none,
 )
 from shiro_mlops.data.fetched_table import FetchedTable
-from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
+from shiro_mlops.data.repository_utils import (
+    deserialize_raw_payload,
+    serialize_optional_raw_payload,
+)
 from shiro_mlops.data.taipower_supply_demand import TaipowerSupplyDemandSnapshot
 
 logger = logging.getLogger(__name__)
@@ -74,6 +77,19 @@ class TaipowerSupplyDemandRepository:
         ``fetched_at`` is when its response was received, in Taiwan-local time; a snapshot of
         the same slot fetched later stays.
         """
+        with self.engine.begin() as conn:
+            self.upsert_in(conn, snapshot, fetched_at=fetched_at)
+        logger.info(
+            "Upserted supply-demand snapshot for observed_at=%s",
+            snapshot.observed_at.isoformat(),
+        )
+        return 1
+
+    @staticmethod
+    def upsert_in(
+        conn: Connection, snapshot: TaipowerSupplyDemandSnapshot, *, fetched_at: datetime
+    ) -> None:
+        """``upsert`` inside the caller's transaction."""
         record = {
             "observed_at": to_storage_time(snapshot.observed_at),
             "source_publish_time": to_storage_time_or_none(snapshot.source_publish_time),
@@ -93,17 +109,9 @@ class TaipowerSupplyDemandRepository:
             "yday_peak_resv_indicator": snapshot.yday_peak_resv_indicator,
             "real_hr_maxi_sply_capacity_wan_kw": snapshot.real_hr_maxi_sply_capacity_wan_kw,
             "real_hr_peak_time": to_storage_time_or_none(snapshot.real_hr_peak_time),
-            "raw_payload": serialize_raw_payload(snapshot.raw_payload),
+            "raw_payload": serialize_optional_raw_payload(snapshot.raw_payload),
         }
-
-        with self.engine.begin() as conn:
-            _SNAPSHOT.upsert(conn, [record], fetched_at=fetched_at)
-
-        logger.info(
-            "Upserted supply-demand snapshot for observed_at=%s",
-            snapshot.observed_at.isoformat(),
-        )
-        return 1
+        _SNAPSHOT.upsert(conn, [record], fetched_at=fetched_at)
 
     def fetch(self, observed_at: datetime) -> TaipowerSupplyDemandSnapshot | None:
         """Fetch a supply-demand snapshot by Taiwan-local observation slot.

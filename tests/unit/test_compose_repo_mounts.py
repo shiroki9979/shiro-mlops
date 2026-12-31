@@ -57,3 +57,25 @@ def test_dagster_image_ships_compiled_dependencies() -> None:
     installs = re.findall(r"uv pip install\b([^&\n]*-r [^&\n]*)", shell)
     assert len(installs) == 1, f"expected one requirements install, found {installs}"
     assert "--compile-bytecode" in installs[0].split()
+
+
+def test_only_dagster_gets_the_data_layer_key_and_the_api_the_bucket_name() -> None:
+    """The API judges whether importing is enabled but never reads S3 (ADR-0021 §2.2)."""
+    services = _services()
+    settings = {
+        name: {
+            variable
+            for variable in service.get("environment", {})
+            if variable.startswith(("RAW_RESPONSES_", "DATA_AWS_"))
+        }
+        for name, service in services.items()
+    }
+
+    assert {name: found for name, found in settings.items() if found} == {
+        "api": {"RAW_RESPONSES_S3_BUCKET"},
+        "dagster-webserver": {
+            "RAW_RESPONSES_S3_BUCKET",
+            "DATA_AWS_ACCESS_KEY_ID",
+            "DATA_AWS_SECRET_ACCESS_KEY",
+        },
+    }

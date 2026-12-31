@@ -52,7 +52,8 @@ class TaipowerSupplyDemandSnapshot:
     yday_peak_resv_indicator: str | None
     real_hr_maxi_sply_capacity_wan_kw: float | None
     real_hr_peak_time: datetime | None
-    raw_payload: dict[str, Any]
+    raw_payload: dict[str, Any] | None
+    """The whole response, or ``None`` on a row imported from its object (ADR-0021)."""
 
     def __post_init__(self) -> None:
         if (

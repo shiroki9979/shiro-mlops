@@ -7,7 +7,7 @@ import logging
 import math
 import re
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -73,12 +73,15 @@ class TaipowerUnitGenerationBatch:
     """One successful source response and the unit snapshots parsed from it.
 
     The response is kept once per observation slot, not on every snapshot. It holds every
-    ``aaData`` row as published, including rows the parser skipped.
+    ``aaData`` row as published, including rows the parser skipped, and is ``None`` on a batch
+    imported from its object (ADR-0021). ``skipped_rows`` says why the parser skipped each row it
+    did; it is not stored, so it takes no part in equality.
     """
 
     observed_at: datetime
-    raw_payload: dict[str, Any]
+    raw_payload: dict[str, Any] | None
     snapshots: tuple[TaipowerUnitGenerationSnapshot, ...]
+    skipped_rows: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         if not self.snapshots:
@@ -171,23 +174,20 @@ def _parse_source_time(raw: Any) -> datetime | None:
 
 
 def _parse_row(
-    row: dict[str, Any],
+    row: Any,
     *,
     observed_at: datetime,
     source_time: datetime,
-) -> TaipowerUnitGenerationSnapshot | None:
+) -> TaipowerUnitGenerationSnapshot:
+    if not isinstance(row, dict):
+        raise UnitGenerationFormatError(f"Row is not an object: {row!r}")
     unit_type = _normalize_unit_identity(row.get("機組類型"))
     unit_name = _normalize_unit_identity(row.get("機組名稱"))
     if unit_type is None or unit_name is None:
-        logger.warning(
-            "Skipping unit generation row due to missing or invalid unit identity: "
-            "unit_type=%r, unit_name=%r, row=%r",
-            row.get("機組類型"),
-            row.get("機組名稱"),
-            row,
+        raise UnitGenerationFormatError(
+            "Missing or invalid unit identity: "
+            f"unit_type={row.get('機組類型')!r}, unit_name={row.get('機組名稱')!r}"
         )
-        return None
-
     try:
         capacity_mw = _parse_optional_mw(row.get("裝置容量(MW)"), "裝置容量(MW)")
         net_generation_mw = _parse_optional_mw(row.get("淨發電量(MW)"), "淨發電量(MW)")
@@ -195,13 +195,7 @@ def _parse_row(
             row.get("淨發電量/裝置容量比(%)"), "淨發電量/裝置容量比(%)"
         )
     except UnitGenerationFormatError as exc:
-        logger.warning(
-            "Skipping unit generation row (%s, %s) due to format error: %s",
-            unit_type,
-            unit_name,
-            exc,
-        )
-        return None
+        raise UnitGenerationFormatError(f"({unit_type}, {unit_name}) {exc}") from exc
 
     return TaipowerUnitGenerationSnapshot(
         observed_at=observed_at,
@@ -220,7 +214,10 @@ def parse_unit_generation_payload(
     *,
     observed_at: datetime,
 ) -> TaipowerUnitGenerationBatch:
-    """Validate unit-generation JSON rows into a batch of typed snapshots; skip incomplete rows."""
+    """Validate unit-generation JSON rows into a batch of typed snapshots; skip incomplete rows.
+
+    The batch's ``skipped_rows`` says which rows were skipped and why.
+    """
     if not isinstance(payload, dict):
         raise UnitGenerationParseError("Payload must be a JSON object")
 
@@ -234,21 +231,21 @@ def parse_unit_generation_payload(
         raise UnitGenerationParseError("Payload missing aaData list")
 
     snapshots: list[TaipowerUnitGenerationSnapshot] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        snapshot = _parse_row(
-            row,
-            observed_at=observed_at,
-            source_time=source_time,
-        )
-        if snapshot is not None:
-            snapshots.append(snapshot)
+    skipped_rows: list[str] = []
+    for number, row in enumerate(rows, start=1):
+        try:
+            snapshots.append(_parse_row(row, observed_at=observed_at, source_time=source_time))
+        except UnitGenerationFormatError as exc:
+            logger.warning("Skipping unit generation row %s: %s", number, exc)
+            skipped_rows.append(f"row {number}: {exc}")
 
     if not snapshots:
         raise UnitGenerationParseError("No valid unit rows")
     return TaipowerUnitGenerationBatch(
-        observed_at=observed_at, raw_payload=deepcopy(payload), snapshots=tuple(snapshots)
+        observed_at=observed_at,
+        raw_payload=deepcopy(payload),
+        snapshots=tuple(snapshots),
+        skipped_rows=tuple(skipped_rows),
     )
 
 
