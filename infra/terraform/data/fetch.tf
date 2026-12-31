@@ -1,4 +1,4 @@
-# The cloud fetcher (ADR-0021 §2.3): one Lambda runs shiro_mlops.raw_responses for one source per
+# The cloud fetcher (ADR-0021 §2.2): one Lambda runs shiro_mlops.raw_responses for one source per
 # scheduled event and writes what it received into the raw-responses bucket.
 locals {
   src_dir         = "${path.module}/../../../src"
