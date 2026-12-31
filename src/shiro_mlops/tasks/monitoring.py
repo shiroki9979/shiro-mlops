@@ -208,7 +208,7 @@ class MonitoringReport:
 
     ``import_records`` are every source's import state as the run read the data, ``None`` where
     this stack does not import. ``import_outcome`` is how the monitoring's own import ended,
-    ``None`` when it made none: unless it completed, the states are what earlier imports left.
+    ``None`` when it made none: unless it completed, states may be what earlier imports left.
     """
 
     task_id: str

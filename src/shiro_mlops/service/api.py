@@ -361,8 +361,8 @@ class MonitoringReportBody(BaseModel):
     import_outcome: AttemptOutcome | None = Field(
         default=None,
         description=(
-            "How the import the monitoring ran first ended; unless completed, import_status is "
-            "what earlier imports left. null when the monitoring ran none: importing is off, or "
+            "How the import the monitoring ran first ended; unless completed, states in "
+            "import_status may be what earlier imports left. null when the monitoring ran none: importing is off, or "
             "its training run had imported already"
         ),
     )

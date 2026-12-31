@@ -45,8 +45,8 @@ class _NoObjectSourceError(Exception):
 class ImportFailure(StrEnum):
     """Why a source is not verified for this run.
 
-    The first two are the source's own import state. The other two say this run's import judged
-    no source, whatever state an earlier one left.
+    The first two are the source's own import state. The other two say this run's import did
+    not judge every source, whatever states it and earlier ones left.
     """
 
     UNREACHABLE = "unreachable"
@@ -95,7 +95,7 @@ class RunStartImport:
 
     @property
     def outcome(self) -> AttemptOutcome:
-        """How the last attempt ended. Unless it completed, ``records`` are an earlier import's."""
+        """How the last attempt ended. Unless it completed, ``records`` may be of earlier imports."""
         return self.attempts[-1].outcome
 
     def unverified(self, source_ids: Iterable[str] | None = None) -> tuple[UnverifiedSource, ...]:

@@ -114,14 +114,15 @@ def _covered_through(entries: Sequence[LedgerEntry], completed_before: datetime)
     """
     if all(entry.imported_at < completed_before + ONE_HOUR for entry in entries):
         return entries[-1].imported_at if entries else None
-    not_derived = [
-        entry.imported_at
-        for entry in entries
-        if entry.slot is not None and entry.slot >= completed_before
-    ]
+    left_out = next(
+        (
+            entry.imported_at
+            for entry in entries
+            if entry.slot is not None and entry.slot >= completed_before
+        ),
+        None,
+    )
     covered = [
-        entry.imported_at
-        for entry in entries
-        if not not_derived or entry.imported_at < not_derived[0]
+        entry.imported_at for entry in entries if left_out is None or entry.imported_at < left_out
     ]
     return covered[-1] if covered else None

@@ -44,7 +44,8 @@ class ImportAtIssue:
     """How the issue's own import ended, and every source as it stood by then.
 
     ``outcome`` is a ``shiro_mlops.raw_import.status.AttemptOutcome`` value. Unless it is
-    ``completed`` that import judged nothing, and ``sources`` hold what earlier imports left.
+    ``completed`` that import did not judge every source, and a state in ``sources`` may be what
+    an earlier import left.
     """
 
     outcome: str

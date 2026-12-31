@@ -39,7 +39,10 @@ ReportedImportState = ImportState | Literal["never_imported"]
 
 
 class AttemptOutcome(StrEnum):
-    """How one import ended; only ``COMPLETED`` judged the sources, the others left every state."""
+    """How one import ended. Only ``COMPLETED`` judged every source.
+
+    Without the lock it changed no state; one that failed left the sources it did not get to.
+    """
 
     COMPLETED = "completed"
     LOCK_NOT_ACQUIRED = "lock_not_acquired"

@@ -177,7 +177,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `status` (VARCHAR(16), NOT NULL)：預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）`normal`／`degraded`，由預報當時各天氣數值的來源推導（§3.3）。資料庫不設 CHECK 約束；`IssuedForecast` 建構時以 `ForecastMode` 驗證，寫入與讀出遇到其他值皆拒絕（`ValueError`）。
      - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊，也就是當時最新一筆生效紀錄（§3.6）的 `model_sha256`（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），不依賴 MLflow。
      - `mlflow_model_version` (VARCHAR(64))：MLflow 版本附註，可為 `NULL`；只作參考，模型版本以 `model_sha256` 為準。發布時從 Dagster instance 讀 `dynamic_horizon_forecast__model` 最新一次 materialization 的 metadata（[Dagster 排程](dagster-schedules.md)）：只有其 `model_sha256` 等於本次實際載入模型的雜湊時，才填入其 `mlflow_model_version`；雜湊不符（例如訓練恰在載入模型後完成）、缺少 metadata 或 MLflow 版本為空時為 `NULL`（寧缺勿錯）。不另呼叫 MLflow，附註的有無不影響是否發布。
-     - `import_state` (TEXT)：發布當時的匯入狀態，JSON 物件，有兩個欄位。`outcome` 是這次發布自己的匯入怎麼結束（§3.12 的匯入結局）；`sources` 以六個來源識別碼（§7.1）為鍵，各對應當下持久化的 `state`（§3.12；還沒有匯入紀錄時為 `never_imported`）與 `watermark`（匯入水位，帶 `+08:00` 的 ISO 字串，沒有物件時為 `null`）。`outcome` 不是 `completed` 時，這次匯入沒有判定任何來源，`sources` 是先前的匯入留下的，其中的 `verified` 不代表發布當時的資料經過驗證。它事後重建不出來，所以與預報在同一個交易寫入，之後不更新。未啟用匯入時寫入的列，以及遷移 `0015_add_issued_forecast_import_state` 之前的列為 `NULL`。`IssuedForecast.import_state` 讀回為 `ImportAtIssue`；讀取遷移前做好的凍結資料時（沒有這個欄位）為 `None`。預報檢視的公開 JSON 與營運資料檢視器不含它。
+     - `import_state` (TEXT)：發布當時的匯入狀態，JSON 物件，有兩個欄位。`outcome` 是這次發布自己的匯入怎麼結束（§3.12 的匯入結局）；`sources` 以六個來源識別碼（§7.1）為鍵，各對應當下持久化的 `state`（§3.12；還沒有匯入紀錄時為 `never_imported`）與 `watermark`（匯入水位，帶 `+08:00` 的 ISO 字串，沒有物件時為 `null`）。`outcome` 不是 `completed` 時，這次匯入沒有判定完每個來源，`sources` 可能是先前的匯入留下的，其中的 `verified` 不代表發布當時的資料經過驗證。它事後重建不出來，所以與預報在同一個交易寫入，之後不更新。未啟用匯入時寫入的列，以及遷移 `0015_add_issued_forecast_import_state` 之前的列為 `NULL`。`IssuedForecast.import_state` 讀回為 `ImportAtIssue`；讀取遷移前做好的凍結資料時（沒有這個欄位）為 `None`。預報檢視的公開 JSON 與營運資料檢視器不含它。
      - **Constraint**: `PRIMARY KEY (issued_at)`；只新增、沒有更新路徑。同一發布時刻已存在時以 `ON CONFLICT (issued_at) DO NOTHING` 略過，header 與步數皆不改動。
      - 永久保留，不設定資料保留政策。
   10. `issued_forecast_step`（已發布預報步數）：
@@ -411,7 +411,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | 不一致 `inconsistent` | 因期限中止而沒有處理完、同一個 key 的 ETag 或大小與帳本不同，或最近一次全量比對沒有通過或不曾完成 | `time_limit`、`object_changed`、`full_comparison_not_passed` |
 
 - **還沒有紀錄**：來源沒有列時代表從未完成過一次匯入。`read_import_records` 對來源清單上的每個來源各回傳一筆 `SourceImportRecord`，沒有列時 `status` 為 `None`，不代填任何狀態。對外輸出的狀態一律取自 `SourceImportRecord.state`，沒有列時為 `never_imported`：監控報告、`GET /data/status`、run metadata 與 `issued_forecast.import_state` 用同一種寫法。
-- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、鏡像寫不進去或資料庫出錯）。後兩種不更新任何來源的狀態，所以只看狀態看不出最近一次匯入沒有執行；`issued_forecast.import_state` 與監控報告另記它。
+- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、鏡像寫不進去或資料庫出錯）。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`issued_forecast.import_state` 與監控報告另記它。
 - **匯入水位**：`SourceImportRecord.watermark` 是帳本裡該來源最晚的抓取時刻，讀取時由帳本算出，不另存；帳本沒有該來源時為 `None`。
 - **不影響狀態的情形**：無法解析的物件在帳本裡有著落，不擋驗證。全量比對發現帳本有、清單沒有的 key 時，只列在回報裡。
 
