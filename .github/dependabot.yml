@@ -44,6 +44,10 @@ updates:
       # fails the frontend image build until engines.node is raised in the same PR.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+      # pg_dump keeps the major of the database image in docker/docker-compose.yml, which
+      # tests/unit/test_backup_container.py checks.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: build
       include: scope

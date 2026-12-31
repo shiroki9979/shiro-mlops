@@ -28,6 +28,8 @@
 | `cwa_forecast_ingestion_job_schedule` | 每小時第 40 分鐘保存 CWA 鄉鎮預報版本 |
 | `forecast_track_record_schedule` | 每小時第 25 分鐘彙整預報實績；尚無已發布預報時照常成功，累積天數為 0 |
 | `forecast_view_export_schedule` | 每小時第 35 分鐘把最新已發布預報與預報實績匯出到 `data/published/`，有設定 S3 時再上傳；尚無已發布預報時輸出空狀態 |
+| `platform_model_cleanup_schedule` | 每日 03:50 刪除保留規則不再保留的平台模型；沒有平台模型時什麼都不刪 |
+| `on_prem_backup_schedule` | 每日 04:45 把資料庫與模型檔案備份到 S3；沒有設定 `BACKUP_S3_BUCKET` 時每次略過 |
 | `dynamic_horizon_forecast__training_schedule` | 台灣時間 00:00 訓練；門檻未達時略過 |
 | `dynamic_horizon_forecast__monitoring_schedule` | 每小時整點產生監控報告；尚無現役模型時報告不評估任何模型 |
 | `high_load_alert__training_schedule` | 台灣時間 00:30 訓練高負載預警模型；門檻（1344 小時）未達時略過 |
@@ -65,7 +67,7 @@ docker compose -f docker/docker-compose.yml exec dagster-webserver \
 [WAIT] schedule issued_forecast_schedule: issued_forecast_job at '15 * * * *' (Asia/Taipei) is registered but not running; turn it on in the Dagster UI after a model serves
 [PASS] schedule forecast_track_record_schedule: forecast_track_record_job at '25 * * * *' (Asia/Taipei), running
 [PASS] schedule forecast_view_export_schedule: forecast_view_export_job at '35 * * * *' (Asia/Taipei), running
-...（平台模型清理排程、六個任務排程與六個任務 job 皆為 PASS）
+...（平台模型清理與備份排程、六個任務排程與六個任務 job 皆為 PASS）
 [WAIT] dynamic_horizon_forecast load accumulation: Insufficient hourly actual load for training: 130 valid hourly observations; 672 required (training.policies.min_training_hours). 542 more hours needed (at least 22.6 days of accumulation).
 [PASS] dynamic_horizon_forecast load freshness: latest derived hour 2026-10-01T13:00:00 lags 2026-10-01T14:20:00 by 1:20:00
 [WAIT] dynamic_horizon_forecast model: ACCUMULATING: Insufficient hourly actual load ...
@@ -76,12 +78,13 @@ docker compose -f docker/docker-compose.yml exec dagster-webserver \
 ...（另外兩個任務相同）
 [WAIT] tick issued_forecast_schedule: would skip: No platform training result of dynamic_horizon_forecast has a gate verdict yet, and no model serves.
 [PASS] raw_taipower_load source constraint: source is NOT NULL, as the data contract requires
+[PASS] on-prem backup: not configured: BACKUP_S3_BUCKET is empty, so nothing is backed up
 [WAIT] dynamic_horizon_forecast serving model: no activation yet, and the API serves no model
 ...（另外兩個任務相同）
-Summary: 27 pass, 17 wait, 0 fail
+Summary: 29 pass, 17 wait, 0 fail
 ```
 
-`WAIT` 表示仍在累積、還沒有現役模型，或發布排程依本指南刻意停用，指令結束碼為 `0`；任何 `FAIL` 都會讓結束碼為 `1`，處理方式見第 6 節。發布排程的兩個項目、預報實績排程與匯出排程不受 `--task` 篩選，與擷取排程相同。
+`WAIT` 表示仍在累積、還沒有現役模型，或發布排程依本指南刻意停用，指令結束碼為 `0`；任何 `FAIL` 都會讓結束碼為 `1`，處理方式見第 6 節。發布排程的兩個項目、預報實績、匯出、平台模型清理與備份排程，以及 `on-prem backup` 不受 `--task` 篩選，與擷取排程相同。
 
 `<task_id> model` 一行回報任務的冷啟動階段，冒號前為階段名稱（判斷順序見 [Dagster 排程](../reference/dagster-schedules.md) 第 1 項）：
 
@@ -138,13 +141,14 @@ Summary: 27 pass, 17 wait, 0 fail
 | `dagster_home` volume 被刪除，資料庫與 `data/models/` 仍在 | 各 `schedule ...` 項目回報未開啟；`<task_id> model` 維持 `PASS`（`SERVING`） | 排程的開啟狀態隨 instance 一起消失，所有排程停止；不影響現役模型 | 依第 2 節重新開啟排程，發布排程一併開啟；不需重新訓練。下一次訓練之前，已發布預報的 MLflow 附註留空 |
 | 最新推算小時落後超過 `stale_anchor_max_lag_hours` | smoke check `dynamic_horizon_forecast load freshness` `FAIL` | 累積停滯；`/ready` 與 `/predict` 同時回 HTTP 503 | 檢查 `taipower_supply_demand_snapshot_job` 與 `hourly_actual_load_job` 最近 run 是否失敗；停擺期間錯過的快照永久缺失 |
 | 逐時負載缺過小時，之後的小時已恢復推算 | `/ready`、`/predict`（高負載預警為 `/tasks/high_load_alert/` 下的同名端點）回 HTTP 503，訊息為 `Only {n} nationwide load hours in the {W}-hour window ending at anchor ...; {W} required.`；Dagster `issued_forecast_job` run 失敗，原因相同。smoke check 不檢查這一項，`load freshness` 與 `tick issued_forecast_schedule` 仍為 `PASS` | 缺值小時移出窗之前無法產出預報，缺漏的已發布預報無法回補：`dynamic_horizon_forecast`（`W` 為 168）自最後一個缺值小時起 7 日，`high_load_alert`（`W` 為 672）28 日（[負載缺口的影響時間](../reference/ml-tasks.md#負載缺口的影響時間)） | 以[重算腳本](migrate-load-subject-to-nationwide.md#6-停機超過補算上限時補算缺口)的 `--dry-run` 檢查缺口區間：列出缺值小時表示快照已入庫，去掉 `--dry-run` 補算，窗內缺值全部補上後立即恢復；沒有列出表示快照沒抓到或樣本不足，無法回補，只能等待。區間內仍有 `source IS NULL` 舊列時，該小時同樣不會列出，先依[舊列清除指南](remove-legacy-d015046-load-rows.md)清除再檢查 |
-| 擷取、預報實績、匯出或任務排程未開啟 | smoke check `schedule ...` `FAIL` | 該排程不會 tick；預報實績排程未開啟時，彙整停在最後一次執行的統計截至時刻；匯出排程未開啟時，`/published/` 停在最後一次匯出的內容 | 依第 2 節開啟；預報實績排程開啟後，下一個 tick 即計入期間的已發布預報 |
+| 擷取、預報實績、匯出、清理、備份或任務排程未開啟 | smoke check `schedule ...` `FAIL` | 該排程不會 tick；預報實績排程未開啟時，彙整停在最後一次執行的統計截至時刻；匯出排程未開啟時，`/published/` 停在最後一次匯出的內容 | 依第 2 節開啟；預報實績排程開啟後，下一個 tick 即計入期間的已發布預報 |
 | 匯出排程未註冊或 cron 不符 | smoke check `schedule forecast_view_export_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
 | 匯出失敗 | Dagster `forecast_view_export_job` run 失敗 | 從未彙整過預報實績時 input 讀取失敗；有設定 S3 時上傳失敗，但地端目錄已更新 | 先確認 `forecast_track_record_schedule` 已有成功 run；上傳失敗時檢查 `.env` 的 `FORECAST_VIEW_S3_BUCKET` 與 access key（[預報檢視託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限)） |
 | 預報實績排程未註冊或 cron 不符 | smoke check `schedule forecast_track_record_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
 | 發布排程未開啟 | smoke check `schedule issued_forecast_schedule` `WAIT`；`--require-ready` 結束碼為 `1` | 不寫入已發布預報，缺漏的小時無法回補 | 有現役模型後依第 5 節步驟 4 開啟 |
 | 發布排程未註冊或 cron 不符 | smoke check `schedule issued_forecast_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
 | smoke check 回報 job 邊界 `FAIL` | `job dynamic_horizon_forecast__training_job`／`job dynamic_horizon_forecast__monitoring_job` | 部署的程式碼會讓訓練或監控執行擷取資產 | 停用這兩個排程，確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
+| 沒有近期的備份 | smoke check `on-prem backup` `FAIL` | 主機損毀時，最近一次成功備份之後的自產資料會遺失 | 在 Dagster 查看 `on_prem_backup_job` 最近失敗的 run，排除原因後執行 `make backup` |
 | 無法連線 TimescaleDB | smoke check 各 readiness 項目 `FAIL`；Dagster tick 錯誤 | 訓練與發布排程 tick 失敗、不啟動 run；監控排程照常啟動，但 run 失敗 | 以 `docker compose -f docker/docker-compose.yml ps` 確認 `shiro_postgres` 健康狀態 |
 
 快照沒抓到造成的缺口無法回補，會延後門檻達成時間；已有現役模型時，另使預報在缺口結束後繼續停擺（見上表）。恢復擷取後累積會自動接續，不需要額外操作。
@@ -157,7 +161,7 @@ Summary: 27 pass, 17 wait, 0 fail
 
 不要以重新訓練處理。不見的是平台模型時，訓練的對手就是這一份，run 會失敗。
 
-1. 看訊息裡的目錄決定還原來源：`data/models/<task_id>/` 是平台訓練的模型，做第 2 步；`data/handoffs/<task_id>/` 是模型交付包，做第 3 步。
+1. 看訊息裡的目錄決定還原來源：`data/models/<task_id>/` 是平台訓練的模型，做第 2 步；`data/handoffs/<task_id>/` 是模型交付包，做第 3 步。有[備份](../reference/data-contracts.md#8-地端自產資料的備份)時，兩種都可以改以管理員短期憑證從備份 bucket 取回同一個目錄（`files/models/<task_id>/<sha256>/` 或 `files/handoffs/<task_id>/<sha256>/`），依[還原指南 §5](restore-on-prem-backup.md#5-放回檔案) 放回，再做第 5 步。
 2. **平台訓練的模型**：每次訓練都把成品記錄在 MLflow。在專案根目錄執行下列指令，把第一行的 `<task_id>` 與 `<sha256>` 換成訊息裡的值。它由新到舊下載該任務各次訓練的成品，只在目錄雜湊等於 `<sha256>` 時存回：
 
    ```bash

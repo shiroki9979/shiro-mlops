@@ -130,4 +130,4 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 
 Terraform 測試看不到 zip 裡實際寫了什麼，`make infra-check` 因此在 `terraform test` 之後以 `scripts/check_fetch_zip.py` 讀取它組出的 `build/fetch.zip`：項目恰為第 3 節的檔案，沒有 bytecode、測試、其他子套件或目錄項目；每個項目都是權限 `0644` 的一般檔案，內容與 `src/` 的檔案相同。
 
-Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此沒有 lifecycle 規則、託管 policy 與 access key）、bucket 的 `prevent_destroy`，以及沒有任何建立或讀取 SSM 參數的區塊。
+Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此原始回應 bucket 沒有 lifecycle 規則，整層沒有託管 policy 與 access key）、bucket 的 `prevent_destroy`，以及沒有任何建立或讀取 SSM 參數的區塊。
