@@ -4,7 +4,8 @@
 its linked worktrees; the stores are always the main checkout's ``DATA_DIR``:
 
 - ``submit <dir>``: the declared freeze must be in ``DATA_DIR/lab/freezes/`` with the
-  declared SHA-256, or nothing happens. After a fetch, whether the declared source
+  declared SHA-256, and the manifest beside it must be readable and name no unverified
+  source (ADR-0021 §2.5), or nothing happens. After a fetch, whether the declared source
   revision is an ancestor of ``origin/dev`` is recorded; a package that fails it is
   still stored, and the servability check judges it. The package is copied into
   ``DATA_DIR/handoffs/<task_id>/<sha256>/``, hashed again, and a ``model_handoff`` row
@@ -45,7 +46,7 @@ from shiro_mlops.data.servability_report_store import (
     ServabilityReportStore,
 )
 from shiro_mlops.deployment.git_checkout import GitCheckout
-from shiro_mlops.freeze import FREEZES_SUBDIR, manifest_path
+from shiro_mlops.freeze import FREEZES_SUBDIR, manifest_path, read_freeze_manifest
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration, HandoffProvenance
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_tasks
@@ -281,6 +282,23 @@ class HandoffHost:
             raise HandoffRefusedError(
                 f"The freeze {freeze} hashes to {actual}, not the declared "
                 f"{provenance.freeze_sha256}"
+            )
+        self._require_verified(freeze)
+
+    def _require_verified(self, freeze: Path) -> None:
+        """Refuse a freeze whose manifest names an unverified source, or cannot say."""
+        try:
+            unverified = read_freeze_manifest(freeze).unverified_sources
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+            raise HandoffRefusedError(
+                f"The manifest {manifest_path(freeze)} cannot be read, so whether the freeze was "
+                f"verified is unknown: {type(error).__name__}: {error}"
+            ) from error
+        if unverified:
+            sources = ", ".join(f"{source_id}: {state}" for source_id, state in unverified.items())
+            raise HandoffRefusedError(
+                f"The freeze {freeze} is unverified ({sources}); once the import has verified "
+                "these sources, freeze again and train again on the new freeze"
             )
 
     def _on_dev(self, revision: str) -> bool:

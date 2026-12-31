@@ -13,8 +13,8 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,7 +80,9 @@ class FreezeManifest:
     """What a freeze holds, written beside it as ``<freeze instant>.json``.
 
     ``frozen_at`` is Taiwan-local naive time; ``row_counts`` covers every frozen table;
-    ``excluded_columns`` names the columns of frozen tables held as NULL.
+    ``excluded_columns`` names the columns of frozen tables held as NULL. ``unverified_sources``
+    maps each raw-response source the import had not verified to why; it is empty for a verified
+    freeze, and the document then leaves it out, as every manifest did before it existed.
     """
 
     frozen_at: datetime
@@ -90,23 +92,23 @@ class FreezeManifest:
     sha256: str
     excluded_tables: tuple[str, ...]
     excluded_columns: dict[str, tuple[str, ...]]
+    unverified_sources: dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps(
-            {
-                "frozen_at": self.frozen_at.isoformat(),
-                "git_revision": self.git_revision,
-                "schema_migrations": list(self.schema_migrations),
-                "row_counts": self.row_counts,
-                "sha256": self.sha256,
-                "excluded_tables": list(self.excluded_tables),
-                "excluded_columns": {
-                    table: list(columns) for table, columns in self.excluded_columns.items()
-                },
+        document: dict[str, Any] = {
+            "frozen_at": self.frozen_at.isoformat(),
+            "git_revision": self.git_revision,
+            "schema_migrations": list(self.schema_migrations),
+            "row_counts": self.row_counts,
+            "sha256": self.sha256,
+            "excluded_tables": list(self.excluded_tables),
+            "excluded_columns": {
+                table: list(columns) for table, columns in self.excluded_columns.items()
             },
-            ensure_ascii=False,
-            indent=2,
-        )
+        }
+        if self.unverified_sources:
+            document["unverified_sources"] = self.unverified_sources
+        return json.dumps(document, ensure_ascii=False, indent=2)
 
     @classmethod
     def from_json(cls, document: str) -> FreezeManifest:
@@ -120,6 +122,10 @@ class FreezeManifest:
             excluded_tables=tuple(raw["excluded_tables"]),
             excluded_columns={
                 table: tuple(columns) for table, columns in raw["excluded_columns"].items()
+            },
+            unverified_sources={
+                source_id: str(state)
+                for source_id, state in raw.get("unverified_sources", {}).items()
             },
         )
 
@@ -140,6 +146,7 @@ def freeze_data(
     *,
     git_revision: str,
     clock: Callable[[], datetime] = taiwan_now,
+    unverified_sources: Mapping[str, str] | None = None,
 ) -> Path:
     """Freeze ``source`` now into ``<freezes_dir>/<freeze instant>.sqlite`` and its manifest.
 
@@ -147,6 +154,7 @@ def freeze_data(
     Every frozen table keeps the rows whose ``created_at`` is at or before it, read in one
     transaction (``REPEATABLE READ READ ONLY`` on PostgreSQL). The file is written under a
     temporary name and hard-linked into place, so the target is never left half written.
+    ``unverified_sources`` only marks the manifest; whether to freeze at all is the caller's.
 
     Raises
     ------
@@ -172,6 +180,7 @@ def freeze_data(
             sha256=_sha256(temporary),
             excluded_tables=content.excluded_tables,
             excluded_columns=content.excluded_columns,
+            unverified_sources=dict(unverified_sources or {}),
         )
         temporary_manifest.write_text(manifest.to_json(), encoding="utf-8")
         os.link(temporary, target)
