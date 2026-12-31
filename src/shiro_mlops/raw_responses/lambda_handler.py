@@ -25,6 +25,8 @@ from shiro_mlops.raw_responses.sources import Source, load_sources
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
+# SYNC(infra/terraform/data/fetch.tf): the Lambda's handler path, these environment variable names
+# and the schedules' event field; tests/unit/test_terraform_data_layer.py checks they agree.
 BUCKET_ENV = "RAW_RESPONSES_BUCKET"
 CWA_API_KEY_PARAMETER_ENV = "CWA_API_KEY_PARAMETER"
 CODE_VERSION_ENV = "CODE_VERSION"
@@ -43,14 +45,18 @@ class ConfigurationError(ValueError):
 class GetParameterClient(Protocol):
     """The part of a boto3 SSM client the handler calls."""
 
-    def get_parameter(self, **kwargs: Any) -> Any:
-        """SSM GetParameter."""
+    def get_parameter(
+        self,
+        *,
+        Name: str,  # noqa: N803 - boto3's keyword, matched by the real client
+        WithDecryption: bool,  # noqa: N803 - boto3's keyword, matched by the real client
+    ) -> Mapping[str, Any]:
+        """SSM GetParameter; the response's ``Parameter.Value`` holds the decrypted value."""
         ...
 
 
 def handler(event: Any, context: Any) -> dict[str, Any]:
     """AWS Lambda entry point."""
-    logging.getLogger(_PACKAGE_LOGGER).setLevel(logging.INFO)
     return run(
         event,
         os.environ,

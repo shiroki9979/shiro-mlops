@@ -1,14 +1,16 @@
-"""What the Terraform data layer (infra/terraform/data) may contain.
+"""What the Terraform data layer (infra/terraform/data) may contain, and what it hands the fetcher.
 
-A Terraform test cannot list a configuration's resources or read lifecycle settings, so these
-read the blocks from the layer's .tf files; infra/terraform/data/tests/ asserts the resources'
-attributes.
+A Terraform test cannot list a configuration's resources, read lifecycle settings or import
+Python, so these read the blocks from the layer's .tf files; infra/terraform/data/tests/ asserts
+the resources' attributes.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from shiro_mlops.raw_responses import lambda_handler
 
 DATA_LAYER = Path(__file__).resolve().parents[2] / "infra" / "terraform" / "data"
 BLOCK = re.compile(
@@ -86,3 +88,31 @@ def test_no_block_reads_or_creates_the_cwa_key_parameter() -> None:
     ]
 
     assert parameter_blocks == []
+
+
+def test_the_lambda_runs_the_handler_the_package_defines() -> None:
+    body = _resource_body("aws_lambda_function", "fetch")
+    handler = re.search(r'^\s*handler\s*=\s*"(?P<path>[^"]+)"', body, re.MULTILINE)
+
+    assert handler, "aws_lambda_function.fetch sets no handler"
+    assert handler["path"] == f"{lambda_handler.__name__}.{lambda_handler.handler.__name__}"
+
+
+def test_the_lambda_sets_exactly_the_environment_variables_the_handler_reads() -> None:
+    body = _resource_body("aws_lambda_function", "fetch")
+    variables = re.search(r"variables\s*=\s*\{(?P<block>[^}]*)\}", body)
+
+    assert variables, "aws_lambda_function.fetch sets no environment variables"
+    assert set(re.findall(r"^\s*(\w+)\s*=", variables["block"], re.MULTILINE)) == {
+        lambda_handler.BUCKET_ENV,
+        lambda_handler.CWA_API_KEY_PARAMETER_ENV,
+        lambda_handler.CODE_VERSION_ENV,
+    }
+
+
+def test_each_schedule_sends_the_source_in_the_field_the_handler_reads() -> None:
+    body = _resource_body("aws_scheduler_schedule", "fetch")
+    event = re.search(r"input\s*=\s*jsonencode\(\{\s*(?P<field>\w+)\s*=\s*each\.key\s*\}\)", body)
+
+    assert event, "aws_scheduler_schedule.fetch sends no {<field> = each.key} input"
+    assert event["field"] == lambda_handler.EVENT_SOURCE_FIELD

@@ -4,6 +4,10 @@ locals {
   src_dir         = "${path.module}/../../../src"
   fetcher_package = "shiro_mlops/raw_responses"
 
+  # SYNC(infra/terraform/bootstrap/main.tf): data-layer IAM names start with shiro-mlops-data-,
+  # and its Lambda log groups with /aws/lambda/shiro-mlops-data-.
+  fetch_name = "shiro-mlops-data-fetch"
+
   # The source list Python reads too (docs/reference/data-contracts.md §7): the schedules, the
   # retries and the timeout all come from it, never from a second copy here.
   raw_sources = {
@@ -12,7 +16,7 @@ locals {
   }
 
   # The zip holds the top-level __init__.py and the subpackage's own modules and source list:
-  # the fetcher imports only the standard library and the runtime's boto3 (ADR-0021 §4).
+  # the fetcher imports only the standard library and the runtime's boto3 (ADR-0021 §2.8).
   fetcher_files = setunion(
     ["shiro_mlops/__init__.py"],
     [for f in fileset("${local.src_dir}/${local.fetcher_package}", "*.{py,json}") : "${local.fetcher_package}/${f}"],
@@ -47,8 +51,7 @@ data "archive_file" "fetch" {
 }
 
 resource "aws_iam_role" "fetch" {
-  # SYNC(infra/terraform/bootstrap/main.tf): data-layer IAM names start with shiro-mlops-data-.
-  name = "shiro-mlops-data-fetch"
+  name = local.fetch_name
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -69,7 +72,7 @@ resource "aws_iam_role" "fetch" {
 # the AWS managed aws/ssm key, whose policy cannot be changed; the first apply's acceptance
 # confirms the decrypting read works.
 resource "aws_iam_role_policy" "fetch" {
-  name = "shiro-mlops-data-fetch"
+  name = local.fetch_name
   role = aws_iam_role.fetch.name
 
   policy = jsonencode({
@@ -98,8 +101,11 @@ resource "aws_iam_role_policy" "fetch" {
 }
 
 resource "aws_lambda_function" "fetch" {
-  function_name = "shiro-mlops-data-fetch"
+  function_name = local.fetch_name
   role          = aws_iam_role.fetch.arn
+  # SYNC(src/shiro_mlops/raw_responses/lambda_handler.py): the handler's module and name, the
+  # environment variable names below and the schedules' event field; checked against the Python
+  # constants by tests/unit/test_terraform_data_layer.py.
   handler       = "shiro_mlops.raw_responses.lambda_handler.handler"
   runtime       = "python3.13"
   architectures = ["arm64"]
@@ -139,15 +145,15 @@ resource "aws_lambda_function_event_invoke_config" "fetch" {
 }
 
 resource "aws_cloudwatch_log_group" "fetch" {
-  # SYNC(infra/terraform/bootstrap/main.tf): the CI roles may not read /aws/lambda/shiro-mlops-data-* events.
-  name              = "/aws/lambda/shiro-mlops-data-fetch"
+  # Lambda writes to /aws/lambda/<function name>; the CI roles may not read its events.
+  name              = "/aws/lambda/${local.fetch_name}"
   retention_in_days = 30
 }
 
 # EventBridge Scheduler invokes the function through this role; Scheduler needs no resource-based
 # permission on the function.
 resource "aws_iam_role" "fetch_scheduler" {
-  name = "shiro-mlops-data-fetch-scheduler"
+  name = "${local.fetch_name}-scheduler"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -170,7 +176,7 @@ resource "aws_iam_role" "fetch_scheduler" {
 }
 
 resource "aws_iam_role_policy" "fetch_scheduler" {
-  name = "shiro-mlops-data-fetch-scheduler"
+  name = "${local.fetch_name}-scheduler"
   role = aws_iam_role.fetch_scheduler.name
 
   policy = jsonencode({
@@ -194,7 +200,7 @@ resource "aws_iam_role_policy" "fetch_scheduler" {
 resource "aws_scheduler_schedule" "fetch" {
   for_each = local.raw_sources
 
-  name                         = "shiro-mlops-data-fetch-${each.key}"
+  name                         = "${local.fetch_name}-${each.key}"
   schedule_expression          = "cron(${each.value.cron_minute} * * * ? *)"
   schedule_expression_timezone = "UTC"
 
@@ -205,7 +211,7 @@ resource "aws_scheduler_schedule" "fetch" {
   target {
     arn      = aws_lambda_function.fetch.arn
     role_arn = aws_iam_role.fetch_scheduler.arn
-    # The event shape shiro_mlops.raw_responses.lambda_handler reads.
+    # The event shape src/shiro_mlops/raw_responses/lambda_handler.py reads (SYNC note above).
     input = jsonencode({ source = each.key })
 
     retry_policy {
