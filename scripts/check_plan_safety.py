@@ -51,18 +51,18 @@ def find_violations(changes: list[ResourceChange]) -> list[ResourceChange]:
     return [change for change in changes if not change.is_safe]
 
 
-def heading(title: str, label: str | None) -> str:
-    return f"## {title}: {label}" if label else f"## {title}"
+def heading(title: str, layer: str | None) -> str:
+    return f"## {title}: {layer}" if layer else f"## {title}"
 
 
 def render_summary(
-    changes: list[ResourceChange], violations: list[ResourceChange], label: str | None = None
+    changes: list[ResourceChange], violations: list[ResourceChange], layer: str | None = None
 ) -> str:
     by_label: dict[str, list[str]] = {}
     for change in changes:
         by_label.setdefault(change.display_action, []).append(change.address)
 
-    lines = [heading("Terraform plan safety check", label), ""]
+    lines = [heading("Terraform plan safety check", layer), ""]
     if violations:
         lines += [
             f"**Result: unsafe**: {len(violations)} resource change(s) delete, replace or forget"
@@ -96,9 +96,9 @@ def pending_changes(plan: Plan) -> tuple[list[ResourceChange], list[OutputChange
 
 
 def render_no_changes_summary(
-    resources: list[ResourceChange], outputs: list[OutputChange], label: str | None = None
+    resources: list[ResourceChange], outputs: list[OutputChange], layer: str | None = None
 ) -> str:
-    lines = [heading("Terraform plan no-changes check", label), ""]
+    lines = [heading("Terraform plan no-changes check", layer), ""]
     if not resources and not outputs:
         return "\n".join([*lines, "**Result: no changes**"]) + "\n"
     lines += [
