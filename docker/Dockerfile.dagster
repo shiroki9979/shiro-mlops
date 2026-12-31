@@ -2,7 +2,7 @@
 # 由 tests/unit/test_backup_container.py 檢查；基底映像的 Debian（trixie）只提供 PostgreSQL 17 的 client。
 FROM postgres:15.20-trixie@sha256:5d4ebd8c2a83b1322d09de54bbc5cf9aa452dad0437209204f6410603599b538 AS postgres-client
 
-FROM python:3.11.18-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
 WORKDIR /workspace
 
