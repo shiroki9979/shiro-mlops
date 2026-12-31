@@ -1,7 +1,7 @@
 # GitHub Rulesets
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-11
+> - Last Updated: 2026-12-31
 
 ---
 
@@ -53,6 +53,8 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 | :--- | :--- | :--- |
 | `terraform-plan` | 只在進入 `main` 的 PR | 不阻擋合併；只供審查雲端變更 |
 | `deploy` | 只在推送到 `main` | 合併後才執行，不屬於合併門禁 |
+
+`.github/workflows/tracker-links.yml` 的 `tracker-links` 也不在必要檢查內。它每週一與手動觸發時執行，另在改到 `scripts/tracker_links.py` 或這個 workflow 的 PR 上執行，列出 issue、PR、留言與 milestone 說明中被存進反引號而失效的連結，以及連到已刪除分支的連結（[issue tracker 慣例](../agents/issue-tracker.md#conventions)）。不通過時修正 GitHub 上的那則內容，不靠 commit 修：前者用 `scripts/tracker_links.py repair`，後者改連到 `dev` 上的檔案或當時的 commit。
 
 ### 2.2 止損的短路與合回 `dev`
 

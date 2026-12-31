@@ -97,7 +97,7 @@ uv run uvicorn shiro_mlops.service.api:app --host 0.0.0.0 --port 8000
 
 ### Issue tracker, PR base branch & PR body
 
-GitHub issues via `gh` CLI. Feature/fix PRs use base `dev` (`gh pr create --base dev`); `main` receives only `dev` release merges. Write every PR body with the `pr` skill. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+GitHub issues via `gh` CLI. Feature/fix PRs use base `dev` (`gh pr create --base dev`); `main` receives only `dev` release merges. Write every PR body with the `pr` skill. A cloud session writes issue, comment and milestone text through `scripts/tracker_links.py`. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
