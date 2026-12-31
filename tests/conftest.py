@@ -29,7 +29,6 @@ from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
     ModelHost,
     create_legacy_load_table,
-    fixture_clock,
     model_host_on,
     override_task_policies,
     write_derived_load,
@@ -176,7 +175,7 @@ def legacy_upgraded_engine(tmp_path: Path) -> Generator[Engine, None, None]:
 @pytest.fixture
 def test_repo(sqlite_engine: Engine) -> TimeSeriesRepository:
     """Create an empty TimeSeriesRepository backed by the test engine."""
-    return TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
+    return TimeSeriesRepository(engine=sqlite_engine)
 
 
 @pytest.fixture
@@ -186,7 +185,7 @@ def populated_repo(
     cwa_observation_batch: CWAObservationBatch,
 ) -> TimeSeriesRepository:
     """Create and populate TimeSeriesRepository with fixture data."""
-    repo = TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
+    repo = TimeSeriesRepository(engine=sqlite_engine)
     write_derived_load(repo.engine, taipower_raw_df)
     repo.cwa_weather_store.upsert_cwa_observation_batch(cwa_observation_batch)
     return repo

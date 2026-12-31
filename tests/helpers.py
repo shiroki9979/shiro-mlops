@@ -91,12 +91,13 @@ from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
+from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
 # 測試資料視為在每個測試的 as_of 之前就已寫入，如同 serving 在 as_of 當下執行；
-# 要模擬晚到的列：負載以較晚的 known_at 寫入，天氣另建一個帶較晚 clock 的 store 寫入。
+# 要模擬晚到的列：負載以較晚的 known_at 寫入，天氣與快照以較晚的抓取時刻寫入。
 FIXTURE_WRITTEN_AT = datetime(2000, 1, 1)
 
 
@@ -224,13 +225,14 @@ def forecast_release(
     forecasts: tuple[CWATownshipForecast, ...],
     *,
     raw_payload: dict[str, Any] | None = None,
+    fetched_at: datetime | None = None,
 ) -> CWAForecastRelease:
-    """集中 release 識別與完整度預設值，讓分頁測試聚焦版本行為。"""
+    """集中 release 識別與完整度預設值，讓分頁測試聚焦版本行為；未指定時視為發布當下抓到。"""
     return CWAForecastRelease(
         dataset_id="F-D0047-089",
         issued_at=pd.Timestamp(issued_at),
         source_updated_at=pd.Timestamp(issued_at),
-        fetched_at=issued_at,
+        fetched_at=fetched_at or issued_at,
         missing_geocodes=(),
         raw_payload=raw_payload or {},
         forecasts=forecasts,
@@ -240,23 +242,10 @@ def forecast_release(
 def store_regional_snapshots(
     engine: Engine, snapshots: list[TaipowerRegionalSupplyDemandSnapshot], *, known_at: datetime
 ) -> None:
-    """Store regional snapshots known from ``known_at``, whatever instant the store stamps."""
-    TaipowerRegionalSupplyDemandRepository(engine, auto_init=False).upsert(snapshots)
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE raw_taipower_regional_supply_demand_snapshot SET created_at = :known_at "
-                "WHERE observed_at = :observed_at AND region = :region"
-            ),
-            [
-                {
-                    "known_at": to_storage_time(known_at),
-                    "observed_at": to_storage_time(snapshot.observed_at),
-                    "region": snapshot.region,
-                }
-                for snapshot in snapshots
-            ],
-        )
+    """Store regional snapshots of a response fetched at ``known_at``."""
+    TaipowerRegionalSupplyDemandRepository(engine, auto_init=False).upsert(
+        snapshots, fetched_at=known_at
+    )
 
 
 def derived_hourly_load(hours: int, last_hour: datetime) -> pd.DataFrame:

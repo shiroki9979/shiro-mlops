@@ -23,7 +23,6 @@ from shiro_mlops.tasks.runner import TaskRuntime
 from sqlalchemy import create_engine
 from tests.helpers import (
     canonical_observation_batch,
-    fixture_clock,
     forecast_release,
     hourly_load_with_weather,
     task_runtime,
@@ -84,7 +83,7 @@ def build_source(
         write_derived_load(
             engine, pd.DataFrame({"datetime": [hour], "load_mw": [load_mw]}), known_at=known_at
         )
-    CWAWeatherStore(engine, clock=fixture_clock).upsert_cwa_observation_batch(
+    CWAWeatherStore(engine).upsert_cwa_observation_batch(
         canonical_observation_batch(weather.assign(location="Taipei"))
     )
     truth = weather.set_index("datetime")
@@ -105,7 +104,7 @@ def build_source(
             )
             for moment in valid
         )
-        CWAWeatherStore(engine, clock=_at(known_at)).upsert_cwa_forecast_releases(
-            [forecast_release(issued_at, rows)]
+        CWAWeatherStore(engine).upsert_cwa_forecast_releases(
+            [forecast_release(issued_at, rows, fetched_at=known_at)]
         )
     return runtime_over(path)

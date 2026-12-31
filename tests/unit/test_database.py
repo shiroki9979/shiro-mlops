@@ -478,6 +478,7 @@ def test_fresh_schema_keeps_unit_generation_responses_in_the_batch_header(tmp_pa
             "observed_at",
             "raw_payload",
             "created_at",
+            "fetched_at",
         ]
         assert "raw_payload" not in header_columns(engine, "raw_taipower_unit_generation_snapshot")
     finally:

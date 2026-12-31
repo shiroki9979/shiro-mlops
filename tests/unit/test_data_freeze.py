@@ -1,6 +1,7 @@
 """Data freeze (凍結資料, ADR-0018 §2.2–§2.3): a read-only SQLite slice read through the same runner."""
 
 import hashlib
+import json
 import sqlite3
 import subprocess
 from datetime import datetime
@@ -14,7 +15,6 @@ from sqlalchemy.exc import OperationalError
 from shiro_mlops import freeze as freeze_module
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import MIGRATIONS
-from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
@@ -37,6 +37,7 @@ from shiro_mlops.tasks.runner import (
 )
 from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     canonical_observation_batch,
     derived_hourly_load,
     forecast_release,
@@ -87,7 +88,7 @@ def source(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
         pd.DataFrame({"datetime": [late_hour], "load_mw": [30500.0]}),
         known_at=LATE_WRITE,
     )
-    CWAWeatherStore(test_repo.engine, clock=lambda: LATE_WRITE).upsert_cwa_forecast_releases(
+    test_repo.cwa_weather_store.upsert_cwa_forecast_releases(
         [
             forecast_release(
                 datetime(2026, 9, 20, 23, 0),
@@ -97,6 +98,7 @@ def source(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
                     )
                     for hour in range(1, HORIZON_HOURS + 2)
                 ),
+                fetched_at=LATE_WRITE,
             )
         ]
     )
@@ -155,6 +157,50 @@ def test_readiness_and_prediction_read_from_a_freeze_equal_the_source(
     pd.testing.assert_frame_equal(actual.predictions, expected.predictions)
     pd.testing.assert_frame_equal(actual.weather, expected.weather)
     assert actual.inputs == expected.inputs
+
+
+def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
+    """``freeze`` as the program made it before migration 0013 (ADR-0018 keeps old freezes)."""
+    headers_that_always_had_one = {"raw_cwa_observation_batch", "raw_cwa_forecast_release"}
+    connection = sqlite3.connect(freeze)
+    with connection:
+        added = connection.execute(
+            "SELECT tables.name, columns.name FROM sqlite_master AS tables, "
+            "pragma_table_info(tables.name) AS columns "
+            "WHERE tables.type = 'table' AND columns.name LIKE '%fetched_at'"
+        ).fetchall()
+        for table, column in added:
+            if table not in headers_that_always_had_one:
+                connection.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        connection.execute("DELETE FROM schema_migration WHERE id = '0013_add_row_fetch_times'")
+    connection.close()
+    manifest = json.loads(manifest_path(freeze).read_text(encoding="utf-8"))
+    manifest["sha256"] = hashlib.sha256(freeze.read_bytes()).hexdigest()
+    manifest_path(freeze).write_text(json.dumps(manifest), encoding="utf-8")
+    return freeze
+
+
+def test_a_freeze_made_before_row_fetch_times_reads_like_the_source(
+    task: TaskDefinition, source: TimeSeriesRepository, model: TaskModel, tmp_path: Path
+) -> None:
+    source.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(), fetched_at=FIXTURE_FETCHED_AT
+    )
+    frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+    original, freeze = _runtimes(source, _as_frozen_before_row_fetch_times(frozen))
+
+    expected_data = load_training_data(task, original, as_of=AFTER_LATE_ROWS)
+    actual_data = load_training_data(task, freeze, as_of=AFTER_LATE_ROWS)
+    expected = predict_task(task, model, original, as_of=AFTER_LATE_ROWS, horizon_hours=6)
+    actual = predict_task(task, model, freeze, as_of=AFTER_LATE_ROWS, horizon_hours=6)
+
+    pd.testing.assert_frame_equal(actual_data.load, expected_data.load)
+    pd.testing.assert_frame_equal(actual_data.weather, expected_data.weather)
+    pd.testing.assert_frame_equal(actual.predictions, expected.predictions)
+    window = (datetime(2000, 1, 1), datetime(2100, 1, 1))
+    assert open_freeze_regional_supply_demand(frozen).fetch_by_source_time(
+        *window
+    ) == source.regional_supply_demand_store.fetch_by_source_time(*window)
 
 
 def test_the_late_rows_change_what_is_known_so_the_round_trip_compares_both_views(
@@ -239,9 +285,11 @@ def _rows(freeze: Path, query: str) -> list[tuple]:
 @pytest.fixture
 def source_with_every_dataset(source: TimeSeriesRepository) -> TimeSeriesRepository:
     """Also the tables a freeze leaves out, and an issued forecast."""
-    source.regional_supply_demand_store.upsert(regional_supply_demand_snapshots())
-    source.supply_demand_store.upsert(supply_demand_snapshot())
-    source.unit_generation_store.upsert(unit_generation_batch())
+    source.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(), fetched_at=FIXTURE_FETCHED_AT
+    )
+    source.supply_demand_store.upsert(supply_demand_snapshot(), fetched_at=FIXTURE_FETCHED_AT)
+    source.unit_generation_store.upsert(unit_generation_batch(), fetched_at=FIXTURE_FETCHED_AT)
     source.issued_forecast_store.insert(
         IssuedForecast(
             issued_at=datetime(2026, 9, 20, 22, 10),
@@ -286,7 +334,7 @@ def test_regional_snapshots_read_from_a_freeze_equal_the_source_and_cannot_be_wr
     assert expected
     assert regional.fetch_by_source_time(*window) == expected
     with pytest.raises(OperationalError, match="readonly"):
-        regional.upsert(regional_supply_demand_snapshots())
+        regional.upsert(regional_supply_demand_snapshots(), fetched_at=FIXTURE_FETCHED_AT)
 
 
 def test_opening_regional_snapshots_of_a_tampered_freeze_raises(frozen: Path) -> None:

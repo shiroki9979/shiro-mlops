@@ -1,13 +1,15 @@
 """Shared fixtures for opt-in integration acceptance."""
 
 import os
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Engine, make_url
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
+
+ISOLATED_SCHEMA = "isolated_acceptance"
 
 
 @pytest.fixture
@@ -32,3 +34,20 @@ def data_explorer_timescaledb_engine(
         yield engine
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def isolated_schema_engine(data_explorer_timescaledb_engine: Engine) -> Iterator[Engine]:
+    """An engine whose tables live in a schema of their own, so no other test's rows show."""
+    with data_explorer_timescaledb_engine.begin() as connection:
+        connection.execute(text(f"CREATE SCHEMA {ISOLATED_SCHEMA}"))
+    engine = get_timescale_engine(
+        data_explorer_timescaledb_engine.url.render_as_string(hide_password=False),
+        connect_args={"options": f"-c search_path={ISOLATED_SCHEMA},public"},
+    )
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with data_explorer_timescaledb_engine.begin() as connection:
+            connection.execute(text(f"DROP SCHEMA {ISOLATED_SCHEMA} CASCADE"))

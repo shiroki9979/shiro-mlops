@@ -27,7 +27,11 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
     TaipowerRegionalSupplyDemandRepository,
 )
 from shiro_mlops.features.transformers import merge_weather_features
-from tests.helpers import regional_supply_demand_snapshots, store_regional_snapshots
+from tests.helpers import (
+    FIXTURE_FETCHED_AT,
+    regional_supply_demand_snapshots,
+    store_regional_snapshots,
+)
 
 TIMESCALE_INTEGRATION_URI_ENV = "TIMESCALE_INTEGRATION_URI"
 
@@ -196,7 +200,16 @@ def test_hourly_load_knowledge_time_is_the_same_in_timescaledb_and_sqlite(
         in_timescaledb = derive(timescaledb_engine)
         snapshots = TaipowerRegionalSupplyDemandRepository(timescaledb_engine, auto_init=False)
         for minute in range(0, 40, 10):
-            snapshots.upsert(_sample(known_by_ddl_default + timedelta(minutes=minute)))
+            slot = known_by_ddl_default + timedelta(minutes=minute)
+            snapshots.upsert(_sample(slot), fetched_at=slot)
+        with timescaledb_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE raw_taipower_regional_supply_demand_snapshot SET created_at = DEFAULT "
+                    "WHERE source_time >= :start AND source_time < :end"
+                ),
+                {"start": to_storage_time(known_by_ddl_default), "end": bounds["end"]},
+            )
         stamped = snapshots.fetch_by_source_time(known_by_ddl_default, window.end)
         HourlyActualLoadStore(timescaledb_engine).rederive(window, min_samples=4)
         with_ddl_default = _stored_load(timescaledb_engine, window)
@@ -262,6 +275,7 @@ def test_string_raw_payload_round_trips_through_timescaledb_jsonb(
         },
         dataset_id="F-D0047-089",
         raw_payload=source_xml,
+        fetched_at=FIXTURE_FETCHED_AT,
     )
     repository = TimeSeriesRepository(engine=timescaledb_engine, auto_init=False)
     delete_release = text(

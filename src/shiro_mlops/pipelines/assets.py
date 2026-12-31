@@ -26,6 +26,7 @@ from shiro_mlops.data.cwa_client import (
     CWASource,
 )
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
+from shiro_mlops.data.fetch_time import fetch_with_receipt_time
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.data.hourly_actual_load_store import (
     HourlyActualLoadStore,
@@ -147,13 +148,16 @@ def raw_taipower_supply_demand_snapshot(
     """Asset: Taipower supply-demand snapshot upserted by observation slot."""
     observed_at = _observation_slot(context)
     source: SupplyDemandSource = getattr(context.resources, TAIPOWER_SUPPLY_DEMAND_SOURCE)
-    snapshot = parse_supply_demand_payload(source.fetch_payload(), observed_at=observed_at)
+    payload, fetched_at = fetch_with_receipt_time(source)
+    snapshot = parse_supply_demand_payload(payload, observed_at=observed_at)
     context.log.info(
         "Fetched supply-demand snapshot for observed_at=%s curr_load=%s",
         snapshot.observed_at.isoformat(),
         snapshot.curr_load_wan_kw,
     )
-    getattr(context.resources, TIME_SERIES_REPO).supply_demand_store.upsert(snapshot)
+    getattr(context.resources, TIME_SERIES_REPO).supply_demand_store.upsert(
+        snapshot, fetched_at=fetched_at
+    )
     return snapshot
 
 
@@ -171,13 +175,16 @@ def raw_taipower_regional_supply_demand_snapshot(
     source: RegionalSupplyDemandSource = getattr(
         context.resources, TAIPOWER_REGIONAL_SUPPLY_DEMAND_SOURCE
     )
-    snapshots = parse_regional_supply_demand_csv(source.fetch_payload(), observed_at=observed_at)
+    csv_text, fetched_at = fetch_with_receipt_time(source)
+    snapshots = parse_regional_supply_demand_csv(csv_text, observed_at=observed_at)
     context.log.info(
         "Fetched %s regional supply-demand snapshots for observed_at=%s",
         len(snapshots),
         snapshots[0].observed_at.isoformat(),
     )
-    getattr(context.resources, TIME_SERIES_REPO).regional_supply_demand_store.upsert(snapshots)
+    getattr(context.resources, TIME_SERIES_REPO).regional_supply_demand_store.upsert(
+        snapshots, fetched_at=fetched_at
+    )
     return snapshots
 
 
@@ -240,13 +247,16 @@ def raw_taipower_unit_generation_snapshot(
     """
     observed_at = _observation_slot(context)
     source: UnitGenerationSource = getattr(context.resources, TAIPOWER_UNIT_GENERATION_SOURCE)
-    batch = parse_unit_generation_payload(source.fetch_payload(), observed_at=observed_at)
+    payload, fetched_at = fetch_with_receipt_time(source)
+    batch = parse_unit_generation_payload(payload, observed_at=observed_at)
     context.log.info(
         "Fetched %s unit-generation snapshots for observed_at=%s",
         len(batch.snapshots),
         batch.observed_at.isoformat(),
     )
-    getattr(context.resources, TIME_SERIES_REPO).unit_generation_store.upsert(batch)
+    getattr(context.resources, TIME_SERIES_REPO).unit_generation_store.upsert(
+        batch, fetched_at=fetched_at
+    )
     return list(batch.snapshots)
 
 

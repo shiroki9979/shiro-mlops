@@ -27,6 +27,7 @@ from tests.helpers import (
     create_legacy_load_table,
     create_location_keyed_load_table,
 )
+from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
 
 # 已寫進既有資料庫的 id 是持久契約；改名會讓舊資料庫被當成記錄了不認得的遷移。
 RECORDED_IDS = [
@@ -42,6 +43,7 @@ RECORDED_IDS = [
     "0010_create_gate_verdict",
     "0011_create_model_load",
     "0012_create_model_handoff",
+    "0013_add_row_fetch_times",
 ]
 
 
@@ -289,6 +291,12 @@ def test_database_from_a_newer_program_version_refuses_schema_setup(engine: Engi
 
     with pytest.raises(UnknownSchemaMigrationError, match="0099_from_newer"):
         ensure_timescale_hypertables(engine)
+
+
+def test_a_row_older_than_its_fetch_times_keeps_its_knowledge_time(
+    baseline_engine: Engine,
+) -> None:
+    a_row_older_than_the_migration_keeps_its_knowledge_time(baseline_engine)
 
 
 def _unit_payload(slot: str, unit_names: list[str]) -> str:

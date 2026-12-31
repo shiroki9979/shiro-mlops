@@ -421,6 +421,34 @@ def _create_model_handoff(connection: Connection) -> None:
     _reject_row_changes(connection, "model_handoff")
 
 
+_ROW_FETCH_TIME_COLUMNS = {
+    "raw_cwa_station_observation": (
+        "fetched_at",
+        "temperature_c_fetched_at",
+        "relative_humidity_pct_fetched_at",
+    ),
+    "raw_cwa_township_forecast": ("fetched_at",),
+    "raw_taipower_supply_demand_snapshot": ("fetched_at",),
+    "raw_taipower_regional_supply_demand_snapshot": ("fetched_at",),
+    "raw_taipower_unit_generation_batch": ("fetched_at",),
+    "raw_taipower_unit_generation_snapshot": ("fetched_at",),
+}
+
+
+def _add_row_fetch_times(connection: Connection) -> None:
+    """Record on each ingested row when the response its values came from was fetched (ADR-0021).
+
+    The two CWA headers already hold a ``fetched_at``. The columns stay NULL on the rows
+    stored before them: nobody recorded those fetch times, and a NULL one counts as fetched
+    before any other. A nullable column without a default changes only the catalog, so the
+    hypertables' chunks are not rewritten.
+    """
+    _, time_type = _record_columns(connection)
+    for table, columns in _ROW_FETCH_TIME_COLUMNS.items():
+        for column in columns:
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {time_type}"))
+
+
 def _record_columns(connection: Connection) -> tuple[str, str]:
     """The id column and timestamp type of a platform record table on this dialect."""
     if connection.dialect.name == "sqlite":
@@ -474,6 +502,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0010_create_gate_verdict", _create_gate_verdict),
     SchemaMigration("0011_create_model_load", _create_model_load),
     SchemaMigration("0012_create_model_handoff", _create_model_handoff),
+    SchemaMigration("0013_add_row_fetch_times", _add_row_fetch_times),
 )
 
 

@@ -14,6 +14,7 @@ from shiro_mlops.data.taipower_regional_supply_demand import (
 )
 from shiro_mlops.freeze import freeze_data
 from sqlalchemy import create_engine
+from tests.observations import FIXTURE_FETCHED_AT
 
 START = datetime(2026, 10, 1)
 END = datetime(2026, 10, 2)
@@ -99,7 +100,7 @@ def test_cli_reads_the_snapshots_of_a_freeze_and_prints_weather_arguments(
     engine = create_engine(f"sqlite:///{tmp_path / 'weights.db'}")
     ensure_timescale_hypertables(engine)
     TimeSeriesRepository(engine=engine).regional_supply_demand_store.upsert(
-        _sample(START, (500.0, 300.0, 150.0, 50.0))
+        _sample(START, (500.0, 300.0, 150.0, 50.0)), fetched_at=FIXTURE_FETCHED_AT
     )
     freeze = freeze_data(engine, tmp_path / "freezes", git_revision="0" * 40)
 

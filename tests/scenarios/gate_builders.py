@@ -114,10 +114,19 @@ def seed_load(
 
 
 def seed_weather(repository: TimeSeriesRepository, weather: pd.DataFrame) -> None:
-    """Persist ``weather`` as the observations of Taipei's station."""
+    """Persist ``weather`` as the observations of Taipei's station, known at every issue time.
+
+    The knowledge time is set again as SQL because the store of an older commit stamps the
+    present instead of the batch's fetch time.
+    """
     repository.cwa_weather_store.upsert_cwa_observation_batch(
         canonical_observation_batch(weather.assign(location="Taipei"))
     )
+    with repository.engine.begin() as connection:
+        connection.execute(
+            text("UPDATE raw_cwa_station_observation SET created_at = :known_at"),
+            {"known_at": to_storage_time(datetime(2000, 1, 1))},
+        )
 
 
 def declaration_for(task_type: str, task_id: str, cutoff: datetime) -> Declaration:
