@@ -2,7 +2,7 @@
 
 from dagster import Definitions, InitResourceContext, load_assets_from_modules, resource
 
-from shiro_mlops.core.config import settings
+from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
@@ -108,42 +108,60 @@ def forecast_view_publisher_resource(_context: InitResourceContext) -> ForecastV
     return ForecastViewPublisher.from_settings(settings)
 
 
-defs = Definitions(
-    assets=all_assets,
-    schedules=[
-        *(schedule for pipeline in task_pipelines for schedule in pipeline.schedules),
-        taipower_supply_demand_snapshot_schedule,
-        hourly_actual_load_schedule,
-        cwa_observation_schedule,
-        cwa_forecast_schedule,
-        issued_forecast_schedule,
-        forecast_track_record_schedule,
-        forecast_view_export_schedule,
-        platform_model_cleanup_schedule,
-    ],
-    sensors=[serving_reconciler, handoff_evaluation],
-    jobs=[
-        *(job for pipeline in task_pipelines for job in pipeline.jobs),
-        taipower_supply_demand_snapshot_job,
-        hourly_actual_load_job,
-        cwa_observation_job,
-        cwa_forecast_job,
-        issued_forecast_job,
-        forecast_track_record_job,
-        forecast_view_export_job,
-        handoff_evaluation_job,
-        platform_model_cleanup_job,
-    ],
-    resources={
-        "io_manager": io_manager,
-        "feast_io_manager": feast_io_manager,
-        "time_series_repo": time_series_repo_resource,
-        assets.CWA_SOURCE: cwa_source_resource,
-        assets.TAIPOWER_SUPPLY_DEMAND_SOURCE: taipower_supply_demand_source_resource,
-        assets.TAIPOWER_REGIONAL_SUPPLY_DEMAND_SOURCE: (
-            taipower_regional_supply_demand_source_resource
-        ),
-        assets.TAIPOWER_UNIT_GENERATION_SOURCE: taipower_unit_generation_source_resource,
-        FORECAST_VIEW_PUBLISHER: forecast_view_publisher_resource,
-    },
+DIRECT_INGESTION_SCHEDULES = (
+    taipower_supply_demand_snapshot_schedule,
+    cwa_observation_schedule,
+    cwa_forecast_schedule,
 )
+DIRECT_INGESTION_JOBS = (
+    taipower_supply_demand_snapshot_job,
+    cwa_observation_job,
+    cwa_forecast_job,
+)
+
+
+def build_definitions(mode: IngestionMode) -> Definitions:
+    """The code location's Definitions in one ingestion mode.
+
+    Only direct ingestion registers its jobs and schedules. Its assets are registered in every
+    mode, because derivation, tasks and issuing depend on them; they refuse to run themselves.
+    """
+    direct = mode is IngestionMode.DIRECT
+    return Definitions(
+        assets=all_assets,
+        schedules=[
+            *(schedule for pipeline in task_pipelines for schedule in pipeline.schedules),
+            *(DIRECT_INGESTION_SCHEDULES if direct else ()),
+            hourly_actual_load_schedule,
+            issued_forecast_schedule,
+            forecast_track_record_schedule,
+            forecast_view_export_schedule,
+            platform_model_cleanup_schedule,
+        ],
+        sensors=[serving_reconciler, handoff_evaluation],
+        jobs=[
+            *(job for pipeline in task_pipelines for job in pipeline.jobs),
+            *(DIRECT_INGESTION_JOBS if direct else ()),
+            hourly_actual_load_job,
+            issued_forecast_job,
+            forecast_track_record_job,
+            forecast_view_export_job,
+            handoff_evaluation_job,
+            platform_model_cleanup_job,
+        ],
+        resources={
+            "io_manager": io_manager,
+            "feast_io_manager": feast_io_manager,
+            "time_series_repo": time_series_repo_resource,
+            assets.CWA_SOURCE: cwa_source_resource,
+            assets.TAIPOWER_SUPPLY_DEMAND_SOURCE: taipower_supply_demand_source_resource,
+            assets.TAIPOWER_REGIONAL_SUPPLY_DEMAND_SOURCE: (
+                taipower_regional_supply_demand_source_resource
+            ),
+            assets.TAIPOWER_UNIT_GENERATION_SOURCE: taipower_unit_generation_source_resource,
+            FORECAST_VIEW_PUBLISHER: forecast_view_publisher_resource,
+        },
+    )
+
+
+defs = build_definitions(settings.ingestion_mode)

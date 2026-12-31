@@ -13,12 +13,13 @@ from dagster import (
     AssetKey,
     AssetOut,
     Backoff,
+    Failure,
     RetryPolicy,
     asset,
     multi_asset,
 )
 
-from shiro_mlops.core.config import settings
+from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.data.cwa_client import (
     CWA_INGESTION_COMPLETE,
     CWAForecastRelease,
@@ -74,6 +75,23 @@ TAIPOWER_REGIONAL_SNAPSHOT_RETRY_POLICY = RetryPolicy(
 )
 
 
+def _refuse_unless_direct_ingestion() -> None:
+    """Fail the run, without retries, unless this stack's ingestion mode is direct ingestion.
+
+    Every asset that fetches from an external source calls this first. S3 import mode registers no
+    schedule for them, but a manual materialization or a re-execution still reaches the asset.
+    """
+    if settings.ingestion_mode is not IngestionMode.DIRECT:
+        raise Failure(
+            description=(
+                "This stack does not fetch from the external sources: RAW_RESPONSES_S3_BUCKET is "
+                "set, so only the import writes ingested data. To go back to direct ingestion, "
+                "unset RAW_RESPONSES_S3_BUCKET first."
+            ),
+            allow_retries=False,
+        )
+
+
 @asset(
     name="raw_cwa_station_observation",
     group_name="ingestion",
@@ -82,6 +100,7 @@ TAIPOWER_REGIONAL_SNAPSHOT_RETRY_POLICY = RetryPolicy(
 )
 def raw_cwa_station_observation(context: AssetExecutionContext) -> CWAObservationBatch:
     """Asset: canonical CWA station observation batch."""
+    _refuse_unless_direct_ingestion()
     source: CWASource = getattr(context.resources, CWA_SOURCE)
     batch = source.fetch_observation_batch(locations=settings.cwa_locations)
     store: CWAWeatherStore = getattr(context.resources, TIME_SERIES_REPO).cwa_weather_store
@@ -107,6 +126,7 @@ def raw_cwa_station_observation(context: AssetExecutionContext) -> CWAObservatio
 )
 def raw_cwa_township_forecast(context: AssetExecutionContext) -> list[CWAForecastRelease]:
     """Asset: canonical CWA township forecast releases for three-day and weekly products."""
+    _refuse_unless_direct_ingestion()
     source: CWASource = getattr(context.resources, CWA_SOURCE)
     store: CWAWeatherStore = getattr(context.resources, TIME_SERIES_REPO).cwa_weather_store
     releases: list[CWAForecastRelease] = []
@@ -146,6 +166,7 @@ def raw_taipower_supply_demand_snapshot(
     context: AssetExecutionContext,
 ) -> TaipowerSupplyDemandSnapshot:
     """Asset: Taipower supply-demand snapshot upserted by observation slot."""
+    _refuse_unless_direct_ingestion()
     observed_at = _observation_slot(context)
     source: SupplyDemandSource = getattr(context.resources, TAIPOWER_SUPPLY_DEMAND_SOURCE)
     payload, fetched_at = fetch_with_receipt_time(source)
@@ -171,6 +192,7 @@ def raw_taipower_regional_supply_demand_snapshot(
     context: AssetExecutionContext,
 ) -> list[TaipowerRegionalSupplyDemandSnapshot]:
     """Asset: regional supply-demand snapshots upserted by observation slot and region."""
+    _refuse_unless_direct_ingestion()
     observed_at = _observation_slot(context)
     source: RegionalSupplyDemandSource = getattr(
         context.resources, TAIPOWER_REGIONAL_SUPPLY_DEMAND_SOURCE
@@ -245,6 +267,7 @@ def raw_taipower_unit_generation_snapshot(
 
     The output holds the snapshots only; the source response stays in the batch header.
     """
+    _refuse_unless_direct_ingestion()
     observed_at = _observation_slot(context)
     source: UnitGenerationSource = getattr(context.resources, TAIPOWER_UNIT_GENERATION_SOURCE)
     payload, fetched_at = fetch_with_receipt_time(source)
