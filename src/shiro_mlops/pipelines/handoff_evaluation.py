@@ -6,6 +6,10 @@ submission, a daily re-evaluation of an ``inconclusive`` verdict, or a pinned pa
 whose pass is stale). The run key names the evaluation, so Dagster launches each once.
 The run records the servability check and the gate verdict; its timeout is Dagster's
 run monitoring (GitHub #426). The sensor is on by default.
+
+Where this stack imports raw responses, the run imports first. A package is never gated on data
+a source may be missing from, because ``failed`` is final (ADR-0021 §2.5): its verdict is then
+``inconclusive`` and the sensor finds it due again the next day.
 """
 
 from collections.abc import Callable
@@ -26,7 +30,7 @@ from dagster import (
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.datetime_utils import taiwan_now
-from shiro_mlops.data.gate_verdict_store import GateVerdictStore
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.pipelines.execution_origin import (
@@ -34,15 +38,26 @@ from shiro_mlops.pipelines.execution_origin import (
     run_as_of,
     sensor_evaluation_time,
 )
+from shiro_mlops.pipelines.run_start_import import import_before_reading, import_metadata
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
+from shiro_mlops.raw_import.run_start import RunStartImport
 from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
 from shiro_mlops.tasks.deployed import deployed_tasks
-from shiro_mlops.tasks.gate import GateScoring, evaluate_gate
+from shiro_mlops.tasks.gate import (
+    Contender,
+    ContenderScore,
+    GateEvaluation,
+    GateMatch,
+    GateScoring,
+    evaluate_gate,
+)
 from shiro_mlops.tasks.handoff_evaluation import (
     EvaluationReason,
     HandoffEvaluator,
     HandoffRecords,
 )
+from shiro_mlops.tasks.ingested_sources import sources_of_models, sources_of_task
+from shiro_mlops.tasks.output_contracts import Score, get_output_contract
 from shiro_mlops.tasks.runner import TaskRuntime
 
 # SYNC(docs/reference/dagster-schedules.md): 名稱與間隔寫在 dagster-schedules.md 的交付評估一節
@@ -96,12 +111,25 @@ class HandoffEvaluationConfig(Config):
 def evaluate_handoff(context: OpExecutionContext, config: HandoffEvaluationConfig) -> None:
     repository = getattr(context.resources, TIME_SERIES_REPO)
     task = deployed_tasks()[config.task_id]
-    evaluated = platform_handoff_evaluator(repository.engine).evaluate(
+    as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+    imported = import_before_reading(
+        context, repository, reads=sources_of_task(task), full_comparison_as_of=as_of
+    )
+    if imported is not None:
+        context.add_output_metadata(import_metadata(imported))
+    evaluator = (
+        platform_handoff_evaluator(repository.engine)
+        if imported is None or not imported.unverified(imported.records)
+        else platform_handoff_evaluator(
+            repository.engine, evaluate=_inconclusive_unless_verified(imported)
+        )
+    )
+    evaluated = evaluator.evaluate(
         task,
         config.model_sha256,
         EvaluationReason(config.reason),
         TaskRuntime.from_composition_root(repository),
-        as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
+        as_of=as_of,
     )
     if evaluated.servability is not None:
         context.log.info(evaluated.servability.to_text())
@@ -112,6 +140,48 @@ def evaluate_handoff(context: OpExecutionContext, config: HandoffEvaluationConfi
             f"{recorded.verdict.opponent_sha256 or 'the naive baseline'} "
             f"({'evaluated' if evaluated.gate.evaluated else 'kept'})"
         )
+
+
+def _inconclusive_unless_verified(imported: RunStartImport) -> GateScoring:
+    """Score a match only when the import verified every source its two models read."""
+
+    def evaluate(match: GateMatch, runtime: TaskRuntime) -> GateEvaluation:
+        sides = [match.candidate] if match.opponent is None else [match.candidate, match.opponent]
+        unverified = imported.unverified(
+            sources_of_models(side.model.declaration for side in sides)
+        )
+        if not unverified:
+            return evaluate_gate(match, runtime)
+        return _not_scored(
+            match,
+            "the raw-response import did not verify every source the models read: "
+            + "; ".join(str(source) for source in unverified),
+        )
+
+    return evaluate
+
+
+def _not_scored(match: GateMatch, reason: str) -> GateEvaluation:
+    """An ``inconclusive`` evaluation of no origin, as of a window that holds none."""
+    contract = get_output_contract(match.task.output_contract)
+
+    def side(contender: Contender) -> ContenderScore:
+        return ContenderScore(contender.sha256, Score(None), admitted_origins=0, rejected=())
+
+    return GateEvaluation(
+        verdict=Verdict.INCONCLUSIVE,
+        reason=reason,
+        provenance=match.provenance,
+        core_metric=contract.core_metric,
+        scorer_version=contract.scorer_version,
+        tolerance=None,
+        window_start=None,
+        window_end=None,
+        origins=0,
+        candidate=side(match.candidate),
+        opponent=None if match.opponent is None else side(match.opponent),
+        naive=Score(None),
+    )
 
 
 @job(
