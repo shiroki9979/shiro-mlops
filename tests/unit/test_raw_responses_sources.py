@@ -56,7 +56,7 @@ def test_sources_keep_the_current_clients_urls_formats_timeouts_and_schedules() 
     assert taipower.format is Format.JSON
     assert taipower.request_timeout_seconds == 10
     assert taipower.download_timeout_seconds is None
-    assert taipower.cron_expression == "*/10 * * * *"
+    assert taipower.cron_minute == "*/10"
     assert taipower.retry_wait_seconds == (10, 20, 40)
     assert taipower.has_slot
     assert not taipower.requires_cwa_api_key
@@ -69,7 +69,7 @@ def test_sources_keep_the_current_clients_urls_formats_timeouts_and_schedules() 
     observation = sources["cwa_observation"]
     assert observation.url == "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0001-001"
     assert observation.format is Format.JSON
-    assert observation.cron_expression == "10 * * * *"
+    assert observation.cron_minute == "10"
     assert observation.retry_wait_seconds == (30, 60, 120)
     assert observation.requires_cwa_api_key
     assert not observation.has_slot
@@ -80,7 +80,7 @@ def test_sources_keep_the_current_clients_urls_formats_timeouts_and_schedules() 
     assert forecast.format is Format.XML
     assert forecast.request_timeout_seconds == 10
     assert forecast.download_timeout_seconds == 60
-    assert forecast.cron_expression == "40 * * * *"
+    assert forecast.cron_minute == "40"
     assert forecast.redirect_host == "cwaopendata.s3.ap-northeast-1.amazonaws.com"
 
 
