@@ -38,6 +38,9 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.raw_import.run_start import UnverifiedSource, import_at_run_start
 from shiro_mlops.raw_import.status import STATUS_TABLE, read_import_records
+from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
+from shiro_mlops.tasks.ingested_sources import sources_of_inputs
+from shiro_mlops.tasks.input_catalog import WeatherInput
 from shiro_mlops.tasks.runner import TaskRuntime
 
 FROZEN_TABLES = (
@@ -52,13 +55,8 @@ FROZEN_TABLES = (
 )
 """ADR-0018 §2.2: the tables that can be an ML task's target, input or comparison."""
 
-FROZEN_SOURCES = (
-    "taipower_regional_supply_demand",
-    "cwa_observation",
-    "cwa_forecast_f_d0047_089",
-    "cwa_forecast_f_d0047_091",
-)
-"""The raw-response sources behind ``FROZEN_TABLES``; the hourly load derives from the first."""
+FROZEN_SOURCES = sources_of_inputs(HOURLY_ACTUAL_LOAD_TARGET, WeatherInput.FORECAST)
+"""The raw-response sources behind ``FROZEN_TABLES``: every input a task can read."""
 
 ALLOW_UNVERIFIED_FLAG = "--allow-unverified"
 

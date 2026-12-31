@@ -2,9 +2,10 @@
 
 Training, monitoring, issuing, the hourly load derivation, the hand-off evaluation and the data
 freeze all import through ``import_at_run_start``, so they share one retry and one rule for the
-daily full comparison. It imports every source and reports; what an unverified source means is
-for the operation to decide, by the sources it reads. The waits and the time limit are timed
-here, outside ``pipelines/``, whose modules never take the time themselves.
+daily full comparison. It needs no Dagster, which the freeze runs without. It imports every
+source and reports; what an unverified source means is for the operation to decide, by the
+sources it reads. The waits and the time limit are timed here, outside ``pipelines/``, whose modules never
+take the time themselves.
 """
 
 import logging
