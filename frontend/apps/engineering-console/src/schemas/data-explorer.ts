@@ -23,9 +23,23 @@ export const DatasetStatusSchema = z.discriminatedUnion('kind', [
 export type DatasetStatus = z.infer<typeof DatasetStatusSchema>
 export type PopulatedDatasetStatus = Extract<DatasetStatus, { kind: 'populated' }>
 
+// `last_error_kind` stays an open string: the interface shows a kind it has no text for verbatim.
+export const ImportSourceStatusSchema = z.object({
+  source_id: z.string(),
+  state: z.enum(['verified', 'unreachable', 'inconsistent', 'never_imported']),
+  last_verified_at: z.string().nullable(),
+  last_error_kind: z.string().nullable(),
+  last_error_at: z.string().nullable(),
+  unparseable_count: z.number(),
+})
+
+export type ImportSourceStatus = z.infer<typeof ImportSourceStatusSchema>
+
 export const StatusResponseSchema = z.object({
   timezone: z.literal('Asia/Taipei'),
   datasets: z.array(DatasetStatusSchema),
+  // `null` means this stack does not import raw responses.
+  imports: z.array(ImportSourceStatusSchema).nullable().default(null),
 })
 
 export type StatusResponse = z.infer<typeof StatusResponseSchema>

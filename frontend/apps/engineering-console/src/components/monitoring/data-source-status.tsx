@@ -1,6 +1,7 @@
 import { consoleHref } from '@/lib/console-href'
 import { Card, CardContent, CardHeader, CardTitle } from '@shiro-mlops/shared/ui/card'
 import { toQueryView } from '@shiro-mlops/shared/query-view'
+import { ImportStatus } from '@/components/data-explorer/import-status'
 import { StatusBadges } from '@/components/data-explorer/status-badges'
 import { useDatasetStatus } from '@/hooks/use-data-explorer'
 import { useHealth } from '@/hooks/use-health'
@@ -49,6 +50,7 @@ export function DataSourceStatus() {
             </p>
           </div>
         ))}
+        {view.kind === 'content' && <ImportStatus imports={view.content.imports} />}
       </CardContent>
     </Card>
   )

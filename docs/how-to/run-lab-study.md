@@ -1,7 +1,7 @@
 # 如何執行一次 lab 研究
 
 > - Created: 2026-11-09
-> - Last Updated: 2026-12-02
+> - Last Updated: 2026-12-31
 
 在 `lab/` 研究工作區探索特徵配方、天氣與超參數的工程師與研究者，可依本指南對指定 ML 任務走完從凍結資料、執行滾動起點回測、比較候選參數，到撰寫符合團隊重現規範的研究報告（`README.md`）並回寫 TOML，或交付研究訓練的模型的完整流程。凍結資料與知悉時間的取捨理由見 [ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)，同庫單向相依見 [ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)，領域名詞定義見 [GLOSSARY.md](../../GLOSSARY.md)，介面與欄位的完整規則見[研究空間介面與報告契約](../reference/lab.md)，本指南不重複說明。
 
@@ -35,6 +35,30 @@ uv run python -m shiro_mlops.freeze
 - 凍結時刻一律是執行當下；凍結檔寫進主 checkout 的 `DATA_DIR/lab/freezes/<凍結時刻>.sqlite`，旁附同名的 `.json` 清單。
 - 指令印出凍結檔路徑與 SHA-256，記入研究報告；之後隨時可用清單的 `sha256` 核對。
 - 資料庫記錄的 schema 遷移與程式不同時，指令拋出 `FreezeSchemaError` 且不寫檔：先把工作樹更新到主機部署的版本。
+- 主機啟用原始回應匯入時（`.env` 設定了 `RAW_RESPONSES_S3_BUCKET`），指令會先匯入再凍結。在連結工作樹執行前，先把主 checkout 的 `.env` 連結過來：`ln -s <主 checkout>/.env .env`。沒有它時指令不匯入，也不檢查是否已驗證，只印出 `importing is not enabled here` 開頭的警告；看到時以 `uv run python -m shiro_mlops.handoff delete-freeze <凍結檔>` 刪除那份凍結，補上設定再凍一次。
+
+### 指令以 `Not frozen` 拒絕時
+
+有來源的匯入未驗證，凍結可能缺資料。訊息逐一列出來源、狀態與原因。
+
+1. 依狀態處理：
+   - `import_failed` 而訊息提到鏡像（`cannot keep ... in the mirror`）：鏡像的檔案由 Dagster 容器以 root 寫入，主機使用者寫不進去。先在容器內匯入，再立刻重新執行凍結指令，這時沒有新物件要寫：
+
+     ```bash
+     docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import
+     ```
+
+   - `import_failed` 而訊息提到 `DATA_AWS_ACCESS_KEY_ID` 或 `DATA_AWS_SECRET_ACCESS_KEY`：`.env` 缺資料層的 key，依[建立地端資料層的 access key](deploy-aws-infrastructure.md#建立資料層使用者的-access-key) 補上。
+   - `unreachable`：連不到 S3。確認網路後重新執行。
+   - `inconsistent`：帳本與 S3 對不上，或全量比對沒有通過。在容器內以 `--full-comparison` 執行上面的匯入指令，依輸出的原因處理。
+2. 重新執行凍結指令，成功後再訓練。
+3. 只想先探索、不打算交付時，可以強制以現有資料凍結：
+
+   ```bash
+   uv run python -m shiro_mlops.freeze --allow-unverified
+   ```
+
+   清單的 `unverified_sources` 會記下未驗證的來源，研究報告要註明。以這份凍結訓練的交付包在提交時會被拒絕。
 
 > [!IMPORTANT]
 > 凍結檔不可覆寫。被研究報告引用的凍結檔不得刪除。
@@ -231,5 +255,7 @@ is_adopted = candidate_eval.beats(baseline_eval)
    ```
 
    指令印出存放位置與交付包的 SHA-256。印出 `source revision is not on origin/dev` 時，正式的可服務檢查會拒絕它：確認第 5 步的合併方式後重新訓練與提交。
+
+   印出凍結檔 `is unverified` 時，交付包以未驗證的凍結訓練，不會被複製或記錄：等匯入已驗證後依[第 2 節](#2-凍結資料)重新凍結，再從第 2 步重新訓練。清單讀不出來時也會拒絕，因為無法確認是否已驗證；凍結檔與同名的 `.json` 清單要放在一起。
 7. **查看判定**：`uv run python -m shiro_mlops.handoff status <sha256>`。可服務檢查與閘門在 Dagster 的評估 run 執行，判定出來前 `awaiting_verdict` 為 `true`；`inconclusive` 每天重評一次。
 8. **開釘選的 PR**：判定為 `passed` 後，開 PR 進 `dev`，在 `serving/<task_id>.toml` 加上 `pinned_model = "<sha256>"`，PR 內文貼上 `status` 的報告。發布到 `main` 並更新主機後，reconciler 核對通過才生效。

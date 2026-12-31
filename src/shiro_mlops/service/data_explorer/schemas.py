@@ -48,11 +48,45 @@ class PopulatedDatasetStatus(BaseModel):
 DatasetStatus = Annotated[EmptyDatasetStatus | PopulatedDatasetStatus, Field(discriminator="kind")]
 
 
+class ImportSourceStatus(BaseModel):
+    """One raw-response source's import state, as its last import left it in the database."""
+
+    source_id: str
+    state: Literal["verified", "unreachable", "inconsistent", "never_imported"] = Field(
+        description=(
+            "verified: everything the last import listed is ingested or recorded as unparseable; "
+            "unreachable: its objects could not be listed or read; inconsistent: a listed object "
+            "is missing from the import ledger or differs from it; never_imported: no import of "
+            "it was ever recorded."
+        )
+    )
+    last_verified_at: str | None = Field(
+        description="When it was last verified (RFC 3339, +08:00); kept after a later failure."
+    )
+    last_error_kind: str | None = Field(
+        description="Why it was last not verified; kept after a later import verifies it."
+    )
+    last_error_at: str | None = Field(
+        description="When last_error_kind happened (RFC 3339, +08:00)."
+    )
+    unparseable_count: int = Field(
+        description="How many of its objects are recorded as unparseable."
+    )
+
+
 class StatusResponse(BaseModel):
-    """Shared dataset status payload for Monitoring and Data Explorer."""
+    """Shared dataset and import status payload for Monitoring and Data Explorer."""
 
     timezone: Literal["Asia/Taipei"] = "Asia/Taipei"
     datasets: list[DatasetStatus]
+    imports: list[ImportSourceStatus] | None = Field(
+        default=None,
+        description=(
+            "Every source's import state, in the source list's order; null when this stack does "
+            "not import raw responses. It never affects the datasets' freshness, completeness or "
+            "overall."
+        ),
+    )
 
 
 class ListEnvelope(BaseModel):

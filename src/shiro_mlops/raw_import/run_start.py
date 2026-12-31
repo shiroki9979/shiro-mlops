@@ -1,10 +1,10 @@
 """The import an operation runs before it reads ingested data (ADR-0021 §2.4, §2.5).
 
-Training, monitoring, issuing, the hourly load derivation and the hand-off evaluation all
-import through ``import_at_run_start``, so they share one retry and one rule for the daily full
-comparison. It needs no Dagster, so a command can use it as well. It imports every source and
-reports; what an unverified source means is for the operation to decide, by the sources it
-reads. The waits and the time limit are timed here, outside ``pipelines/``, whose modules never
+Training, monitoring, issuing, the hourly load derivation, the hand-off evaluation and the data
+freeze all import through ``import_at_run_start``, so they share one retry and one rule for the
+daily full comparison. It needs no Dagster, which the freeze runs without. It imports every
+source and reports; what an unverified source means is for the operation to decide, by the
+sources it reads. The waits and the time limit are timed here, outside ``pipelines/``, whose modules never
 take the time themselves.
 """
 

@@ -23,6 +23,7 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.freeze import (
     FreezeChecksumError,
+    FreezeManifest,
     FreezeSchemaError,
     freeze_data,
     manifest_path,
@@ -440,6 +441,34 @@ def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(
     assert manifest.excluded_columns == {"raw_cwa_forecast_release": ("raw_payload",)}
     for table in manifest.excluded_tables:
         assert _rows(frozen, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+
+def test_an_unverified_freeze_names_its_sources_in_the_manifest_and_opens(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    unverified = {"cwa_observation": "unreachable", "cwa_forecast_f_d0047_089": "inconsistent"}
+
+    frozen = freeze_data(
+        source.engine,
+        tmp_path / "freezes",
+        git_revision=GIT_REVISION,
+        unverified_sources=unverified,
+    )
+
+    manifest = read_freeze_manifest(frozen)
+    assert manifest.unverified_sources == unverified
+    assert FreezeManifest.from_json(manifest.to_json()) == manifest
+    open_freeze(frozen)
+
+
+def test_a_manifest_written_before_unverified_freezes_existed_counts_as_verified(
+    frozen: Path,
+) -> None:
+    document = json.loads(manifest_path(frozen).read_text(encoding="utf-8"))
+    assert "unverified_sources" not in document
+
+    assert read_freeze_manifest(frozen).unverified_sources == {}
+    open_freeze(frozen)
 
 
 def test_a_source_migrated_differently_from_this_program_is_not_frozen(

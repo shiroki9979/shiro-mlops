@@ -1,4 +1,4 @@
-"""Container smoke check: image dependencies, ingestion mode, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, and the load source constraint.
+"""Container smoke check: image dependencies, ingestion mode, import states, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, and the load source constraint.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -8,11 +8,12 @@ TimescaleDB connection are the deployed ones::
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
 ``issued_forecast_schedule`` stays off until a model serves).
-``--task`` keeps the shared ingestion mode, ingestion, issuing, track record, export and load
+``--task`` keeps the shared ingestion mode, import state, ingestion, issuing, track record, export and load
 source constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
 The ingestion mode decides which ingestion schedules are expected; it is read from the settings,
-without connecting to S3.
+without connecting to S3. Each source's import state is read from the database; the check never
+imports, and a source that is not verified waits instead of failing.
 The image dependency check runs first; when the worktree locks other production
 dependencies than the image installed, it is the only check reported.
 The check only evaluates schedule functions; it never launches a run. It asks the
@@ -58,6 +59,7 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
+from shiro_mlops.raw_import.status import ImportState, SourceImportRecord, read_import_records
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
@@ -66,7 +68,7 @@ from shiro_mlops.tasks.reconciler import ReconcileOutcome
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
-    "Container smoke check: ingestion mode, schedule configuration, per-task readiness, "
+    "Container smoke check: ingestion mode, import states, schedule configuration, per-task readiness, "
     "forecast issuing, and the load source constraint."
 )
 
@@ -78,6 +80,7 @@ FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
 
 IMAGE_DEPENDENCIES_CHECK = "image dependencies"
 INGESTION_MODE_CHECK = "ingestion mode"
+IMPORT_STATES_CHECK = "import states"
 API_TIMEOUT_SECONDS = 10.0
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
 REMOVE_LEGACY_ROWS_GUIDE = "docs/how-to/remove-legacy-d015046-load-rows.md"
@@ -224,6 +227,7 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
     running = running_schedule_names(deployment.instance)
     return [
         check_ingestion_mode(),
+        *check_import_states(deployment),
         *check_schedule_configuration(deployment.defs, running, tasks),
         *check_load_consumer_boundaries(deployment.defs, tasks),
         *check_downstream_readiness(deployment, tasks),
@@ -249,6 +253,48 @@ def check_ingestion_mode() -> CheckResult:
     mode = settings.ingestion_mode
     return CheckResult(
         INGESTION_MODE_CHECK, CheckStatus.PASS, f"{mode}; {_INGESTION_MODE_DETAIL[mode]}"
+    )
+
+
+def check_import_states(deployment: Deployment) -> list[CheckResult]:
+    """Each source's import state as the database holds it, or one pass where nothing imports."""
+    if not settings.raw_import_enabled:
+        return [
+            CheckResult(
+                IMPORT_STATES_CHECK,
+                CheckStatus.PASS,
+                "not enabled: this stack does not import raw responses",
+            )
+        ]
+    try:
+        records = read_import_records(deployment.repository.engine)
+    except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
+        return [
+            CheckResult(
+                IMPORT_STATES_CHECK,
+                CheckStatus.FAIL,
+                f"Cannot read the import states: {_summarize(error)}",
+            )
+        ]
+    return [_check_import_state(record) for record in records.values()]
+
+
+def _check_import_state(record: SourceImportRecord) -> CheckResult:
+    """A source that is not verified waits: importing late loses no data and may still recover."""
+    name = f"import {record.source_id}"
+    status = record.status
+    if status is None:
+        return CheckResult(name, CheckStatus.WAIT, "never imported")
+    verified = "never verified"
+    if status.last_verified_at is not None:
+        verified = f"last verified {status.last_verified_at.isoformat()}"
+    error = "no error recorded"
+    if status.last_error is not None:
+        error = f"last error {status.last_error.kind} at {status.last_error.at.isoformat()}"
+    return CheckResult(
+        name,
+        CheckStatus.PASS if status.state is ImportState.VERIFIED else CheckStatus.WAIT,
+        f"{status.state}; {verified}; {error}; {status.unparseable_count} unparseable object(s)",
     )
 
 
@@ -522,7 +568,8 @@ def main(argv: list[str] | None = None) -> int:
         "--task",
         choices=sorted(deployed_tasks()),
         help=(
-            "Check only this task, plus the ingestion mode, the shared ingestion, issuing, "
+            "Check only this task, plus the ingestion mode, the import states, the shared "
+            "ingestion, issuing, "
             "track record and export schedules and the load source constraint."
         ),
     )

@@ -21,6 +21,7 @@ from shiro_mlops.service.data_explorer.datasets.definition import Dataset, Row
 from shiro_mlops.service.data_explorer.db import ExplorerDb
 from shiro_mlops.service.data_explorer.errors import DatabaseUnavailableError
 from shiro_mlops.service.data_explorer.gap_scan import GapScan
+from shiro_mlops.service.data_explorer.import_status import read_import_statuses
 from shiro_mlops.service.data_explorer.pagination import paginate_raw_list
 from shiro_mlops.service.data_explorer.query import (
     ExplorerQuery,
@@ -128,11 +129,13 @@ class DatasetQuery:
         return SeriesReader(self.db, dataset, options).read(request)
 
     def status(self, as_of: datetime | None = None) -> StatusResponse:
-        """Every dataset's status, empty or populated, in `DATASETS` order."""
+        """Every dataset's status, empty or populated, in `DATASETS` order, and every source's
+        persisted import state."""
         clock = as_of or now_taiwan()
         try:
             return StatusResponse(
-                datasets=[judge_status(self.db, dataset, clock) for dataset in DATASETS.values()]
+                datasets=[judge_status(self.db, dataset, clock) for dataset in DATASETS.values()],
+                imports=read_import_statuses(self.db.engine),
             )
         except SQLAlchemyError as exc:
             raise DatabaseUnavailableError(str(exc)) from exc

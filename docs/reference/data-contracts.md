@@ -649,7 +649,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 ## 8. 原始回應的匯入（`shiro_mlops.raw_import`）
 
-依 [ADR-0021 §2.4](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)，把 §7 的物件解析進擷取資料表（§3.13）、記進匯入帳本（§3.11），並逐來源判定狀態（§3.12）。由五種操作在 run 開頭執行（[Dagster 排程](dagster-schedules.md#run-開頭的匯入)），也可以手動執行（§8.6）。**切換前現行擷取不變**：沒有設定 bucket 的 stack 行為與加入匯入之前相同。
+依 [ADR-0021 §2.4](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)，把 §7 的物件解析進擷取資料表（§3.13）、記進匯入帳本（§3.11），並逐來源判定狀態（§3.12）。由五種操作在 run 開頭執行（[Dagster 排程](dagster-schedules.md#run-開頭的匯入)），凍結資料的指令也在開頭執行（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy)），也可以手動執行（§8.6）。**切換前現行擷取不變**：沒有設定 bucket 的 stack 行為與加入匯入之前相同。
 
 地端對原始回應只讀：匯入、重建與重新解析對 bucket 只發出 `ListObjectsV2` 與 `GetObject`，不寫入也不刪除。
 
