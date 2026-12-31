@@ -418,7 +418,7 @@ DATA_AWS_ACCESS_KEY_ID=<AccessKeyId>
 DATA_AWS_SECRET_ACCESS_KEY=<SecretAccessKey>
 ```
 
-`RAW_RESPONSES_S3_BUCKET` 同時是「匯入是否啟用」的判定。切換之前不要在正式的 stack 填它；要先試匯入時，另備一份環境變數，並以 `--database` 指向臨時資料庫。
+填了 `RAW_RESPONSES_S3_BUCKET` 的 stack 會改為 S3 匯入模式，不再註冊現行擷取的排程，現行擷取資產也拒絕執行（[Dagster 排程](../reference/dagster-schedules.md)）。切換之前不要在正式的 stack 填它；要先試匯入時，另備一份環境變數，並以 `--database` 指向臨時資料庫。
 
 確認這把 key 列得出物件；同樣在 `infra/terraform/data/` 執行，應印出至多一個物件：
 
