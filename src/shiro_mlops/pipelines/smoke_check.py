@@ -108,7 +108,7 @@ class ExpectedSchedule:
     turn_on_after: str | None = field(default=None, compare=False, repr=False)
 
 
-# 擷取與逐時負載推算排程的固定契約；任務排程的期望值由任務設定推導（見 expected_schedules）。
+# 擷取排程的固定契約；任務排程的期望值由任務設定推導（見 expected_schedules）。
 EXPECTED_SCHEDULES: dict[str, ExpectedSchedule] = {
     "taipower_supply_demand_snapshot_schedule": ExpectedSchedule(
         "taipower_supply_demand_snapshot_job",

@@ -108,10 +108,11 @@ class Settings(BaseSettings):
     # aws_region output this must equal. Keep the default in sync with that variable's default.
     AWS_DEFAULT_REGION: str = "ap-northeast-1"
 
-    # Raw-response import (ADR-0021 §2.4). An empty bucket means this stack does not use S3.
     RAW_RESPONSES_S3_BUCKET: str = ""
-    # The data layer user's key; the import never falls back to AWS_ACCESS_KEY_ID or boto3's
-    # default credential chain.
+    """Bucket the raw-response import reads (ADR-0021 §2.4); empty means this stack uses no S3."""
+
+    # WHY-NOT(DATA_AWS_ACCESS_KEY_ID): not AWS_ACCESS_KEY_ID above. That is the Forecast View's
+    # upload user; the import uses the data layer user's key and fails without one.
     DATA_AWS_ACCESS_KEY_ID: str = ""
     DATA_AWS_SECRET_ACCESS_KEY: SecretStr = SecretStr("")
 
