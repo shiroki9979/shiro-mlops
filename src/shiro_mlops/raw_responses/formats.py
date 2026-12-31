@@ -14,9 +14,15 @@ from xml.etree import ElementTree
 from shiro_mlops.raw_responses.sources import Format
 
 
-def matches_format(format: Format, body: bytes) -> bool:
-    """Whether ``body`` parses as ``format``."""
-    return _CHECKS[format](body)
+def matches_format(expected: Format, body: bytes) -> bool:
+    """Whether ``body`` parses as ``expected``; a body the parser gives up on does not."""
+    # WHY-NOT(Exception): a parser can also stop at a limit, such as json.loads raising
+    # RecursionError on deep nesting; letting that escape would end the run without saving the
+    # 200 or retrying it, so any failure to parse is a mismatch.
+    try:
+        return _CHECKS[expected](body)
+    except Exception:
+        return False
 
 
 def _is_json(body: bytes) -> bool:

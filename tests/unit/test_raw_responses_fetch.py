@@ -27,6 +27,8 @@ MAINTENANCE_PAGE = (
     b"<title>\xe7\xb3\xbb\xe7\xb5\xb1\xe7\xb6\xad\xe8\xad\xb7</title>\n</head>\n"
     b"<body><p>Service maintenance, please retry later.</p></body>\n</html>\n"
 )
+# Nested past the interpreter's recursion limit: json.loads raises RecursionError, not ValueError.
+TOO_DEEP_JSON = b"[" * 200_000
 
 
 def _fetch(
@@ -117,8 +119,9 @@ def test_cwa_objects_have_no_slot(tmp_path: Path) -> None:
         ("taipower_supply_demand", MAINTENANCE_PAGE, TAIPOWER_JSON),
         ("taipower_regional_supply_demand", MAINTENANCE_PAGE, REGIONAL_CSV),
         ("cwa_forecast_f_d0047_089", MAINTENANCE_PAGE, FORECAST_XML),
+        ("taipower_supply_demand", TOO_DEEP_JSON, TAIPOWER_JSON),
     ],
-    ids=["json", "csv", "xml"],
+    ids=["json", "csv", "xml", "json-too-deep"],
 )
 def test_an_error_page_served_as_200_is_saved_as_a_mismatch_and_retried(
     tmp_path: Path, source_id: str, error_page: bytes, good: bytes
