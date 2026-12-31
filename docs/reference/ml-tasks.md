@@ -74,7 +74,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 已註冊任務類型：
 
-- `recursive_regression`：LightGBM 單步模型遞迴展開（ADR-0003 僅適用此類型）；成品為 `declaration.json` 與 `model.txt`。特徵種類 `calendar`、`load_lag`、`load_rolling` 必填，`day_off`、`weather` 選填；任務類型參數為空物件；天氣模式只接受 `forecast`；載入時 Booster 的特徵名稱須恰為配方推出的欄位，否則拒絕。`lookback_hours = max(load_lag.hours, load_rolling.windows)`（平台訓練時即 `max(lags, rolling_windows)`）；輸入需求宣告 `history_coverage = HistoryCoverage.complete(lookback_hours)`，負載起點往前 lookback 內缺任一小時的實際負載時由預測輸入關卡回報不可用（503），不以缺值推演 lag 或滾動窗，與滾動起點回測的起點有效性第 4 項相同（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）；負載缺口因此同樣使已發布預報留下缺口，而且在缺口結束後再持續約 7 日（[負載缺口的影響時間](#負載缺口的影響時間)）；產出負載曲線契約，預測輸出 `datetime`、`predicted_load_mw`；評估為驗證列上的 one-step-ahead MAPE／RMSE／MAE；驗證列為空時不回報任何指標（不得以 `0.0` 佔位），負載曲線的健康判定因缺少 `mape` 而為 `WARNING`。
+- `recursive_regression`：LightGBM 單步模型遞迴展開（ADR-0003 僅適用此類型）；成品為 `declaration.json` 與 `model.txt`。特徵種類 `calendar`、`load_lag`、`load_rolling` 必填，`day_off`、`weather` 選填；任務類型參數為空物件；天氣模式只接受 `forecast`；載入時 Booster 的特徵名稱須恰為配方推出的欄位，否則拒絕。`lookback_hours = max(load_lag.hours, load_rolling.windows)`（平台訓練時即 `max(lags, rolling_windows)`）；輸入需求宣告 `history_coverage = HistoryCoverage.complete(lookback_hours)`，負載起點往前 lookback 內缺任一小時的實際負載時由預測輸入關卡回報不可用（503），不以缺值推演 lag 或滾動窗，與滾動起點回測的起點有效性第 4 項相同（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）；負載缺口因此同樣使已發布預報留下缺口，而且在缺口結束後再持續 `lookback_hours - 1` 個負載起點（[負載缺口的影響時間](#負載缺口的影響時間)）；產出負載曲線契約，預測輸出 `datetime`、`predicted_load_mw`；評估為驗證列上的 one-step-ahead MAPE／RMSE／MAE；驗證列為空時不回報任何指標（不得以 `0.0` 佔位），負載曲線的健康判定因缺少 `mape` 而為 `WARNING`。
 - `direct_classification`：直接策略二元分類，產出高負載預警契約；成品為 `declaration.json` 與 `model.txt`。特徵種類 `calendar`、`anchor_load`、`anchor_load_lag`、`anchor_load_rolling`、`anchor_high_load_threshold`、`lead_hours` 必填，`day_off`、`weather` 選填；任務類型參數 `{"alert_probability"}`（0 < x < 1，預警機率門檻，改它不必重訓）；天氣模式只接受 `forecast`；可預測的最長領先時數取宣告的 `max_horizon_hours`。每個錨點（有實際負載的小時）與領先時數 `k = 1..168` 組成一列：特徵為錨點當下已知的 `anchor_load_mw`、`load_mw_lag_{L}`（錨點前 `L` 小時的負載）、`load_mw_rolling_mean_{W}`／`load_mw_rolling_std_{W}`（含錨點的前 `W` 小時）與 `threshold_mw`，目標小時的日曆特徵與天氣，以及 `lead_hours = k`；單一 `LGBMClassifier` 涵蓋整個視界，不串接任何預報輸出。高負載門檻 `threshold_mw` 為輸出契約的標籤定義（§5）：區間 `(anchor - 28 日, anchor]` 內全台逐時實際負載的 P90（線性內插），只使用錨點當下已知的資料；門檻窗內缺少任一小時的實際負載（28 日須完整 672 小時）時，該錨點不產生門檻與訓練列。`requirements()` 以同一規則宣告 `history_coverage = HistoryCoverage.complete(672)`，預測時歷史不足由預測輸入關卡回報不可用（503），一個缺值小時的影響約 28 日（[負載缺口的影響時間](#負載缺口的影響時間)）。標籤為目標小時實際負載 `>` 錨點門檻；觀測天氣缺漏的目標小時直接捨棄。特徵欄以 float32 保存（訓練與預測相同），目標負載與標籤比較使用 float64，預測輸出的 `threshold_mw` 亦為 float64 值。訓練標籤只有單一類別時拒絕訓練。`lookback_hours = 672 + max(lags, rolling_windows)`。預測輸出與天氣列逐列對齊（每個預報小時一列、順序相同）：`datetime`、`is_high_load`（`probability >= alert_probability`）、`probability`、`threshold_mw`；目標小時超出領先 1–`max_horizon_hours` 小時時拋出錯誤。評估為驗證列（目標小時 `>= validation_start`）上以 `alert_probability` 為界的 precision／recall／F1；驗證列為空時不回報任何指標，高負載預警的健康判定因缺少指標而為 `WARNING`。
 - `unsupervised_reconstruction`：淺層 MLP AutoEncoder（sklearn `MLPRegressor`，以輸入重建輸入）對滑動窗評分，偵測用電型態異常，產出異常旗標契約；訓練不需標籤。成品為 `declaration.json` 與 `model.npz`。特徵種類 `load_window`（`hours` 即 `window_hours`）、`weekend_window`、`window_end_cycle` 必填，`weather_window` 選填（其 `fields` 的順序即輸入列中天氣的排列）；任務類型參數 `{"threshold_quantile"}`（0 < x < 1；`model.npz` 保存校準窗的重建誤差，載入時以此分位數算出門檻，改它不必重訓）；天氣模式只接受 `observed`；`lookback_hours = window_hours + max_horizon_hours`。
   - **輸入**：`requirements()` 為 `OBSERVED` 天氣，`lookback_hours = window_hours + 168`，足以為最多 168 個結束小時各組一個完整時間窗；明寫 `history_coverage = None`，負載缺小時不使任務不可用，只跳過有缺口的時間窗。每個時間窗為結束小時（含）往前 `window_hours` 個連續小時：逐時全台實際負載、逐時 `training.weather.fields` 測站觀測、逐時週末旗標，加上結束小時的 hour-of-day 與 day-of-week sin/cos 編碼。觀測天氣最多向前補兩小時；負載缺小時或天氣缺口更長的時間窗不訓練也不評分。各特徵以訓練窗的平均與標準差標準化（訓練窗內為常數的特徵以 1 代替標準差；以最大值等於最小值判定，不以標準差是否為 0 判定，因為重複的浮點數其標準差只是接近 0 的捨入誤差）。
@@ -114,15 +114,15 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 | :--- | :--- | :--- |
 | 動態視界預報（`dynamic_horizon_forecast`） | 168 | 167 個負載起點，約 7 日 |
 | 高負載預警（`high_load_alert`） | 672 | 671 個負載起點，約 28 日 |
-| 用電型態異常（`load_pattern_anomaly`） | 不檢查（`history_coverage = None`） | 只跳過含缺值小時的時間窗 |
+| 用電型態異常（`load_pattern_anomaly`） | 不檢查（`history_coverage = None`） | 關卡不拒絕，只跳過含缺值小時的時間窗。`/ready` 只評分以負載起點結尾的那一窗（24 小時），因此缺口結束後的 23 個負載起點仍回 503；`/predict` 只在請求的結束小時全部受影響時回 503 |
 
 例如全台逐時實際負載缺 2026-11-22 04:00 至 13:00 共 10 小時，動態視界預報的第一個可用負載起點是 2026-11-29 13:00，自缺口開始共 7 日 9 小時。缺口結束後、負載起點走到 2026-11-29 13:00 之前，`/ready` 與 `/predict` 回 503，每個 tick 的已發布預報都以 `Failure` 結束，滾動起點回測也拒絕同一批負載起點。
 
-`recursive_regression` 需要整段完整，是因為 lag 168 配上 168 小時的視界：遞迴第 `k` 步預測負載起點後 `k` 小時，lag 168 讀的是負載起點後 `k - 168` 小時的實際負載；`k` 由 1 到 168，恰好把窗內 168 個小時各讀一次。只檢查各步用到的 lag 小時，不會多放行任何起點。
+動態視界預報（`recursive_regression`）需要整段完整，是因為配方的 lag 168 配上 168 小時的視界：遞迴第 `k` 步預測負載起點後 `k` 小時，lag 168 讀的是負載起點後 `k - 168` 小時的實際負載；`k` 由 1 到 168，恰好把窗內 168 個小時各讀一次。只檢查各步用到的 lag 小時，不會多放行任何起點。
 
 缺值小時能否提早補上，取決於區域供需快照是否已入庫：
 
-- **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。研究起點依知悉時間讀取，補算寫入之前的起點仍視該小時為未知，維持被拒絕。
+- **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。滾動起點回測依知悉時間讀取，補算寫入之前的起點仍視該小時為未知，維持被拒絕。
 - **快照沒抓到，或該小時的有效樣本不足**：無法回補，也不內插，只能等 `W` 小時過去。
 
 ## 3. Runner（`tasks/runner.py`）
