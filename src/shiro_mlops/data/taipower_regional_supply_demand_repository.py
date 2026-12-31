@@ -1,7 +1,7 @@
 """Repository managing persistence and queries for Taipower regional supply-demand snapshots."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -137,6 +137,26 @@ class TaipowerRegionalSupplyDemandRepository:
             )
             for row in rows
         ]
+
+    def source_times(self, slots: Collection[datetime]) -> set[datetime]:
+        """The Taiwan-local source times stored in the given observation slots."""
+        if not slots:
+            return set()
+        query = text(
+            """
+            SELECT DISTINCT observed_at, source_time
+            FROM raw_taipower_regional_supply_demand_snapshot
+            WHERE observed_at BETWEEN :first AND :last
+            """
+        )
+        bounds = {"first": to_storage_time(min(slots)), "last": to_storage_time(max(slots))}
+        with self.engine.connect() as conn:
+            rows = conn.execute(query, bounds).all()
+        return {
+            from_storage_time(row.source_time, column=f"{_TABLE}.source_time")
+            for row in rows
+            if from_storage_time(row.observed_at, column=f"{_TABLE}.observed_at") in slots
+        }
 
 
 _SELECT_SNAPSHOT_COLUMNS = """

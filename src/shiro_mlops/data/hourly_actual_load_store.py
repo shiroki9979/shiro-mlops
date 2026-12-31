@@ -22,6 +22,7 @@ training does.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -50,8 +51,10 @@ from shiro_mlops.data.hourly_actual_load import (
     HourlyLoadAccumulation,
     HourWindow,
     catch_up_window,
+    contiguous_windows,
     derive_hourly_actual_load,
     floor_to_hour,
+    gap_left_by,
     uncovered_gap,
 )
 from shiro_mlops.data.taipower_regional_supply_demand_repository import (
@@ -62,6 +65,9 @@ REGIONAL_SNAPSHOT_SUM_SOURCE = "regional_snapshot_sum"
 # SYNC(docs/how-to/remove-legacy-d015046-load-rows.md): 與指南第 5 節的 ALTER TABLE 一起修改；約束要等
 # 操作員先清除舊列才能補上，所以不是 schema 遷移（ADR-0017）。
 ADD_SOURCE_NOT_NULL = "ALTER TABLE raw_taipower_load ALTER COLUMN source SET NOT NULL"
+
+_HOURS_READ_AT_ONCE = 24 * 31
+"""Imported hours can span the whole history; their snapshots are read a month at a time."""
 
 _INSERT_DERIVED_HOURS = """
     INSERT INTO raw_taipower_load (time, subject, load_mw, source, created_at)
@@ -94,6 +100,8 @@ class ScheduledDerivation:
     ``uncovered_gap`` holds hours after the latest derived hour that lie beyond the
     catch-up limit and were not derived; ``hourly_load`` holds the derived hours with
     their ``datetime``, ``load_mw``, ``sample_count`` and ``known_at``.
+    ``imported_windows`` are the hours before ``window`` derived because imported snapshots
+    fall in them; the counts and ``hourly_load`` include them.
     """
 
     window: HourWindow
@@ -101,6 +109,7 @@ class ScheduledDerivation:
     snapshot_count: int
     written_hours: int
     hourly_load: pd.DataFrame
+    imported_windows: tuple[HourWindow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,13 +135,19 @@ class HourlyActualLoadStore:
         )
 
     def derive_scheduled(
-        self, evaluated_at: datetime, policy: ScheduledDerivationPolicy
+        self,
+        evaluated_at: datetime,
+        policy: ScheduledDerivationPolicy,
+        *,
+        imported_hours: Collection[datetime] = (),
     ) -> ScheduledDerivation:
         """Derive and write the completed hours a schedule tick at ``evaluated_at`` covers.
 
         The window is the recent ``recompute_hours`` plus every hour after the latest
         derived hour the tick could have seen, capped at ``max_catchup_hours``; hours
         derived after the tick do not move it, so re-running an old tick is repeatable.
+        ``imported_hours`` before that window are derived as well, however old
+        (``shiro_mlops.raw_import.derivation_backlog``).
         """
         latest = self.latest_observation(floor_to_hour(evaluated_at) - ONE_HOUR, known_by=None)
         latest_hour = None if latest is None else latest.hour
@@ -142,16 +157,28 @@ class HourlyActualLoadStore:
             recent_hours=policy.recompute_hours,
             max_catchup_hours=policy.max_catchup_hours,
         )
-        snapshots = self._regional_snapshots.fetch_by_source_time(window.start, window.end)
-        hourly_load = derive_hourly_actual_load(
-            snapshots, completed_before=window.end, min_samples=policy.min_samples
+        imported_windows = contiguous_windows(
+            (hour for hour in imported_hours if hour < window.start), longest=_HOURS_READ_AT_ONCE
         )
+        snapshot_count = 0
+        derived: list[pd.DataFrame] = []
+        for hours in (*imported_windows, window):
+            snapshots = self._regional_snapshots.fetch_by_source_time(hours.start, hours.end)
+            snapshot_count += len(snapshots)
+            derived.append(
+                derive_hourly_actual_load(
+                    snapshots, completed_before=hours.end, min_samples=policy.min_samples
+                )
+            )
+        found = [frame for frame in derived if not frame.empty]
+        hourly_load = pd.concat(found, ignore_index=True) if found else derived[-1]
         return ScheduledDerivation(
             window=window,
-            uncovered_gap=uncovered_gap(latest_hour, window),
-            snapshot_count=len(snapshots),
+            uncovered_gap=gap_left_by(uncovered_gap(latest_hour, window), imported_windows),
+            snapshot_count=snapshot_count,
             written_hours=self.write(hourly_load),
             hourly_load=hourly_load,
+            imported_windows=imported_windows,
         )
 
     def rederive(

@@ -14,6 +14,7 @@ from dagster import (
     AssetOut,
     Backoff,
     Failure,
+    MetadataValue,
     RetryPolicy,
     asset,
     multi_asset,
@@ -31,6 +32,7 @@ from shiro_mlops.data.fetch_time import fetch_with_receipt_time
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.data.hourly_actual_load_store import (
     HourlyActualLoadStore,
+    ScheduledDerivation,
     ScheduledDerivationPolicy,
 )
 from shiro_mlops.data.taipower_regional_supply_demand import (
@@ -51,9 +53,14 @@ from shiro_mlops.data.taipower_unit_generation import (
 )
 from shiro_mlops.features.feast_export import build_feast_feature_frames
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of
+from shiro_mlops.pipelines.run_start_import import import_before_reading, import_metadata
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
+from shiro_mlops.raw_import.derivation_backlog import DerivationBacklog
+from shiro_mlops.raw_import.run_start import RunStartImport
+from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.ingested_sources import SERIES_SOURCES
 from shiro_mlops.tasks.runner import training_data_from_table
 
 FEAST_TASK_NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
@@ -223,17 +230,28 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
     launched, otherwise the run's creation time, so a retry in the same run
     derives the same window.
     """
-    store: HourlyActualLoadStore = getattr(
-        context.resources, TIME_SERIES_REPO
-    ).hourly_actual_load_store
-    derivation = store.derive_scheduled(
-        run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
-        ScheduledDerivationPolicy(
-            recompute_hours=settings.HOURLY_LOAD_RECOMPUTE_HOURS,
-            max_catchup_hours=settings.HOURLY_LOAD_CATCHUP_MAX_HOURS,
-            min_samples=settings.HOURLY_LOAD_MIN_SAMPLES,
-        ),
+    repository = getattr(context.resources, TIME_SERIES_REPO)
+    evaluated_at = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+    imported = import_before_reading(
+        context,
+        repository,
+        reads=SERIES_SOURCES[HOURLY_ACTUAL_LOAD_TARGET],
+        full_comparison_as_of=evaluated_at,
     )
+    store: HourlyActualLoadStore = repository.hourly_actual_load_store
+    policy = ScheduledDerivationPolicy(
+        recompute_hours=settings.HOURLY_LOAD_RECOMPUTE_HOURS,
+        max_catchup_hours=settings.HOURLY_LOAD_CATCHUP_MAX_HOURS,
+        min_samples=settings.HOURLY_LOAD_MIN_SAMPLES,
+    )
+    if imported is None:
+        derivation = store.derive_scheduled(evaluated_at, policy)
+    else:
+        backlog = DerivationBacklog(repository.engine)
+        pending = backlog.pending(evaluated_at)
+        derivation = store.derive_scheduled(evaluated_at, policy, imported_hours=pending.hours)
+        backlog.settle(pending)
+        _report_import(context, imported, derivation)
     gap = derivation.uncovered_gap
     if gap is not None:
         context.log.warning(
@@ -247,12 +265,27 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
     context.log.info(
         "Derived %s of %s hours in [%s, %s) from %s regional snapshots",
         derivation.written_hours,
-        (window.end - window.start) // ONE_HOUR,
+        sum((w.end - w.start) // ONE_HOUR for w in (window, *derivation.imported_windows)),
         window.start.isoformat(),
         window.end.isoformat(),
         derivation.snapshot_count,
     )
     return derivation.hourly_load
+
+
+def _report_import(
+    context: AssetExecutionContext, imported: RunStartImport, derivation: ScheduledDerivation
+) -> None:
+    """Log and record what was imported, and the older hours derived again because of it."""
+    windows = [
+        {"start": window.start.isoformat(), "end": window.end.isoformat()}
+        for window in derivation.imported_windows
+    ]
+    if windows:
+        context.log.info("Imported snapshots called for earlier hours too: %s", windows)
+    context.add_output_metadata(
+        {**import_metadata(imported), "imported_windows": MetadataValue.json(windows)}
+    )
 
 
 @asset(
