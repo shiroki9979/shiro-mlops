@@ -8,7 +8,6 @@ import pytest
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind, WeatherValueSource
 from shiro_mlops.tasks import runner
@@ -345,15 +344,16 @@ def test_prediction_reports_the_load_anchor_known_at_as_of(
     assert outcome.load_anchor == ANCHOR - pd.Timedelta(hours=2)
 
 
-def test_a_load_hour_written_after_as_of_never_anchors_the_forecast(
+def test_a_load_hour_known_after_as_of_never_anchors_the_forecast(
     task: TaskDefinition, runtime: TaskRuntime, model: TaskModel, test_repo: TimeSeriesRepository
 ) -> None:
-    """Hour ANCHOR+1 is backfilled 50 minutes after as_of: the anchor known at as_of is ANCHOR."""
+    """Hour ANCHOR+1 becomes known 50 minutes after as_of: the anchor known at as_of is ANCHOR."""
     as_of = ANCHOR + pd.Timedelta(hours=1, minutes=20)
-    backfill = HourlyActualLoadStore(
-        test_repo.engine, clock=lambda: as_of + pd.Timedelta(minutes=50)
+    write_derived_load(
+        test_repo.engine,
+        pd.DataFrame({"datetime": [ANCHOR + pd.Timedelta(hours=1)], "load_mw": [3e4]}),
+        known_at=as_of + pd.Timedelta(minutes=50),
     )
-    backfill.write(pd.DataFrame({"datetime": [ANCHOR + pd.Timedelta(hours=1)], "load_mw": [3e4]}))
 
     outcome = predict_task(task, model, runtime, as_of=as_of, horizon_hours=HORIZON_HOURS)
 

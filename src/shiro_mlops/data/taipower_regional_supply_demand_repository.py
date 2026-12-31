@@ -13,6 +13,7 @@ from shiro_mlops.data.fetched_table import FetchedTable
 from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
 from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
+    KnownRegionalSupplyDemandSnapshot,
     TaipowerRegionalSupplyDemandSnapshot,
 )
 
@@ -105,8 +106,11 @@ class TaipowerRegionalSupplyDemandRepository:
 
     def fetch_by_source_time(
         self, start_time: datetime, end_time: datetime
-    ) -> list[TaipowerRegionalSupplyDemandSnapshot]:
-        """Fetch snapshots whose Taiwan-local source_time is in [start_time, end_time)."""
+    ) -> list[KnownRegionalSupplyDemandSnapshot]:
+        """Fetch snapshots whose Taiwan-local source_time is in [start_time, end_time).
+
+        Each carries the instant it became known, stored as ``created_at``.
+        """
         window = half_open_window("source_time", start_time, end_time)
         query = text(
             f"""
@@ -118,7 +122,12 @@ class TaipowerRegionalSupplyDemandRepository:
 
         with self.engine.connect() as conn:
             rows = conn.execute(query, window.params).mappings().all()
-        return [_row_to_snapshot(row) for row in rows]
+        return [
+            KnownRegionalSupplyDemandSnapshot(
+                **vars(_row_to_snapshot(row)), known_at=_required_instant(row, "created_at")
+            )
+            for row in rows
+        ]
 
 
 _SELECT_SNAPSHOT_COLUMNS = """
@@ -128,7 +137,8 @@ _SELECT_SNAPSHOT_COLUMNS = """
         source_time,
         generation_wan_kw,
         load_wan_kw,
-        raw_payload
+        raw_payload,
+        created_at
     FROM raw_taipower_regional_supply_demand_snapshot
 """
 

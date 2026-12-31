@@ -63,7 +63,12 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - 綁定參數一律為帶時區的 UTC，寫入 `TIMESTAMPTZ` 因此不依賴 session `TimeZone`。此規則只適用於應用程式寫入的時刻欄位；DDL 預設值（下一條沒有列出的表的 `created_at`）與 `legacy_cwa_weather` 不在此列，讀回時無時區的儲存值視為 UTC。
   - **知悉時間**（GLOSSARY 知悉時間，[ADR-0018 §2.1](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#21-point-in-time-語意)）：記在 `created_at`，由程式明確寫入，不依賴 DDL 預設值。
     - **八張擷取資料表**（下述「擷取資料表的寫入規則」）：產出這一列的各回應中最早的抓取時刻。
-    - **`raw_taipower_load`**：`HourlyActualLoadStore` 以建構時注入的 `clock`（預設為當下的台灣本地時間，`TimeSeriesRepository(clock=...)` 傳入）寫入，同一次寫入的列共用一個值；覆寫既有的列不改寫 `created_at`，所以它是首次寫入時間，`tests/unit/test_knowledge_time.py` 以覆寫鎖住此前提。
+    - **`raw_taipower_load`**：由推算規則算出，不取寫入時刻，見下一條。
+  - **全台逐時實際負載的知悉時間**：由 `derive_hourly_actual_load` 與 `load_mw` 一起算出，只取決於區域快照表的內容，與何時推算、推算幾次無關：
+    - 某區在某 `source_time` 的知悉時間，是抓到它的各觀測 slot 的列中最早的 `created_at`；樣本（§1 的有效樣本）的知悉時間是四區中最晚者，也就是四區到齊的時刻。同一 `source_time` 的值仍取最晚的 slot，兩者分開判定。
+    - 小時的 `created_at` 是所用樣本中最晚的知悉時間，且不早於該小時結束。樣本都在該小時結束前抓到時，它等於該小時結束。
+    - 快照列的 `created_at` 為 `NULL` 時視為儲存損毀並失敗。
+    - 推算結果以 `known_at` 欄（台灣本地時間）帶著知悉時間；`HourlyActualLoadStore` 的每一種寫入都取這一欄，缺欄或空值時失敗，不以當下時刻代替。
   - **以知悉時間讀取**：預測輸入的讀取有必填的關鍵字參數 `known_by`，只取 `created_at <= known_by` 的列：`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`、`CWAWeatherStore.fetch_cwa_forecast_rows`、`CWAWeatherStore.fetch_cwa_station_observations` 與包裝後者的 `fetch_weather_range`。`known_by=None` 明示讀取全部的列（取最終值），供訓練、排程推算與擷取檢查使用；漏傳 `known_by` 在型別檢查與執行時都會失敗。條件由 `shiro_mlops.core.storage_time.known_by_condition` 產生，同一段 SQL 在 TimescaleDB 與 SQLite 都成立。runner 與 `resolve_weather` 的傳法見 [ML 任務 §3](ml-tasks.md#3-runnertasksrunnerpy)。`CWAWeatherStore.first_forecast_known_at()` 回傳 `raw_cwa_forecast_release` 最早的 `created_at`（沒有預報版本時為 `None`），標準回測以它界定可用起點（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）。
   - NOT NULL 時刻欄位讀到 `NULL` 視為儲存損毀並失敗，不以查詢條件代填；nullable 時刻欄位讀回 `None`。
   - SQLite 只用於測試，時刻以文字保存為單一形式 `YYYY-MM-DD HH:MM:SS[.ffffff]+00:00`（小數秒僅在非零時出現），字串比較、排序與跨表等值 join 因此與 TimescaleDB 的時刻比較一致。測試環境註冊的 SQLite adapter 拒絕無時區或非 UTC 的 datetime 綁定，繞過 `shiro_mlops.core.storage_time` 的寫入或查詢會直接失敗。
@@ -84,10 +89,10 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `subject` (VARCHAR(64), NOT NULL)：預測對象識別碼；全台逐時實際負載為 `nationwide`。
      - `load_mw` (DOUBLE PRECISION, NOT NULL)
      - `source` (VARCHAR(32), NOT NULL)：推算來源；目前唯一值為 `regional_snapshot_sum`。
-     - `created_at` (TIMESTAMPTZ DEFAULT NOW())：知悉時間，由 store 明確寫入，重算覆寫時不變。一次性補推的小時在補推之前的起點上仍屬未知。
+     - `created_at` (TIMESTAMPTZ DEFAULT NOW())：知悉時間，由該小時所用樣本的知悉時間推算（規則見上方「全台逐時實際負載的知悉時間」），每次寫入都重新計算並覆寫。較早的版本記首次寫入時刻，這些列在排程重算或歷史重算之前保留舊值。
      - **預測對象遷移**：ADR-0009 之前的資料庫以 `location = 'Taipei'` 保存全台負載。遷移 `0003_migrate_taipower_load_subject` 在單一交易內將 `location` 改名為 `subject`，並把 `Taipei` 列改為 `nationwide`；已遷移的資料庫不改動任何列。新建資料庫直接採 `subject`。升級順序見[遷移全台負載預測對象](../how-to/migrate-load-subject-to-nationwide.md)。
      - 啟用推算前須確認並清除 d015046 時期留下的資料列，不得與推算序列混用。既有資料庫升級時只補上可為 `NULL` 的 `source`，不改寫或刪除任何列；`source IS NULL` 即 d015046 時期資料列。清除與補上 `NOT NULL` 由操作人員依[移除 d015046 時期舊負載資料列](../how-to/remove-legacy-d015046-load-rows.md)執行後，才開啟 `hourly_actual_load_schedule`。約束是否已補上由 container smoke check 的 `raw_taipower_load source constraint` 回報（[Dagster 排程規格](dagster-schedules.md)）。
-     - **存取**：由全台逐時實際負載 store（`src/shiro_mlops/data/hourly_actual_load_store.py` 的 `HourlyActualLoadStore`）擁有。寫入的每一列由 store 固定帶推算來源；推算序列以台灣本地半開窗 `[start, end)` 讀取，最新推算小時、推算序列與累積盤點都只含推算來源的列，舊列只計入累積盤點的 `legacy_rows`。排程推算以 upsert 更新重算的小時；區間補推只寫入尚無任何列（不論來源）的小時，由 `ON CONFLICT DO NOTHING` 保證不覆寫既有列。推算來源常數 `REGIONAL_SNAPSHOT_SUM_SOURCE` 只在 store 定義。store 以外只有 schema 初始化與遷移、營運資料檢視器的逐時負載資料集定義與預報實績 join（`src/shiro_mlops/data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs`）讀寫此表，後兩者以 store 的常數綁定口徑條件；`tests/unit/test_hourly_actual_load_ownership.py` 掃描 `src/`、`scripts/` 與 `lab/` 檢查此邊界。
+     - **存取**：由全台逐時實際負載 store（`src/shiro_mlops/data/hourly_actual_load_store.py` 的 `HourlyActualLoadStore`）擁有。寫入的每一列由 store 固定帶推算來源；推算序列以台灣本地半開窗 `[start, end)` 讀取，最新推算小時、推算序列與累積盤點都只含推算來源的列，舊列只計入累積盤點的 `legacy_rows`。排程推算以 upsert 更新重算的小時；區間補推只寫入尚無任何列（不論來源）的小時，由 `ON CONFLICT DO NOTHING` 保證不覆寫既有列。歷史重算（`recompute_stored`，入口為 `scripts/rederive_hourly_actual_load.py --recompute-existing`）相反，只重算指定範圍內已存在的推算來源列，改寫 `load_mw` 與 `created_at`：沒有快照或有效樣本不足的小時保留原樣並列出，其他來源與 `source IS NULL` 的列不動，也不新增小時；重複執行不再改變任何列。推算來源常數 `REGIONAL_SNAPSHOT_SUM_SOURCE` 只在 store 定義。store 以外只有 schema 初始化與遷移、營運資料檢視器的逐時負載資料集定義與預報實績 join（`src/shiro_mlops/data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs`）讀寫此表，後兩者以 store 的常數綁定口徑條件；`tests/unit/test_hourly_actual_load_ownership.py` 掃描 `src/`、`scripts/` 與 `lab/` 檢查此邊界。
      - **Constraint**: `PRIMARY KEY (time, subject)`
      - **Hypertable**: `create_hypertable('raw_taipower_load', 'time')`
   2. `raw_cwa_observation_batch`:
