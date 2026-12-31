@@ -23,7 +23,6 @@ from shiro_mlops.freeze import (
     open_freeze_regional_supply_demand,
     read_freeze_manifest,
 )
-from shiro_mlops.raw_import.object_sources import MirrorWriteError
 from shiro_mlops.raw_import.run_start import RETRY_WAIT_SECONDS
 from shiro_mlops.raw_import.status import read_import_records
 from tests.import_states import EVERY_STATE, record_states
@@ -36,7 +35,7 @@ from tests.raw_import_objects import (
     UNITS,
     one_object_of_every_source,
 )
-from tests.run_start_imports import NOT_VERIFIED, ImportingStack
+from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing
 
 
 @pytest.fixture
@@ -64,10 +63,8 @@ def checkout(tmp_path: Path, sqlite_engine: Engine, monkeypatch: pytest.MonkeyPa
 @pytest.fixture
 def stack(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
     """Importing enabled, with one object of every source to import."""
-    stack = ImportingStack()
+    stack = enable_importing(monkeypatch, caller=freeze_module)
     stack.objects.add(*one_object_of_every_source())
-    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
-    monkeypatch.setattr(freeze_module, "import_at_run_start", stack)
     return stack
 
 
@@ -168,13 +165,10 @@ def test_an_unreachable_source_is_retried_before_refusing_and_frozen_once_it_ans
 def test_an_import_that_cannot_run_is_refused_and_marked_as_such_by_the_flag(
     checkout: Path, stack: ImportingStack, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def cannot_keep(_: object) -> None:
-        raise MirrorWriteError("cannot keep an object in the mirror")
-
-    stack.objects.before_read = cannot_keep
+    stack.break_down()
 
     assert main([]) == 1
-    assert "import_failed (cannot keep an object in the mirror)" in capsys.readouterr().err
+    assert "import_failed (cannot keep the object in the mirror)" in capsys.readouterr().err
     assert _files(checkout) == []
 
     assert main(["--allow-unverified"]) == 0

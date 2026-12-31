@@ -22,12 +22,7 @@ def client(
         yield client
 
 
-@pytest.fixture
-def import_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
-
-
-@pytest.mark.usefixtures("import_enabled")
+@pytest.mark.usefixtures("s3_import_mode")
 def test_every_state_is_told_apart_source_by_source(
     client: TestClient, test_repo: TimeSeriesRepository
 ) -> None:
@@ -96,7 +91,7 @@ def test_a_stack_that_does_not_import_has_no_states_even_if_rows_remain(
     assert client.get("/data/status").json()["imports"] is None
 
 
-@pytest.mark.usefixtures("import_enabled")
+@pytest.mark.usefixtures("s3_import_mode")
 def test_an_enabled_stack_that_never_imported_lists_every_source(client: TestClient) -> None:
     imports = client.get("/data/status").json()["imports"]
 

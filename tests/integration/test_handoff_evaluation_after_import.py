@@ -32,7 +32,7 @@ from tests.helpers import (
     write_desired_state,
 )
 from tests.raw_import_objects import FORECAST_089, REGIONS, UNITS, one_object_of_every_source
-from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing, states
+from tests.run_start_imports import NOT_VERIFIED, ImportingStack, states
 
 TASK = DYNAMIC_HORIZON_FORECAST
 EARLIER = datetime(2026, 12, 2, 9, 0)
@@ -49,10 +49,9 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
-    stack = enable_importing(monkeypatch)
-    stack.objects.add(*one_object_of_every_source())
-    return stack
+def importing(importing: ImportingStack) -> ImportingStack:
+    importing.objects.add(*one_object_of_every_source())
+    return importing
 
 
 @pytest.fixture

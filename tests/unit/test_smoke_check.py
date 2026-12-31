@@ -101,11 +101,6 @@ def test_stopped_schedule_fails_with_instruction() -> None:
     assert "not running" in failed[0].detail
 
 
-@pytest.fixture
-def s3_import_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
-
-
 DIRECT_INGESTION_SCHEDULES = {
     "taipower_supply_demand_snapshot_schedule",
     "cwa_observation_ingestion_job_schedule",

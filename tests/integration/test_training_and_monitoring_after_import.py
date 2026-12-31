@@ -44,7 +44,7 @@ from tests.raw_import_objects import (
     UNITS,
     one_object_of_every_source,
 )
-from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing, states
+from tests.run_start_imports import NOT_VERIFIED, ImportingStack, states
 
 LOAD_PATTERN_ANOMALY = "load_pattern_anomaly"
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
@@ -52,10 +52,9 @@ HOURS = 24 * 28
 
 
 @pytest.fixture
-def importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
-    stack = enable_importing(monkeypatch)
-    stack.objects.add(*one_object_of_every_source())
-    return stack
+def importing(importing: ImportingStack) -> ImportingStack:
+    importing.objects.add(*one_object_of_every_source())
+    return importing
 
 
 @pytest.fixture

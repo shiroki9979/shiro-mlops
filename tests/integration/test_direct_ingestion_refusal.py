@@ -11,7 +11,6 @@ import pandas as pd
 import pytest
 from dagster import AssetsDefinition, DagsterEventType, materialize
 
-from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
@@ -93,11 +92,6 @@ INGESTIONS = [
     ),
     DirectIngestion(raw_cwa_township_forecast, CWA_SOURCE, _forecast_source),
 ]
-
-
-@pytest.fixture
-def s3_import_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
 
 
 @pytest.mark.usefixtures("s3_import_mode")

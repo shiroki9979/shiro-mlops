@@ -7,9 +7,12 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from dagster import build_op_context
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.pipelines.run_start_import import import_before_reading
 from shiro_mlops.raw_import.lock import Deadline, import_lock
 from shiro_mlops.raw_import.object_sources import MirrorWriteError
 from shiro_mlops.raw_import.run_start import (
@@ -33,10 +36,7 @@ TODAY = date(2026, 12, 20)
 NOW = datetime(2026, 12, 20, 9, 5)
 READS = (REGIONS, OBSERVATIONS)
 
-
-@pytest.fixture(autouse=True)
-def bucket(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
+pytestmark = pytest.mark.usefixtures("s3_import_mode")
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def _import(
     time_limit: timedelta | None = None,
 ) -> RunStartImport:
     waiting = waiting or Waiting()
-    imported = import_at_run_start(
+    return import_at_run_start(
         engine,
         reads=reads,
         full_comparison_day=day,
@@ -65,15 +65,6 @@ def _import(
         sleep=waiting.sleep,
         monotonic=waiting.monotonic,
     )
-    assert imported is not None
-    return imported
-
-
-def _change_an_object(objects: FakeObjects, source_id: str) -> None:
-    """Make the listing disagree with the ledger, as an overwritten object would."""
-    [key] = [key for key in objects.objects if key.startswith(f"source={source_id}/")]
-    stored = objects.objects[key]
-    objects.objects[key] = type(stored)(stored.body + b"\0", stored.metadata)
 
 
 def test_nothing_is_imported_and_no_client_is_built_unless_importing_is_enabled(
@@ -82,7 +73,14 @@ def test_nothing_is_imported_and_no_client_is_built_unless_importing_is_enabled(
     monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "")
     monkeypatch.setattr("boto3.client", lambda *args, **kwargs: pytest.fail("built a client"))
 
-    assert import_at_run_start(sqlite_engine, reads=READS, full_comparison_day=TODAY) is None
+    imported = import_before_reading(
+        build_op_context(),
+        TimeSeriesRepository(sqlite_engine, auto_init=False),
+        reads=READS,
+        full_comparison_as_of=NOW,
+    )
+
+    assert imported is None
     assert {r.status for r in read_import_records(sqlite_engine).values()} == {None}
 
 
@@ -138,7 +136,7 @@ def test_an_inconsistent_source_is_not_tried_again(
     sqlite_engine: Engine, objects: FakeObjects
 ) -> None:
     _import(sqlite_engine, objects)
-    _change_an_object(objects, OBSERVATIONS)
+    objects.overwrite(OBSERVATIONS)
     waiting = Waiting()
 
     imported = _import(sqlite_engine, objects, waiting)
@@ -245,7 +243,6 @@ def test_a_missing_key_fails_the_import_without_failing_the_caller(
         sqlite_engine, reads=READS, full_comparison_day=TODAY, sleep=pytest.fail
     )
 
-    assert imported is not None
     [attempt] = imported.attempts
     assert attempt.outcome is AttemptOutcome.FAILED
     assert [u.failure for u in imported.unverified()] == [ImportFailure.IMPORT_FAILED] * 2

@@ -41,7 +41,7 @@ from tests.raw_import_objects import (
     one_object_of_every_source,
     raw_object,
 )
-from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing, states
+from tests.run_start_imports import NOT_VERIFIED, ImportingStack, states
 
 LOAD_ANCHOR = datetime(2026, 11, 20, 9, 0)
 ISSUED_AT = datetime(2026, 11, 20, 10, 15)
@@ -51,11 +51,6 @@ FETCHED = datetime(2026, 11, 20, 2, 10, 5, tzinfo=UTC)
 """10:10:05 in Taiwan, five minutes before the issue."""
 HISTORY_FETCHED = datetime(2026, 11, 20, 10, 9, 5)
 LATEST = datetime(2026, 11, 20, 10, 10, 5)
-
-
-@pytest.fixture
-def importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
-    return enable_importing(monkeypatch)
 
 
 @pytest.fixture

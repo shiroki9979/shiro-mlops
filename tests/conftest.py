@@ -124,6 +124,12 @@ def isolate_forecast_view_upload_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def s3_import_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stack that imports raw responses: the bucket is set, and nothing but its name."""
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
+
+
+@pytest.fixture
 def min_hours(monkeypatch: pytest.MonkeyPatch) -> int:
     """Lower every deployed task's training accumulation threshold and return the value."""
     for task_id in deployed_tasks():
