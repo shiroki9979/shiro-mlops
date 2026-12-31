@@ -246,7 +246,7 @@ def load_observed_weather(
     """Observed weighted weather over the task's reference points, limited to its weather fields.
 
     An hour that any reference point did not observe has no weighted value (ADR-0012).
-    Only observations written by ``known_by`` count; ``None`` counts every observation.
+    Only observations known by ``known_by`` count; ``None`` counts every observation.
     """
     weather = require_training(task).weather
     points = _observed_points(weather, runtime, start=start, end=end, known_by=known_by)
@@ -261,7 +261,7 @@ def _observed_points(
     end: datetime | None,
     known_by: datetime | None,
 ) -> list[PointWeather]:
-    """Each reference point's own observations of the weather fields written by ``known_by``."""
+    """Each reference point's own observations of the weather fields known by ``known_by``."""
     points = []
     for point in weather.reference_points:
         observed = runtime.cwa_weather.fetch_weather_range(
@@ -598,7 +598,7 @@ def _latest_target(
     *,
     known_by: datetime | None,
 ) -> HourlyLoadObservation:
-    """The newest derived target hour at or before ``as_of`` and written by ``known_by``.
+    """The newest derived target hour at or before ``as_of`` and known by ``known_by``.
 
     Its absence has no substitute.
     """
