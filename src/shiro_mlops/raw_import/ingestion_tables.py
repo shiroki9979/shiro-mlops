@@ -35,4 +35,5 @@ def clear_ingestion_tables(conn: Connection) -> None:
         return
     # WHY-NOT(INGESTION_TABLES): never truncated with CASCADE, which would also empty any
     # table that comes to reference one of these.
-    conn.execute(text(f"TRUNCATE {', '.join(INGESTION_TABLES)}"))
+    tables = ", ".join(INGESTION_TABLES)
+    conn.execute(text(f"TRUNCATE {tables}"))
