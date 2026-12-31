@@ -556,3 +556,21 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 - **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
 - **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
+
+## 8. 地端自產資料的備份
+
+`src/shiro_mlops/backup.py` 把只存在主機上的資料備份到資料層的備份 bucket（[ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)）。執行時機見 [Dagster 排程](dagster-schedules.md)第 14 項，bucket 的保護與過期規則見 [Terraform state 與部署權責](terraform-state-and-deployment.md#備份-bucket)，還原步驟見[還原指南](../how-to/restore-on-prem-backup.md)。
+
+| key | 內容 | 期限 |
+| :--- | :--- | :--- |
+| `dumps/daily/<時刻>.dump` | 整個資料庫的 `pg_dump` custom format，不以 `--table` 挑表 | 35 天 |
+| `dumps/daily/<時刻>.json` | 該份 dump 的伺服器版本：`{"postgresql": "15.18", "timescaledb": "2.28.3"}` | 與 dump 相同 |
+| `dumps/monthly/<時刻>.dump`、`.json` | 當月第一份成功的每日 dump，內容與檔名都相同 | 365 天 |
+| `files/<相對於 DATA_DIR 的路徑>` | `models/`、`handoffs/` 與 `lab/freezes/` 的檔案，例如 `files/models/<task_id>/<sha256>/declaration.json` | 不過期 |
+
+- **時刻**：開始備份的台灣本地時間，格式 `YYYY-MM-DDTHHMMSS`，例如 `2027-01-03T044500`。月份也以它判定；`dumps/monthly/` 已有當月的 `.dump` 時不再寫。
+- **順序**：先存 dump 再上傳檔案，dump 的紀錄指到的模型因此都在備份裡。每份 dump 的 `.json` 先寫，所以 bucket 裡的 dump 必定查得到版本。
+- **略過的檔案**：三個目錄的第一層中以 `.` 開頭的項目，即模型儲存的鎖檔與暫存目錄、凍結進行中的 `.partial`。模型目錄之內以 `.` 開頭的檔案屬於模型的雜湊，照樣備份。
+- **只新增**：這些檔案寫入後不再改變，所以只比對 key，bucket 已有的不重傳。本機刪除的檔案仍留在 bucket。
+- **條件寫入**：每個物件都以單次 `PutObject` 帶 `If-None-Match: *` 建立。檔案的 key 已存在（412）視為已備份；dump 的 key 已存在則失敗，除非是 botocore 重送時遇到自己先前寫入的物件。409 一律失敗，因為另一個寫入的結果還不確定。
+- **大小上限**：S3 的單次 `PutObject` 上限為 5 GB，任何一個檔案超過時該次備份失敗。

@@ -19,11 +19,12 @@
   - CloudFront distribution：經 Origin Access Control（OAC）讀取 bucket 的 `site/` 與 `published/`，含 SPA 改寫函式 `spa-rewrite` 與各 behavior 的 cache policy（配置見[預報檢視的雲端託管 §2](../reference/forecast-view-hosting.md#2-origin-與-behavior)、[§3](../reference/forecast-view-hosting.md#3-distribution-其他設定)）；bucket policy 只授權這個 distribution 讀取這兩個 prefix。
   - AWS Budgets：月實際支出達 5 美元、預測支出達 10 美元時寄 email 警示。
 - **資料層**（`infra/terraform/data/`）：只由人手動 apply。
-  - 資料層使用者（名稱見輸出 `onprem_user_name`）：地端主機在這一層的身分，只能列出與下載原始回應。
+  - 資料層使用者（名稱見輸出 `onprem_user_name`）：地端主機在這一層的身分，只能列出與下載原始回應，以及列出與上傳備份。
   - 原始回應 bucket（名稱見輸出 `raw_responses_bucket_name`）：只寫一次，拒絕覆寫與刪除，物件永不過期。
   - 抓取 Lambda（名稱見輸出 `fetch_function_name`）與六個 EventBridge Scheduler 排程：依來源清單定時抓取外部資料寫進 bucket；log 寫在輸出 `fetch_log_group_name` 的 log group，保留 30 天。
   - 氣象署金鑰：SSM 參數 `/shiro-mlops/data/cwa-api-key`，由人寫入，不由 Terraform 建立。
-  - 各資源的設定與保護見[雲端抓取的資源](../reference/cloud-fetch.md)；備份的資源由之後的票加入。
+  - 各資源的設定與保護見[雲端抓取的資源](../reference/cloud-fetch.md)。
+  - 備份 bucket（名稱見輸出 `backups_bucket_name`）：存放地端自產資料的每日備份，拒絕覆寫，只有資料庫的 dump 會過期（設定見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md#備份-bucket)）。
 
 第 3 節與第 10 節「拆除 bootstrap 層」的指令從 `infra/terraform/bootstrap/` 執行，第 9 節與第 10 節「拆除資料層」從 `infra/terraform/data/` 執行，標明「從 repository 根目錄」的除外；第 4 節以後的其餘指令從 `infra/terraform/` 執行：bucket、使用者與 region 一律以 `terraform output` 從該目錄的 state 取值，不另行手寫。
 
@@ -246,17 +247,32 @@ docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recrea
 
 ## 7. 輪替地端 access key
 
-IAM 使用者最多同時有兩把 access key，輪替時先建新 key、確認可用後再停用舊 key：
+地端主機有兩把 key，都在主機的 `.env`：
 
-1. **建立新 key**：以第 6 節的 `create-access-key` 指令建立。
+| key | IAM 使用者 | `.env` 的變數 | 指令的執行目錄 |
+| :--- | :--- | :--- | :--- |
+| 上傳預報檢視 | 輸出 `onprem_publisher_user_name` | `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` | `infra/terraform/` |
+| 資料層 | 輸出 `onprem_user_name` | `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` | `infra/terraform/data/` |
 
-2. **更新地端 `.env`**：換上新的 `AWS_ACCESS_KEY_ID` 與 `AWS_SECRET_ACCESS_KEY`，重建執行匯出的 `dagster-webserver` 容器（`restart` 不會重新讀取 `.env`），確認下一次每小時匯出成功上傳（地端 Dagster 執行紀錄無錯誤）：
+**每年輪替一次**，兩把一起換，與[還原備份](restore-on-prem-backup.md)的年度演練同時進行。主機更換、送修或報廢時立即輪替；懷疑外洩時見本節最後一段。
+
+IAM 使用者最多同時有兩把 access key，新舊 key 並存時憑證不中斷。步驟 1、4、5 對兩個使用者各做一次；下列指令以上傳預報檢視的使用者為例，輪替資料層的 key 時換成 `onprem_user_name`，並在 `infra/terraform/data/` 執行：
+
+1. **建立新 key**：上傳預報檢視的 key 以第 6 節的 `create-access-key` 指令建立，資料層的 key 以第 9 節「建立資料層使用者的 access key」的指令建立。把新的值寫入地端 `.env`。
+
+2. **重建容器**：重建 `dagster-webserver` 容器才會讀入新的 `.env`（`restart` 不會重新讀取），但會打斷執行中的 run。先在地端 Dagster 的 **Runs** 頁面確認沒有執行中的 run，並避開每小時第 35 分的匯出、00:00–01:00 的每日訓練與 04:45 的每日備份，再從專案根目錄執行：
 
    ```bash
    docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate dagster-webserver
    ```
 
-3. **停用舊 key**：列出 key，找出舊的 `AccessKeyId` 並停用：
+3. **確認新 key 可用**：手動備份一次，指令應以結束碼 `0` 結束；再等下一次每小時的匯出，`forecast_view_export` 的 materialization metadata `uploaded_to_s3` 應為 `true`：
+
+   ```bash
+   make backup
+   ```
+
+4. **停用舊 key**：列出 key，找出舊的 `AccessKeyId` 並停用：
 
    ```bash
    aws iam list-access-keys \
@@ -266,7 +282,7 @@ IAM 使用者最多同時有兩把 access key，輪替時先建新 key、確認�
      --access-key-id <舊 AccessKeyId> --status Inactive
    ```
 
-4. **刪除舊 key**：觀察一段時間確認沒有服務仍使用舊 key 後刪除：
+5. **刪除舊 key**：觀察至少一次每日備份與每小時的匯出，確認沒有服務仍使用舊 key 後刪除：
 
    ```bash
    aws iam delete-access-key \
@@ -274,7 +290,7 @@ IAM 使用者最多同時有兩把 access key，輪替時先建新 key、確認�
      --access-key-id <舊 AccessKeyId>
    ```
 
-懷疑 key 外洩時，依步驟 3、4 直接停用並刪除外洩的 key，再依第 6 節建立新 key。外洩的影響範圍與復原方式見 [ADR-0015 §2.3](../adr/0015-publish-forecast-view-as-static-precomputed-output.md#23-地端到雲端的匯出)。
+懷疑 key 外洩時順序相反：先依步驟 4 停用外洩的 key，再依步驟 1 至 3 換上新 key，最後依步驟 5 刪除；期間的匯出上傳與備份會失敗。兩把 key 在同一份 `.env`，主機遭入侵時兩把都要處理。上傳預報檢視的 key 外洩的影響與復原方式見 [ADR-0015 §2.3](../adr/0015-publish-forecast-view-as-static-precomputed-output.md#23-地端到雲端的匯出)，資料層的 key 見 [ADR-0021 §3](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#3-consequences)。
 
 ---
 
@@ -403,14 +419,51 @@ bucket policy 對所有身分拒絕刪除物件與物件版本，管理員也不
 
 ### 建立資料層使用者的 access key
 
-access key 由人以 AWS CLI 建立，不經 Terraform，key 因此不進 state。現在沒有程式讀取這把 key，等第一張需要它的票上線時才建立；寫入 `.env` 的變數與確認權限的步驟由那張票補在本節。以第 2 節的管理員短期憑證，在 `infra/terraform/data/` 執行：
+地端的每日備份以這把 key 上傳。access key 由人以 AWS CLI 建立，不經 Terraform，key 因此不進 state。以第 2 節的管理員短期憑證，在 `infra/terraform/data/` 執行：
 
 ```bash
 aws iam create-access-key \
   --user-name "$(terraform output -raw onprem_user_name)"
 ```
 
-回傳的 `AccessKeyId` 與 `SecretAccessKey` 只寫入地端主機的 `.env`（勿提交）。
+把回傳的 `AccessKeyId` 與 `SecretAccessKey` 寫入地端主機的 `.env`（勿提交），`BACKUP_S3_BUCKET` 填 `terraform output -raw backups_bucket_name` 的值。`BACKUP_S3_BUCKET` 留空時不備份；填了它卻缺任一個 key 時，備份會失敗：
+
+```dotenv
+BACKUP_S3_BUCKET=<backups_bucket_name 輸出值>
+DATA_AWS_ACCESS_KEY_ID=<AccessKeyId>
+DATA_AWS_SECRET_ACCESS_KEY=<SecretAccessKey>
+```
+
+確認 key 只能新增備份。以新 key 依序執行四個指令：第一個應成功並印出 `ETag`；第二個寫入同一個 key，應回 `PreconditionFailed`；第三個不帶條件標頭，第四個讀取，都應回 `AccessDenied`：
+
+```bash
+BUCKET="$(terraform output -raw backups_bucket_name)"
+echo '{}' > /tmp/probe.json
+export AWS_ACCESS_KEY_ID=<AccessKeyId> AWS_SECRET_ACCESS_KEY=<SecretAccessKey>
+aws s3api put-object --bucket "$BUCKET" --key probe.json --body /tmp/probe.json --if-none-match '*'
+aws s3api put-object --bucket "$BUCKET" --key probe.json --body /tmp/probe.json --if-none-match '*'
+aws s3api put-object --bucket "$BUCKET" --key probe-2.json --body /tmp/probe.json
+aws s3api get-object --bucket "$BUCKET" --key probe.json /tmp/probe-read.json
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+```
+
+以環境變數設定的 key 優先於 `AWS_PROFILE`，`unset` 之後恢復使用管理員憑證。以管理員憑證刪除 `probe.json` 的版本：
+
+```bash
+aws s3api delete-object --bucket "$BUCKET" --key probe.json \
+  --version-id "$(aws s3api list-object-versions --bucket "$BUCKET" --prefix probe.json \
+    --query 'Versions[0].VersionId' --output text)"
+```
+
+最後在地端專案根目錄重建 `dagster-webserver` 容器，在 Dagster UI 開啟 `on_prem_backup_schedule`，並手動備份一次：
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate dagster-webserver
+make backup
+make smoke-check
+```
+
+`make backup` 的輸出應有一行 `stored dumps/daily/...`，列出 dump 的大小與上傳的檔案數；smoke check 的 `on-prem backup` 應為 `PASS`。
 
 ---
 
@@ -420,7 +473,7 @@ aws iam create-access-key \
 
 ### 拆除資料層
 
-從 `infra/terraform/data/` 執行。原始回應 bucket 是抓取結果唯一的一份，拆除會永久刪除所有原始回應；確認不再需要後才執行。資料層之後加入的 bucket 若有刪除保護或尚有物件，依那些票補在本節的步驟先處理。
+從 `infra/terraform/data/` 執行。原始回應 bucket 是抓取結果唯一的一份，拆除會永久刪除所有原始回應；備份 bucket 存放地端自產資料在主機以外唯一的一份。確認兩者都不再需要後才執行。
 
 1. **以 S3 backend 初始化**：在這個目錄還沒以 S3 backend 初始化過時（例如新的 clone）：
 
@@ -454,9 +507,20 @@ aws iam create-access-key \
 
    銷毀排程後已排入的執行與 Lambda 的非同步重送仍可能寫入，事件最多保留 10 分鐘、每次執行最多約 9 分鐘，因此銷毀排程後等 20 分鐘再清空。清空後再執行一次 `list-object-versions`，應沒有任何輸出。
 
-4. **解除 `prevent_destroy`**：bucket 設有 `prevent_destroy`，任何會刪除它的 plan 都失敗。在本機把 `raw_responses.tf` 中 `aws_s3_bucket.raw_responses` 的 `prevent_destroy = true` 改為 `false`；這個修改只為這次拆除，不提交。
+4. **清空備份 bucket**：步驟 2 已刪除地端的 key，不會再有新的備份。它的 bucket policy 不擋刪除，直接逐一刪除所有物件版本與 delete marker：
 
-5. **銷毀資源**：
+   ```bash
+   BUCKET="$(terraform output -raw backups_bucket_name)"
+   aws s3api list-object-versions --bucket "$BUCKET" \
+       --query '[Versions, DeleteMarkers][][].[Key, VersionId]' --output text |
+     while read -r key version; do
+       aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
+     done
+   ```
+
+5. **解除 `prevent_destroy`**：兩個 bucket 都設有 `prevent_destroy`，任何會刪除它們的 plan 都失敗。在本機把 `raw_responses.tf` 中 `aws_s3_bucket.raw_responses` 與 `backups.tf` 中 `aws_s3_bucket.backups` 的 `prevent_destroy = true` 改為 `false`；這個修改只為這次拆除，不提交。
+
+6. **銷毀資源**：
 
    ```bash
    terraform destroy
@@ -466,7 +530,7 @@ aws iam create-access-key \
 
 從 `infra/terraform/` 執行：
 
-1. **刪除地端 access key**：Terraform 不管理 access key，使用者仍有 key 時 `terraform destroy` 無法刪除該使用者。以第 7 節步驟 3 的 `list-access-keys` 列出所有 key，再以步驟 4 的 `delete-access-key` 逐一刪除。
+1. **刪除地端 access key**：Terraform 不管理 access key，使用者仍有 key 時 `terraform destroy` 無法刪除該使用者。以第 7 節步驟 4 的 `list-access-keys` 列出所有 key，再以步驟 5 的 `delete-access-key` 逐一刪除。
 
 2. **銷毀資源**：
 
