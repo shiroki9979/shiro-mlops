@@ -78,12 +78,13 @@ docker compose -f docker/docker-compose.yml exec dagster-webserver \
 ...（另外兩個任務相同）
 [WAIT] tick issued_forecast_schedule: would skip: No platform training result of dynamic_horizon_forecast has a gate verdict yet, and no model serves.
 [PASS] raw_taipower_load source constraint: source is NOT NULL, as the data contract requires
+[PASS] on-prem backup: not configured: BACKUP_S3_BUCKET is empty, so nothing is backed up
 [WAIT] dynamic_horizon_forecast serving model: no activation yet, and the API serves no model
 ...（另外兩個任務相同）
-Summary: 27 pass, 17 wait, 0 fail
+Summary: 29 pass, 17 wait, 0 fail
 ```
 
-`WAIT` 表示仍在累積、還沒有現役模型，或發布排程依本指南刻意停用，指令結束碼為 `0`；任何 `FAIL` 都會讓結束碼為 `1`，處理方式見第 6 節。發布排程的兩個項目、預報實績排程與匯出排程不受 `--task` 篩選，與擷取排程相同。
+`WAIT` 表示仍在累積、還沒有現役模型，或發布排程依本指南刻意停用，指令結束碼為 `0`；任何 `FAIL` 都會讓結束碼為 `1`，處理方式見第 6 節。發布排程的兩個項目、預報實績、匯出、平台模型清理與備份排程，以及 `on-prem backup` 不受 `--task` 篩選，與擷取排程相同。
 
 `<task_id> model` 一行回報任務的冷啟動階段，冒號前為階段名稱（判斷順序見 [Dagster 排程](../reference/dagster-schedules.md) 第 1 項）：
 
@@ -160,7 +161,7 @@ Summary: 27 pass, 17 wait, 0 fail
 
 不要以重新訓練處理。不見的是平台模型時，訓練的對手就是這一份，run 會失敗。
 
-1. 看訊息裡的目錄決定還原來源：`data/models/<task_id>/` 是平台訓練的模型，做第 2 步；`data/handoffs/<task_id>/` 是模型交付包，做第 3 步。有[備份](../reference/data-contracts.md#8-地端自產資料的備份)時，兩種都可以改以管理員短期憑證從備份 bucket 下載同一個目錄（`files/models/<task_id>/<sha256>/` 或 `files/handoffs/<task_id>/<sha256>/`），放回主機的 `data/` 下，再做第 5 步。
+1. 看訊息裡的目錄決定還原來源：`data/models/<task_id>/` 是平台訓練的模型，做第 2 步；`data/handoffs/<task_id>/` 是模型交付包，做第 3 步。有[備份](../reference/data-contracts.md#8-地端自產資料的備份)時，兩種都可以改以管理員短期憑證從備份 bucket 取回同一個目錄（`files/models/<task_id>/<sha256>/` 或 `files/handoffs/<task_id>/<sha256>/`），依[還原指南 §5](restore-on-prem-backup.md#5-放回檔案) 放回，再做第 5 步。
 2. **平台訓練的模型**：每次訓練都把成品記錄在 MLflow。在專案根目錄執行下列指令，把第一行的 `<task_id>` 與 `<sha256>` 換成訊息裡的值。它由新到舊下載該任務各次訓練的成品，只在目錄雜湊等於 `<sha256>` 時存回：
 
    ```bash

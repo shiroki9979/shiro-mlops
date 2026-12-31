@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -24,31 +23,9 @@ from shiro_mlops.backup import (
 )
 from shiro_mlops.core.config import Settings
 from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
-from tests.backup_fakes import FakeBackupBucket, client_error
+from tests.backup_fakes import FakeBackupBucket, backup_into, client_error
 
 NOW = datetime(2027, 1, 3, 4, 45)
-VERSIONS = DatabaseVersions(postgresql="15.17", timescaledb="2.28.3")
-
-
-def _dump(target: Path) -> DatabaseVersions:
-    target.write_bytes(b"PGDMP")
-    return VERSIONS
-
-
-def _settings(data_dir: Path, bucket: FakeBackupBucket) -> Settings:
-    return Settings(_env_file=None, DATA_DIR=data_dir, BACKUP_S3_BUCKET=bucket.name)
-
-
-def _backup(
-    data_dir: Path,
-    bucket: FakeBackupBucket,
-    *,
-    dump: Callable[[Path], DatabaseVersions] = _dump,
-    now: datetime = NOW,
-) -> OnPremBackup:
-    return OnPremBackup(
-        _settings(data_dir, bucket), client=bucket, dump_database=dump, clock=lambda: now
-    )
 
 
 def _write(path: Path, content: bytes = b"content") -> None:
@@ -68,7 +45,7 @@ def test_the_dump_is_stored_with_its_versions_before_the_files(
     _write(tmp_path / "handoffs" / "task" / "def" / "native" / "model.txt", b"handed off")
     _write(tmp_path / "lab" / "freezes" / "2027-01-01T03:00:00.sqlite", b"frozen")
 
-    _backup(tmp_path, bucket).run()
+    backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
     assert bucket.objects["dumps/daily/2027-01-03T044500.dump"] == b"PGDMP"
     assert json.loads(bucket.objects["dumps/daily/2027-01-03T044500.json"]) == {
@@ -90,12 +67,12 @@ def test_files_the_bucket_holds_are_not_uploaded_again(
     """The bucket lists in pages, so the check must read past the first."""
     for name in ("a", "b", "c", "d", "e"):
         _write(tmp_path / "models" / "task" / name / "model.txt")
-    _backup(tmp_path, bucket).run()
+    backup_into(bucket, tmp_path, clock=lambda: NOW).run()
     _write(tmp_path / "models" / "task" / "new" / "model.txt")
     held = set(bucket.keys("files/"))
     bucket.refusals = dict.fromkeys(held, client_error("InternalError", 500))
 
-    result = _backup(tmp_path, bucket, now=NOW + timedelta(days=1)).run()
+    result = backup_into(bucket, tmp_path, clock=lambda: NOW + timedelta(days=1)).run()
 
     assert set(bucket.keys("files/")) - held == {"files/models/task/new/model.txt"}
     assert result.uploaded_files == 1
@@ -109,7 +86,7 @@ def test_a_file_another_backup_uploads_meanwhile_counts_as_backed_up(
     _write(tmp_path / "models" / "task" / "b" / "model.txt")
     bucket.refusals = {"files/models/task/a/": client_error("PreconditionFailed", 412)}
 
-    result = _backup(tmp_path, bucket).run()
+    result = backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
     assert bucket.keys("files/") == ["files/models/task/b/model.txt"]
     assert result.uploaded_files == 1
@@ -128,7 +105,7 @@ def test_locks_staging_directories_and_unfinished_freezes_are_not_uploaded(
     _write(freezes / ".freeze-x1.json.partial")
     _write(models / "task" / "abc" / ".note")
 
-    _backup(tmp_path, bucket).run()
+    backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
     assert bucket.keys("files/") == ["files/models/task/abc/.note"]
 
@@ -141,7 +118,7 @@ def test_a_failed_dump_uploads_nothing(tmp_path: Path, bucket: FakeBackupBucket)
         raise DatabaseDumpError("connection refused")
 
     with pytest.raises(DatabaseDumpError, match="connection refused"):
-        _backup(tmp_path, bucket, dump=failing).run()
+        backup_into(bucket, tmp_path, dump=failing).run()
 
     assert bucket.objects == {}
 
@@ -154,7 +131,7 @@ def test_a_dump_that_cannot_be_stored_stops_the_backup_before_the_files(
     bucket.refusals = {prefix: client_error("InternalError", 500)}
 
     with pytest.raises(ClientError, match="InternalError"):
-        _backup(tmp_path, bucket).run()
+        backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
     assert bucket.keys("files/") == []
 
@@ -172,17 +149,17 @@ def test_a_file_that_cannot_be_stored_fails_the_backup(
     bucket.refusals = {"files/": refusal}
 
     with pytest.raises(ClientError):
-        _backup(tmp_path, bucket).run()
+        backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
 
 def test_a_dump_key_already_taken_fails_the_backup(
     tmp_path: Path, bucket: FakeBackupBucket
 ) -> None:
     """Unlike a file, a taken dump key holds some other dump."""
-    _backup(tmp_path, bucket).run()
+    backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
     with pytest.raises(BackupKeyTakenError, match="dumps/daily/2027-01-03T044500"):
-        _backup(tmp_path, bucket).run()
+        backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
 
 def test_a_dump_whose_first_send_succeeded_unheard_is_stored(
@@ -191,7 +168,7 @@ def test_a_dump_whose_first_send_succeeded_unheard_is_stored(
     """botocore resent the put, and the object that refuses it is this backup's own."""
     bucket.refusals = {"dumps/daily/": client_error("PreconditionFailed", 412, resends=1)}
 
-    result = _backup(tmp_path, bucket).run()
+    result = backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
     assert result.dump_key == "dumps/daily/2027-01-03T044500.dump"
 
@@ -200,8 +177,8 @@ def test_the_first_dump_of_a_month_is_also_kept_as_the_monthly_one(
     tmp_path: Path, bucket: FakeBackupBucket
 ) -> None:
     for day in (30, 31):
-        _backup(tmp_path, bucket, now=datetime(2027, 1, day, 4, 45)).run()
-    _backup(tmp_path, bucket, now=datetime(2027, 2, 1, 4, 45)).run()
+        backup_into(bucket, tmp_path, clock=lambda: datetime(2027, 1, day, 4, 45)).run()
+    backup_into(bucket, tmp_path, clock=lambda: datetime(2027, 2, 1, 4, 45)).run()
 
     assert bucket.keys("dumps/monthly/") == [
         "dumps/monthly/2027-01-30T044500.json",
@@ -218,9 +195,9 @@ def test_a_month_whose_monthly_dump_failed_midway_gets_one_from_the_next_backup(
     """The versions object alone is no monthly dump."""
     bucket.refusals = {"dumps/monthly/2027-01-03T044500.dump": client_error("InternalError", 500)}
     with pytest.raises(ClientError):
-        _backup(tmp_path, bucket).run()
+        backup_into(bucket, tmp_path, clock=lambda: NOW).run()
 
-    _backup(tmp_path, bucket, now=NOW + timedelta(days=1)).run()
+    backup_into(bucket, tmp_path, clock=lambda: NOW + timedelta(days=1)).run()
 
     assert "dumps/monthly/2027-01-04T044500.dump" in bucket.objects
 
@@ -233,7 +210,7 @@ def test_the_month_is_the_one_in_taiwan(tmp_path: Path, bucket: FakeBackupBucket
         pd.Timestamp, "now", lambda tz=None: instant.tz_convert(tz) if tz else real_now()
     )
 
-    OnPremBackup(_settings(tmp_path, bucket), client=bucket, dump_database=_dump).run()
+    backup_into(bucket, tmp_path).run()
 
     assert "dumps/monthly/2027-02-01T044500.dump" in bucket.objects
 

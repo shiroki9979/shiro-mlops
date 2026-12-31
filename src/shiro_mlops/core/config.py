@@ -88,7 +88,8 @@ class Settings(BaseSettings):
     # aws_region output this must equal. Keep the default in sync with that variable's default.
     AWS_DEFAULT_REGION: str = "ap-northeast-1"
 
-    # WHY-NOT(BACKUP_S3_BUCKET): empty means this stack makes no backup, which is not a failure;
+    # WHY-NOT(BACKUP_S3_BUCKET): AWS_DEFAULT_REGION signs for this bucket too, so it must also equal
+    # the region in infra/terraform/data/main.tf. Empty means this stack makes no backup, which is not a failure;
     # a stack without AWS keeps working (src/shiro_mlops/backup.py).
     BACKUP_S3_BUCKET: str = ""
     # WHY-NOT(DATA_AWS_ACCESS_KEY_ID): separate from AWS_ACCESS_KEY_ID, which may only upload the

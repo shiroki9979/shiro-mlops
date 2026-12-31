@@ -565,7 +565,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | :--- | :--- | :--- |
 | `dumps/daily/<時刻>.dump` | 整個資料庫的 `pg_dump` custom format，不以 `--table` 挑表 | 35 天 |
 | `dumps/daily/<時刻>.json` | 該份 dump 的伺服器版本：`{"postgresql": "15.18", "timescaledb": "2.28.3"}` | 與 dump 相同 |
-| `dumps/monthly/<時刻>.dump`、`.json` | 當月第一份成功的每日 dump，內容與檔名都相同 | 365 天 |
+| `dumps/monthly/<時刻>.dump`、`.json` | 當月第一次存成的每月 dump，與同一次備份的每日 dump 內容與檔名都相同 | 365 天 |
 | `files/<相對於 DATA_DIR 的路徑>` | `models/`、`handoffs/` 與 `lab/freezes/` 的檔案，例如 `files/models/<task_id>/<sha256>/declaration.json` | 不過期 |
 
 - **時刻**：開始備份的台灣本地時間，格式 `YYYY-MM-DDTHHMMSS`，例如 `2027-01-03T044500`。月份也以它判定；`dumps/monthly/` 已有當月的 `.dump` 時不再寫。

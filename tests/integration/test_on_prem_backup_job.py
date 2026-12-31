@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from dagster import DagsterInstance, Definitions, RunRequest, SkipReason, build_schedule_context
 
-from shiro_mlops.backup import DatabaseVersions, OnPremBackup
-from shiro_mlops.core.config import Settings, settings
+from shiro_mlops.backup import DatabaseDumpError, DatabaseVersions, OnPremBackup
+from shiro_mlops.core.config import settings
 from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.on_prem_backup import (
@@ -20,14 +20,9 @@ from shiro_mlops.pipelines.on_prem_backup import (
     ON_PREM_BACKUP_SCHEDULE,
     on_prem_backup_job,
 )
-from tests.backup_fakes import FakeBackupBucket, client_error
+from tests.backup_fakes import FakeBackupBucket, backup_into, client_error
 
 TICK = datetime(2027, 1, 3, 4, 45, tzinfo=ZoneInfo("Asia/Taipei"))
-
-
-def _dump(target: Path) -> DatabaseVersions:
-    target.write_bytes(b"PGDMP")
-    return DatabaseVersions(postgresql="15.17", timescaledb="2.28.3")
 
 
 def _run(
@@ -42,23 +37,34 @@ def _run(
     return job.execute_in_process(instance=instance, raise_on_error=raise_on_error)
 
 
-def _backup_into(bucket: FakeBackupBucket, data_dir: Path) -> OnPremBackup:
-    configured = Settings(_env_file=None, DATA_DIR=data_dir, BACKUP_S3_BUCKET=bucket.name)
-    return OnPremBackup(configured, client=bucket, dump_database=_dump)
-
-
 def test_a_run_backs_up_and_records_the_bucket_it_backed_up_to(
     tmp_path: Path, dagster_instance: DagsterInstance
 ) -> None:
     bucket = FakeBackupBucket()
 
-    result = _run(dagster_instance, _backup_into(bucket, tmp_path))
+    result = _run(dagster_instance, backup_into(bucket, tmp_path))
 
     assert result.success
     assert len(bucket.keys("dumps/daily/")) == 2
     run = dagster_instance.get_run_by_id(result.run_id)
     assert run is not None
     assert run.tags[BACKUP_BUCKET_TAG] == bucket.name
+
+
+def test_a_failed_dump_fails_the_run_and_uploads_nothing(
+    tmp_path: Path, dagster_instance: DagsterInstance
+) -> None:
+    def failing(_target: Path) -> DatabaseVersions:
+        raise DatabaseDumpError("connection refused")
+
+    bucket = FakeBackupBucket()
+
+    result = _run(
+        dagster_instance, backup_into(bucket, tmp_path, dump=failing), raise_on_error=False
+    )
+
+    assert not result.success
+    assert bucket.objects == {}
 
 
 @pytest.mark.parametrize("prefix", ["dumps/", "files/"])
@@ -70,7 +76,7 @@ def test_a_failed_upload_fails_the_run(
     model.write_bytes(b"trees")
     bucket = FakeBackupBucket(refusals={prefix: client_error("AccessDenied", 403)})
 
-    result = _run(dagster_instance, _backup_into(bucket, tmp_path), raise_on_error=False)
+    result = _run(dagster_instance, backup_into(bucket, tmp_path), raise_on_error=False)
 
     assert not result.success
 

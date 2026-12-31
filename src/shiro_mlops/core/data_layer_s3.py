@@ -1,6 +1,7 @@
 """The S3 client of the on-prem host's data-layer identity (ADR-0021 §2.8).
 
-Every access to a data-layer bucket is built here, so a missing key fails in one way:
+Every client the platform opens on a data-layer bucket is built here (the cloud fetcher runs
+under its own role), so a missing key fails in one way:
 naming the variable, instead of signing with whatever boto3 finds in the environment.
 """
 

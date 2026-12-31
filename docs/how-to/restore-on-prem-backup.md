@@ -79,7 +79,7 @@
      -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()"
    ```
 
-   `extension "timescaledb" already exists, skipping` 是預期的訊息。
+   出現 `extension "timescaledb" already exists, skipping` 時可以忽略。
 
 2. 還原。不要加 `-j`：TimescaleDB 的目錄表不能平行還原。
 
@@ -115,11 +115,20 @@
 
 `files/` 之下的路徑就是相對於 `data/` 的路徑。只演練資料庫的還原時略過本節。
 
-```bash
-aws s3 sync "s3://$BUCKET/files/" data/
-```
+1. 下載到 `data/restore/files/`：
 
-`sync` 不刪除本機多出來的檔案。dump 之後才上傳的模型也會一起下載，沒有紀錄指到它們，不影響服務。
+   ```bash
+   aws s3 sync "s3://$BUCKET/files/" data/restore/files/
+   ```
+
+2. 複製到 `data/`。模型目錄由 Dagster 容器以 root 建立，一般使用者寫不進去，所以在容器內複製：
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml run --rm --no-deps dagster-webserver \
+     cp -an /workspace/data/restore/files/. /workspace/data/
+   ```
+
+`cp -an` 只補上不存在的檔案，不覆蓋本機已有的。已有的檔案若已損毀，先刪除它所在的模型目錄再複製。dump 之後才上傳的模型也會一起下載，沒有紀錄指到它們，不影響服務。
 
 ---
 

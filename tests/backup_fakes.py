@@ -6,11 +6,17 @@ PutObject without If-None-Match, reads and deletes; a taken key answers 412.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import ClientError
+
+from shiro_mlops.backup import DatabaseVersions, DumpDatabase, OnPremBackup
+from shiro_mlops.core.config import Settings
+from shiro_mlops.core.datetime_utils import taiwan_now
 
 PAGE_SIZE = 2
 
@@ -68,3 +74,21 @@ class _ListPaginator:
         for start in range(0, len(keys), PAGE_SIZE):
             page = keys[start : start + PAGE_SIZE]
             yield {"KeyCount": len(page), "Contents": [{"Key": key} for key in page]}
+
+
+def fake_dump(target: Path) -> DatabaseVersions:
+    """Stand in for ``pg_dump`` and the server it reads."""
+    target.write_bytes(b"PGDMP")
+    return DatabaseVersions(postgresql="15.17", timescaledb="2.28.3")
+
+
+def backup_into(
+    bucket: FakeBackupBucket,
+    data_dir: Path,
+    *,
+    dump: DumpDatabase = fake_dump,
+    clock: Callable[[], datetime] = taiwan_now,
+) -> OnPremBackup:
+    """The backup of ``data_dir`` into the fake bucket."""
+    configured = Settings(_env_file=None, DATA_DIR=data_dir, BACKUP_S3_BUCKET=bucket.name)
+    return OnPremBackup(configured, client=bucket, dump_database=dump, clock=clock)

@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 from dagster import DagsterInstance, Definitions
 
-from shiro_mlops.backup import DatabaseVersions, OnPremBackup
-from shiro_mlops.core.config import Settings, settings
+from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.definitions import defs
@@ -27,7 +26,7 @@ from shiro_mlops.pipelines.smoke_check import (
     exit_code,
     run_smoke_check,
 )
-from tests.backup_fakes import FakeBackupBucket, client_error
+from tests.backup_fakes import FakeBackupBucket, backup_into, client_error
 
 BUCKET = "backup-test"
 
@@ -37,17 +36,8 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "BACKUP_S3_BUCKET", BUCKET)
 
 
-def _dump(target: Path) -> DatabaseVersions:
-    target.write_bytes(b"PGDMP")
-    return DatabaseVersions(postgresql="15.17", timescaledb="2.28.3")
-
-
 def _run_backup(instance: DagsterInstance, data_dir: Path, bucket: FakeBackupBucket | None) -> None:
-    backup = bucket and OnPremBackup(
-        Settings(_env_file=None, DATA_DIR=data_dir, BACKUP_S3_BUCKET=bucket.name),
-        client=bucket,
-        dump_database=_dump,
-    )
+    backup = bucket and backup_into(bucket, data_dir)
     Definitions(jobs=[on_prem_backup_job], resources={ON_PREM_BACKUP: backup}).resolve_job_def(
         ON_PREM_BACKUP_JOB
     ).execute_in_process(instance=instance, raise_on_error=False)
