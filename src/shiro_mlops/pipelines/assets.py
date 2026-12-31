@@ -226,6 +226,9 @@ def raw_taipower_regional_supply_demand_snapshot(
 def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
     """Asset: recompute recent hours and any after the latest derived hour, then upsert them.
 
+    Where this stack imports raw responses, it imports first and also recomputes the hours of
+    every regional object imported since the last derivation, whichever run imported it.
+
     The run's as_of is the evaluation time: the tick for a run a schedule tick
     launched, otherwise the run's creation time, so a retry in the same run
     derives the same window.
