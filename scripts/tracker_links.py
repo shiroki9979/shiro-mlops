@@ -9,9 +9,10 @@ The same write path appends FOOTER to text that does not end with it, whoever wr
 
   scan     list every wrapped link in the repository's issues, pull requests, comments and
            milestone descriptions, every link into a branch that no longer exists, every open
-           blocker that an open issue's body and its native dependencies disagree on, and every
-           operational acceptance issue its open milestone's description does not link; CI
-           runs it weekly (.github/workflows/tracker-links.yml)
+           blocker that an open issue's body and its native dependencies disagree on, every
+           operational acceptance issue its open milestone's description does not link, and
+           every open issue with more than one Agent Brief comment; CI runs it weekly
+           (.github/workflows/tracker-links.yml)
   write    space the links of a draft file, write it to one target, read it back and fail if
            GitHub stored a wrapped link
   repair   unwrap and space the links of what one target already stores, then write as above
@@ -30,6 +31,8 @@ An issue's blockers are read from its `## Blocked by` section (the first issue e
 names) or its `Blocked by:` line; a body with neither is not compared. Only open blockers count:
 a closed one blocks nothing. Fix the side that is wrong, the body or the native dependency.
 A milestone description links every issue labelled `ops-acceptance` that is assigned to it.
+A ticket has one comment headed `## Agent Brief`: fold a supplement into it and replace the
+supplement with a line that points there.
 
 Every call goes through `gh api`, so it needs `gh` and a token (GH_TOKEN in CI).
 Exit code: 0 when clean or written, 1 when scan finds something or a write is refused, 2 for
@@ -45,6 +48,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -67,6 +71,7 @@ FINDING_KINDS = (
     "link(s) to deleted branches",
     "blocker(s) out of step",
     "acceptance issue(s) missing from a milestone description",
+    "ticket(s) with more than one Agent Brief",
 )
 _FENCE = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1[^\n]*$|\Z)", re.S | re.M)
 _TICKS = re.compile(r"`+")
@@ -78,6 +83,7 @@ _BLOCKED_BY_SECTION = re.compile(
     r"^#{2,6} Blocked by[ \t]*\n(.*?)(?=^#{1,6} |\Z)", re.I | re.M | re.S
 )
 _BLOCKED_BY_LINE = re.compile(r"^Blocked by:(.*)$", re.I | re.M)
+_BRIEF_HEADING = re.compile(r"^## Agent Brief\b", re.M)
 _LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+(.*)$", re.M)
 
 Api = Callable[..., Any]
@@ -292,6 +298,7 @@ def _scan(repo: str, api: Api) -> int:
         *_link_findings(repo, api, pages),
         *_blocker_findings(repo, api, pages["issues"]),
         *_milestone_findings(repo, pages["issues"], pages["milestones"]),
+        *_brief_findings(pages["issues"], pages["issues/comments"]),
     ]
     for _, page, problem in findings:
         print(f"{page}: {problem}")
@@ -304,7 +311,7 @@ def _scan(repo: str, api: Api) -> int:
         return 1
     print(
         "no wrapped links, no links to deleted branches, Blocked by matches the dependencies, "
-        "milestones link their acceptance issues"
+        "milestones link their acceptance issues, one Agent Brief per ticket"
     )
     return 0
 
@@ -366,6 +373,21 @@ def _milestone_findings(
                     f"description does not link operational acceptance issue #{issue['number']}"
                 )
                 yield FINDING_KINDS[3], milestone["html_url"], problem
+
+
+def _brief_findings(
+    issues: list[dict[str, Any]], comments: list[dict[str, Any]]
+) -> Iterator[Finding]:
+    briefs = Counter(
+        comment.get("issue_url", "").rpartition("/")[2]
+        for comment in comments
+        if _BRIEF_HEADING.search(comment.get("body") or "")
+    )
+    for issue in issues:
+        count = briefs[str(issue.get("number"))]
+        if count > 1 and issue.get("state") == "open":
+            problem = f"{count} Agent Brief comments, the contract is one"
+            yield FINDING_KINDS[4], issue["html_url"], problem
 
 
 def _issue_numbers(text: str, repo: str) -> list[int]:
