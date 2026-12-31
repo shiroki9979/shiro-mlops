@@ -1,0 +1,42 @@
+name: Tracker Links
+
+# Text written to GitHub from a Claude Code cloud session can come back with a link stored inside
+# backticks, where it no longer renders (docs/agents/issue-tracker.md, Conventions). Nothing in a
+# PR's CI sees issue text, so this scan runs weekly and on demand, and on PRs that change the
+# scan itself. It is not a required check: a wrapped link is repaired on GitHub, not by a commit.
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/tracker_links.py
+      - .github/workflows/tracker-links.yml
+
+# The repository is public (ADR-0016), so a read-only token reads its issues, pull requests,
+# comments and milestones. Fork PRs run this too: no secrets, and the scan only reads.
+permissions:
+  contents: read
+
+env:
+  # Must match UV_VERSION in .github/workflows/ci.yml.
+  UV_VERSION: "0.11.32"
+
+jobs:
+  tracker-links:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@6dfebec6ddbcd197e02256fbdf54deb334fb7f06 # v2.1.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: List links that GitHub stored inside backticks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project python scripts/tracker_links.py scan

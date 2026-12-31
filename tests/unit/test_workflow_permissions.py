@@ -33,7 +33,11 @@ def _load(path: Path) -> dict:
 
 
 def test_the_workflows_are_found() -> None:
-    assert [path.name for path in WORKFLOWS] == ["branch-flow.yml", "ci.yml"]
+    assert [path.name for path in WORKFLOWS] == [
+        "branch-flow.yml",
+        "ci.yml",
+        "tracker-links.yml",
+    ]
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)

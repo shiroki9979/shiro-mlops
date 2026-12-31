@@ -1,4 +1,4 @@
-.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check compare-reports rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
@@ -22,6 +22,7 @@ help:
 	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or /predict call (after frontend-build)"
 	@echo "  make published-compat-check BASE=<ref> Check the Forecast View still reads the published JSON fixtures of <ref> (CI: the PR base on PRs into main)"
 	@echo "  make branch-flow-check BASE=<sha> HEAD=<sha> HEAD_REF=<owner:branch> Judge a PR into main by the stop-loss rule at BASE, as CI's Branch Flow does (defaults: origin/main, HEAD, the current branch)"
+	@echo "  make tracker-links-check List links in issues, PRs, comments and milestone descriptions that GitHub stored inside backticks, as the weekly Tracker Links workflow does"
 	@echo "  make compare-reports BASE=<commit> Run the gate scenarios with the code and task configs of <commit> and of the working tree, and list every report value that differs (ARGS=\"--every-hour | --only <scenario>\")"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
@@ -66,6 +67,9 @@ published-compat-check:
 
 branch-flow-check:
 	scripts/ci_branch_flow.sh main "$(or $(HEAD_REF),local:$(shell git branch --show-current))" "$(or $(BASE),origin/main)" "$(or $(HEAD),HEAD)"
+
+tracker-links-check:
+	uv run --no-project python scripts/tracker_links.py scan
 
 compare-reports:
 	uv run python scripts/compare_gate_reports.py --base "$(or $(BASE),$(error BASE is required: make compare-reports BASE=<commit>))" $(ARGS)
