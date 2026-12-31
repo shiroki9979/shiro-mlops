@@ -177,11 +177,12 @@ def import_raw_responses(
         if conn is None:
             logger.warning("Another import holds the lock; nothing was imported")
             return ImportReport(lock_acquired=False, sources=())
+        with conn.begin():
+            ledger_clock = _LedgerClock(clock, latest_import_time(conn))
         if rebuild:
             _empty_before_rebuild(conn, objects, sources, deadline)
         with conn.begin():
             records = import_records(conn)
-            ledger_clock = _LedgerClock(clock, latest_import_time(conn))
         full = full_comparison(records) if callable(full_comparison) else full_comparison
         run = _Import(
             conn=conn,
@@ -226,7 +227,7 @@ def _empty_before_rebuild(
 
 
 class _LedgerClock:
-    """Import times that strictly increase over the ledger's life, whatever the clock does."""
+    """Import times that strictly increase, whatever the clock does and across a rebuild."""
 
     def __init__(self, clock: Callable[[], datetime], latest: datetime | None) -> None:
         self._clock = clock

@@ -384,7 +384,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
   - `outcome` (VARCHAR(16), NOT NULL)：`imported`（已入庫，至少產出一列）或 `unparseable`（無法解析，產不出任何列）；資料庫以 CHECK 約束。
   - `unparseable_reason` (TEXT)：無法解析的原因；只有 `unparseable` 有值，資料庫以 CHECK 約束。
   - `warnings` (JSONB, NOT NULL)：字串陣列，列出已入庫的物件缺了什麼（§8.2）；沒有時為空陣列。
-  - `imported_at` (TIMESTAMPTZ, NOT NULL)：匯入時刻。同一交易的物件相同；後一個交易必定晚於前一個，時鐘停住或倒退時以前一個交易的時刻加一微秒代替。它只存在帳本，不寫進擷取資料表。
+  - `imported_at` (TIMESTAMPTZ, NOT NULL)：匯入時刻。同一交易的物件相同；後一個交易必定晚於前一個，時鐘停住或倒退時以前一個交易的時刻加一微秒代替，重建後的第一個交易也晚於清空前的最後一個。它只存在帳本，不寫進擷取資料表。
   - **Constraint**: `PRIMARY KEY (object_key)`。
 - **由資料列找物件**：擷取資料表不存 key。來源與該列的 `fetched_at` 以 `object_key` 算出 key，再對到帳本。
 - **查詢某時刻之後匯入的物件**：`ImportLedger.entries_imported_after(moment, source_ids=...)` 取匯入時刻晚於 `moment` 的物件，`None` 取全部。`moment` 要取自先前的 `ImportLedger.latest_import_time()`，不取當下時刻：正在提交的交易帶著提交之前的匯入時刻，以當下時刻為界會漏掉它。重新解析的物件帶新的匯入時刻。

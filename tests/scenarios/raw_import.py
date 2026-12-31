@@ -833,6 +833,10 @@ def import_times_increase_even_when_the_clock_does_not(engine: Engine) -> None:
 
     assert [entry.key for entry in ledger.entries_imported_after(marker)] == [later.key]
 
+    before_the_rebuild = ledger.latest_import_time()
+    database.run(source, clock=lambda: NOW - timedelta(days=1), rebuild=True)
+    assert len(ledger.entries_imported_after(before_the_rebuild)) == 2
+
 
 def _commit_order(database: Database) -> list[str]:
     entries = ImportLedger(database.engine).entries_imported_after(None)
