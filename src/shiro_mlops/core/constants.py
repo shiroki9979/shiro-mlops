@@ -4,6 +4,8 @@ DATETIME_COL = "datetime"
 # Persisted time-series tables name their Taiwan-local instant column ``time``.
 STORAGE_TIME_COL = "time"
 LOAD_MW_COL = "load_mw"
+KNOWN_AT_COL = "known_at"
+"""The Taiwan-local knowledge time of a row (知悉時間, ADR-0018), stored as ``created_at``."""
 TEMPERATURE_COL = "temperature"
 RELATIVE_HUMIDITY_COL = "relative_humidity"
 LOCATION_COL = "location"

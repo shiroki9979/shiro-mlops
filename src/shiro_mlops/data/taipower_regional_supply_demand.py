@@ -56,6 +56,13 @@ class TaipowerRegionalSupplyDemandSnapshot:
             raise ValueError(f"Invalid generation_wan_kw: {self.generation_wan_kw!r}")
 
 
+@dataclass(frozen=True)
+class KnownRegionalSupplyDemandSnapshot(TaipowerRegionalSupplyDemandSnapshot):
+    """A stored snapshot with its Taiwan-local knowledge time (知悉時間, ADR-0018 §2.1)."""
+
+    known_at: datetime
+
+
 def _strip_bom(value: Any) -> str:
     if value is None:
         return ""

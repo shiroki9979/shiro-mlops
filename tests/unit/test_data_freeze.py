@@ -15,7 +15,6 @@ from sqlalchemy.exc import OperationalError
 from shiro_mlops import freeze as freeze_module
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import MIGRATIONS
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
@@ -40,6 +39,7 @@ from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     FIXTURE_FETCHED_AT,
     canonical_observation_batch,
+    derived_hourly_load,
     forecast_release,
     hourly_load_with_weather,
     regional_supply_demand_snapshots,
@@ -83,8 +83,10 @@ def source(test_repo: TimeSeriesRepository) -> TimeSeriesRepository:
         canonical_observation_batch(weather.assign(location="Taipei"))
     )
     late_hour = LAST_HOUR + pd.Timedelta(hours=1)
-    HourlyActualLoadStore(test_repo.engine, clock=lambda: LATE_WRITE).write(
-        pd.DataFrame({"datetime": [late_hour], "load_mw": [30500.0]})
+    write_derived_load(
+        test_repo.engine,
+        pd.DataFrame({"datetime": [late_hour], "load_mw": [30500.0]}),
+        known_at=LATE_WRITE,
     )
     test_repo.cwa_weather_store.upsert_cwa_forecast_releases(
         [
@@ -225,9 +227,7 @@ def test_a_runtime_over_a_freeze_cannot_write(frozen: Path) -> None:
     freeze = open_freeze(frozen)
 
     with pytest.raises(OperationalError, match="readonly"):
-        freeze.hourly_actual_load.write(
-            pd.DataFrame({"datetime": [datetime(2026, 9, 21, 1)], "load_mw": [30000.0]})
-        )
+        freeze.hourly_actual_load.write(derived_hourly_load(1, datetime(2026, 9, 21, 1)))
 
 
 def test_opening_a_freeze_whose_sha256_differs_from_its_manifest_raises(frozen: Path) -> None:
@@ -256,12 +256,14 @@ def test_freezing_an_instant_already_frozen_raises_and_keeps_the_first_freeze(
     ]
 
 
-def test_rows_first_written_after_the_freeze_instant_are_not_frozen(
+def test_rows_known_only_after_the_freeze_instant_are_not_frozen(
     source: TimeSeriesRepository, tmp_path: Path
 ) -> None:
     after = FROZEN_AT + pd.Timedelta(seconds=1)
-    HourlyActualLoadStore(source.engine, clock=lambda: after).write(
-        pd.DataFrame({"datetime": [datetime(2026, 9, 21, 0)], "load_mw": [31000.0]})
+    write_derived_load(
+        source.engine,
+        pd.DataFrame({"datetime": [datetime(2026, 9, 21, 1)], "load_mw": [31000.0]}),
+        known_at=after,
     )
 
     frozen = freeze_data(
