@@ -35,6 +35,7 @@ from tests.helpers import (
     run_creation_time,
     scheduled_run_tags,
     scheduler_launch_tags,
+    store_regional_snapshots,
     write_derived_load,
 )
 
@@ -52,7 +53,7 @@ def _store_samples(repo: TimeSeriesRepository, start: datetime, count: int) -> N
             replace(snapshot, source_time=slot)
             for snapshot in regional_supply_demand_snapshots(slot)
         ]
-        repo.regional_supply_demand_store.upsert(snapshots)
+        store_regional_snapshots(repo.engine, snapshots, known_at=slot)
 
 
 def _run_scheduled_tick(
@@ -107,6 +108,7 @@ def test_scheduled_tick_derives_the_completed_hours_its_window_covers(
         "datetime": [pd.Timestamp("2026-09-05 16:00:00")],
         "load_mw": [pytest.approx(FIXTURE_TOTAL_MW)],
         "sample_count": [6],
+        "known_at": [pd.Timestamp("2026-09-05 17:00:00")],
     }
     assert _persisted_load(test_repo) == {
         pd.Timestamp("2026-09-05 16:00:00"): pytest.approx(FIXTURE_TOTAL_MW)

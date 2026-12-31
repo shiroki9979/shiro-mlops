@@ -13,14 +13,15 @@ of any source so that it never overwrites one. ``source_allows_null`` reads the 
 definition, not rows, so the smoke check can tell an upgrade missing ``NOT NULL``.
 Callers pass and receive Taiwan-local hours in a ``datetime`` column;
 the stored column name ``time`` stays inside this module.
-A row's ``created_at`` is the store clock at its first write and is its knowledge time
-(知悉時間, ADR-0018): the prediction input reads take a required ``known_by`` and keep
-only rows written by then, while ``None`` reads every row, as training does.
+A row's ``created_at`` is its knowledge time (知悉時間, ADR-0018 §2.1), which the derivation
+takes from the samples behind the hour; every write takes it as the ``known_at`` column and
+overwrites the stored one, and no write records when it ran. The prediction input reads take
+a required ``known_by`` and keep only rows known by then, while ``None`` reads every row, as
+training does.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -29,8 +30,12 @@ import pandas as pd
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, NATIONWIDE_SUBJECT
-from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.constants import (
+    DATETIME_COL,
+    KNOWN_AT_COL,
+    LOAD_MW_COL,
+    NATIONWIDE_SUBJECT,
+)
 from shiro_mlops.core.storage_time import (
     from_storage_time,
     from_storage_time_or_none,
@@ -88,7 +93,7 @@ class ScheduledDerivation:
 
     ``uncovered_gap`` holds hours after the latest derived hour that lie beyond the
     catch-up limit and were not derived; ``hourly_load`` holds the derived hours with
-    their ``datetime``, ``load_mw`` and ``sample_count``.
+    their ``datetime``, ``load_mw``, ``sample_count`` and ``known_at``.
     """
 
     window: HourWindow
@@ -98,13 +103,24 @@ class ScheduledDerivation:
     hourly_load: pd.DataFrame
 
 
+@dataclass(frozen=True)
+class StoredHoursRecomputation:
+    """What recomputing the derived hours already stored in a window came to.
+
+    ``recomputed`` holds the hours stored snapshots support, with the columns of
+    ``derive_hourly_actual_load``; ``kept_hours`` are the derived hours they do not,
+    left as stored.
+    """
+
+    recomputed: pd.DataFrame
+    kept_hours: list[datetime]
+
+
 class HourlyActualLoadStore:
     """Derived nationwide hourly actual load persisted in ``raw_taipower_load``."""
 
-    def __init__(self, engine: Engine, *, clock: Callable[[], datetime] = taiwan_now) -> None:
-        """``clock`` gives the Taiwan-local instant a write stamps on the rows it creates."""
+    def __init__(self, engine: Engine) -> None:
         self._engine = engine
-        self._clock = clock
         self._regional_snapshots = TaipowerRegionalSupplyDemandRepository(
             engine=engine, auto_init=False
         )
@@ -145,18 +161,59 @@ class HourlyActualLoadStore:
 
         Unlike the schedule this never overwrites: an hour holding any row, whatever its
         source, is left as it is (ADR-0008 Notes). Returns the hours written, or with
-        ``dry_run`` the hours a run would write, with ``datetime``, ``load_mw`` and
-        ``sample_count``.
+        ``dry_run`` the hours a run would write, with ``datetime``, ``load_mw``,
+        ``sample_count`` and ``known_at``.
         """
-        snapshots = self._regional_snapshots.fetch_by_source_time(window.start, window.end)
-        derived = derive_hourly_actual_load(
-            snapshots, completed_before=window.end, min_samples=min_samples
-        )
+        derived = self._derive_window(window, min_samples)
         occupied = derived[DATETIME_COL].isin(self._occupied_hours(window))
         unoccupied = derived[~occupied].reset_index(drop=True)
         if dry_run:
             return unoccupied
         return self._write_unoccupied(unoccupied)
+
+    def recompute_stored(
+        self, window: HourWindow, *, min_samples: int, dry_run: bool = False
+    ) -> StoredHoursRecomputation:
+        """Rewrite the load and knowledge time of the derived hours already stored in ``window``.
+
+        Brings the history under the current knowledge time rule; running it again changes
+        nothing. An hour without enough stored samples keeps its row, rows of any other
+        source are not touched, and no hour is added: that is ``rederive``'s work. With
+        ``dry_run`` nothing is written and the result is what a run would do.
+        """
+        stored = self.series(start=window.start, end=window.end, known_by=None)[DATETIME_COL]
+        derived = self._derive_window(window, min_samples)
+        recomputed = derived[derived[DATETIME_COL].isin(stored)].reset_index(drop=True)
+        kept = stored[~stored.isin(recomputed[DATETIME_COL])]
+        if not dry_run:
+            self._rewrite_derived(recomputed)
+        return StoredHoursRecomputation(
+            recomputed=recomputed, kept_hours=[hour.to_pydatetime() for hour in kept]
+        )
+
+    def _derive_window(self, window: HourWindow, min_samples: int) -> pd.DataFrame:
+        """Every hour of ``window`` that stored snapshots support."""
+        snapshots = self._regional_snapshots.fetch_by_source_time(window.start, window.end)
+        return derive_hourly_actual_load(
+            snapshots, completed_before=window.end, min_samples=min_samples
+        )
+
+    def _rewrite_derived(self, hourly_load: pd.DataFrame) -> None:
+        """Update nationwide hours whose row is still a derived one, inserting none."""
+        records = self._derived_load_records(hourly_load, NATIONWIDE_SUBJECT)
+        if not records:
+            return
+        with self._engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    UPDATE raw_taipower_load
+                    SET load_mw = :load_mw, created_at = :created_at
+                    WHERE time = :time AND subject = :subject AND source = :source
+                    """
+                ),
+                records,
+            )
 
     def _write_unoccupied(self, hourly_load: pd.DataFrame) -> pd.DataFrame:
         """Insert derived nationwide hours that hold no row yet; return the hours inserted.
@@ -185,10 +242,11 @@ class HourlyActualLoadStore:
         return [from_storage_time(value, column="time") for value in stored]
 
     def write(self, hourly_load: pd.DataFrame, *, subject: str = NATIONWIDE_SUBJECT) -> int:
-        """Upsert derived hours from ``datetime`` and ``load_mw`` columns; return the row count.
+        """Upsert derived hours from ``datetime``, ``load_mw`` and ``known_at`` columns.
 
-        A rewritten hour takes the new value and the derived source, so recomputing an
-        hour after late samples arrive updates it in place; its ``created_at`` stays.
+        A rewritten hour takes the new value, knowledge time and derived source, so
+        recomputing an hour after late samples arrive updates it in place. Returns the
+        row count.
         """
         records = self._derived_load_records(hourly_load, subject)
         if not records:
@@ -199,7 +257,8 @@ class HourlyActualLoadStore:
                     f"""
                     {_INSERT_DERIVED_HOURS} DO UPDATE SET
                         load_mw = EXCLUDED.load_mw,
-                        source = EXCLUDED.source
+                        source = EXCLUDED.source,
+                        created_at = EXCLUDED.created_at
                     """
                 ),
                 records,
@@ -215,7 +274,7 @@ class HourlyActualLoadStore:
     ) -> HourlyLoadObservation | None:
         """The newest derived hour starting at or before ``at_or_before``, or ``None``.
 
-        Only hours written by ``known_by`` count; ``None`` counts every hour.
+        Only hours known by ``known_by`` count; ``None`` counts every hour.
         """
         known = known_by_condition(known_by)
         query = text(
@@ -252,8 +311,8 @@ class HourlyActualLoadStore:
         """Derived hours in the Taiwan-local window ``[start, end)``, oldest first.
 
         Without ``start`` the series begins at the earliest derived hour. Only hours
-        written by ``known_by`` are read; ``None`` reads every hour. The frame holds
-        ``datetime`` and ``load_mw``, the columns ``write`` takes.
+        known by ``known_by`` are read; ``None`` reads every hour. The frame holds
+        ``datetime`` and ``load_mw``.
         """
         window = (
             window_before("time", end) if start is None else half_open_window("time", start, end)
@@ -316,23 +375,29 @@ class HourlyActualLoadStore:
     def _derived_load_records(
         self, hourly_load: pd.DataFrame, subject: str
     ) -> list[dict[str, object]]:
-        """Storage-form rows for derived hours, each carrying the derived source and write time."""
+        """Storage-form rows for derived hours, each carrying the derived source and its knowledge time."""
         if DATETIME_COL not in hourly_load.columns:
             raise KeyError(
                 f"Hourly load must hold its Taiwan-local hours in {DATETIME_COL!r}, "
                 "not the storage column 'time'"
             )
-        created_at = to_storage_time(self._clock())
+        if KNOWN_AT_COL not in hourly_load.columns:
+            raise KeyError(
+                f"Hourly load must hold the knowledge time of its hours in {KNOWN_AT_COL!r}"
+            )
         return [
             {
                 "time": to_storage_time(pd.Timestamp(hour)),
                 "subject": subject,
                 "load_mw": float(load_mw),
                 "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
-                "created_at": created_at,
+                "created_at": to_storage_time(pd.Timestamp(known_at)),
             }
-            for hour, load_mw in zip(
-                hourly_load[DATETIME_COL], hourly_load[LOAD_MW_COL], strict=True
+            for hour, load_mw, known_at in zip(
+                hourly_load[DATETIME_COL],
+                hourly_load[LOAD_MW_COL],
+                hourly_load[KNOWN_AT_COL],
+                strict=True,
             )
         ]
 

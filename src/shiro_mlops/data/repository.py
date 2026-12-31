@@ -52,8 +52,8 @@ class TimeSeriesRepository:
         auto_init : bool
             Whether to ensure tables and hypertables exist on initialization. Defaults to True.
         clock : Callable[[], datetime]
-            The Taiwan-local instant the hourly actual load and CWA weather stores stamp
-            as ``created_at``, the knowledge time of the rows they first write. Defaults to now.
+            The Taiwan-local instant the CWA weather store stamps as ``created_at``, the
+            knowledge time of the rows it first writes. Defaults to now.
         """
         if engine is not None:
             self.engine = engine
@@ -75,6 +75,6 @@ class TimeSeriesRepository:
             engine=self.engine, auto_init=False
         )
         self.issued_forecast_store = IssuedForecastRepository(engine=self.engine, auto_init=False)
-        self.hourly_actual_load_store = HourlyActualLoadStore(self.engine, clock=clock)
+        self.hourly_actual_load_store = HourlyActualLoadStore(self.engine)
         self.cwa_weather_store = CWAWeatherStore(self.engine, clock=clock)
         self.forecast_track_record_store = ForecastTrackRecordStore(self.engine)

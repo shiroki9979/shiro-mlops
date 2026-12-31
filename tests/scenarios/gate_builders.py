@@ -14,8 +14,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import text
 
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
+from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
+from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.data.hourly_actual_load_store import REGIONAL_SNAPSHOT_SUM_SOURCE
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.types.base import PredictionData
@@ -77,7 +80,7 @@ def outage(start: datetime, end: datetime) -> KnownAt:
 
 
 def backfilled(at: datetime) -> KnownAt:
-    """No load is known before ``at``; hours after it are written on schedule."""
+    """No load is known before ``at``; hours after it are known on schedule."""
     return lambda hour: max(at, on_schedule(hour))
 
 
@@ -86,10 +89,28 @@ def seed_load(
     load: pd.DataFrame,
     known_at: KnownAt = always_known,
 ) -> None:
-    """Persist ``load``, each hour known from ``known_at(hour)``."""
-    for written_at, rows in load.groupby(load["datetime"].map(known_at)):
-        clock_time = pd.Timestamp(written_at).to_pydatetime()
-        HourlyActualLoadStore(repository.engine, clock=lambda at=clock_time: at).write(rows)
+    """Persist ``load``, each hour known from ``known_at(hour)``.
+
+    Written as SQL because the store of an older commit takes the knowledge time differently.
+    """
+    records = [
+        {
+            "time": to_storage_time(hour),
+            "subject": NATIONWIDE_SUBJECT,
+            "load_mw": float(load_mw),
+            "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
+            "created_at": to_storage_time(known_at(hour)),
+        }
+        for hour, load_mw in zip(load["datetime"], load["load_mw"], strict=True)
+    ]
+    with repository.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO raw_taipower_load (time, subject, load_mw, source, created_at) "
+                "VALUES (:time, :subject, :load_mw, :source, :created_at)"
+            ),
+            records,
+        )
 
 
 def seed_weather(repository: TimeSeriesRepository, weather: pd.DataFrame) -> None:
