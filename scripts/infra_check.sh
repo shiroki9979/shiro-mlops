@@ -2,8 +2,9 @@
 # Check infra/ offline: the CloudFront Function and interim Cloudflare Worker tests, then for all
 # three Terraform layers (the main configuration, infra/terraform/bootstrap and
 # infra/terraform/data) formatting, a committed provider lock file, configuration validation
-# against the providers only, and `terraform test` plans against a mocked AWS provider. Shared by CI and `make infra-check`; needs node and
-# terraform on PATH, but no state backend or AWS credentials.
+# against the providers only, and `terraform test` plans against a mocked AWS provider. Shared by
+# CI and `make infra-check`; needs node and terraform on PATH, but no state backend or AWS
+# credentials.
 #
 # Usage: scripts/infra_check.sh
 set -euo pipefail

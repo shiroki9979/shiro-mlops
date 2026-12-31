@@ -113,7 +113,7 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 - **Deny 依名稱比對**：資料 bucket、機密參數、資料層身分與 Lambda log group 的名稱（第 1 節「名稱的契約」）不能隨意更改；不照規則命名的資源不受保護。
 - **plan 角色讀得到原始回應**：本儲存庫任何分支開的 PR 都能下載原始回應的物件。原始回應是公開資料，此風險已接受。
 
-job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC token，`configure-aws-credentials` 之後的 step 也讀得到匯出的 `AWS_*`。因此 `terraform-plan` 與 `deploy` 不安裝任何 npm 或 PyPI 套件，也不在執行期下載 uv：只用 `actions/checkout`、`actions/download-artifact`、`aws-actions/configure-aws-credentials`、`hashicorp/setup-terraform` 這四個 action，只用標準函式庫的腳本以 runner 內建的 `python3` 執行。`tests/unit/test_workflow_permissions.py` 檢查這兩個 job 的 action 與 `run:` 指令，以及這些指令呼叫的 `scripts/*.sh`。預報檢視改由沒有 `id-token` 的 `frontend` job 建置（第 9 節），被入侵的前端相依套件仍能竄改上傳的 bundle，但拿不到 AWS 角色；`site/` 的影響範圍限於網站內容，可用 bucket 的舊版本復原。
+job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC token，`configure-aws-credentials` 之後的 step 也讀得到匯出的 `AWS_*`。因此 `terraform-plan` 與 `deploy` 不安裝任何 npm 或 PyPI 套件，也不在執行期下載 uv：只用 `actions/checkout`、`actions/download-artifact`、`aws-actions/configure-aws-credentials`、`hashicorp/setup-terraform` 這四個 action，只用標準函式庫的腳本以 runner 內建的 `python3` 執行。兩個 job 的 `terraform init` 另外下載並執行 provider：各層都有 `hashicorp/aws`，資料層的 plan 步驟還有組出 Lambda zip 的 `hashicorp/archive`。provider 不是套件也不是 action，但同樣在持有 token 的 job 中執行；它們的版本與 hash 由已審查的 lock 檔固定，以 `-lockfile=readonly` 安裝（第 2 節），新增或升級 provider 時要像新增 action 一樣審查。`tests/unit/test_workflow_permissions.py` 檢查這兩個 job 的 action 與 `run:` 指令，以及這些指令呼叫的 `scripts/*.sh`。預報檢視改由沒有 `id-token` 的 `frontend` job 建置（第 9 節），被入侵的前端相依套件仍能竄改上傳的 bundle，但拿不到 AWS 角色；`site/` 的影響範圍限於網站內容，可用 bucket 的舊版本復原。
 
 ## 4. 離線驗證
 
@@ -136,7 +136,7 @@ scripts/plan_terraform.sh [--layer main|bootstrap|data] [--no-changes] [--lock=f
   [--out <plan-file>] [--summary <file>] <backend-config>
 ```
 
-- **`--layer`**：要 plan 的層，`main` 為 `infra/terraform/`、`bootstrap` 為 `infra/terraform/bootstrap/`、`data` 為 `infra/terraform/data/`。未指定時 plan 主設定，與加入這個選項前相同；指定時摘要的標題標出該層的目錄。
+- **`--layer`**：要 plan 的層，`main` 為 `infra/terraform/`、`bootstrap` 為 `infra/terraform/bootstrap/`、`data` 為 `infra/terraform/data/`。未指定時 plan 主設定，摘要的標題不標層；指定時摘要的標題標出該層的目錄。
 - **`--no-changes`**：改用下述「不得有任何變更」的規則，供只由人套用的 bootstrap 層與資料層使用。
 - **`<backend-config>`**：傳給 `terraform init -backend-config=`，CI 為 `bucket=<TF_STATE_BUCKET>`；本機為相對於 `infra/terraform/` 的 `state.s3.tfbackend`，不論 plan 哪一層，三層共用這一個檔。init 帶 `-reconfigure`，以 `make infra-check`（`-backend=false`）初始化過的目錄也能直接使用，不搬移任何 state。
 - **`--lock=false`**：plan 不取得 state lock，只供沒有寫入權限的 plan 角色使用。
@@ -146,13 +146,13 @@ scripts/plan_terraform.sh [--layer main|bootstrap|data] [--no-changes] [--lock=f
 
 - **輸入**：`terraform show -json` 對已存 plan 的輸出。沒有任何資源的設定不含 `resource_changes`，視為沒有資源變更；`output_changes` 依 output 名稱列出動作。
 - **安全規則（預設，主設定）採白名單**：每個 resource change 的 `actions` 只能由 `no-op`、`create`、`read`、`update` 組成。出現 `delete`（包括替換時的 `delete`＋`create` 與 `create`＋`delete`）或 `forget`（從 state 移除）都視為不安全，其他未知的動作也一樣。output 不檢查。
-- **不得有任何變更（`--no-changes`）**：resource change 的 `actions` 只能由 `no-op` 與 `read` 組成，output change 的 `actions` 只能是 `no-op`；建立、更新、刪除、替換、`forget` 或任何 output 的新增、修改與移除都判為失敗。只有 output 變更的 plan 也失敗。
+- **不得有任何變更（`--no-changes`）**：resource change 的 `actions` 只能由 `no-op` 與 `read` 組成，output change 的 `actions` 只能是 `no-op`；建立、更新、刪除、替換、`forget` 或任何 output 的新增、修改與移除都判為失敗。只有 output 變更的 plan 也失敗。resource change 帶 `change.importing`（`import` 區塊的匯入）或 `previous_address`（`moved` 區塊的搬移）時，即使 `actions` 只有 `no-op` 也判為失敗：套用它仍會改寫 state。摘要以 `import`、``move from `<舊位址>` `` 標出，不列匯入的 ID。安全規則不看這兩個欄位，主設定照常可由 CI 套用匯入與搬移。
 - **輸出**：stdout 為 Markdown 摘要，寫進 job summary。安全規則列出結果（safe／unsafe）、各類動作的計數表與資源位址，不安全時另列出每個違規的資源位址與動作；不得有任何變更的規則列出結果（no changes／changes pending）與每個變更的資源位址或 output 名稱及動作。摘要只含資源位址、output 名稱與動作，不含屬性值。錯誤訊息寫到 stderr。
 
 | 結束碼 | 意義 |
 | :--- | :--- |
-| `0` | 通過：安全規則下沒有刪除、替換或 `forget`；`--no-changes` 下沒有任何資源或 output 變更 |
-| `1` | 不通過：安全規則下至少一個 resource change 刪除、替換或 `forget` 資源；`--no-changes` 下至少一個資源或 output 變更 |
+| `0` | 通過：安全規則下沒有刪除、替換或 `forget`；`--no-changes` 下沒有任何資源或 output 變更，也沒有匯入或搬移 |
+| `1` | 不通過：安全規則下至少一個 resource change 刪除、替換或 `forget` 資源；`--no-changes` 下至少一個資源或 output 變更、匯入或搬移 |
 | `2` | 參數錯誤、檔案無法讀取、JSON 無法解析，或不是 `terraform show -json` 的 plan |
 
 ## 6. PR plan
@@ -166,7 +166,7 @@ scripts/plan_terraform.sh [--layer main|bootstrap|data] [--no-changes] [--lock=f
   | 順序 | 層 | 規則 |
   | :--- | :--- | :--- |
   | 1 | bootstrap 層 | `--no-changes`：任何資源或 output 變更都失敗 |
-  | 2 | 主設定 | 安全規則：刪除、替換或 `forget` 才失敗，與加入另兩層前相同 |
+  | 2 | 主設定 | 安全規則：刪除、替換或 `forget` 才失敗 |
   | 3 | 資料層 | `--no-changes`：任何資源或 output 變更都失敗 |
 
 - **每一層都跑完**：三個 plan 步驟的條件都是 `!cancelled() && steps.terraform.outcome == 'success'`，某一層失敗不略過其餘層；任何一層失敗，job 失敗。

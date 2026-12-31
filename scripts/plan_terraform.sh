@@ -49,6 +49,7 @@ absolute_path() {
 PLAN_ARGS=()
 CHECK_ARGS=()
 LAYER_DIR="$TERRAFORM_DIR"
+LAYER_NAMED=false
 PLAN_FILE=""
 SUMMARY_FILE=""
 while (($# > 0)); do
@@ -60,7 +61,7 @@ while (($# > 0)); do
         bootstrap | data) LAYER_DIR="${TERRAFORM_DIR}/$2" ;;
         *) usage ;;
       esac
-      CHECK_ARGS+=(--label "${LAYER_DIR#"${REPO_ROOT}/"}")
+      LAYER_NAMED=true
       shift 2
       ;;
     --no-changes)
@@ -98,9 +99,12 @@ else
   readonly BACKEND_CONFIG="${TERRAFORM_DIR}/$1"
 fi
 PLAN_FILE="${PLAN_FILE:-${LAYER_DIR}/tfplan}"
+readonly LAYER="${LAYER_DIR#"${REPO_ROOT}/"}"
+if [[ $LAYER_NAMED == true ]]; then
+  CHECK_ARGS+=(--label "$LAYER")
+fi
 readonly PLAN_ARGS CHECK_ARGS LAYER_DIR PLAN_FILE SUMMARY_FILE
 readonly PLAN_JSON="${PLAN_FILE}.json"
-readonly LAYER="${LAYER_DIR#"${REPO_ROOT}/"}"
 
 check_plan() {
   python3 "${REPO_ROOT}/scripts/check_plan_safety.py" "${CHECK_ARGS[@]}" "$PLAN_JSON"
