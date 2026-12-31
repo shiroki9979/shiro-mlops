@@ -244,3 +244,33 @@ SELECT create_hypertable(
     if_not_exists => TRUE,
     migrate_data => TRUE
 );
+
+-- 7. 原始回應的匯入帳本（ADR-0021 §2.4）：每個物件一列。重建會清空、重新解析會改寫，所以不是只新增的紀錄表。
+--    fetched_at 只在 key 與中繼資料都讀不出抓取時刻時為空。
+CREATE TABLE IF NOT EXISTS raw_import_object (
+    object_key TEXT NOT NULL,
+    source_id VARCHAR(64) NOT NULL,
+    etag VARCHAR(128) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    fetched_at TIMESTAMPTZ,
+    slot TIMESTAMPTZ,
+    outcome VARCHAR(16) NOT NULL CHECK (outcome IN ('imported', 'unparseable')),
+    unparseable_reason TEXT CHECK ((outcome = 'imported') = (unparseable_reason IS NULL)),
+    warnings JSONB NOT NULL,
+    imported_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (object_key)
+);
+
+-- 8. 逐來源的匯入狀態（ADR-0021 §2.4）：每個來源一列；沒有列代表還沒有匯入紀錄。
+CREATE TABLE IF NOT EXISTS raw_import_status (
+    source_id VARCHAR(64) NOT NULL,
+    state VARCHAR(16) NOT NULL CHECK (state IN ('verified', 'unreachable', 'inconsistent')),
+    last_verified_at TIMESTAMPTZ,
+    last_full_comparison_at TIMESTAMPTZ,
+    last_full_comparison_passed BOOLEAN,
+    last_error_at TIMESTAMPTZ,
+    last_error_kind VARCHAR(32),
+    last_error_message TEXT,
+    unparseable_count BIGINT NOT NULL,
+    PRIMARY KEY (source_id)
+);

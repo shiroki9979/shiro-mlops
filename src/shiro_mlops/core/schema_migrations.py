@@ -23,6 +23,7 @@ recorded without redoing work. A migration added from 0005 on needs no probe.
 """
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -449,6 +450,46 @@ def _add_row_fetch_times(connection: Connection) -> None:
             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {time_type}"))
 
 
+_WHOLE_RESPONSE_TABLES = (
+    "raw_cwa_observation_batch",
+    "raw_cwa_forecast_release",
+    "raw_taipower_supply_demand_snapshot",
+    "raw_taipower_unit_generation_batch",
+)
+
+
+def _allow_null_whole_responses(connection: Connection) -> None:
+    """Let the four tables that held whole responses leave ``raw_payload`` NULL (ADR-0021).
+
+    An imported row's response is the object it came from, so the import stores none; rows the
+    host's own ingestion writes keep theirs. SQLite cannot drop a column constraint, so there
+    each table is rebuilt with its rows.
+    """
+    for table in _WHOLE_RESPONSE_TABLES:
+        if connection.dialect.name == "sqlite":
+            _rebuild_with_nullable_raw_payload(connection, table)
+        else:
+            connection.execute(text(f"ALTER TABLE {table} ALTER COLUMN raw_payload DROP NOT NULL"))
+
+
+def _rebuild_with_nullable_raw_payload(connection: Connection, table: str) -> None:
+    create = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name"),
+        {"name": table},
+    ).scalar_one()
+    relaxed, replaced = re.subn(
+        r"(\braw_payload\s+\w+)\s+NOT\s+NULL", r"\1", create, flags=re.IGNORECASE
+    )
+    if replaced != 1:
+        raise RuntimeError(f"Cannot relax NOT NULL on {table}.raw_payload: {create}")
+    columns = ", ".join(column["name"] for column in inspect(connection).get_columns(table))
+    before = f"{table}_before_nullable_payload"
+    connection.execute(text(f"ALTER TABLE {table} RENAME TO {before}"))
+    connection.execute(text(relaxed))
+    connection.execute(text(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {before}"))
+    connection.execute(text(f"DROP TABLE {before}"))
+
+
 def _record_columns(connection: Connection) -> tuple[str, str]:
     """The id column and timestamp type of a platform record table on this dialect."""
     if connection.dialect.name == "sqlite":
@@ -503,6 +544,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0011_create_model_load", _create_model_load),
     SchemaMigration("0012_create_model_handoff", _create_model_handoff),
     SchemaMigration("0013_add_row_fetch_times", _add_row_fetch_times),
+    SchemaMigration("0014_allow_null_whole_responses", _allow_null_whole_responses),
 )
 
 

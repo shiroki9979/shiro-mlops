@@ -28,6 +28,7 @@ from tests.helpers import (
     create_location_keyed_load_table,
 )
 from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
+from tests.scenarios.nullable_payload import rows_survive_the_migration_and_accept_null_payloads
 
 # 已寫進既有資料庫的 id 是持久契約；改名會讓舊資料庫被當成記錄了不認得的遷移。
 RECORDED_IDS = [
@@ -44,6 +45,7 @@ RECORDED_IDS = [
     "0011_create_model_load",
     "0012_create_model_handoff",
     "0013_add_row_fetch_times",
+    "0014_allow_null_whole_responses",
 ]
 
 
@@ -399,3 +401,9 @@ def test_unit_generation_batch_takes_the_latest_response_of_a_rerun_slot(
     )
     assert batch is not None
     assert batch.raw_payload["DateTime"] == "2026-09-05T17:30:00"
+
+
+def test_whole_response_columns_become_nullable_and_keep_their_rows(
+    baseline_engine: Engine,
+) -> None:
+    rows_survive_the_migration_and_accept_null_payloads(baseline_engine)
