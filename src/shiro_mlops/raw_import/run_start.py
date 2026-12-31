@@ -139,13 +139,13 @@ def import_at_run_start(
     clock: Callable[[], datetime] = taiwan_now,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-) -> RunStartImport | None:
+) -> RunStartImport:
     """Import every source, trying again while one of ``reads`` is unreachable.
 
-    ``None``, with nothing read or written, unless this stack imports
-    (``Settings.raw_import_enabled``). An import that cannot run, for want of a key, room for
-    the mirror or the database, is reported as ``AttemptOutcome.FAILED`` instead of raised, so
-    each operation applies its own rule to it. Only an unreachable source is worth waiting for.
+    Only for a stack that imports: the caller asks ``Settings.raw_import_enabled`` before it
+    touches anything. An import that cannot run, for want of a key, room for the mirror or the
+    database, is reported as ``AttemptOutcome.FAILED`` instead of raised, so each operation
+    applies its own rule to it. Only an unreachable source is worth waiting for.
 
     Parameters
     ----------
@@ -162,8 +162,6 @@ def import_at_run_start(
     objects, clock, monotonic, sleep
         Replace S3, the clocks and the waits in tests.
     """
-    if not settings.raw_import_enabled:
-        return None
     deadline = Deadline.starting_now(time_limit, monotonic)
 
     def attempt() -> ImportAttempt:

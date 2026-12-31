@@ -1,8 +1,5 @@
 """One object, from its stored bytes to its rows and ledger outcome; nothing here writes."""
 
-import gzip
-import hashlib
-import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,7 +10,13 @@ from sqlalchemy.engine import Connection
 from shiro_mlops.core.storage_time import from_storage_time_or_none
 from shiro_mlops.raw_import.declarations import SOURCE_IMPORTS, Locations, ResponseTimes
 from shiro_mlops.raw_import.ledger import ImportOutcome, LedgerEntry
-from shiro_mlops.raw_import.object_sources import ListedObject, ObjectSource, StoredObject
+from shiro_mlops.raw_import.object_sources import (
+    DamagedContentError,
+    ListedObject,
+    ObjectSource,
+    StoredObject,
+    verified_content,
+)
 from shiro_mlops.raw_responses.objects import ObjectMetadata, object_key
 from shiro_mlops.raw_responses.sources import Source
 
@@ -76,8 +79,8 @@ def examine(
         return _unparseable(source, listed, fetched_at, None, str(error))
     times = ResponseTimes.of(metadata)
     try:
-        raw = _verified_content(stored, metadata)
-    except _UnparseableObjectError as error:
+        raw = verified_content(stored)
+    except DamagedContentError as error:
         return _unparseable(source, listed, times.fetched_at, times.slot, str(error))
     return _parsed(source, listed, times, raw, locations)
 
@@ -105,19 +108,6 @@ def _valid_metadata(source: Source, key: str, stored: StoredObject) -> ObjectMet
         expected = "states no slot" if source.has_slot else "states a slot"
         raise _UnparseableObjectError(f"invalid metadata: it {expected}")
     return metadata
-
-
-def _verified_content(stored: StoredObject, metadata: ObjectMetadata) -> bytes:
-    try:
-        raw = gzip.decompress(stored.body)
-    except (OSError, EOFError, zlib.error) as error:
-        raise _UnparseableObjectError(f"cannot decompress: {error}") from error
-    digest = hashlib.sha256(raw).hexdigest()
-    if digest != metadata.content_sha256:
-        raise _UnparseableObjectError(
-            f"content SHA-256 is {digest}, metadata records {metadata.content_sha256}"
-        )
-    return raw
 
 
 def _parsed(

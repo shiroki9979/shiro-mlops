@@ -21,7 +21,6 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
 )
 from shiro_mlops.raw_import.ledger import ImportLedger, ImportOutcome, LedgerEntry
 
-REGIONAL_SOURCE = "taipower_regional_supply_demand"
 MARKER_TABLE = "hourly_load_import_marker"
 
 
@@ -44,8 +43,10 @@ class DerivationBacklog:
     between, the next one is handed the same hours again; deriving an hour twice is harmless.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, *, source_ids: Sequence[str]) -> None:
+        """``source_ids`` are the sources the load derives from."""
         self._engine = engine
+        self._source_ids = source_ids
         self._ledger = ImportLedger(engine)
         self._snapshots = TaipowerRegionalSupplyDemandRepository(engine=engine, auto_init=False)
 
@@ -55,7 +56,7 @@ class DerivationBacklog:
         Without a marker that is every hour the ledger reaches.
         """
         completed_before = floor_to_hour(evaluated_at)
-        entries = self._ledger.entries_imported_after(self._marker(), source_ids=[REGIONAL_SOURCE])
+        entries = self._ledger.entries_imported_after(self._marker(), source_ids=self._source_ids)
         slots = {
             entry.slot
             for entry in entries
