@@ -32,7 +32,7 @@ from shiro_mlops.data.cwa_client import (
     CWAObservationBatch,
 )
 from shiro_mlops.data.fetched_table import FetchedTable
-from shiro_mlops.data.repository_utils import serialize_raw_payload
+from shiro_mlops.data.repository_utils import serialize_optional_raw_payload, serialize_raw_payload
 
 FORECAST_ROW_COLUMNS = [
     "dataset_id",
@@ -253,9 +253,17 @@ class CWAWeatherStore:
         Rows follow ``batch.fetched_at``, not the order of the writes. An empty temperature or
         humidity never replaces a stored one, so each holds the last fetched reading there was.
         """
+        with self._engine.begin() as conn:
+            return self.upsert_observation_batch_in(conn, batch)
+
+    @staticmethod
+    def upsert_observation_batch_in(
+        conn: Connection, batch: CWAObservationBatch
+    ) -> ObservationBatchWrite:
+        """``upsert_cwa_observation_batch`` inside the caller's transaction."""
         header = {
             "missing_station_ids": serialize_raw_payload(list(batch.missing_station_ids)),
-            "raw_payload": serialize_raw_payload(batch.raw_payload),
+            "raw_payload": serialize_optional_raw_payload(batch.raw_payload),
         }
         observation_records = [
             {
@@ -272,11 +280,10 @@ class CWAWeatherStore:
             }
             for observation in batch.observations
         ]
-        with self._engine.begin() as conn:
-            before = _stored_observation_inputs(conn, observation_records)
-            _OBSERVATION_BATCH.upsert(conn, [header], fetched_at=batch.fetched_at)
-            _STATION_OBSERVATION.upsert(conn, observation_records, fetched_at=batch.fetched_at)
-            after = _stored_observation_inputs(conn, observation_records)
+        before = _stored_observation_inputs(conn, observation_records)
+        _OBSERVATION_BATCH.upsert(conn, [header], fetched_at=batch.fetched_at)
+        _STATION_OBSERVATION.upsert(conn, observation_records, fetched_at=batch.fetched_at)
+        after = _stored_observation_inputs(conn, observation_records)
         return _observation_batch_write(len(observation_records), before, after)
 
     def fetch_cwa_station_observations(
@@ -343,15 +350,17 @@ class CWAWeatherStore:
         missing from a response keeps the rows of the last response that had it.
         """
         with self._engine.begin() as conn:
-            writes = [self._upsert_cwa_forecast_release(conn, release) for release in releases]
+            writes = [self.upsert_forecast_release_in(conn, release) for release in releases]
         return ForecastReleaseWrite(
             rows=sum(write.rows for write in writes),
             overwritten_rows=sum(write.overwritten_rows for write in writes),
         )
 
-    def _upsert_cwa_forecast_release(
-        self, conn: Connection, release: CWAForecastRelease
+    @staticmethod
+    def upsert_forecast_release_in(
+        conn: Connection, release: CWAForecastRelease
     ) -> ForecastReleaseWrite:
+        """One release of ``upsert_cwa_forecast_releases`` inside the caller's transaction."""
         version = {
             "dataset_id": release.dataset_id,
             "issued_at": to_storage_time(release.issued_at),
@@ -360,7 +369,7 @@ class CWAWeatherStore:
         header = {
             **version,
             "missing_geocodes": serialize_raw_payload(list(release.missing_geocodes)),
-            "raw_payload": serialize_raw_payload(release.raw_payload),
+            "raw_payload": serialize_optional_raw_payload(release.raw_payload),
         }
         child_records = [
             {

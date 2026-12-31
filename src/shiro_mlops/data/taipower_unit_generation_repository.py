@@ -4,12 +4,15 @@ import logging
 from datetime import datetime
 
 from sqlalchemy import RowMapping, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.fetched_table import FetchedTable
-from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
+from shiro_mlops.data.repository_utils import (
+    deserialize_raw_payload,
+    serialize_optional_raw_payload,
+)
 from shiro_mlops.data.taipower_unit_generation import (
     TaipowerUnitGenerationBatch,
     TaipowerUnitGenerationSnapshot,
@@ -69,9 +72,23 @@ class TaipowerUnitGenerationRepository:
         int
             Number of unit snapshots written.
         """
+        with self.engine.begin() as conn:
+            self.upsert_in(conn, batch, fetched_at=fetched_at)
+        logger.info(
+            "Upserted %s unit-generation snapshots for observed_at=%s",
+            len(batch.snapshots),
+            batch.observed_at.isoformat(),
+        )
+        return len(batch.snapshots)
+
+    @staticmethod
+    def upsert_in(
+        conn: Connection, batch: TaipowerUnitGenerationBatch, *, fetched_at: datetime
+    ) -> None:
+        """``upsert`` inside the caller's transaction."""
         header = {
             "observed_at": to_storage_time(batch.observed_at),
-            "raw_payload": serialize_raw_payload(batch.raw_payload),
+            "raw_payload": serialize_optional_raw_payload(batch.raw_payload),
         }
         records = [
             {
@@ -86,17 +103,8 @@ class TaipowerUnitGenerationRepository:
             }
             for snapshot in batch.snapshots
         ]
-
-        with self.engine.begin() as conn:
-            _BATCH.upsert(conn, [header], fetched_at=fetched_at)
-            _SNAPSHOT.upsert(conn, records, fetched_at=fetched_at)
-
-        logger.info(
-            "Upserted %s unit-generation snapshots for observed_at=%s",
-            len(records),
-            batch.observed_at.isoformat(),
-        )
-        return len(records)
+        _BATCH.upsert(conn, [header], fetched_at=fetched_at)
+        _SNAPSHOT.upsert(conn, records, fetched_at=fetched_at)
 
     def fetch(self, observed_at: datetime) -> TaipowerUnitGenerationBatch | None:
         """Fetch the batch of a Taiwan-local observation slot, or ``None`` if none was written.
