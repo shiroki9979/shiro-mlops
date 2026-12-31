@@ -40,6 +40,16 @@ mock_provider "aws" {
   }
 }
 
+# The mocked aws_s3_bucket above is the raw-responses bucket; the backup bucket gets its own ARN.
+override_resource {
+  target          = aws_s3_bucket.backups
+  override_during = plan
+  values = {
+    id  = "shiro-mlops-data-backups-111122223333"
+    arn = "arn:aws:s3:::shiro-mlops-data-backups-111122223333"
+  }
+}
+
 # The two roles are both aws_iam_role, so each gets its own ARN.
 override_resource {
   target          = aws_iam_role.fetch
@@ -456,6 +466,167 @@ run "data_layer_user_only_lists_and_downloads_raw_responses" {
   }
 }
 
+run "backup_bucket_is_named_for_the_deny_rules_private_versioned_and_encrypted" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.backups.bucket == "shiro-mlops-data-backups-111122223333"
+    error_message = "The backup bucket must be shiro-mlops-data-backups-<account id>, the account id read from the caller's identity."
+  }
+
+  assert {
+    condition     = startswith(aws_s3_bucket.backups.bucket, "shiro-mlops-data-backup")
+    error_message = "The bootstrap layer denies the CI roles the objects of shiro-mlops-data-backup* buckets only."
+  }
+
+  assert {
+    condition     = aws_s3_bucket.backups.force_destroy != true
+    error_message = "Destroying the bucket must never delete its objects."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.backups.bucket == aws_s3_bucket.backups.id
+      && aws_s3_bucket_public_access_block.backups.block_public_acls
+      && aws_s3_bucket_public_access_block.backups.block_public_policy
+      && aws_s3_bucket_public_access_block.backups.ignore_public_acls
+      && aws_s3_bucket_public_access_block.backups.restrict_public_buckets
+    )
+    error_message = "All four public access block settings must be on for the backup bucket."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_versioning.backups.bucket == aws_s3_bucket.backups.id
+      && aws_s3_bucket_versioning.backups.versioning_configuration[0].status == "Enabled"
+    )
+    error_message = "The backup bucket must be versioned."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_server_side_encryption_configuration.backups.bucket == aws_s3_bucket.backups.id
+      && [
+        for rule in aws_s3_bucket_server_side_encryption_configuration.backups.rule :
+        rule.apply_server_side_encryption_by_default[0].sse_algorithm
+      ] == ["AES256"]
+    )
+    error_message = "The backup bucket must encrypt objects by default with SSE-S3."
+  }
+}
+
+run "backup_bucket_policy_denies_creating_an_object_without_if_none_match" {
+  command = plan
+
+  # s3:ObjectCreationOperation is false for the multipart steps that take no conditional header,
+  # so only they are exempt; the request that creates the object is not.
+  assert {
+    condition = (
+      aws_s3_bucket_policy.backups.bucket == aws_s3_bucket.backups.id
+      && jsondecode(aws_s3_bucket_policy.backups.policy).Statement == [
+        {
+          Sid       = "DenyObjectCreationWithoutIfNoneMatch"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "arn:aws:s3:::shiro-mlops-data-backups-111122223333/*"
+          Condition = {
+            Null = {
+              "s3:if-none-match" = "true"
+            }
+            Bool = {
+              "s3:ObjectCreationOperation" = "true"
+            }
+          }
+        },
+      ]
+    )
+    error_message = "The backup bucket policy must only deny, to every principal, creating an object without If-None-Match."
+  }
+}
+
+run "only_backup_dumps_expire" {
+  command = plan
+
+  # files/ holds the models, hand-off packages and data freezes. A rule for the whole bucket
+  # would reach them too, and its prefix is not one of these.
+  assert {
+    condition = [
+      for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : rule.filter[0].prefix
+      if anytrue([
+        length(rule.expiration) > 0,
+        length(rule.noncurrent_version_expiration) > 0,
+        length(rule.transition) > 0,
+        length(rule.noncurrent_version_transition) > 0,
+      ])
+    ] == ["dumps/daily/", "dumps/monthly/", "dumps/"]
+    error_message = "Only rules for the dumps may expire or move objects: no rule may reach the models, hand-off packages or data freezes."
+  }
+
+  assert {
+    condition = {
+      for rule in aws_s3_bucket_lifecycle_configuration.backups.rule :
+      rule.filter[0].prefix => [rule.expiration[0].days, rule.noncurrent_version_expiration[0].noncurrent_days]
+      if length(rule.noncurrent_version_expiration) > 0
+      } == {
+      "dumps/daily/"   = [35, 1]
+      "dumps/monthly/" = [365, 1]
+    }
+    error_message = "Daily dumps must expire after 35 days and monthly ones after 365, their versions a day later."
+  }
+
+  assert {
+    condition = [
+      for rule in aws_s3_bucket_lifecycle_configuration.backups.rule :
+      rule.expiration[0].expired_object_delete_marker
+      if length(rule.expiration) > 0 && length(rule.noncurrent_version_expiration) == 0
+    ] == [true]
+    error_message = "The delete markers of expired dumps must be removed."
+  }
+
+  assert {
+    condition = [
+      for rule in aws_s3_bucket_lifecycle_configuration.backups.rule :
+      rule.abort_incomplete_multipart_upload[0].days_after_initiation
+      if length(rule.abort_incomplete_multipart_upload) > 0
+    ] == [7]
+    error_message = "Incomplete multipart uploads must be aborted after 7 days."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : rule.status == "Enabled"
+    ])
+    error_message = "Every lifecycle rule must be enabled."
+  }
+}
+
+run "data_layer_user_only_lists_and_uploads_backups" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_iam_user_policy.onprem_write_backups.user == aws_iam_user.onprem.name
+      && aws_iam_user_policy.onprem_write_backups.name == "shiro-mlops-data-onprem-write-backups"
+      && jsondecode(aws_iam_user_policy.onprem_write_backups.policy).Statement == [
+        {
+          Sid      = "ListBackups"
+          Effect   = "Allow"
+          Action   = "s3:ListBucket"
+          Resource = "arn:aws:s3:::shiro-mlops-data-backups-111122223333"
+        },
+        {
+          Sid      = "UploadBackups"
+          Effect   = "Allow"
+          Action   = "s3:PutObject"
+          Resource = "arn:aws:s3:::shiro-mlops-data-backups-111122223333/*"
+        },
+      ]
+    )
+    error_message = "The data-layer user's backup policy may only list the bucket and put objects: no read and no delete."
+  }
+}
+
 run "data_layer_identities_are_named_for_the_deny_rules_on_the_default_path" {
   command = plan
 
@@ -467,6 +638,7 @@ run "data_layer_identities_are_named_for_the_deny_rules_on_the_default_path" {
         aws_iam_role_policy.fetch.name,
         aws_iam_role_policy.fetch_scheduler.name,
         aws_iam_user_policy.onprem_read_raw_responses.name,
+        aws_iam_user_policy.onprem_write_backups.name,
         aws_lambda_function.fetch.function_name,
       ] : startswith(name, "shiro-mlops-data-")
     ])
@@ -483,15 +655,16 @@ run "data_layer_identities_are_named_for_the_deny_rules_on_the_default_path" {
   }
 }
 
-run "outputs_name_the_bucket_function_and_log_group" {
+run "outputs_name_the_buckets_function_and_log_group" {
   command = plan
 
   assert {
     condition = (
       output.raw_responses_bucket_name == "shiro-mlops-data-raw-responses-111122223333"
+      && output.backups_bucket_name == "shiro-mlops-data-backups-111122223333"
       && output.fetch_function_name == "shiro-mlops-data-fetch"
       && output.fetch_log_group_name == "/aws/lambda/shiro-mlops-data-fetch"
     )
-    error_message = "The layer must output the raw-responses bucket, the fetch function and its log group names."
+    error_message = "The layer must output the raw-responses and backup buckets, the fetch function and its log group names."
   }
 }

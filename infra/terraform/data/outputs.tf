@@ -17,3 +17,8 @@ output "fetch_log_group_name" {
   value       = aws_cloudwatch_log_group.fetch.name
   description = "CloudWatch log group of the fetch function (30-day retention)"
 }
+
+output "backups_bucket_name" {
+  value       = aws_s3_bucket.backups.bucket
+  description = "Bucket the on-prem host backs up to; BACKUP_S3_BUCKET in its .env"
+}

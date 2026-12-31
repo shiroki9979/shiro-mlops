@@ -1,7 +1,7 @@
 """The raw-responses bucket as an object source; the only module here that imports the AWS SDK.
 
-The client is always built with the data layer user's own key. That user can list and read the
-raw responses and nothing more, and this module only asks for those two operations.
+The client signs with the data layer user's own key (src/shiro_mlops/core/data_layer_s3.py). That
+user can only list and read this bucket, and this module only asks for those two operations.
 """
 
 from __future__ import annotations
@@ -10,10 +10,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from shiro_mlops.core.data_layer_s3 import data_layer_s3_client
 from shiro_mlops.raw_import.object_sources import (
     ListedObject,
     ListingFailedError,
@@ -39,10 +39,6 @@ _CLIENT_CONFIG = Config(
 )
 
 
-class MissingDataLayerKeyError(ValueError):
-    """``RAW_RESPONSES_S3_BUCKET`` is set without the data layer user's key."""
-
-
 def object_source_from_settings(
     settings: Settings, *, directory: Path | None = None, offline: bool = False
 ) -> ObjectSource:
@@ -61,36 +57,10 @@ def object_source_from_settings(
         return OfflineMirror(local)
     if not settings.RAW_RESPONSES_S3_BUCKET:
         return LocalDirectory(local)
-    original = S3Objects(data_layer_s3_client(settings), settings.RAW_RESPONSES_S3_BUCKET)
-    return MirroredSource(original, LocalDirectory(local))
-
-
-def data_layer_s3_client(settings: Settings) -> S3Client:
-    """An S3 client signing with the data layer user's key, never with any other credential."""
-    key_id = settings.DATA_AWS_ACCESS_KEY_ID
-    secret = settings.DATA_AWS_SECRET_ACCESS_KEY.get_secret_value()
-    missing = [
-        name
-        for name, value in (
-            ("DATA_AWS_ACCESS_KEY_ID", key_id),
-            ("DATA_AWS_SECRET_ACCESS_KEY", secret),
-        )
-        if not value
-    ]
-    # WHY-NOT(missing): an empty key must not reach boto3 as None. boto3 would then fall back to
-    # its default chain and sign with AWS_ACCESS_KEY_ID, the Forecast View's upload key.
-    if missing:
-        raise MissingDataLayerKeyError(
-            f"RAW_RESPONSES_S3_BUCKET is set but {' and '.join(missing)} is empty; "
-            "set the data layer user's access key"
-        )
-    return boto3.client(
-        "s3",
-        region_name=settings.AWS_DEFAULT_REGION,
-        aws_access_key_id=key_id,
-        aws_secret_access_key=secret,
-        config=_CLIENT_CONFIG,
+    original = S3Objects(
+        data_layer_s3_client(settings, _CLIENT_CONFIG), settings.RAW_RESPONSES_S3_BUCKET
     )
+    return MirroredSource(original, LocalDirectory(local))
 
 
 class S3Objects:

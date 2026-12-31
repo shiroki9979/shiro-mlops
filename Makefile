@@ -1,4 +1,4 @@
-.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check backup frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
@@ -34,7 +34,8 @@ help:
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
 	@echo "  make compose-down  Stop full local stack"
 	@echo "  make host-update   Move the deployment checkout to origin/main and record it (ARGS=\"--to <sha> | --force\")"
-	@echo "  make smoke-check   Verify the host checkout and image dependencies, then schedules, per-task readiness, forecast issuing and the load source constraint in the Dagster container"
+	@echo "  make smoke-check   Verify the host checkout and image dependencies, then schedules, per-task readiness, forecast issuing, the load source constraint and the last backup in the Dagster container"
+	@echo "  make backup        Back up the on-prem data to S3 now, as the daily backup does (e.g. before a schema or MLflow migration)"
 	@echo "  make frontend-smoke Verify both built apps (/, /history, /console/) and same-origin API routing through Nginx"
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
@@ -122,6 +123,11 @@ smoke-check:
 	docker compose -f docker/docker-compose.yml exec dagster-webserver \
 		python -m shiro_mlops.pipelines.smoke_check $(ARGS) || status=1; \
 	exit $$status
+
+# 執行每日備份的同一個 job，結果留在 Dagster 的執行紀錄；run 失敗時回傳非零。
+backup:
+	docker compose -f docker/docker-compose.yml exec dagster-webserver \
+		dagster job execute -f /workspace/src/shiro_mlops/pipelines/definitions.py -j on_prem_backup_job
 
 frontend-smoke:
 	uv run --no-project python scripts/smoke_nginx.py $(ARGS)

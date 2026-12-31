@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ArgumentError
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
 from shiro_mlops.core.database import get_timescale_engine
 from shiro_mlops.raw_import.importer import (
     DEFAULT_LOOK_BACK,
@@ -20,7 +21,7 @@ from shiro_mlops.raw_import.importer import (
 )
 from shiro_mlops.raw_import.ingestion_tables import INGESTION_TABLES
 from shiro_mlops.raw_import.object_sources import MirrorWriteError
-from shiro_mlops.raw_import.s3 import MissingDataLayerKeyError, object_source_from_settings
+from shiro_mlops.raw_import.s3 import object_source_from_settings
 from shiro_mlops.raw_responses.sources import load_sources
 
 CLI_DESCRIPTION = (

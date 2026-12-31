@@ -10,6 +10,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
+from shiro_mlops.backup import DAILY_PREFIX, FILES_PREFIX, MONTHLY_PREFIX
 from shiro_mlops.raw_responses import lambda_handler
 
 DATA_LAYER = Path(__file__).resolve().parents[2] / "infra" / "terraform" / "data"
@@ -43,12 +46,19 @@ def _resource_body(resource_type: str, name: str) -> str:
     return match["body"]
 
 
-def test_the_data_layer_holds_the_user_and_the_cloud_fetch_resources() -> None:
-    """Issue #590's inventory: no lifecycle rule, no managed policy, no DLQ, no key parameter."""
+def test_the_data_layer_holds_the_user_the_cloud_fetch_and_the_backup_resources() -> None:
+    """Only the backup bucket has lifecycle rules; no managed policy, DLQ or key parameter."""
     assert sorted(_resources()) == sorted(
         [
             ("aws_iam_user", "onprem"),
             ("aws_iam_user_policy", "onprem_read_raw_responses"),
+            ("aws_iam_user_policy", "onprem_write_backups"),
+            ("aws_s3_bucket", "backups"),
+            ("aws_s3_bucket_public_access_block", "backups"),
+            ("aws_s3_bucket_versioning", "backups"),
+            ("aws_s3_bucket_server_side_encryption_configuration", "backups"),
+            ("aws_s3_bucket_lifecycle_configuration", "backups"),
+            ("aws_s3_bucket_policy", "backups"),
             ("aws_s3_bucket", "raw_responses"),
             ("aws_s3_bucket_public_access_block", "raw_responses"),
             ("aws_s3_bucket_versioning", "raw_responses"),
@@ -71,8 +81,9 @@ def test_terraform_never_creates_an_access_key_in_the_data_layer() -> None:
     assert [name for kind, name in _resources() if kind == "aws_iam_access_key"] == []
 
 
-def test_the_raw_responses_bucket_cannot_be_destroyed_by_a_plan() -> None:
-    body = _resource_body("aws_s3_bucket", "raw_responses")
+@pytest.mark.parametrize("bucket", ["raw_responses", "backups"])
+def test_a_data_bucket_cannot_be_destroyed_by_a_plan(bucket: str) -> None:
+    body = _resource_body("aws_s3_bucket", bucket)
 
     assert re.search(r"lifecycle\s*\{[^}]*prevent_destroy\s*=\s*true", body)
     assert "force_destroy" not in body
@@ -116,3 +127,12 @@ def test_each_schedule_sends_the_source_in_the_field_the_handler_reads() -> None
 
     assert event, "aws_scheduler_schedule.fetch sends no {<field> = each.key} input"
     assert event["field"] == lambda_handler.EVENT_SOURCE_FIELD
+
+
+def test_the_lifecycle_expires_exactly_the_prefixes_the_backup_writes_dumps_to() -> None:
+    """A prefix that drifts would keep dumps for ever, or expire the model files."""
+    body = _resource_body("aws_s3_bucket_lifecycle_configuration", "backups")
+    prefixes = re.findall(r'prefix\s*=\s*"([^"]*)"', body)
+
+    assert set(prefixes) == {DAILY_PREFIX, MONTHLY_PREFIX, "dumps/"}
+    assert not FILES_PREFIX.startswith(tuple(prefixes))

@@ -20,7 +20,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: shiro_redis
     restart: unless-stopped
     ports:
@@ -144,8 +144,11 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       # 須等於 terraform output aws_region；預設值與 infra/terraform/variables.tf 的 aws_region 同步。
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-northeast-1}
-      # 匯入原始回應（ADR-0021 §2.4）；bucket 留空代表不使用 S3。這組 key 不可退回上面的上傳用 key。
+      # 匯入原始回應（ADR-0021 §2.4）；bucket 留空代表不使用 S3。
       RAW_RESPONSES_S3_BUCKET: ${RAW_RESPONSES_S3_BUCKET:-}
+      # 地端自產資料的每日備份；bucket 留空時不備份。
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      # 匯入與備份共用的資料層使用者的 key，不可退回上面的上傳用 key。
       DATA_AWS_ACCESS_KEY_ID: ${DATA_AWS_ACCESS_KEY_ID:-}
       DATA_AWS_SECRET_ACCESS_KEY: ${DATA_AWS_SECRET_ACCESS_KEY:-}
       REDIS_HOST: redis

@@ -13,6 +13,7 @@ from botocore.stub import Stubber
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import Settings
+from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError, data_layer_s3_client
 from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.raw_import.object_sources import (
     ListingFailedError,
@@ -22,12 +23,7 @@ from shiro_mlops.raw_import.object_sources import (
     OfflineMirror,
     ReadFailedError,
 )
-from shiro_mlops.raw_import.s3 import (
-    MissingDataLayerKeyError,
-    S3Objects,
-    data_layer_s3_client,
-    object_source_from_settings,
-)
+from shiro_mlops.raw_import.s3 import S3Objects, object_source_from_settings
 from shiro_mlops.raw_import.status import ImportState, read_import_records
 from shiro_mlops.raw_responses.destinations import METADATA_SUFFIX, LocalDirectoryDestination
 from shiro_mlops.raw_responses.objects import RawResponseObject
