@@ -548,7 +548,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 兩種目的地的 key 相同，對呼叫端的行為也相同：key 已存在時以 `ObjectExistsError` 失敗，既有內容不變。
 
-- **S3**：`PutObject` 帶 `If-None-Match: *`。S3 回 `PreconditionFailed`（412）或 `ConditionalRequestConflict`（409，同一 key 的條件寫入正在進行）時視為 key 已存在。
+- **S3**：`PutObject` 帶 `If-None-Match: *`。S3 回 `PreconditionFailed`（412）或 `ConditionalRequestConflict`（409，同一 key 的條件寫入正在進行）時視為 key 已存在。只有一種 412 例外：botocore 已自動重送過的請求（回應的 `RetryAttempts` 大於 0）收到 412 時視為寫入成功，並以 INFO 記下 key，因為那是先前的傳送已寫入物件、只是回應沒有送達。重送後收到 409 仍視為 key 已存在，另一個寫入的結果還不確定。
 - **本機目錄**：物件寫在 `<目錄>/<key>`；中繼資料寫在同一目錄的 `<物件檔名>.metadata.json`，內容是 §7.3 欄位的 JSON 物件。兩個檔案都先寫完暫存檔，再以 hard link 排他建立；中繼資料先建立，所以物件存在時它的中繼資料必定已完整寫入。中繼資料檔已存在時同樣視為 key 已存在。
 
 ### 7.6 進入點

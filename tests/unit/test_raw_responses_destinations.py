@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -132,6 +133,59 @@ def test_s3_write_to_an_existing_key_raises_the_same_error_as_local(code: str, s
         service_error_code=code,
         http_status_code=status,
         expected_params=_expected_put(built),
+    )
+
+    with stubber, pytest.raises(ObjectExistsError, match=built.key):
+        destination.put(built)
+
+
+def test_s3_precondition_failure_on_a_resent_request_is_this_runs_own_write(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    destination, stubber = _stubbed_s3()
+    built = _object()
+    stubber.add_client_error(
+        "put_object",
+        service_error_code="PreconditionFailed",
+        http_status_code=412,
+        expected_params=_expected_put(built),
+        response_meta={"RetryAttempts": 1},
+    )
+    caplog.set_level(logging.INFO)
+
+    with stubber:
+        destination.put(built)
+
+    stubber.assert_no_pending_responses()
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
+    assert len(messages) == 1
+    assert built.key in messages[0]
+
+
+def test_s3_precondition_failure_on_the_first_send_raises_the_existing_key_error() -> None:
+    destination, stubber = _stubbed_s3()
+    built = _object()
+    stubber.add_client_error(
+        "put_object",
+        service_error_code="PreconditionFailed",
+        http_status_code=412,
+        expected_params=_expected_put(built),
+        response_meta={"RetryAttempts": 0},
+    )
+
+    with stubber, pytest.raises(ObjectExistsError, match=built.key):
+        destination.put(built)
+
+
+def test_s3_conflict_on_a_resent_request_still_raises_the_existing_key_error() -> None:
+    destination, stubber = _stubbed_s3()
+    built = _object()
+    stubber.add_client_error(
+        "put_object",
+        service_error_code="ConditionalRequestConflict",
+        http_status_code=409,
+        expected_params=_expected_put(built),
+        response_meta={"RetryAttempts": 1},
     )
 
     with stubber, pytest.raises(ObjectExistsError, match=built.key):
