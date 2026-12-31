@@ -187,6 +187,24 @@ def test_a_snapshot_is_known_from_when_its_response_was_received(
     assert received[0] <= known_at <= taiwan_now()
 
 
+@pytest.mark.parametrize(
+    ("source", "table"),
+    [
+        (SOURCES[0], "raw_taipower_supply_demand_snapshot"),
+        (SOURCES[2], "raw_taipower_unit_generation_batch"),
+    ],
+    ids=["supply_demand", "unit_generation"],
+)
+def test_direct_ingestion_keeps_the_whole_response(
+    source: SnapshotSource, table: str, test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    """Only rows the import writes leave ``raw_payload`` empty (ADR-0021 §2.4)."""
+    _materialize(source, FixtureSource(source.payload()), test_repo, dagster_instance)
+
+    [row] = stored_rows(test_repo.engine, table)
+    assert json.loads(row["raw_payload"]) == source.payload()
+
+
 @pytest.mark.parametrize("source", SOURCES, ids=lambda source: source.source_key)
 @pytest.mark.parametrize("failure", ["http_500", "unparseable"])
 def test_a_failed_fetch_writes_nothing(
