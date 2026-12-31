@@ -1,4 +1,4 @@
-"""Container smoke check: image dependencies, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, and the load source constraint.
+"""Container smoke check: image dependencies, ingestion mode, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, and the load source constraint.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -8,9 +8,11 @@ TimescaleDB connection are the deployed ones::
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
 ``issued_forecast_schedule`` stays off until a model serves).
-``--task`` keeps the shared ingestion, issuing, track record, export and load source
-constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
+``--task`` keeps the shared ingestion mode, ingestion, issuing, track record, export and load
+source constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
+The ingestion mode decides which ingestion schedules are expected; it is read from the settings,
+without connecting to S3.
 The image dependency check runs first; when the worktree locks other production
 dependencies than the image installed, it is the only check reported.
 The check only evaluates schedule functions; it never launches a run. It asks the
@@ -37,7 +39,7 @@ from dagster import DagsterInstance, Definitions, ScheduleDefinition, build_sche
 # Dagster 未公開排程狀態型別；僅此處依賴內部路徑，升級時由離線測試揭露破壞。
 from dagster._core.scheduler.instigation import InstigatorType
 
-from shiro_mlops.core.config import settings
+from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
 from shiro_mlops.core.image_dependencies import (
     ImageDependenciesMismatchError,
@@ -64,8 +66,8 @@ from shiro_mlops.tasks.reconciler import ReconcileOutcome
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
-    "Container smoke check: schedule configuration, per-task readiness, forecast issuing, "
-    "and the load source constraint."
+    "Container smoke check: ingestion mode, schedule configuration, per-task readiness, "
+    "forecast issuing, and the load source constraint."
 )
 
 # 任務的訓練與監控只能讀 raw_taipower_load 資料表；執行下列資產即代表會讀快照表或呼叫外部 API。
@@ -75,6 +77,7 @@ FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
 
 
 IMAGE_DEPENDENCIES_CHECK = "image dependencies"
+INGESTION_MODE_CHECK = "ingestion mode"
 API_TIMEOUT_SECONDS = 10.0
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
 REMOVE_LEGACY_ROWS_GUIDE = "docs/how-to/remove-legacy-d015046-load-rows.md"
@@ -93,29 +96,34 @@ class ExpectedSchedule:
     The fixed contracts below restate names and crons instead of importing them from
     the modules that define the schedules, so deployment drift fails the comparison.
     Only job, cron and timezone are compared with the registered schedule; the
-    remaining fields say how a registered schedule that is not running reports.
+    remaining fields say which ingestion mode registers it (every mode when ``None``) and
+    how a registered schedule that is not running reports.
     """
 
     job_name: str
     cron_schedule: str | Sequence[str]
     execution_timezone: str | None
+    only_in: IngestionMode | None = field(default=None, compare=False, repr=False)
     status_when_stopped: CheckStatus = field(default=CheckStatus.FAIL, compare=False, repr=False)
     turn_on_after: str | None = field(default=None, compare=False, repr=False)
 
 
-# 擷取排程的固定契約；任務排程的期望值由任務設定推導（見 expected_schedules）。
+# 擷取與逐時負載推算排程的固定契約；任務排程的期望值由任務設定推導（見 expected_schedules）。
 EXPECTED_SCHEDULES: dict[str, ExpectedSchedule] = {
     "taipower_supply_demand_snapshot_schedule": ExpectedSchedule(
-        "taipower_supply_demand_snapshot_job", "*/10 * * * *", TAIWAN_TZ
+        "taipower_supply_demand_snapshot_job",
+        "*/10 * * * *",
+        TAIWAN_TZ,
+        only_in=IngestionMode.DIRECT,
     ),
     "hourly_actual_load_schedule": ExpectedSchedule(
         "hourly_actual_load_job", "5 * * * *", TAIWAN_TZ
     ),
     "cwa_observation_ingestion_job_schedule": ExpectedSchedule(
-        "cwa_observation_ingestion_job", "10 * * * *", TAIWAN_TZ
+        "cwa_observation_ingestion_job", "10 * * * *", TAIWAN_TZ, only_in=IngestionMode.DIRECT
     ),
     "cwa_forecast_ingestion_job_schedule": ExpectedSchedule(
-        "cwa_forecast_ingestion_job", "40 * * * *", TAIWAN_TZ
+        "cwa_forecast_ingestion_job", "40 * * * *", TAIWAN_TZ, only_in=IngestionMode.DIRECT
     ),
 }
 
@@ -215,6 +223,7 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
     tasks = deployed_tasks() if task_id is None else {task_id: deployed_task(task_id)}
     running = running_schedule_names(deployment.instance)
     return [
+        check_ingestion_mode(),
         *check_schedule_configuration(deployment.defs, running, tasks),
         *check_load_consumer_boundaries(deployment.defs, tasks),
         *check_downstream_readiness(deployment, tasks),
@@ -224,8 +233,27 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
     ]
 
 
+_INGESTION_MODE_DETAIL = {
+    IngestionMode.DIRECT: (
+        "RAW_RESPONSES_S3_BUCKET is empty, so the ingestion schedules fetch from the external sources"
+    ),
+    IngestionMode.S3_IMPORT: (
+        "RAW_RESPONSES_S3_BUCKET is set, so only the import writes ingested data and no "
+        "ingestion schedule is expected"
+    ),
+}
+
+
+def check_ingestion_mode() -> CheckResult:
+    """Which ingestion mode the expected schedules below follow; every mode passes."""
+    mode = settings.ingestion_mode
+    return CheckResult(
+        INGESTION_MODE_CHECK, CheckStatus.PASS, f"{mode}; {_INGESTION_MODE_DETAIL[mode]}"
+    )
+
+
 def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule]:
-    """Ingestion, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
+    """The current ingestion mode's ingestion schedules, plus derivation, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
     expected = {
         **EXPECTED_SCHEDULES,
         **ISSUED_FORECAST_SCHEDULES,
@@ -242,7 +270,10 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
         expected[names.monitoring_schedule] = ExpectedSchedule(
             names.monitoring_job, task.schedule.monitoring, TAIWAN_TZ
         )
-    return expected
+    mode = settings.ingestion_mode
+    return {
+        name: schedule for name, schedule in expected.items() if schedule.only_in in (None, mode)
+    }
 
 
 def _model_versions(deployment: Deployment) -> ModelVersions:
@@ -491,8 +522,8 @@ def main(argv: list[str] | None = None) -> int:
         "--task",
         choices=sorted(deployed_tasks()),
         help=(
-            "Check only this task, plus the shared ingestion, issuing, track record "
-            "and export schedules and the load source constraint."
+            "Check only this task, plus the ingestion mode, the shared ingestion, issuing, "
+            "track record and export schedules and the load source constraint."
         ),
     )
     args = parser.parse_args(argv)
