@@ -1,10 +1,15 @@
 # 新增 ML 任務與新增任務類型的平台端成本盤點
 
-- 建立日期：2026-11-22
-- 最後更新：2026-11-22
-- 對應：#271「盤點新增 ML 任務與新增任務類型各要改哪些地方」（地圖 #270，M11）
+> - Created: 2026-11-22
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #271](https://github.com/shiroki9979/shiro-mlops/issues/271)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
+
+本調查對應 [#271](https://github.com/shiroki9979/shiro-mlops/issues/271)「盤點新增 ML 任務與新增任務類型各要改哪些地方」（地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)，M11）。
+
 - 基準：`origin/dev` `d1f30bf`；行號皆指此 commit
-- 結論：**沿用既有任務類型、預測對象為 `nationwide` 時，新增 ML 任務只需一份 TOML，Python 程式 0 行；但這份 TOML 放在 `src/shiro_mlops/tasks/` 之內，另有 1 處測試斷言必改，API 映像要重建，首次訓練後與之後每次重訓後 API 都要重啟。** 新增任務類型（新模型家族）至少要在 `src/` 新增一個任務類型模組並登記到 registry，新相依要進 `uv.lock`，API 與 Dagster 兩個映像都要重建。過去兩次新增任務類型都另外改了 runner 或 API。三個任務類型都由同一個 Python 類別負責訓練、保存、載入與預測，特徵轉換程式來自平台的 `shiro_mlops.features.transformers`；serving 的輸入需求取自任務設定，模型實際使用的配方則取自 `metadata.json`，兩者沒有比對。
+
+結論先講：**沿用既有任務類型、預測對象為 `nationwide` 時，新增 ML 任務只需一份 TOML，Python 程式 0 行；但這份 TOML 放在 `src/shiro_mlops/tasks/` 之內，另有 1 處測試斷言必改，API 映像要重建，首次訓練後與之後每次重訓後 API 都要重啟。** 新增任務類型（新模型家族）至少要在 `src/` 新增一個任務類型模組並登記到 registry，新相依要進 `uv.lock`，API 與 Dagster 兩個映像都要重建。過去兩次新增任務類型都另外改了 runner 或 API。三個任務類型都由同一個 Python 類別負責訓練、保存、載入與預測，特徵轉換程式來自平台的 `shiro_mlops.features.transformers`；serving 的輸入需求取自任務設定，模型實際使用的配方則取自 `metadata.json`，兩者沒有比對。
 
 ## 1. 問題與範圍
 

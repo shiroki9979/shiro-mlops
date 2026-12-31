@@ -1,9 +1,13 @@
 # 地端 LLM 推論執行環境與繁體中文寫作開放權重模型調查
 
-- 建立日期：2026-11-22
-- 最後更新：2026-11-22
-- 對應：#249 調查地端 LLM 推論執行環境與適合繁體中文寫作的開放權重模型（地圖 #247 M10 預報實績回顧（地端 LLM 與 RAG））
-- 結論：**本文只整理事實與取捨，不做最終選擇**（最終選擇在另一張 grilling 票）。三個執行環境（Ollama、llama.cpp server、vLLM）都有 OpenAI 相容 API 與 JSON schema 受限輸出；差別在硬體覆蓋與資源管理：Ollama 與 llama.cpp 以 GGUF 為主，能純 CPU 或 CPU/GPU 混合執行，也能同時常駐多個模型；vLLM 以 GPU 為主場，一個 server 只服務一個模型，預設把剩餘 GPU 記憶體都分給 KV cache。2026 年可取得的主流開放權重生成模型（Qwen3.5／3.6／3.8、Gemma 4、gpt-oss）多為 Apache 2.0；台灣在地模型（TAIDE、Breeze 2、Llama-3-Taiwan、FoxBrain）的最新版本仍建立在 Gemma 3 或 Llama 3.x 上，受上游授權約束，2026 年沒有查到新的通用文字模型。**沒有查到任何 2026 年新模型的繁中公開評測分數**。Embedding 的主要候選是 bge-m3／bge-reranker-v2-m3（約 568M 參數）與 Qwen3-Embedding／Qwen3-Reranker（0.6B–8B），但沒有公認的繁中檢索評測。已知風險有四類：簡繁與兩岸用語混用、數字與單位遭改寫、實際有效 context 遠小於宣稱值，以及量化對非拉丁文字語言的傷害較大。
+> - Created: 2026-11-22
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #249](https://github.com/shiroki9979/shiro-mlops/issues/249)、[GitHub #247](https://github.com/shiroki9979/shiro-mlops/issues/247)
+
+本調查對應 [#249](https://github.com/shiroki9979/shiro-mlops/issues/249) 調查地端 LLM 推論執行環境與適合繁體中文寫作的開放權重模型（地圖 [#247](https://github.com/shiroki9979/shiro-mlops/issues/247) M10 預報實績回顧（地端 LLM 與 RAG））。
+
+結論先講：**本文只整理事實與取捨，不做最終選擇**（最終選擇在另一張 grilling 票）。三個執行環境（Ollama、llama.cpp server、vLLM）都有 OpenAI 相容 API 與 JSON schema 受限輸出；差別在硬體覆蓋與資源管理：Ollama 與 llama.cpp 以 GGUF 為主，能純 CPU 或 CPU/GPU 混合執行，也能同時常駐多個模型；vLLM 以 GPU 為主場，一個 server 只服務一個模型，預設把剩餘 GPU 記憶體都分給 KV cache。2026 年可取得的主流開放權重生成模型（Qwen3.5／3.6／3.8、Gemma 4、gpt-oss）多為 Apache 2.0；台灣在地模型（TAIDE、Breeze 2、Llama-3-Taiwan、FoxBrain）的最新版本仍建立在 Gemma 3 或 Llama 3.x 上，受上游授權約束，2026 年沒有查到新的通用文字模型。**沒有查到任何 2026 年新模型的繁中公開評測分數**。Embedding 的主要候選是 bge-m3／bge-reranker-v2-m3（約 568M 參數）與 Qwen3-Embedding／Qwen3-Reranker（0.6B–8B），但沒有公認的繁中檢索評測。已知風險有四類：簡繁與兩岸用語混用、數字與單位遭改寫、實際有效 context 遠小於宣稱值，以及量化對非拉丁文字語言的傷害較大。
 
 ## 範圍與查證方式
 

@@ -1,10 +1,15 @@
 # 各入庫資料表能否重建「T 時點所知」盤點
 
-- 建立日期：2026-11-22
-- 最後更新：2026-11-22
-- 對應：[#273](https://github.com/shiroki9979/shiro-mlops/issues/273)（地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)）；決定留給 [#276](https://github.com/shiroki9979/shiro-mlops/issues/276)
+> - Created: 2026-11-22
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #273](https://github.com/shiroki9979/shiro-mlops/issues/273)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)、[GitHub #276](https://github.com/shiroki9979/shiro-mlops/issues/276)
+
+本調查對應 [#273](https://github.com/shiroki9979/shiro-mlops/issues/273)（地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)）；決定留給 [#276](https://github.com/shiroki9979/shiro-mlops/issues/276)。
+
 - 調查基準：`origin/dev` `d1f30bf`（2026-11-22）
-- 結論：**現有所有 point-in-time 參數都只篩選資料時間（小時標籤、來源觀測時間、來源發布時間），沒有一個篩選「寫進本系統的時間」**；這個設計只在 T 當下執行時正確。以過去的 T 回溯查詢時，只有 `raw_cwa_observation_batch` 與兩張已發布預報表能完整重建 T 時點所知；台電三種快照與 CWA 預報版本在「同鍵不被重寫」的條件下可以近似重建；`raw_taipower_load` 與 `raw_cwa_station_observation` 的舊值會被覆寫，表內只剩目前值，要靠上游原始保存物重算。各表的 `created_at` 是首次寫入時間，是現成唯一可當知悉時間的欄位，但沒有任何讀取介面使用它。
+
+結論先講：**現有所有 point-in-time 參數都只篩選資料時間（小時標籤、來源觀測時間、來源發布時間），沒有一個篩選「寫進本系統的時間」**；這個設計只在 T 當下執行時正確。以過去的 T 回溯查詢時，只有 `raw_cwa_observation_batch` 與兩張已發布預報表能完整重建 T 時點所知；台電三種快照與 CWA 預報版本在「同鍵不被重寫」的條件下可以近似重建；`raw_taipower_load` 與 `raw_cwa_station_observation` 的舊值會被覆寫，表內只剩目前值，要靠上游原始保存物重算。各表的 `created_at` 是首次寫入時間，是現成唯一可當知悉時間的欄位，但沒有任何讀取介面使用它。
 
 ---
 

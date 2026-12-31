@@ -1,9 +1,13 @@
 # LLM 生成報告的評估方法調查：數字核對、引用正確率與回歸測試
 
-- 建立日期：2026-11-22
-- 最後更新：2026-11-22
-- 對應：#251（地圖 #247：M10 預報實績回顧）
-- 結論：**沒有單一指標能同時涵蓋「數字對」與「說法有據」。** 數字可以用程式做確定性核對，做法分「LLM 只輸出事實 ID、由程式填數字」與「事後解析文字中的數字再比對」兩種；說法是否有據，現行框架都靠「拆成主張再逐條判斷蘊含」，判斷者是 NLI 模型或 LLM 評審。現成的開源評審與事實核查模型大多只以英文訓練，偏誤（位置、長度、偏好自己）都有文獻記錄，需要少量人工標註校準。RAGAS、DeepEval、promptfoo、Inspect AI 都能接 Ollama、vLLM 等地端模型，但前三者預設開啟遙測、會對外連線。本文只整理事實與取捨，指標與門檻由另一張 grilling 票決定。
+> - Created: 2026-11-22
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #251](https://github.com/shiroki9979/shiro-mlops/issues/251)、[GitHub #247](https://github.com/shiroki9979/shiro-mlops/issues/247)
+
+本調查對應 [#251](https://github.com/shiroki9979/shiro-mlops/issues/251)（地圖 [#247](https://github.com/shiroki9979/shiro-mlops/issues/247)：M10 預報實績回顧）。
+
+結論先講：**沒有單一指標能同時涵蓋「數字對」與「說法有據」。** 數字可以用程式做確定性核對，做法分「LLM 只輸出事實 ID、由程式填數字」與「事後解析文字中的數字再比對」兩種；說法是否有據，現行框架都靠「拆成主張再逐條判斷蘊含」，判斷者是 NLI 模型或 LLM 評審。現成的開源評審與事實核查模型大多只以英文訓練，偏誤（位置、長度、偏好自己）都有文獻記錄，需要少量人工標註校準。RAGAS、DeepEval、promptfoo、Inspect AI 都能接 Ollama、vLLM 等地端模型，但前三者預設開啟遙測、會對外連線。本文只整理事實與取捨，指標與門檻由另一張 grilling 票決定。
 
 ## 範圍、來源與標記
 

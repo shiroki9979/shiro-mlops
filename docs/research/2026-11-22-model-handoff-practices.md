@@ -1,8 +1,12 @@
 # 業界從研究到平台的模型交付做法調查
 
-- 建立日期：2026-11-22
-- 最後更新：2026-11-22
-- 對應：[#272 調查業界從研究到平台的模型交付做法](https://github.com/shiroki9979/shiro-mlops/issues/272)，屬於地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)
+> - Created: 2026-11-22
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #272](https://github.com/shiroki9979/shiro-mlops/issues/272)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
+
+本調查對應 [#272 調查業界從研究到平台的模型交付做法](https://github.com/shiroki9979/shiro-mlops/issues/272)，屬於地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)。
+
 - 性質：只陳述事實與取捨，不做決定。決定留給 [#274 平台是否保留排程重訓](https://github.com/shiroki9979/shiro-mlops/issues/274)、[#275 推論程式碼歸誰](https://github.com/shiroki9979/shiro-mlops/issues/275)、[#277 模型交付包的內容與驗收關卡](https://github.com/shiroki9979/shiro-mlops/issues/277)。
 - 用語：「研究者」「平台維護者」「模型交付包」「釘選」沿用地圖 #270 的用法（GLOSSARY 新詞尚在分支 `claude/wonderful-brown-kxt7yb`，未合併）。
 

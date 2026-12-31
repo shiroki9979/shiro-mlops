@@ -1,10 +1,15 @@
 # 雲端如何取得預報所需的資料與模型
 
-- 建立日期：2026-11-18
-- 最後更新：2026-11-18
-- 對應：[#124 雲端如何取得預報所需的資料與模型](https://github.com/shiroki9979/shiro-mlops/issues/124)（`wayfinder:research`）；運算託管成本另見 [#125](https://github.com/shiroki9979/shiro-mlops/issues/125)
+> - Created: 2026-11-18
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #124](https://github.com/shiroki9979/shiro-mlops/issues/124)、[GitHub #125](https://github.com/shiroki9979/shiro-mlops/issues/125)
+
+本調查對應 [#124 雲端如何取得預報所需的資料與模型](https://github.com/shiroki9979/shiro-mlops/issues/124)（`wayfinder:research`）；運算託管成本另見 [#125](https://github.com/shiroki9979/shiro-mlops/issues/125)。
+
 - 性質：比較與研究者建議，**不是決策**。決策留待後續 grilling 工單與使用者確認。
-- 結論摘要：四種做法中，只有「預算靜態輸出」與「雲端 API 讀 S3 快照」能在每月 10 美元內且不讓地端對外暴露入口；兩者的資料與模型傳輸費用都低於每月 0.1 美元。通道類做法（3、4）光是 AWS 端的中繼就約每月 8.4 美元，而 Site-to-Site VPN／Client VPN 本身已超出預算。
+
+結論先講：四種做法中，只有「預算靜態輸出」與「雲端 API 讀 S3 快照」能在每月 10 美元內且不讓地端對外暴露入口；兩者的資料與模型傳輸費用都低於每月 0.1 美元。通道類做法（3、4）光是 AWS 端的中繼就約每月 8.4 美元，而 Site-to-Site VPN／Client VPN 本身已超出預算。
 
 ## 1. 問題與前提
 

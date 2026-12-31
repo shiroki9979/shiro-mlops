@@ -1,9 +1,13 @@
 # 每月 10 美元以內的 AWS 運算託管選項
 
-- 建立日期：2026-11-18
-- 最後更新：2026-11-18
-- 對應：#125 每月 10 美元以內的 AWS 運算託管選項（地圖 #123）
-- 結論摘要：**App Runner 已於 2026-04-30 停止開放新客戶，尚未開立帳號的本專案無法使用。** ECS Fargate 只要 24/7 常駐，光是運算加公用 IPv4 就超過 10 美元，再加 ALB 或 NAT Gateway 更遠超預算。**Lambda 容器映像加 Function URL 是唯一穩態成本接近 0 美元、又能縮容至零的選項**，代價是冷啟動；前端用 S3 + CloudFront（OAC）在永久免費額度內也接近 0 美元。
+> - Created: 2026-11-18
+> - Last Updated: 2026-12-31
+> - Status: Closed
+> - Related: [GitHub #125](https://github.com/shiroki9979/shiro-mlops/issues/125)、[GitHub #123](https://github.com/shiroki9979/shiro-mlops/issues/123)
+
+本調查對應 [#125](https://github.com/shiroki9979/shiro-mlops/issues/125) 每月 10 美元以內的 AWS 運算託管選項（地圖 [#123](https://github.com/shiroki9979/shiro-mlops/issues/123)）。
+
+結論先講：**App Runner 已於 2026-04-30 停止開放新客戶，尚未開立帳號的本專案無法使用。** ECS Fargate 只要 24/7 常駐，光是運算加公用 IPv4 就超過 10 美元，再加 ALB 或 NAT Gateway 更遠超預算。**Lambda 容器映像加 Function URL 是唯一穩態成本接近 0 美元、又能縮容至零的選項**，代價是冷啟動；前端用 S3 + CloudFront（OAC）在永久免費額度內也接近 0 美元。
 
 ## 查證方式與來源限制
 
