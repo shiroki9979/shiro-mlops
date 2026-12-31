@@ -1,0 +1,70 @@
+{
+  "sources": [
+    {
+      "id": "taipower_supply_demand",
+      "url": "https://service.taipower.com.tw/data/opendata/apply/file/d006020/001.json",
+      "format": "json",
+      "cron_minute": "*/10",
+      "retry_wait_seconds": [10, 20, 40],
+      "request_timeout_seconds": 10,
+      "has_slot": true,
+      "requires_cwa_api_key": false,
+      "redirect_host": null
+    },
+    {
+      "id": "taipower_regional_supply_demand",
+      "url": "https://service.taipower.com.tw/data/opendata/apply/file/d006019/001.csv",
+      "format": "csv",
+      "cron_minute": "*/10",
+      "retry_wait_seconds": [10, 20, 40],
+      "request_timeout_seconds": 10,
+      "has_slot": true,
+      "requires_cwa_api_key": false,
+      "redirect_host": null
+    },
+    {
+      "id": "taipower_unit_generation",
+      "url": "https://service.taipower.com.tw/data/opendata/apply/file/d006001/001.json",
+      "format": "json",
+      "cron_minute": "*/10",
+      "retry_wait_seconds": [10, 20, 40],
+      "request_timeout_seconds": 10,
+      "has_slot": true,
+      "requires_cwa_api_key": false,
+      "redirect_host": null
+    },
+    {
+      "id": "cwa_observation",
+      "url": "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0001-001",
+      "format": "json",
+      "cron_minute": "10",
+      "retry_wait_seconds": [30, 60, 120],
+      "request_timeout_seconds": 10,
+      "has_slot": false,
+      "requires_cwa_api_key": true,
+      "redirect_host": null
+    },
+    {
+      "id": "cwa_forecast_f_d0047_089",
+      "url": "https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/F-D0047-089",
+      "format": "xml",
+      "cron_minute": "40",
+      "retry_wait_seconds": [30, 60, 120],
+      "request_timeout_seconds": 60,
+      "has_slot": false,
+      "requires_cwa_api_key": true,
+      "redirect_host": "cwaopendata.s3.ap-northeast-1.amazonaws.com"
+    },
+    {
+      "id": "cwa_forecast_f_d0047_091",
+      "url": "https://opendata.cwa.gov.tw/fileapi/v1/opendataapi/F-D0047-091",
+      "format": "xml",
+      "cron_minute": "40",
+      "retry_wait_seconds": [30, 60, 120],
+      "request_timeout_seconds": 60,
+      "has_slot": false,
+      "requires_cwa_api_key": true,
+      "redirect_host": "cwaopendata.s3.ap-northeast-1.amazonaws.com"
+    }
+  ]
+}
