@@ -56,6 +56,16 @@ def test_plan_that_updates_in_place_is_safe(capsys) -> None:
     assert "- `aws_cloudfront_distribution.forecast_view`" in summary
 
 
+@pytest.mark.parametrize("fixture", ["import_no_op.json", "move_no_op.json"])
+def test_a_no_op_import_or_move_is_safe_for_ci_to_apply(fixture, capsys) -> None:
+    """Only the no-changes rule looks at imports and moves; CI may apply them."""
+    exit_code, summary = _run_fixture(fixture, capsys)
+
+    assert exit_code == 0
+    assert "Result: safe" in summary
+    assert "| no-op | 1 |" in summary
+
+
 def _violation_lines(summary: str) -> list[str]:
     section = summary.split("### Violations", 1)[1].split("\n### ", 1)[0]
     return [line for line in section.splitlines() if line.startswith("- ")]

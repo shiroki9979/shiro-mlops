@@ -9,7 +9,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
 
 - **Domain Glossary & Semantics**: Read [GLOSSARY.md](GLOSSARY.md) for business context, power grid terminology, and degraded forecast definitions.
 - **System & Data Specifications**: `docs/reference/` holds the current contracts, one file per area; edit them in the same PR as the code they describe.
-  - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, Feast FeatureViews, artifact serialization.
+  - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, Feast FeatureViews, artifact serialization, the raw-response source list, object keys and metadata.
   - [rest-api.md](docs/reference/rest-api.md): REST contracts.
   - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation.
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
@@ -17,7 +17,8 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - [frontend-locale.md](docs/reference/frontend-locale.md): frontend locale and formatting.
   - [lab.md](docs/reference/lab.md): `lab/` data freeze, backtest, hand-off and report contracts.
   - [forecast-view-hosting.md](docs/reference/forecast-view-hosting.md): S3 + CloudFront hosting of the Forecast View.
-  - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the two Terraform layers, S3 remote state and locking, and the GitHub OIDC roles' trust and permissions.
+  - [cloud-fetch.md](docs/reference/cloud-fetch.md): the data layer's cloud fetch: write-once raw-responses bucket, fetch Lambda and its zip, schedules and retries, CWA key parameter, roles.
+  - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the three Terraform layers (bootstrap, main configuration, data), S3 remote state and locking, the data layer's name contract, and the GitHub OIDC roles' trust, permissions and explicit denies.
   - [github-rulesets.md](docs/reference/github-rulesets.md): GitHub Rulesets for branches and release tags, required status checks, bypass actors; the exported JSON lives in `.github/rulesets/`.
   - [github-repository-settings.md](docs/reference/github-repository-settings.md): GitHub settings outside the rulesets: visibility, fork PR approval for Actions, security features, maintainer email privacy.
   - [markdown-metadata.md](docs/reference/markdown-metadata.md): the Markdown header contract every doc follows: H1 on line 1, the `> - Key: value` metadata block, allowed keys, `Status` values and the `doc-metadata` rule codes. Read it before creating a doc or editing a header.

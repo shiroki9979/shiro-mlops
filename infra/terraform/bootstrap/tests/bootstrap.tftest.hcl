@@ -139,7 +139,7 @@ run "apply_role_denies_changes_to_the_bootstrap_layer" {
   assert {
     condition = [
       for s in jsondecode(aws_iam_role_policy.terraform_apply.policy).Statement : s
-      if s.Effect == "Deny"
+      if contains(["DenyStateBucketChanges", "DenyOidcProviderChanges", "DenyBootstrapRoles"], s.Sid)
       ] == [
       {
         Sid       = "DenyStateBucketChanges"
@@ -226,14 +226,158 @@ run "plan_role_has_no_write_actions" {
           Resource = "arn:aws:s3:::shiro-mlops-tfstate-111122223333"
         },
         {
-          Sid      = "ReadForecastViewState"
-          Effect   = "Allow"
-          Action   = "s3:GetObject"
-          Resource = "arn:aws:s3:::shiro-mlops-tfstate-111122223333/forecast-view/terraform.tfstate"
+          Sid    = "ReadLayerStates"
+          Effect = "Allow"
+          Action = "s3:GetObject"
+          Resource = [
+            "arn:aws:s3:::shiro-mlops-tfstate-111122223333/bootstrap/terraform.tfstate",
+            "arn:aws:s3:::shiro-mlops-tfstate-111122223333/forecast-view/terraform.tfstate",
+            "arn:aws:s3:::shiro-mlops-tfstate-111122223333/data/terraform.tfstate",
+          ]
         },
       ]
     )
-    error_message = "Beyond ReadOnlyAccess, the plan role may only list the state bucket and read the main configuration's state: no write, and no lockfile access."
+    error_message = "Beyond ReadOnlyAccess, the plan role may only list the state bucket and read the three layers' state: no write, and no lockfile access."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role_policy.terraform_plan_data_denials.role == aws_iam_role.terraform_plan.name
+      && alltrue([
+        for s in jsondecode(aws_iam_role_policy.terraform_plan_data_denials.policy).Statement :
+        s.Effect == "Deny"
+      ])
+    )
+    error_message = "The plan role's data-layer policy may only deny, never allow."
+  }
+}
+
+run "apply_role_may_not_change_data_buckets" {
+  command = plan
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.terraform_apply.policy).Statement : s
+      if s.Sid == "DenyDataBucketChanges"
+      ] == [
+      {
+        Sid       = "DenyDataBucketChanges"
+        Effect    = "Deny"
+        NotAction = ["s3:Get*", "s3:List*"]
+        Resource  = ["arn:aws:s3:::shiro-mlops-data-*", "arn:aws:s3:::shiro-mlops-data-*/*"]
+      },
+    ]
+    error_message = "The apply role must be denied every S3 action but reads and lists on buckets named shiro-mlops-data-* and their objects."
+  }
+}
+
+run "apply_role_may_not_touch_data_layer_iam" {
+  command = plan
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.terraform_apply.policy).Statement : s
+      if s.Sid == "DenyDataLayerIam"
+      ] == [
+      {
+        Sid    = "DenyDataLayerIam"
+        Effect = "Deny"
+        Action = "iam:*"
+        Resource = [
+          "arn:aws:iam::111122223333:user/shiro-mlops-data-*",
+          "arn:aws:iam::111122223333:role/shiro-mlops-data-*",
+          "arn:aws:iam::111122223333:policy/shiro-mlops-data-*",
+        ]
+      },
+    ]
+    error_message = "The apply role must be denied iam:* on users, roles and policies named shiro-mlops-data-*, so it can neither widen nor create a key for a data-layer identity."
+  }
+}
+
+run "ci_roles_may_not_read_backups_secret_parameters_or_data_lambda_logs" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.terraform_plan_data_denials.policy,
+        aws_iam_role_policy.terraform_apply.policy,
+      ] :
+      [
+        for s in jsondecode(policy).Statement : s
+        if contains(["DenyDataBackupReads", "DenyDataParameterValues", "DenyParameterPathReads", "DenyDataLambdaLogEvents", "DenyLogQueryResults"], s.Sid)
+        ] == [
+        {
+          Sid      = "DenyDataBackupReads"
+          Effect   = "Deny"
+          Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource = "arn:aws:s3:::shiro-mlops-data-backup*/*"
+        },
+        {
+          Sid    = "DenyDataParameterValues"
+          Effect = "Deny"
+          Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"]
+          Resource = [
+            "arn:aws:ssm:*:111122223333:parameter/shiro-mlops/data",
+            "arn:aws:ssm:*:111122223333:parameter/shiro-mlops/data/*",
+          ]
+        },
+        {
+          Sid      = "DenyParameterPathReads"
+          Effect   = "Deny"
+          Action   = "ssm:GetParametersByPath"
+          Resource = "*"
+        },
+        {
+          Sid      = "DenyDataLambdaLogEvents"
+          Effect   = "Deny"
+          Action   = ["logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:StartLiveTail"]
+          Resource = "arn:aws:logs:*:111122223333:log-group:/aws/lambda/shiro-mlops-data-*"
+        },
+        {
+          Sid      = "DenyLogQueryResults"
+          Effect   = "Deny"
+          Action   = ["logs:GetQueryResults", "logs:GetLogRecord"]
+          Resource = "*"
+        },
+      ]
+    ])
+    error_message = "Both CI roles must be denied reading backup objects (any version), the values of parameters under /shiro-mlops/data/ (also through a recursive path read), the log events of shiro-mlops-data-* Lambda functions, and the results of any Logs Insights query (GetQueryResults, GetLogRecord), which can hold those events."
+  }
+}
+
+run "plan_role_still_reads_raw_responses_and_data_configuration" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.terraform_plan_data_denials.policy).Statement :
+      !can(s.NotAction) && alltrue([for a in flatten([s.Action]) : !strcontains(a, "*")])
+    ])
+    error_message = "The plan role's denials must name each action: a wildcard or NotAction would also deny reading configuration the plan needs."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.terraform_plan_data_denials.policy).Statement :
+      !contains(flatten([s.Action]), "s3:GetObject") || alltrue([
+        for r in flatten([s.Resource]) : startswith(r, "arn:aws:s3:::shiro-mlops-data-backup")
+      ])
+    ])
+    error_message = "The plan role may be denied object reads only in backup buckets: raw responses are public data."
+  }
+
+  assert {
+    condition = length(setintersection(
+      flatten([for s in jsondecode(aws_iam_role_policy.terraform_plan_data_denials.policy).Statement : s.Action]),
+      [
+        "s3:ListBucket", "s3:GetBucketPolicy", "s3:GetBucketVersioning", "s3:GetEncryptionConfiguration",
+        "s3:GetBucketPublicAccessBlock", "s3:GetLifecycleConfiguration", "s3:GetBucketTagging",
+        "ssm:DescribeParameters", "ssm:ListTagsForResource",
+        "logs:DescribeLogGroups", "logs:ListTagsForResource", "logs:ListTagsLogGroup",
+      ]
+    )) == 0
+    error_message = "The plan role must still read the configuration of data buckets, parameters and log groups."
   }
 }
 

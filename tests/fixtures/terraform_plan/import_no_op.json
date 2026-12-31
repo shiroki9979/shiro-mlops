@@ -1,0 +1,16 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.11.4",
+  "resource_changes": [
+    {
+      "address": "aws_iam_user.onprem",
+      "mode": "managed",
+      "type": "aws_iam_user",
+      "name": "onprem",
+      "change": {
+        "actions": ["no-op"],
+        "importing": { "id": "shiro-mlops-data-onprem" }
+      }
+    }
+  ]
+}

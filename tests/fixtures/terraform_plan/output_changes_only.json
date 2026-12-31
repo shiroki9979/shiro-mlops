@@ -1,0 +1,31 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.11.4",
+  "resource_changes": [
+    {
+      "address": "aws_iam_user.onprem",
+      "mode": "managed",
+      "type": "aws_iam_user",
+      "name": "onprem",
+      "change": { "actions": ["no-op"] }
+    }
+  ],
+  "output_changes": {
+    "onprem_user_arn": {
+      "actions": ["create"],
+      "before": null,
+      "after": "arn:aws:iam::123456789012:user/shiro-mlops-data-onprem",
+      "after_unknown": false,
+      "before_sensitive": false,
+      "after_sensitive": false
+    },
+    "onprem_user_name": {
+      "actions": ["no-op"],
+      "before": "shiro-mlops-data-onprem",
+      "after": "shiro-mlops-data-onprem",
+      "after_unknown": false,
+      "before_sensitive": false,
+      "after_sensitive": false
+    }
+  }
+}

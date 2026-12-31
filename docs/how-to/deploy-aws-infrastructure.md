@@ -1,25 +1,31 @@
 # 如何部署 AWS 基礎設施 (Terraform & IAM OIDC)
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-11-24
+> - Last Updated: 2026-12-31
 
-負責雲端基礎設施部署的 MLOps / DevOps 工程師可依本指南，以 IAM Identity Center 的短期憑證建立 Terraform 的 bootstrap 層與 S3 遠端 state、首次 apply 預報檢視的靜態託管資源（S3 與 CloudFront）、建立與輪替地端上傳用 access key、設定 CI 使用的 GitHub variables 與 secrets、取得預報檢視的網址並執行雲端 smoke check，最後依序拆除兩層。本指南假設讀者已熟悉 AWS 基本概念，也不涵蓋 AWS Organizations 與 IAM Identity Center 的開通、本機快速預測操作與 CD 管線設定。
+負責雲端基礎設施部署的 MLOps / DevOps 工程師可依本指南，以 IAM Identity Center 的短期憑證建立 Terraform 的 bootstrap 層與 S3 遠端 state、首次 apply 預報檢視的靜態託管資源（S3 與 CloudFront）、建立與輪替地端上傳用 access key、設定 CI 使用的 GitHub variables 與 secrets、取得預報檢視的網址並執行雲端 smoke check、套用資料層並寫入氣象署金鑰，最後依序拆除三層。本指南假設讀者已熟悉 AWS 基本概念，也不涵蓋 AWS Organizations 與 IAM Identity Center 的開通、本機快速預測操作與 CD 管線設定。
 
-依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端只存放並提供預報檢視的發布產物。Terraform 分成兩層，結構、state 與各角色的信任與權限見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)：
+依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端公開的只有預報檢視的發布產物；依 [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，外部資料的雲端抓取與地端資料的備份另成資料層。Terraform 分成三層，結構、state 與各角色的信任與權限見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)：
 
 - **bootstrap 層**（`infra/terraform/bootstrap/`）：只由人手動 apply。
-  - state bucket（名稱見輸出 `state_bucket_name`）：存放兩層的 state。
+  - state bucket（名稱見輸出 `state_bucket_name`）：存放三層的 state。
   - GitHub Actions OIDC provider。
-  - plan 角色 `shiro-mlops-terraform-plan`：只信任 PR 的 token，唯讀。
-  - apply 角色 `shiro-mlops-terraform-apply`：只信任 `main` 分支 push 的 token，用來 apply 主設定。
+  - plan 角色 `shiro-mlops-terraform-plan`：只信任 PR 的 token，唯讀，讀不到資料層的備份、機密參數的值與 Lambda 的 log。
+  - apply 角色 `shiro-mlops-terraform-apply`：只信任 `main` 分支 push 的 token，用來 apply 主設定；不得修改資料層的 bucket 與 IAM 身分。
 - **主設定**（`infra/terraform/`）：
   - S3 bucket（名稱取自變數 `s3_bucket_name`）：`site/` 放前端建置產物、`published/` 放匯出的 JSON（配置見[預報檢視的雲端託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限)）；保留 versioning，舊版本 30 天後過期。
   - 網站上傳角色 `shiro-mlops-site-deploy`：信任 bootstrap 層建立的 OIDC provider，只接受 `shiroki9979/shiro-mlops` 的 `main` 分支 push 所取得的 token，只能列出、寫入與刪除 `site/*`。
   - 地端上傳用 IAM 使用者（名稱見輸出 `onprem_publisher_user_name`）：只能 `PutObject` 到 `published/*`。
   - CloudFront distribution：經 Origin Access Control（OAC）讀取 bucket 的 `site/` 與 `published/`，含 SPA 改寫函式 `spa-rewrite` 與各 behavior 的 cache policy（配置見[預報檢視的雲端託管 §2](../reference/forecast-view-hosting.md#2-origin-與-behavior)、[§3](../reference/forecast-view-hosting.md#3-distribution-其他設定)）；bucket policy 只授權這個 distribution 讀取這兩個 prefix。
   - AWS Budgets：月實際支出達 5 美元、預測支出達 10 美元時寄 email 警示。
+- **資料層**（`infra/terraform/data/`）：只由人手動 apply。
+  - 資料層使用者（名稱見輸出 `onprem_user_name`）：地端主機在這一層的身分，只能列出與下載原始回應。
+  - 原始回應 bucket（名稱見輸出 `raw_responses_bucket_name`）：只寫一次，拒絕覆寫與刪除，物件永不過期。
+  - 抓取 Lambda（名稱見輸出 `fetch_function_name`）與六個 EventBridge Scheduler 排程：依來源清單定時抓取外部資料寫進 bucket；log 寫在輸出 `fetch_log_group_name` 的 log group，保留 30 天。
+  - 氣象署金鑰：SSM 參數 `/shiro-mlops/data/cwa-api-key`，由人寫入，不由 Terraform 建立。
+  - 各資源的設定與保護見[雲端抓取的資源](../reference/cloud-fetch.md)；備份的資源由之後的票加入。
 
-第 3 節與第 9 節「拆除 bootstrap 層」的指令從 `infra/terraform/bootstrap/` 執行，第 4 節以後的其餘指令從 `infra/terraform/` 執行：bucket、使用者與 region 一律以 `terraform output` 從該目錄的 state 取值，不另行手寫。
+第 3 節與第 10 節「拆除 bootstrap 層」的指令從 `infra/terraform/bootstrap/` 執行，第 9 節與第 10 節「拆除資料層」從 `infra/terraform/data/` 執行，標明「從 repository 根目錄」的除外；第 4 節以後的其餘指令從 `infra/terraform/` 執行：bucket、使用者與 region 一律以 `terraform output` 從該目錄的 state 取值，不另行手寫。
 
 ---
 
@@ -101,7 +107,24 @@ state bucket 由 bootstrap 層自己建立，因此第一次以本機 state appl
    rm terraform.tfstate terraform.tfstate.backup
    ```
 
-之後修改 bootstrap 層時，同樣以第 2 節的短期憑證在這個目錄執行 `terraform plan` 與 `terraform apply`；CI 沒有任何角色能修改它。
+### 之後修改 bootstrap 層時
+
+CI 沒有任何角色能修改 bootstrap 層。它有變更時，release PR 的 `terraform-plan` job 會在 bootstrap 層那一步失敗，摘要列出待套用的資源與 output；以第 2 節的短期憑證套用後重跑：
+
+1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。有變更時結束碼為 1，stdout 的摘要列出它們，確認正是預期的那些：
+
+   ```bash
+   scripts/plan_terraform.sh --layer bootstrap --no-changes state.s3.tfbackend
+   ```
+
+2. **套用剛檢視過的 plan**：
+
+   ```bash
+   cd infra/terraform/bootstrap
+   terraform apply tfplan
+   ```
+
+3. **重跑 release PR 的 `terraform-plan` job**：bootstrap 層那一步通過後才合併。
 
 ---
 
@@ -135,7 +158,7 @@ state bucket 由 bootstrap 層自己建立，因此第一次以本機 state appl
    terraform apply
    ```
 
-首次 apply 之後，主設定的變更由 CI 以 apply 角色套用；需要刪除或替換資源時由人在本機以第 2 節的憑證執行（權責見 [Terraform state 與部署權責 §1](../reference/terraform-state-and-deployment.md#1-兩層結構)）。
+首次 apply 之後，主設定的變更由 CI 以 apply 角色套用；需要刪除或替換資源時由人在本機以第 2 節的憑證執行（權責見 [Terraform state 與部署權責 §1](../reference/terraform-state-and-deployment.md#1-三層結構)）。
 
 ---
 
@@ -161,7 +184,7 @@ state bucket 由 bootstrap 層自己建立，因此第一次以本機 state appl
 - Actions secret：
   - `BUDGET_ALERT_EMAIL`: 與第 4 節 `terraform.tfvars` 的 `budget_alert_email` 相同
 
-設定 `AWS_TERRAFORM_PLAN_ROLE_ARN` 後，base 為 `main` 的 PR 會附上主設定的 plan 摘要。plan 角色只接受 PR 的 token；apply 角色與網站上傳角色只接受 `main` 分支 push 的 workflow 執行，PR 或其他分支的 workflow 無法 assume。
+設定 `AWS_TERRAFORM_PLAN_ROLE_ARN` 後，base 為 `main` 的 PR 會附上三層的 plan 摘要；資料層尚未依第 9 節套用時，資料層那一步會失敗。plan 角色只接受 PR 的 token；apply 角色與網站上傳角色只接受 `main` 分支 push 的 workflow 執行，PR 或其他分支的 workflow 無法 assume。
 
 > [!IMPORTANT]
 > **第一次 release 前，地端 key 與匯出須先上線**：設定 `AWS_TERRAFORM_APPLY_ROLE_ARN` 後，每次 `main` push 都會 apply、上傳 `site/` 並執行雲端 smoke check（見 [Terraform state 與部署權責 §9](../reference/terraform-state-and-deployment.md#9-cd-部署-main)）。先依第 6 節建立地端 access key，並確認匯出已上傳到 `published/`，再設定這個變數並合併第一次 release；否則 smoke check 的 `/published/` JSON 與預報時刻新鮮度項目會失敗，workflow 標紅。
@@ -290,9 +313,154 @@ make -C ../.. cloud-smoke ARGS="--base-url $(terraform output -raw forecast_view
 
 ---
 
-## 9. 資源銷毀 (Teardown)
+## 9. 套用資料層
 
-先拆主設定，再拆 bootstrap 層：主設定的 state 存放在 bootstrap 層的 state bucket，它引用的 OIDC provider 也由 bootstrap 層建立。指令都以第 2 節的短期憑證執行。
+資料層只由人以第 2 節的短期憑證套用，CI 不套用它；release PR 的 `terraform-plan` job 在它有未套用的變更時失敗，擋下合併。保護資料層的 Deny 在 bootstrap 層，因此同一個 release 也改了 bootstrap 層時，先依第 3 節「之後修改 bootstrap 層時」套用 bootstrap 層。
+
+### 首次與之後的套用
+
+首次與之後的套用步驟相同。首次套用前資料層的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗，這是預期的結果。首次套用前先依下方「寫入與更換氣象署金鑰」寫入金鑰：套用後排程立刻開始，金鑰不存在時氣象署來源的每次執行都會失敗。
+
+Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terraform/data/build/fetch.zip`，不需要另外建置（[雲端抓取的資源 §3](../reference/cloud-fetch.md#3-lambda)）。
+
+1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。腳本以第 3 節的 `state.s3.tfbackend` 初始化資料層，資料層的 state 存放在 state bucket 的 `data/terraform.tfstate`，不需要搬移 state。有變更時結束碼為 1，stdout 的摘要列出待套用的資源與 output，確認正是預期的那些：
+
+   ```bash
+   scripts/plan_terraform.sh --layer data --no-changes state.s3.tfbackend
+   ```
+
+2. **套用剛檢視過的 plan**：
+
+   ```bash
+   cd infra/terraform/data
+   terraform apply tfplan
+   ```
+
+3. **重跑 release PR 的 `terraform-plan` job**：資料層那一步通過後才合併。
+
+4. **確認抓取**：套用後等過下一個排程時刻（台電每 10 分鐘），在 `infra/terraform/data/` 查看 log 與 bucket。log 每次嘗試一行；bucket 依 `source=<來源識別碼>/` 分前綴：
+
+   ```bash
+   aws logs tail "$(terraform output -raw fetch_log_group_name)" --since 30m
+   aws s3 ls "s3://$(terraform output -raw raw_responses_bucket_name)/" --recursive | tail
+   ```
+
+### 寫入與更換氣象署金鑰
+
+氣象署的 `CWA_API_KEY` 放在 SSM 參數 `/shiro-mlops/data/cwa-api-key`（SecureString，使用預設的 `aws/ssm` 金鑰），由人以第 2 節的短期憑證寫入，不經 Terraform，值不進 state。區域與 Lambda 相同。以 `read -rs` 讀入，金鑰不回顯，也不留在 shell 歷史：
+
+```bash
+read -rs CWA_API_KEY
+aws ssm put-parameter --region ap-northeast-1 \
+  --name /shiro-mlops/data/cwa-api-key \
+  --type SecureString \
+  --value "$CWA_API_KEY"
+unset CWA_API_KEY
+```
+
+- **更換**：同一個指令加上 `--overwrite`。Lambda 每次執行時讀取參數，不快取，更換後的下一次氣象署執行就用新值，不必重新部署或套用資料層。
+- **確認已寫入**：以下指令只顯示參數的版本與最後修改時間，不顯示值：
+
+  ```bash
+  aws ssm describe-parameters --region ap-northeast-1 \
+    --parameter-filters Key=Name,Values=/shiro-mlops/data/cwa-api-key
+  ```
+
+- **金鑰失效時**：氣象署來源每次執行都失敗，log 只記 HTTP 狀態；更換金鑰後下一次排程即恢復。台電來源不讀金鑰，不受影響。
+
+### 緊急修正與回退
+
+抓取正在失敗、等不及一般的 release 時：
+
+1. **從已推送的修正分支套用**：修正先推送到 GitHub 的分支，讓套用的程式碼有紀錄可查。在本機 checkout 這個分支，依「首次與之後的套用」的步驟 1、2 plan 並套用，確認 plan 只含預期的變更（通常只有 Lambda 的程式碼與 `CODE_VERSION`）。
+2. **隨後經一般流程合進 `main`**：修正分支經 PR 合進 `dev`，再由 release PR 合進 `main`。合回前 release PR 的資料層 plan 會顯示與已套用版本的差異而失敗，合進 `main` 的程式碼等於已套用的版本後才通過（[Terraform state 與部署權責 §6](../reference/terraform-state-and-deployment.md#6-pr-plan)）。
+
+套用後的版本反而出錯時，**回退**：checkout 前一個正常的版本（例如上一次的 `main`），同樣以步驟 1、2 plan 並套用。接著把出錯的變更 revert 並經一般流程合進 `main`，否則下一個 release PR 的資料層 plan 會失敗。
+
+### 清理寫錯的物件
+
+bucket policy 對所有身分拒絕刪除物件與物件版本，管理員也不例外，因此清理前要先暫時改 policy（原因見[雲端抓取的資源 §2](../reference/cloud-fetch.md#2-原始回應-bucket)）。需要清理寫錯的物件時，從 `infra/terraform/data/` 依序執行：
+
+1. **暫時移除刪除的 Deny**：取出目前的 policy，去掉 `DenyObjectDeletion` 後寫回，`DenyWritesWithoutIfNoneMatch` 保留：
+
+   ```bash
+   BUCKET="$(terraform output -raw raw_responses_bucket_name)"
+   aws s3api get-bucket-policy --bucket "$BUCKET" --query Policy --output text |
+     python3 -c 'import json, sys; p = json.load(sys.stdin); p["Statement"] = [s for s in p["Statement"] if s["Sid"] != "DenyObjectDeletion"]; print(json.dumps(p))' \
+     > raw-responses-policy.json
+   aws s3api put-bucket-policy --bucket "$BUCKET" --policy file://raw-responses-policy.json
+   rm raw-responses-policy.json
+   ```
+
+2. **刪除指定的版本**：bucket 開啟 versioning，不指定 `--version-id` 只會加上 delete marker，物件仍在；指定 `--version-id` 才是永久刪除。先列出要清理的 key 的版本，再逐一刪除：
+
+   ```bash
+   aws s3api list-object-versions --bucket "$BUCKET" --prefix "<key>"
+   aws s3api delete-object --bucket "$BUCKET" --key "<key>" --version-id "<VersionId>"
+   ```
+
+3. **以套用資料層還原 policy**：在目前已套用的版本（`main`）依「首次與之後的套用」的步驟 1、2 執行；plan 應只顯示更新 `aws_s3_bucket_policy.raw_responses`，套用後 `DenyObjectDeletion` 恢復。release PR 的資料層 plan 也因此回到沒有變更。
+
+### 建立資料層使用者的 access key
+
+access key 由人以 AWS CLI 建立，不經 Terraform，key 因此不進 state。現在沒有程式讀取這把 key，等第一張需要它的票上線時才建立；寫入 `.env` 的變數與確認權限的步驟由那張票補在本節。以第 2 節的管理員短期憑證，在 `infra/terraform/data/` 執行：
+
+```bash
+aws iam create-access-key \
+  --user-name "$(terraform output -raw onprem_user_name)"
+```
+
+回傳的 `AccessKeyId` 與 `SecretAccessKey` 只寫入地端主機的 `.env`（勿提交）。
+
+---
+
+## 10. 資源銷毀 (Teardown)
+
+先拆資料層與主設定，最後拆 bootstrap 層：兩者的 state 都存放在 bootstrap 層的 state bucket，主設定引用的 OIDC provider 也由 bootstrap 層建立。資料層與主設定互不依賴，順序不拘。指令都以第 2 節的短期憑證執行。
+
+### 拆除資料層
+
+從 `infra/terraform/data/` 執行。原始回應 bucket 是抓取結果唯一的一份，拆除會永久刪除所有原始回應；確認不再需要後才執行。資料層之後加入的 bucket 若有刪除保護或尚有物件，依那些票補在本節的步驟先處理。
+
+1. **以 S3 backend 初始化**：在這個目錄還沒以 S3 backend 初始化過時（例如新的 clone）：
+
+   ```bash
+   terraform init -backend-config=../state.s3.tfbackend
+   ```
+
+2. **刪除資料層使用者的 access key**：使用者仍有 key 時 `terraform destroy` 無法刪除它。列出所有 key 後逐一刪除：
+
+   ```bash
+   aws iam list-access-keys \
+     --user-name "$(terraform output -raw onprem_user_name)"
+   aws iam delete-access-key \
+     --user-name "$(terraform output -raw onprem_user_name)" \
+     --access-key-id <AccessKeyId>
+   ```
+
+3. **停止寫入並清空原始回應 bucket**：先只銷毀排程，避免清空時又寫入新物件；再刪除 bucket policy（它拒絕刪除物件），最後逐一刪除所有物件版本與 delete marker，指定 `--version-id` 是永久刪除：
+
+   ```bash
+   terraform destroy -target=aws_scheduler_schedule.fetch
+   # 等 20 分鐘
+   BUCKET="$(terraform output -raw raw_responses_bucket_name)"
+   aws s3api delete-bucket-policy --bucket "$BUCKET"
+   aws s3api list-object-versions --bucket "$BUCKET" \
+       --query '[Versions, DeleteMarkers][][].[Key, VersionId]' --output text |
+     while read -r key version; do
+       aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
+     done
+   ```
+
+   銷毀排程後已排入的執行與 Lambda 的非同步重送仍可能寫入，事件最多保留 10 分鐘、每次執行最多約 9 分鐘，因此銷毀排程後等 20 分鐘再清空。清空後再執行一次 `list-object-versions`，應沒有任何輸出。
+
+4. **解除 `prevent_destroy`**：bucket 設有 `prevent_destroy`，任何會刪除它的 plan 都失敗。在本機把 `raw_responses.tf` 中 `aws_s3_bucket.raw_responses` 的 `prevent_destroy = true` 改為 `false`；這個修改只為這次拆除，不提交。
+
+5. **銷毀資源**：
+
+   ```bash
+   terraform destroy
+   ```
 
 ### 拆除主設定
 
