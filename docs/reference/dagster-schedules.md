@@ -53,7 +53,7 @@
 
 - **任務讀的來源**：由宣告推導（`tasks/ingested_sources.py`），不逐任務列出。目標序列對應 `taipower_regional_supply_demand`；天氣模式為觀測時加 `cwa_observation`，為預報時再加 `cwa_forecast_f_d0047_089` 與 `cwa_forecast_f_d0047_091`（預報降級時讀觀測）。天氣模式取自 `[training]` 的任務類型；沒有 `[training]` 的任務以讀預報計。目前 `load_pattern_anomaly` 不讀兩個預報來源。`taipower_supply_demand` 與 `taipower_unit_generation` 不影響任何操作。
 - **匯入涵蓋全部六個來源**，操作讀的來源先處理；操作只看自己讀的來源決定反應。
-- **共用入口**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start`；Dagster 這一側的包裝是 `pipelines/run_start_import.py` 的 `import_before_reading`。各操作不直接呼叫匯入函式。
+- **共用入口**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start`；Dagster 這一側的包裝是 `pipelines/run_start_import.py` 的 `import_before_reading`。各操作不直接呼叫匯入函式。凍結資料的指令不在 Dagster 裡執行，直接呼叫 `import_at_run_start`（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy)）。
 - **重試**：讀的來源有任何一個連不到時，依序等待 10、20、40 秒再匯入，第一次之後最多三次；重試中恢復即視為已驗證。交付包評估以任務讀的來源決定要不要重試，以候選與對手的宣告決定能不能進閘門。不一致、拿不到鎖與匯入無法執行都不重試。剩下的期限不夠下一次等待時不再等。
 - **每日全量比對**：任一來源沒有全量比對的紀錄、最近一次早於 run 的 as_of 所在的台灣日期，或最近一次沒有通過時，這次匯入列出全部物件。因此每天第一個非發布的匯入會做，不綁定某一種操作；沒有通過時下一次匯入再做，不等到隔天。判斷在取得匯入鎖之後才做，同時啟動的 run 只有第一個會做。發布有期限，從不要求。
 - **未驗證的四種原因**：各操作對它們的反應相同，在 metadata、log 與訊息裡分開標示。前兩種就是該來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)）；後兩種表示這次匯入沒有判定任何來源，持久化的狀態不變，操作讀的來源一律視為未驗證。

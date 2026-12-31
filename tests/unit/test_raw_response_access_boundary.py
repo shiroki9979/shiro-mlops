@@ -63,6 +63,17 @@ def test_only_the_five_operations_import_at_their_start() -> None:
     assert set(_modules_importing(IMPORT_BEFORE_READING)) == OPERATIONS_THAT_IMPORT
 
 
+def test_outside_the_pipelines_only_the_data_freeze_imports() -> None:
+    """It runs on the host, without Dagster, so it calls the shared entry itself."""
+    outside = {
+        path
+        for path in _modules_importing(RUN_START)
+        if not path.startswith("src/shiro_mlops/pipelines/")
+    }
+
+    assert outside == {"src/shiro_mlops/freeze.py"}
+
+
 @pytest.mark.parametrize("package", ["service", "tasks", "data", "features"])
 def test_no_request_or_task_code_can_start_an_import(package: str) -> None:
     prefix = f"src/shiro_mlops/{package}/"

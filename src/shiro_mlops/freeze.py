@@ -3,6 +3,9 @@
 A freeze holds the rows of ``FROZEN_TABLES`` first written at or before the freeze instant,
 read in one consistent transaction. Research reads it only through ``open_freeze``, which
 returns the runtime the runner reads, so research and serving share one set of queries.
+
+On a stack that imports raw responses the command imports first, and refuses to freeze while a
+source the freeze reads is not verified (ADR-0021 §2.5).
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ from shiro_mlops.data.taipower_regional_supply_demand_repository import (
     TaipowerRegionalSupplyDemandRepository,
 )
 from shiro_mlops.deployment.git_checkout import GitCheckout
+from shiro_mlops.raw_import.run_start import UnverifiedSource, import_at_run_start
+from shiro_mlops.raw_import.status import STATUS_TABLE, read_import_records
 from shiro_mlops.tasks.runner import TaskRuntime
 
 FROZEN_TABLES = (
@@ -47,6 +52,16 @@ FROZEN_TABLES = (
 )
 """ADR-0018 §2.2: the tables that can be an ML task's target, input or comparison."""
 
+FROZEN_SOURCES = (
+    "taipower_regional_supply_demand",
+    "cwa_observation",
+    "cwa_forecast_f_d0047_089",
+    "cwa_forecast_f_d0047_091",
+)
+"""The raw-response sources behind ``FROZEN_TABLES``; the hourly load derives from the first."""
+
+ALLOW_UNVERIFIED_FLAG = "--allow-unverified"
+
 PAYLOAD_KEPT_TABLES = frozenset({"raw_taipower_regional_supply_demand_snapshot"})
 """Tables whose ``raw_payload`` the freeze keeps; every other frozen table holds it as NULL."""
 
@@ -55,7 +70,8 @@ FREEZES_SUBDIR = Path("lab") / "freezes"
 
 CLI_DESCRIPTION = (
     "Freeze the data research reads (ADR-0018) into the main checkout's DATA_DIR/lab/freezes/. "
-    "Takes no arguments: the freeze instant is now."
+    "The freeze instant is now. Where raw responses are imported, imports them first and refuses "
+    "to freeze while a source the freeze reads is not verified."
 )
 
 PAYLOAD_COLUMN = "raw_payload"
@@ -73,6 +89,18 @@ class FreezeSchemaError(RuntimeError):
     The freeze file takes this program's schema; run the freeze from a checkout whose
     migrations match the database's.
     """
+
+
+class UnverifiedImportError(RuntimeError):
+    """The import left a source the freeze reads unverified, so nothing was frozen."""
+
+    def __init__(self, unverified: Sequence[UnverifiedSource]) -> None:
+        sources = "\n".join(f"- {source}" for source in unverified)
+        super().__init__(
+            f"Not frozen: the import has not verified every source the freeze reads:\n{sources}\n"
+            f"Freeze again once it has. {ALLOW_UNVERIFIED_FLAG} freezes the data already imported "
+            "and marks the freeze as unverified; a model trained on it cannot be handed off."
+        )
 
 
 @dataclass(frozen=True)
@@ -138,6 +166,49 @@ def manifest_path(freeze: Path) -> Path:
 def read_freeze_manifest(freeze: Path) -> FreezeManifest:
     """Read the manifest written beside ``freeze``; does not verify the file against it."""
     return FreezeManifest.from_json(manifest_path(freeze).read_text(encoding="utf-8"))
+
+
+def freeze_after_import(
+    source: Engine,
+    freezes_dir: Path,
+    *,
+    git_revision: str,
+    mirror_directory: Path,
+    allow_unverified: bool = False,
+    clock: Callable[[], datetime] = taiwan_now,
+) -> Path:
+    """Import raw responses, then freeze with ``freeze_data``; only freeze where nothing imports.
+
+    The freeze instant is taken after the import. With ``allow_unverified`` a freeze of
+    unverified sources names them in its manifest.
+
+    Raises
+    ------
+    UnverifiedImportError
+        A source of ``FROZEN_SOURCES`` is not verified; no file is written.
+    """
+    unverified: Sequence[UnverifiedSource] = ()
+    if settings.raw_import_enabled:
+        # WHY-NOT(_require_this_programs_migrations): freeze_data checks again, but only after the
+        # import, which would by then have written to tables of another schema.
+        with source.connect() as reading:
+            _require_this_programs_migrations(reading)
+        imported = import_at_run_start(
+            source,
+            reads=FROZEN_SOURCES,
+            full_comparison_day=clock().date(),
+            mirror_directory=mirror_directory,
+        )
+        unverified = () if imported is None else imported.unverified()
+    if unverified and not allow_unverified:
+        raise UnverifiedImportError(unverified)
+    return freeze_data(
+        source,
+        freezes_dir,
+        git_revision=git_revision,
+        clock=clock,
+        unverified_sources={found.source_id: found.failure.value for found in unverified},
+    )
 
 
 def freeze_data(
@@ -338,14 +409,66 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _warnings(source: Engine, manifest: FreezeManifest) -> list[str]:
+    """What the operator must know of a freeze that was made but may miss imported data."""
+    if manifest.unverified_sources:
+        sources = ", ".join(
+            f"{source_id}: {state}" for source_id, state in manifest.unverified_sources.items()
+        )
+        return [
+            f"this freeze is unverified ({sources}); a model trained on it cannot be handed off"
+        ]
+    if not settings.raw_import_enabled and _was_imported_into(source):
+        return [
+            "importing is not enabled here, but this database holds import states; the freeze was "
+            "neither preceded by an import nor checked. Run from a directory whose settings are "
+            "the main checkout's"
+        ]
+    return []
+
+
+def _was_imported_into(source: Engine) -> bool:
+    # WHY-NOT(has_table): a stack that never imported may run a program older than this table.
+    return inspect(source).has_table(STATUS_TABLE) and any(
+        record.status is not None for record in read_import_records(source).values()
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)
+    parser.add_argument(
+        ALLOW_UNVERIFIED_FLAG,
+        action="store_true",
+        help="Freeze even if the import has not verified every source, and say so in the manifest.",
+    )
+    return parser
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Freeze the TimescaleDB store now and print the freeze file and its SHA-256."""
-    argparse.ArgumentParser(description=CLI_DESCRIPTION).parse_args(argv)
+    """Freeze the TimescaleDB store now and print the freeze file and its SHA-256.
+
+    Exits 1 without writing a file when a source the freeze reads is not verified.
+    """
+    args = _parser().parse_args(argv)
     checkout = GitCheckout(Path.cwd())
-    freezes_dir = checkout.main_checkout().directory / settings.DATA_DIR / FREEZES_SUBDIR
-    frozen = freeze_data(get_timescale_engine(), freezes_dir, git_revision=checkout.head())
+    main_checkout = checkout.main_checkout().directory
+    source = get_timescale_engine()
+    try:
+        frozen = freeze_after_import(
+            source,
+            main_checkout / settings.DATA_DIR / FREEZES_SUBDIR,
+            git_revision=checkout.head(),
+            mirror_directory=main_checkout / settings.raw_responses_dir,
+            allow_unverified=args.allow_unverified,
+        )
+    except UnverifiedImportError as error:
+        print(error, file=sys.stderr)
+        return 1
+    manifest = read_freeze_manifest(frozen)
     print(frozen)
-    print(f"sha256 {read_freeze_manifest(frozen).sha256}")
+    print(f"sha256 {manifest.sha256}")
+    for warning in _warnings(source, manifest):
+        print(f"WARNING: {warning}", file=sys.stderr)
     return 0
 
 
