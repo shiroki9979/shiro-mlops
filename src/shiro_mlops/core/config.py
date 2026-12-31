@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -12,6 +13,20 @@ from sqlalchemy.engine import URL
 
 if TYPE_CHECKING:
     from shiro_mlops.data.cwa_client import CWALocation
+
+
+class IngestionMode(StrEnum):
+    """How ingested data reaches this stack's database (ADR-0021 §2.8).
+
+    It decides which ingestion jobs and schedules are registered, whether the assets that fetch
+    from the external sources may run, and which schedules the smoke check expects.
+    """
+
+    DIRECT = "direct_ingestion"
+    """The ingestion assets fetch from the external sources and write what they receive."""
+
+    S3_IMPORT = "s3_import"
+    """Only the import writes ingested data, from the raw responses in S3."""
 
 
 class Settings(BaseSettings):
@@ -101,13 +116,20 @@ class Settings(BaseSettings):
     DATA_AWS_SECRET_ACCESS_KEY: SecretStr = SecretStr("")
 
     @property
+    def ingestion_mode(self) -> IngestionMode:
+        """This stack's ingestion mode: the one place that judges the bucket setting.
+
+        It needs no key and builds no client.
+        """
+        return IngestionMode.S3_IMPORT if self.RAW_RESPONSES_S3_BUCKET else IngestionMode.DIRECT
+
+    @property
     def raw_import_enabled(self) -> bool:
         """Whether this stack's operations import raw responses before reading ingested data.
 
-        The one judgement every caller asks, instead of reading the bucket setting itself. It
-        needs no key and builds no client. The import command runs either way.
+        Derived from the ingestion mode. The import command runs either way.
         """
-        return bool(self.RAW_RESPONSES_S3_BUCKET)
+        return self.ingestion_mode is not IngestionMode.DIRECT
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5001"
