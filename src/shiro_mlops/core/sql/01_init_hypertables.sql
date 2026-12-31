@@ -274,3 +274,11 @@ CREATE TABLE IF NOT EXISTS raw_import_status (
     unparseable_count BIGINT NOT NULL,
     PRIMARY KEY (source_id)
 );
+
+-- 9. 逐時負載的推算記號（ADR-0021 §2.5）：推算已涵蓋到匯入帳本的哪個匯入時刻，每個對象一列。
+--    沒有列代表帳本涵蓋的小時都還沒推算。重建不清空它：重建後的匯入時刻較晚，會全部重算一次。
+CREATE TABLE IF NOT EXISTS hourly_load_import_marker (
+    subject VARCHAR(64) NOT NULL,
+    imported_through TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (subject)
+);

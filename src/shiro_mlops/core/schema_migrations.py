@@ -490,6 +490,14 @@ def _rebuild_with_nullable_raw_payload(connection: Connection, table: str) -> No
     connection.execute(text(f"DROP TABLE {before}"))
 
 
+def _add_issued_forecast_import_state(connection: Connection) -> None:
+    """Record the import state and watermark of every source as of each issue (ADR-0021 §2.5).
+
+    JSON text, null on the forecasts issued before this column and where importing is off.
+    """
+    connection.execute(text("ALTER TABLE issued_forecast ADD COLUMN import_state TEXT"))
+
+
 def _record_columns(connection: Connection) -> tuple[str, str]:
     """The id column and timestamp type of a platform record table on this dialect."""
     if connection.dialect.name == "sqlite":
@@ -545,6 +553,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0012_create_model_handoff", _create_model_handoff),
     SchemaMigration("0013_add_row_fetch_times", _add_row_fetch_times),
     SchemaMigration("0014_allow_null_whole_responses", _allow_null_whole_responses),
+    SchemaMigration("0015_add_issued_forecast_import_state", _add_issued_forecast_import_state),
 )
 
 

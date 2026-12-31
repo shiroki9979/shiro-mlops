@@ -177,6 +177,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `status` (VARCHAR(16), NOT NULL)：預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）`normal`／`degraded`，由預報當時各天氣數值的來源推導（§3.3）。資料庫不設 CHECK 約束；`IssuedForecast` 建構時以 `ForecastMode` 驗證，寫入與讀出遇到其他值皆拒絕（`ValueError`）。
      - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊，也就是當時最新一筆生效紀錄（§3.6）的 `model_sha256`（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），不依賴 MLflow。
      - `mlflow_model_version` (VARCHAR(64))：MLflow 版本附註，可為 `NULL`；只作參考，模型版本以 `model_sha256` 為準。發布時從 Dagster instance 讀 `dynamic_horizon_forecast__model` 最新一次 materialization 的 metadata（[Dagster 排程](dagster-schedules.md)）：只有其 `model_sha256` 等於本次實際載入模型的雜湊時，才填入其 `mlflow_model_version`；雜湊不符（例如訓練恰在載入模型後完成）、缺少 metadata 或 MLflow 版本為空時為 `NULL`（寧缺勿錯）。不另呼叫 MLflow，附註的有無不影響是否發布。
+     - `import_state` (TEXT)：發布當時各來源的匯入狀態，JSON 物件，六個來源識別碼（§7.1）各對應 `state`（`verified`、`unreachable`、`inconsistent`，還沒有匯入紀錄時為 `null`，§3.12）與 `watermark`（匯入水位，帶 `+08:00` 的 ISO 字串，沒有物件時為 `null`）。它事後重建不出來，所以與預報在同一個交易寫入，之後不更新。未啟用匯入時寫入的列，以及遷移 `0015_add_issued_forecast_import_state` 之前的列為 `NULL`。`IssuedForecast.import_state` 讀回為 `SourceAtIssue` 的 tuple；讀取遷移前做好的凍結資料時（沒有這個欄位）為 `None`。預報檢視的公開 JSON 與營運資料檢視器不含它。
      - **Constraint**: `PRIMARY KEY (issued_at)`；只新增、沒有更新路徑。同一發布時刻已存在時以 `ON CONFLICT (issued_at) DO NOTHING` 略過，header 與步數皆不改動。
      - 永久保留，不設定資料保留政策。
   10. `issued_forecast_step`（已發布預報步數）：
@@ -244,6 +245,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0012_create_model_handoff` | 建立 append-only 的 `model_handoff` 與拒絕修改、刪除的 trigger（§3.10） |
 | `0013_add_row_fetch_times` | 六張擷取資料表補上可為 `NULL` 的 `fetched_at`，`raw_cwa_station_observation` 另加 `temperature_c_fetched_at` 與 `relative_humidity_pct_fetched_at`；既有列不回填（§3 擷取資料表的寫入規則）。`raw_cwa_observation_batch` 與 `raw_cwa_forecast_release` 沿用原有的 `fetched_at` |
 | `0014_allow_null_whole_responses` | `raw_cwa_observation_batch`、`raw_cwa_forecast_release`、`raw_taipower_supply_demand_snapshot`、`raw_taipower_unit_generation_batch` 的 `raw_payload` 改為可為 `NULL`；既有列不變。SQLite 不能移除欄位約束，改以重建資料表並搬移資料列達成 |
+| `0015_add_issued_forecast_import_state` | `issued_forecast` 加上可為 `NULL` 的 `import_state`；既有列為 `NULL` |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
@@ -414,7 +416,20 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ### 3.13 擷取資料表
 
-重建（§8.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§1 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生，列在 `RAW_TABLES_A_REBUILD_KEEPS`）、`issued_forecast`、平台紀錄表與 `schema_migration`。新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
+重建（§8.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§1 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生，列在 `RAW_TABLES_A_REBUILD_KEEPS`）、推算記號 `hourly_load_import_marker`、`issued_forecast`、平台紀錄表與 `schema_migration`。新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
+
+### 3.14 推算記號 `hourly_load_import_marker`
+
+全台逐時實際負載的推算已涵蓋到匯入帳本的哪個匯入時刻（[Dagster 排程](dagster-schedules.md)第 5 項）。只有匯入啟用時的排程推算讀寫它，經 `shiro_mlops.raw_import.derivation_backlog` 的 `DerivationBacklog`。
+
+- **資料表**：一般資料表，非 hypertable，由基線 DDL 建立。
+  - `subject` (VARCHAR(64), NOT NULL)：預測對象，目前只有 `nationwide`。
+  - `imported_through` (TIMESTAMPTZ, NOT NULL)：已涵蓋的最晚匯入時刻，取自帳本的 `imported_at`，不取當下時刻。
+  - **Constraint**: `PRIMARY KEY (subject)`。
+- **沒有列**代表帳本涵蓋的小時都還沒有依匯入推算過。
+- **更新**：推算寫入負載之後才更新。slot 晚於這次推算所屬小時的物件不計入，記號停在它們之前，所以遲了很久才執行的 run 不會讓後面的小時被略過。
+- **重建不清空它**：重建後的匯入時刻必定晚於清空前的（§3.11），全部歷史因此重算一次。
+- 凍結資料不含這張表的列。
 
 ---
 
@@ -634,7 +649,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 ## 8. 原始回應的匯入（`shiro_mlops.raw_import`）
 
-依 [ADR-0021 §2.4](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)，把 §7 的物件解析進擷取資料表（§3.13）、記進匯入帳本（§3.11），並逐來源判定狀態（§3.12）。目前只有手動的進入點（§8.6）。**切換前現行擷取不變**：沒有設定 bucket 的 stack 行為與加入匯入之前相同。
+依 [ADR-0021 §2.4](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)，把 §7 的物件解析進擷取資料表（§3.13）、記進匯入帳本（§3.11），並逐來源判定狀態（§3.12）。由五種操作在 run 開頭執行（[Dagster 排程](dagster-schedules.md#run-開頭的匯入)），也可以手動執行（§8.6）。**切換前現行擷取不變**：沒有設定 bucket 的 stack 行為與加入匯入之前相同。
 
 地端對原始回應只讀：匯入、重建與重新解析對 bucket 只發出 `ListObjectsV2` 與 `GetObject`，不寫入也不刪除。
 
@@ -692,6 +707,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `AWS_DEFAULT_REGION` | bucket 的區域 |
 
 - **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把三個變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
+- **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None)`，未啟用時回傳 `None`。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
 - **指令**：`python -m shiro_mlops.raw_import`，逐來源印出狀態、數量與涵蓋範圍。
 
 | 選項 | 說明 |

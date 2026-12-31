@@ -102,6 +102,37 @@ def uncovered_gap(latest_derived_hour: datetime | None, window: HourWindow) -> H
     return HourWindow(start=gap_start, end=window.start)
 
 
+def contiguous_windows(hours: Iterable[datetime], *, longest: int) -> tuple[HourWindow, ...]:
+    """The windows of consecutive ``hours``, oldest first, none longer than ``longest`` hours."""
+    windows: list[HourWindow] = []
+    for hour in sorted(set(hours)):
+        last = windows[-1] if windows else None
+        if last is not None and last.end == hour and hour - last.start < longest * ONE_HOUR:
+            windows[-1] = HourWindow(last.start, hour + ONE_HOUR)
+        else:
+            windows.append(HourWindow(hour, hour + ONE_HOUR))
+    return tuple(windows)
+
+
+def gap_left_by(gap: HourWindow | None, derived: Iterable[HourWindow]) -> HourWindow | None:
+    """The part of ``gap`` from its first to its last hour outside every ``derived`` window."""
+    if gap is None:
+        return None
+    windows = tuple(derived)
+    left = [
+        hour
+        for hour in _hours_of(gap)
+        if not any(window.start <= hour < window.end for window in windows)
+    ]
+    return HourWindow(left[0], left[-1] + ONE_HOUR) if left else None
+
+
+def _hours_of(window: HourWindow) -> list[datetime]:
+    return [
+        window.start + index * ONE_HOUR for index in range((window.end - window.start) // ONE_HOUR)
+    ]
+
+
 @dataclass(frozen=True)
 class _NationwideSample:
     """One source_time with all four regions: their load sum and the knowledge time."""

@@ -56,11 +56,14 @@ def supply_demand(fetched_at: datetime, load: float = 3000.0) -> RawResponseObje
     return raw_object(SUPPLY_DEMAND, fetched_at, json.dumps(document).encode())
 
 
-def regions(fetched_at: datetime, loads: Mapping[str, str]) -> RawResponseObject:
+def regions(
+    fetched_at: datetime, loads: Mapping[str, str], *, measured: datetime | None = None
+) -> RawResponseObject:
+    """The regional response fetched at ``fetched_at``; ``measured`` is its own (source) time."""
     text = io.StringIO()
     writer = csv.writer(text)
     writer.writerow(["時間", "區域", "發電(萬瓩)", "用電(萬瓩)"])
-    local = fetched_at + timedelta(hours=8)
+    local = (measured or fetched_at) + timedelta(hours=8)
     for region, load in loads.items():
         writer.writerow([f"{local:%Y%m%dT%H%M}00", region, "1000.0", load])
     return raw_object(REGIONS, fetched_at, b"\xef\xbb\xbf" + text.getvalue().encode())

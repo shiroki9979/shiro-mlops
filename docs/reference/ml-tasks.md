@@ -579,6 +579,8 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 - `due(tasks, *, today) -> list[DueEvaluation]` 重讀各任務的期望狀態、判定哪些交付包要評估。
 - `evaluate(task, sha256, reason, runtime, *, as_of) -> HandoffEvaluation(servability, gate)` 依原因委派給 `CandidateEvaluator`，檢查紀錄與判定都由它寫入：`submitted` 用 `evaluate_handoff`，`inconclusive` 與 `stale_pin` 用 `reevaluate_handoff`。原因是 `inconclusive`、但最新一筆判定已經不是 `inconclusive` 時不做事，兩個欄位都是 `None`。
 
+匯入啟用時，候選或對手讀的來源未通過匯入驗證的評估不評分，三種原因都判 `inconclusive`：op 以 `evaluate` 換上只回報原因的評分函式，把關順序、沿用判定與重評的規則都不變（[Dagster 排程](dagster-schedules.md) 第 12 項）。
+
 對手一律是評估當下的現役模型，沒有時是 naive 基準；判定的 `provenance` 為 `handoff`，必須嚴格優於。
 
 進閘門之前，候選與對手都經 §4.2 載入，所以候選在 `submitted` 的 run 裡檢查兩次：一次是寫入 `servability_report` 的正式檢查，一次是載入時的檢查。任一方載入不了時 run 失敗，不寫判定：重評隔天再到期；`submitted` 的正式檢查已經寫入，不會自動再到期，排除原因後重新執行該 run，或再提交一次相同的交付包。
