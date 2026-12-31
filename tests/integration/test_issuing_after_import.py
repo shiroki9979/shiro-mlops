@@ -128,9 +128,18 @@ def _issued(repo: TimeSeriesRepository) -> IssuedForecast:
     return issued
 
 
-def _recorded(forecast: IssuedForecast) -> dict[str, tuple[str | None, datetime | None]]:
+def _recorded(forecast: IssuedForecast) -> dict[str, tuple[str, datetime | None]]:
     assert forecast.import_state is not None
-    return {source.source_id: (source.state, source.watermark) for source in forecast.import_state}
+    return {
+        source.source_id: (source.state, source.watermark)
+        for source in forecast.import_state.sources
+    }
+
+
+def _outcome(forecast: IssuedForecast) -> str:
+    """How the issue's own import ended, whatever states earlier imports left."""
+    assert forecast.import_state is not None
+    return forecast.import_state.outcome
 
 
 def test_the_forecast_reads_what_its_own_run_imported_and_records_how_far_it_came(
@@ -152,6 +161,7 @@ def test_the_forecast_reads_what_its_own_run_imported_and_records_how_far_it_cam
         FORECAST_089: ("verified", None),
         FORECAST_091: ("verified", None),
     }
+    assert _outcome(issued) == "completed"
     metadata = _metadata(result)
     assert metadata["raw_import_result"] == "verified"
     assert metadata["raw_import_attempt_count"] == 1
@@ -176,6 +186,21 @@ def test_an_unverified_source_is_recorded_and_the_forecast_goes_on(
     assert states(metadata)[REGIONS] == how
     assert metadata["raw_import_result"].startswith(f"{REGIONS}: {how} (")
     assert importing.waiting.waits == ([10, 20, 40] if how == "unreachable" else [])
+
+
+@pytest.mark.parametrize("how", NOT_VERIFIED)
+def test_a_source_the_forecast_does_not_read_is_recorded_but_not_waited_for(
+    repo: TimeSeriesRepository, dagster_instance: Any, importing: ImportingStack, how: str
+) -> None:
+    importing.objects.add(_weather_history(), *one_object_of_every_source(FETCHED))
+    importing.fail(repo.engine, UNITS, how)
+
+    result = _issue(repo, dagster_instance)
+
+    assert result.success
+    assert importing.waiting.waits == []
+    assert _recorded(_issued(repo))[UNITS][0] == how
+    assert _metadata(result)["raw_import_result"] == "verified"
 
 
 def test_the_time_limit_leaves_what_was_committed_by_then_to_the_forecast(
@@ -213,10 +238,26 @@ def test_a_lock_held_for_five_minutes_leaves_the_forecast_what_earlier_imports_c
     assert result.success
     assert waiting.seconds == 300
     assert _recorded(_issued(repo))[OBSERVATIONS] == ("verified", HISTORY_FETCHED)
+    assert _outcome(_issued(repo)) == "lock_not_acquired"
     metadata = _metadata(result)
     assert "lock_not_acquired" in metadata["raw_import_result"]
     [attempt] = metadata["raw_import_attempts"]
     assert attempt["outcome"] == "lock_not_acquired"
+
+
+def test_an_import_that_could_not_run_is_told_apart_from_the_states_an_earlier_one_left(
+    repo: TimeSeriesRepository, dagster_instance: Any, importing: ImportingStack
+) -> None:
+    importing.objects.add(_weather_history())
+    _an_earlier_import(repo, importing)
+    importing.break_down()
+
+    result = _issue(repo, dagster_instance)
+
+    assert result.success
+    issued = _issued(repo)
+    assert {state for state, _ in _recorded(issued).values()} == {"verified"}
+    assert _outcome(issued) == "failed"
 
 
 def _an_earlier_import(repo: TimeSeriesRepository, importing: ImportingStack) -> None:

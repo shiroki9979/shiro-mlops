@@ -13,12 +13,11 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.raw_import.lock import Deadline, import_lock
 from shiro_mlops.raw_import.object_sources import MirrorWriteError
 from shiro_mlops.raw_import.run_start import (
-    AttemptOutcome,
     ImportFailure,
     RunStartImport,
     import_at_run_start,
 )
-from shiro_mlops.raw_import.status import ImportState, read_import_records
+from shiro_mlops.raw_import.status import AttemptOutcome, ImportState, read_import_records
 from tests.raw_import_objects import (
     FORECAST_089,
     OBSERVATIONS,

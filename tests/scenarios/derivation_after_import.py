@@ -24,7 +24,15 @@ from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.raw_import.ingestion_tables import clear_ingestion_tables
 from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.helpers import derived_load_series, scheduled_run_tags
-from tests.raw_import_objects import LOCATIONS, REGIONS, regions
+from tests.raw_import_objects import (
+    FORECAST_089,
+    FORECAST_091,
+    LOCATIONS,
+    REGIONS,
+    UNITS,
+    one_object_of_every_source,
+    regions,
+)
 from tests.run_start_imports import NOT_VERIFIED, ImportingStack, enable_importing, states
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -271,6 +279,30 @@ def a_rebuild_has_every_hour_derived_again(host: Host) -> None:
     assert host.load() == {DAY: 32000.0}
 
 
+def the_full_comparison_is_the_one_of_the_ticks_day(host: Host) -> None:
+    host.derive(DAY + timedelta(hours=1, minutes=5))
+
+    assert host.s3.calls[-1]["full_comparison_day"] == DAY.date()
+
+
+def _a_source_it_does_not_read_changes_nothing(how: str) -> Callable[[Host], None]:
+    def scenario(host: Host) -> None:
+        host.s3.objects.add(*one_object_of_every_source(), *hour_of(DAY))
+        for source_id in (FORECAST_089, FORECAST_091, UNITS):
+            host.s3.fail(host.engine, source_id, how)
+
+        metadata = host.derive(DAY + timedelta(hours=1, minutes=5))
+
+        assert host.load() == {DAY: 32000.0}
+        assert host.s3.waiting.waits == []
+        assert metadata["raw_import_result"] == "verified"
+        assert [states(metadata)[source] for source in (FORECAST_089, FORECAST_091, UNITS)] == [
+            how
+        ] * 3
+
+    return scenario
+
+
 def _an_unverified_import_derives_from_what_is_stored(how: str) -> Callable[[Host], None]:
     def scenario(host: Host) -> None:
         host.s3.objects.add(*hour_of(DAY), sample(DAY + timedelta(hours=1, minutes=5)))
@@ -287,27 +319,37 @@ def _an_unverified_import_derives_from_what_is_stored(how: str) -> Callable[[Hos
     return scenario
 
 
-SCENARIOS: dict[str, Callable[[Host], None]] = {
-    scenario.__name__: scenario
-    for scenario in (
-        hours_another_operation_imported_are_derived_next,
-        an_outage_longer_than_the_catch_up_limit_is_recovered_once,
-        hours_the_import_does_not_reach_are_still_warned_about,
-        a_late_sample_changes_an_hour_older_than_the_window,
-        a_sample_measured_well_before_its_fetch_counts_for_the_hour_it_was_measured_in,
-        objects_parsed_again_count_as_imported,
-        a_failed_derivation_leaves_its_hours_to_the_next,
-        a_run_long_after_its_tick_leaves_the_later_hours_to_the_next,
-        a_tick_run_again_leaves_a_sample_of_its_open_hour_to_the_next,
-        a_run_on_time_derives_a_late_sample_at_once_and_only_once,
-        a_rebuild_has_every_hour_derived_again,
-    )
-} | {
-    f"an_{how}_source_derives_from_what_is_stored": (
-        _an_unverified_import_derives_from_what_is_stored(how)
-    )
-    for how in NOT_VERIFIED
-}
+SCENARIOS: dict[str, Callable[[Host], None]] = (
+    {
+        scenario.__name__: scenario
+        for scenario in (
+            hours_another_operation_imported_are_derived_next,
+            an_outage_longer_than_the_catch_up_limit_is_recovered_once,
+            hours_the_import_does_not_reach_are_still_warned_about,
+            a_late_sample_changes_an_hour_older_than_the_window,
+            a_sample_measured_well_before_its_fetch_counts_for_the_hour_it_was_measured_in,
+            objects_parsed_again_count_as_imported,
+            a_failed_derivation_leaves_its_hours_to_the_next,
+            a_run_long_after_its_tick_leaves_the_later_hours_to_the_next,
+            a_tick_run_again_leaves_a_sample_of_its_open_hour_to_the_next,
+            a_run_on_time_derives_a_late_sample_at_once_and_only_once,
+            a_rebuild_has_every_hour_derived_again,
+            the_full_comparison_is_the_one_of_the_ticks_day,
+        )
+    }
+    | {
+        f"an_{how}_source_it_does_not_read_changes_nothing": (
+            _a_source_it_does_not_read_changes_nothing(how)
+        )
+        for how in NOT_VERIFIED
+    }
+    | {
+        f"an_{how}_source_derives_from_what_is_stored": (
+            _an_unverified_import_derives_from_what_is_stored(how)
+        )
+        for how in NOT_VERIFIED
+    }
+)
 
 
 def run_scenario(name: str, engine: Engine, instance: DagsterInstance) -> None:

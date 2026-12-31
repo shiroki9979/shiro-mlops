@@ -4,8 +4,8 @@ Training, monitoring, issuing, the hourly load derivation, the hand-off evaluati
 freeze all import through ``import_at_run_start``, so they share one retry and one rule for the
 daily full comparison. It needs no Dagster, which the freeze runs without. It imports every
 source and reports; what an unverified source means is for the operation to decide, by the
-sources it reads. The waits and the time limit are timed here, outside ``pipelines/``, whose modules never
-take the time themselves.
+sources it reads. The waits and the time limit are timed here, outside ``pipelines/``, whose
+modules never take the time themselves.
 """
 
 import logging
@@ -25,7 +25,12 @@ from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.raw_import.importer import ImportReport, import_raw_responses
 from shiro_mlops.raw_import.lock import Deadline
 from shiro_mlops.raw_import.object_sources import MirrorWriteError, ObjectSource
-from shiro_mlops.raw_import.status import ImportState, SourceImportRecord, read_import_records
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    ImportState,
+    SourceImportRecord,
+    read_import_records,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +40,6 @@ RETRY_WAIT_SECONDS = (10.0, 20.0, 40.0)
 
 class _NoObjectSourceError(Exception):
     """The settings do not say how to reach the objects; the message names what is missing."""
-
-
-class AttemptOutcome(StrEnum):
-    """How one attempt ended; only ``COMPLETED`` judged the sources."""
-
-    COMPLETED = "completed"
-    LOCK_NOT_ACQUIRED = "lock_not_acquired"
-    FAILED = "failed"
 
 
 class ImportFailure(StrEnum):
@@ -96,6 +93,11 @@ class RunStartImport:
     attempts: tuple[ImportAttempt, ...]
     records: Mapping[str, SourceImportRecord]
 
+    @property
+    def outcome(self) -> AttemptOutcome:
+        """How the last attempt ended. Unless it completed, ``records`` are an earlier import's."""
+        return self.attempts[-1].outcome
+
     def unverified(self, source_ids: Iterable[str] | None = None) -> tuple[UnverifiedSource, ...]:
         """The sources among ``source_ids`` (default ``reads``) that are not verified."""
         return tuple(
@@ -106,13 +108,13 @@ class RunStartImport:
 
     def _unverified(self, source_id: str) -> UnverifiedSource | None:
         last = self.attempts[-1]
-        if last.outcome is AttemptOutcome.LOCK_NOT_ACQUIRED:
+        if self.outcome is AttemptOutcome.LOCK_NOT_ACQUIRED:
             return UnverifiedSource(
                 source_id,
                 ImportFailure.LOCK_NOT_ACQUIRED,
                 "another import held the lock until the time limit",
             )
-        if last.outcome is AttemptOutcome.FAILED:
+        if self.outcome is AttemptOutcome.FAILED:
             return UnverifiedSource(source_id, ImportFailure.IMPORT_FAILED, str(last.error))
         state = last.unverified.get(source_id)
         if state is None:

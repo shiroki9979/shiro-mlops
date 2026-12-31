@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -10,9 +11,9 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.config import settings
 from shiro_mlops.pipelines import run_start_import
 from shiro_mlops.raw_import.importer import import_raw_responses
-from shiro_mlops.raw_import.object_sources import StoredObject
+from shiro_mlops.raw_import.object_sources import MirrorWriteError, StoredObject
 from shiro_mlops.raw_import.run_start import import_at_run_start
-from tests.raw_import_objects import LOCATIONS, SOURCES, FakeObjects
+from tests.raw_import_objects import LOCATIONS, SOURCES, T0, FakeObjects, supply_demand
 
 NOT_VERIFIED = ("unreachable", "inconsistent")
 """The two ways a source fails; an operation reacts to both alike and names them apart."""
@@ -53,6 +54,15 @@ class ImportingStack:
             **options,
         )
 
+    def break_down(self) -> None:
+        """Make the next imports unable to run, as with a full disk under the mirror."""
+
+        def disk_full(listed: object) -> None:
+            raise MirrorWriteError("cannot keep the object in the mirror")
+
+        self.objects.add(supply_demand(T0 + timedelta(days=1)))
+        self.objects.before_read = disk_full
+
     def fail(self, engine: Engine, source_id: str, how: str) -> None:
         """Make the next imports leave ``source_id`` in the state ``how`` names."""
         if how == "unreachable":
@@ -75,7 +85,7 @@ def enable_importing(monkeypatch: pytest.MonkeyPatch) -> ImportingStack:
     return stack
 
 
-def states(metadata: dict[str, Any]) -> dict[str, str | None]:
+def states(metadata: dict[str, Any]) -> dict[str, str]:
     """Each source's import state in a run's metadata, given as plain values."""
     found = {source["source_id"]: source["state"] for source in metadata["raw_import_sources"]}
     assert list(found) == list(SOURCES)

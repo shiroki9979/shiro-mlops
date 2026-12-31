@@ -13,7 +13,6 @@ from typing import Protocol
 from dagster import AssetExecutionContext, MetadataValue, OpExecutionContext
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.core.config import settings
 from shiro_mlops.raw_import.run_start import RunStartImport, import_at_run_start
 from shiro_mlops.raw_import.status import SourceImportRecord, import_status_payload
 
@@ -39,8 +38,6 @@ def import_before_reading(
     comparison is still to do; ``None`` never asks for one. Each source of ``reads`` left
     unverified is logged as a warning.
     """
-    if not settings.raw_import_enabled:
-        return None
     imported = import_at_run_start(
         repository.engine,
         reads=reads,
