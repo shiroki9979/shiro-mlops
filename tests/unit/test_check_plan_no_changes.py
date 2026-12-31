@@ -73,6 +73,34 @@ def test_any_resource_change_fails_and_is_listed(fixture, expected, capsys) -> N
     assert _change_lines(summary) == expected
 
 
+@pytest.mark.parametrize(
+    ("fixture", "expected"),
+    [
+        ("import_no_op.json", ["- `aws_iam_user.onprem`: import"]),
+        ("move_no_op.json", ["- `aws_iam_user.host`: move from `aws_iam_user.old`"]),
+        (
+            "import_and_update.json",
+            ["- `aws_iam_user.onprem`: update, import, move from `aws_iam_user.old`"],
+        ),
+    ],
+)
+def test_a_pending_import_or_move_fails_even_when_its_actions_are_no_op(
+    fixture, expected, capsys
+) -> None:
+    """Applying such a plan still writes the state, so the layer is not yet applied."""
+    exit_code, summary = _check(fixture, capsys)
+
+    assert exit_code == 1
+    assert "**Result: changes pending**: 1 resource change(s)" in summary
+    assert _change_lines(summary) == expected
+
+
+def test_the_summary_leaves_out_the_import_id(capsys) -> None:
+    _, summary = _check("import_no_op.json", capsys)
+
+    assert "shiro-mlops-data-onprem" not in summary
+
+
 def test_an_output_change_alone_fails(capsys) -> None:
     exit_code, summary = _check("output_changes_only.json", capsys)
 

@@ -38,3 +38,20 @@ def test_json_and_xml_need_only_parse() -> None:
     assert not matches_format(Format.JSON, b"<html></html>")
     assert matches_format(Format.XML, b"<a><b/></a>")
     assert not matches_format(Format.XML, b"<a><b></a>")
+
+
+@pytest.mark.parametrize(
+    ("body_format", "body"),
+    [
+        (Format.JSON, b"[" * 200_000),
+        (Format.JSON, b"[" * 200_000 + b"]" * 200_000),
+        (Format.XML, b"<a>" * 200_000),
+        (Format.CSV, b'"' + b"x" * 200_000 + b'",b\n1,2\n'),
+    ],
+    ids=["json-unclosed", "json-closed", "xml", "csv-oversized-field"],
+)
+def test_a_body_the_parser_cannot_finish_is_a_mismatch_not_an_error(
+    body_format: Format, body: bytes
+) -> None:
+    """A recursion or size limit is the parser giving up on this body, so it does not match."""
+    assert not matches_format(body_format, body)

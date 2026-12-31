@@ -72,11 +72,6 @@ class Source:
         """The first attempt plus one per retry wait."""
         return len(self.retry_wait_seconds) + 1
 
-    @property
-    def cron_expression(self) -> str:
-        """The five-field cron expression of the schedule, as Dagster takes it."""
-        return f"{self.cron_minute} * * * *"
-
 
 def load_sources(path: Path = SOURCE_LIST_PATH) -> dict[str, Source]:
     """Load and validate the source list; any malformed entry fails the whole list."""

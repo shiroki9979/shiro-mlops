@@ -2,7 +2,8 @@
 
 Input is the output of `terraform show -json <saved plan>`. By default the plan is safe unless
 it deletes, replaces or forgets a resource. With --require-no-changes, for the layers only a
-person applies, it passes only when no resource and no output changes.
+person applies, it passes only when no resource and no output changes and no resource is
+imported or moved.
 Exit code: 0 when the plan passes, 1 when it does not, 2 for invalid arguments or JSON.
 """
 
@@ -13,7 +14,7 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 SAFE_ACTIONS = frozenset({"no-op", "create", "read", "update"})
 UNCHANGED_RESOURCE_ACTIONS = frozenset({"no-op", "read"})
@@ -27,6 +28,8 @@ REPLACE_LABELS: dict[tuple[str, ...], str] = {
 class ResourceChange(NamedTuple):
     address: str
     actions: tuple[str, ...]
+    importing: bool = False
+    previous_address: str | None = None
 
     @property
     def is_safe(self) -> bool:
@@ -35,6 +38,25 @@ class ResourceChange(NamedTuple):
     @property
     def display_action(self) -> str:
         return REPLACE_LABELS.get(self.actions, "+".join(self.actions))
+
+    @property
+    def is_unchanged(self) -> bool:
+        """No action, import or move: applying it would leave the state as it is."""
+        return (
+            set(self.actions) <= UNCHANGED_RESOURCE_ACTIONS
+            and not self.importing
+            and self.previous_address is None
+        )
+
+    @property
+    def pending_label(self) -> str:
+        """The action, then any import and move; a no-op is left out when there is one."""
+        parts = [] if set(self.actions) <= UNCHANGED_RESOURCE_ACTIONS else [self.display_action]
+        if self.importing:
+            parts.append("import")
+        if self.previous_address is not None:
+            parts.append(f"move from `{self.previous_address}`")
+        return ", ".join(parts) or self.display_action
 
 
 class OutputChange(NamedTuple):
@@ -86,9 +108,7 @@ def render_summary(
 
 def pending_changes(plan: Plan) -> tuple[list[ResourceChange], list[OutputChange]]:
     """The resource and output changes that keep a plan from having no changes."""
-    resources = [
-        change for change in plan.resources if not set(change.actions) <= UNCHANGED_RESOURCE_ACTIONS
-    ]
+    resources = [change for change in plan.resources if not change.is_unchanged]
     outputs = [
         change for change in plan.outputs if not set(change.actions) <= UNCHANGED_OUTPUT_ACTIONS
     ]
@@ -109,7 +129,7 @@ def render_no_changes_summary(
         "### Changes",
         "",
     ]
-    lines += [f"- `{change.address}`: {change.display_action}" for change in resources]
+    lines += [f"- `{change.address}`: {change.pending_label}" for change in resources]
     lines += [f"- output `{change.name}`: {'+'.join(change.actions)}" for change in outputs]
     return "\n".join(lines) + "\n"
 
@@ -131,12 +151,7 @@ def load_plan(path: Path) -> Plan:
         # WHY-NOT(resource_changes): Terraform omits the key when the configuration has no
         # resources, so indexing it instead of `.get` would reject an empty plan as invalid.
         resource_changes = plan.get("resource_changes", [])
-        resources = [
-            ResourceChange(
-                str(change["address"]), tuple(str(action) for action in change["change"]["actions"])
-            )
-            for change in resource_changes
-        ]
+        resources = [_resource_change(change) for change in resource_changes]
         outputs = [
             OutputChange(str(name), tuple(str(action) for action in change["actions"]))
             for name, change in plan.get("output_changes", {}).items()
@@ -148,13 +163,27 @@ def load_plan(path: Path) -> Plan:
         ) from error
 
 
+def _resource_change(change: dict[str, Any]) -> ResourceChange:
+    """One `resource_changes` entry; the import id is not kept, so no summary can show it."""
+    previous_address = change.get("previous_address")
+    return ResourceChange(
+        address=str(change["address"]),
+        actions=tuple(str(action) for action in change["change"]["actions"]),
+        importing=change["change"].get("importing") is not None,
+        previous_address=None if previous_address is None else str(previous_address),
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan_json", type=Path, help="output of `terraform show -json`")
     parser.add_argument(
         "--require-no-changes",
         action="store_true",
-        help="fail on any resource change other than no-op or read, and on any output change",
+        help=(
+            "fail on any resource change other than no-op or read, on any import or move, and on"
+            " any output change"
+        ),
     )
     parser.add_argument("--label", help="layer named in the summary heading")
     try:

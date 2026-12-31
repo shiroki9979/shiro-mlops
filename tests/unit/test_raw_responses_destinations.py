@@ -15,7 +15,13 @@ from shiro_mlops.raw_responses.destinations import (
     LocalDirectoryDestination,
     ObjectExistsError,
 )
-from shiro_mlops.raw_responses.objects import FormatCheck, Origin, RawResponseObject, build_object
+from shiro_mlops.raw_responses.objects import (
+    FormatCheck,
+    Origin,
+    Provenance,
+    RawResponseObject,
+    build_object,
+)
 from shiro_mlops.raw_responses.s3 import S3Destination
 from shiro_mlops.raw_responses.sources import load_sources
 
@@ -26,7 +32,9 @@ RAW = b'{"records": [1, 2, 3]}'
 
 
 def _object(raw: bytes = RAW) -> RawResponseObject:
-    return build_object(SOURCE, FETCHED_AT, raw, FormatCheck.MATCH, Origin.LOCAL_FETCH, "0.4.0")
+    return build_object(
+        SOURCE, FETCHED_AT, raw, FormatCheck.MATCH, Provenance(Origin.LOCAL_FETCH, "0.4.0")
+    )
 
 
 def test_local_object_decompresses_to_the_source_bytes_and_matches_its_digest(

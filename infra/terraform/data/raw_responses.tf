@@ -80,7 +80,7 @@ resource "aws_s3_bucket_policy" "raw_responses" {
 }
 
 # The on-prem host imports raw responses (ADR-0021 §2.8): it lists the bucket and downloads
-# objects, and writes nothing. This ticket's own policy; others add theirs beside it.
+# objects, and writes nothing. Only this read; each other use of the user gets its own policy.
 resource "aws_iam_user_policy" "onprem_read_raw_responses" {
   name = "shiro-mlops-data-onprem-read-raw-responses"
   user = aws_iam_user.onprem.name

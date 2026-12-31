@@ -9,14 +9,20 @@ from pathlib import Path
 import pytest
 
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination, ObjectExistsError
-from shiro_mlops.raw_responses.fetch import FetchFailedError, fetch_source
+from shiro_mlops.raw_responses.fetch import (
+    FetchFailedError,
+    FetchRuntime,
+    MissingApiKeyError,
+    fetch_source,
+)
 from shiro_mlops.raw_responses.http import Response
-from shiro_mlops.raw_responses.objects import FormatCheck, Origin
+from shiro_mlops.raw_responses.objects import FormatCheck, Origin, Provenance
 from shiro_mlops.raw_responses.sources import Source, load_sources
 from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect, status
 
 SOURCES = load_sources()
 API_KEY = "CWA-SECRET-KEY-0123"
+PROVENANCE = Provenance(Origin.LOCAL_FETCH, "0.4.0")
 STORAGE_URL = "https://cwaopendata.s3.ap-northeast-1.amazonaws.com/Forecast/F-D0047-089.xml"
 FORECAST_XML = b"<?xml version='1.0' encoding='UTF-8'?><cwaopendata><Dataset/></cwaopendata>"
 TAIPOWER_JSON = b'{"records": [{"name": "\xe5\x8c\x97"}]}'
@@ -27,6 +33,8 @@ MAINTENANCE_PAGE = (
     b"<title>\xe7\xb3\xbb\xe7\xb5\xb1\xe7\xb6\xad\xe8\xad\xb7</title>\n</head>\n"
     b"<body><p>Service maintenance, please retry later.</p></body>\n</html>\n"
 )
+# Nested past the interpreter's recursion limit: json.loads raises RecursionError, not ValueError.
+TOO_DEEP_JSON = b"[" * 200_000
 
 
 def _fetch(
@@ -44,12 +52,9 @@ def _fetch(
     result = fetch_source(
         source,
         destination=LocalDirectoryDestination(root),
-        origin=Origin.LOCAL_FETCH,
-        code_version="0.4.0",
-        transport=transport,
+        provenance=PROVENANCE,
+        runtime=FetchRuntime(transport, clock, sleeps),
         api_key=api_key if source.requires_cwa_api_key else None,
-        clock=clock,
-        sleep=sleeps,
     )
     return list(result.keys), transport, sleeps
 
@@ -117,8 +122,9 @@ def test_cwa_objects_have_no_slot(tmp_path: Path) -> None:
         ("taipower_supply_demand", MAINTENANCE_PAGE, TAIPOWER_JSON),
         ("taipower_regional_supply_demand", MAINTENANCE_PAGE, REGIONAL_CSV),
         ("cwa_forecast_f_d0047_089", MAINTENANCE_PAGE, FORECAST_XML),
+        ("taipower_supply_demand", TOO_DEEP_JSON, TAIPOWER_JSON),
     ],
-    ids=["json", "csv", "xml"],
+    ids=["json", "csv", "xml", "json-too-deep"],
 )
 def test_an_error_page_served_as_200_is_saved_as_a_mismatch_and_retried(
     tmp_path: Path, source_id: str, error_page: bytes, good: bytes
@@ -177,12 +183,9 @@ def test_waits_before_each_retry_are_the_source_list_values(tmp_path: Path) -> N
         fetch_source(
             source,
             destination=LocalDirectoryDestination(tmp_path),
-            origin=Origin.LOCAL_FETCH,
-            code_version="0.4.0",
-            transport=FakeTransport(clock, [status(500)] * 4),
+            provenance=PROVENANCE,
+            runtime=FetchRuntime(FakeTransport(clock, [status(500)] * 4), clock, sleeps),
             api_key=API_KEY,
-            clock=clock,
-            sleep=sleeps,
         )
 
     assert sleeps.waits == [30, 60, 120]
@@ -248,16 +251,13 @@ def test_a_cwa_source_without_a_key_fails_before_any_request(tmp_path: Path) -> 
     clock = FakeClock(datetime(2026, 12, 28, tzinfo=UTC))
     transport = FakeTransport(clock, [])
 
-    with pytest.raises(ValueError, match="CWA API key"):
+    with pytest.raises(MissingApiKeyError, match="CWA API key"):
         fetch_source(
             SOURCES["cwa_observation"],
             destination=LocalDirectoryDestination(tmp_path),
-            origin=Origin.LOCAL_FETCH,
-            code_version="0.4.0",
-            transport=transport,
+            provenance=PROVENANCE,
+            runtime=FetchRuntime(transport, clock, Sleeps()),
             api_key=None,
-            clock=clock,
-            sleep=Sleeps(),
         )
 
     assert transport.calls == []

@@ -475,7 +475,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ## 7. 外部資料原始回應（`shiro_mlops.raw_responses`）
 
-[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫與 boto3／botocore，不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行；匯入由後續的票接上。
+[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫、boto3／botocore 與頂層的 `shiro_mlops`（只取 `__version__`），不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行；匯入由後續的票接上。
 
 ### 7.1 來源清單 `src/shiro_mlops/raw_responses/sources.json`
 
@@ -505,7 +505,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
 | `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
 
-- **排程只有一個欄位**：Dagster 取 `<cron_minute> * * * *`（`Source.cron_expression`），EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
+- **排程只有一個欄位**：每個排程都由 `cron_minute` 組出自己的 cron 運算式，不另存一份：EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`（`infra/terraform/data/fetch.tf`）；之後在地端以 Dagster 排程抓取時，取五欄的 `<cron_minute> * * * *`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
 - **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
 
 ### 7.2 物件 key 與內容
@@ -540,6 +540,7 @@ S3 物件以使用者中繼資料（`x-amz-meta-<欄位>`）保存下列欄位�
 - **JSON**：原始位元組能以 `json.loads` 解析。
 - **CSV**：能以 UTF-8 解碼（可帶 BOM），略過空白列後至少兩列，每列欄數相同且不少於 2。HTML 維護頁因此判為不符。
 - **XML**：能以標準函式庫 `xml.etree.ElementTree` 解析為 well-formed XML。不用 defusedxml，以免帶入第三方套件；惡意文件最壞讓該次執行記憶體用盡後失敗重送，內容不被解析，不會洩漏資料。
+- **解析器放棄也算不符**：解析時拋出的任何例外都判為不符，包括格式錯誤以外的例外，例如巢狀極深的 JSON 讓 `json.loads` 拋出 `RecursionError`；這個 200 照樣保存，然後繼續重試。
 
 log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後的 URL 或回應內容；每次嘗試的結果只記 HTTP 狀態或例外的型別名稱。
 

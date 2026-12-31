@@ -1,6 +1,7 @@
 """The Lambda handler and ``python -m shiro_mlops.raw_responses``: configuration and wiring."""
 
 import gzip
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -232,6 +233,38 @@ def test_the_module_entry_point_exits_non_zero_when_every_attempt_fails(
 
     assert exit_code == 1
     assert "taipower_supply_demand" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ([], "the following arguments are required: --source, --output-dir"),
+        (["--source", "cwa_observation"], "cwa_observation needs the CWA_API_KEY"),
+    ],
+    ids=["no-arguments", "cwa-source-without-key"],
+)
+def test_python_dash_m_runs_the_module_entry_point(
+    tmp_path: Path, arguments: list[str], message: str
+) -> None:
+    """Both paths stop before any request, so the run needs no network."""
+    environ = {name: value for name, value in os.environ.items() if name != "CWA_API_KEY"}
+    output_dir = tmp_path / "out"
+    if arguments:
+        arguments = [*arguments, "--output-dir", str(output_dir)]
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "shiro_mlops.raw_responses", *arguments],
+        capture_output=True,
+        text=True,
+        cwd=SRC_DIR,
+        env=environ,
+        timeout=60,
+    )
+
+    assert completed.returncode == 2
+    assert completed.stderr.startswith("usage: python -m shiro_mlops.raw_responses")
+    assert message in completed.stderr
+    assert not output_dir.exists()
 
 
 def test_a_cold_start_logs_the_runtime_boto3_and_botocore_versions() -> None:

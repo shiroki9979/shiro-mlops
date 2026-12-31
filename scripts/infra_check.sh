@@ -2,8 +2,9 @@
 # Check infra/ offline: the CloudFront Function and interim Cloudflare Worker tests, then for all
 # three Terraform layers (the main configuration, infra/terraform/bootstrap and
 # infra/terraform/data) formatting, a committed provider lock file, configuration validation
-# against the providers only, and `terraform test` plans against a mocked AWS provider. Shared by CI and `make infra-check`; needs node and
-# terraform on PATH, but no state backend or AWS credentials.
+# against the providers only, and `terraform test` plans against a mocked AWS provider; then the
+# entries of the fetcher zip the data layer's test built. Shared by CI and `make infra-check`;
+# needs node, terraform and python3 on PATH, but no state backend or AWS credentials.
 #
 # Usage: scripts/infra_check.sh
 set -euo pipefail
@@ -64,6 +65,11 @@ main() {
   for layer_dir in "${TERRAFORM_LAYERS[@]}"; do
     check_layer "$layer_dir"
   done
+
+  echo "==> Checking the entries of the fetcher zip"
+  # The data layer's terraform test above built it with the real archive provider; its test can
+  # only see the file set handed to the provider, not what the provider wrote.
+  python3 "${REPO_ROOT}/scripts/check_fetch_zip.py" "${TERRAFORM_DIR}/data/build/fetch.zip"
 
   echo "Infra check passed"
 }
