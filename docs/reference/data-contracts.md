@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-29
+> - Last Updated: 2026-12-31
 
 ---
 
@@ -472,3 +472,85 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 - **不刪除、不改型別**：匯出端不移除前端仍在讀的欄位，也不改變既有欄位的型別或意義；需要時新增欄位，舊欄位依上一條的節奏退場。前端 schema 會略去未知欄位，匯出端先加欄位不影響已部署的網站。
 - **fixture 隨匯出端更新**：§6 的 fixtures 與匯出結果一致，因此 `main` 上的 fixture 代表上一版匯出端的輸出。
 - **CI 驗證**：進入 `main` 的 PR，`frontend` job 以 `make published-compat-check BASE=<PR base 的 commit>`（`scripts/check_published_compat.sh`）取出 PR base（`main`）上的 `tests/fixtures/published/`，以 PR 的前端 schema 解析（`frontend/apps/forecast-view/tests/unit/published-compat.test.ts`，以環境變數 `PREVIOUS_PUBLISHED_DIR` 指定目錄）；任一份被拒即失敗；base 上還沒有這個目錄時（fixtures 進入 `main` 之前的第一次發布），沒有需要相容的已發布 JSON，檢查略過並印出原因。本機以 `make published-compat-check BASE=origin/main` 重現。檔名與 schema 的對照在 `src/schemas/published-compat.ts`，網站已不讀的檔案不檢查。其他 PR 以同一個測試檢查自己分支的 fixtures。
+
+## 7. 外部資料原始回應（`shiro_mlops.raw_responses`）
+
+[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫與 boto3／botocore，不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式目前只供本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行，雲端部署與匯入由後續的票接上。
+
+### 7.1 來源清單 `src/shiro_mlops/raw_responses/sources.json`
+
+一份 JSON 物件，唯一的欄位 `sources` 是來源的陣列。Python 載入時驗證，任一來源不合即整份失敗；Terraform 以 `jsondecode(file())` 讀同一份檔案，所以每個來源都帶齊下列欄位，沒有選填欄位。
+
+| 欄位 | 型態 | 說明 |
+| :--- | :--- | :--- |
+| `id` | 字串 | 來源識別碼，即物件 key 的 `source=` 前綴；定案後不得更改 |
+| `url` | 字串 | 不含金鑰的 HTTPS URL，與現行 client 相同 |
+| `format` | `json`／`csv`／`xml` | 格式檢查的依據（§7.4），也是物件副檔名 |
+| `cron_minute` | 字串 | 每小時觸發的 cron 分鐘欄位：`*/N`（N 整除 60）或 `0`–`59` 的單一分鐘 |
+| `retry_wait_seconds` | 正整數陣列，1–3 個 | 每次重試前的等待秒數；一次執行最多嘗試「個數 + 1」次 |
+| `request_timeout_seconds` | 正整數 | 對 `url` 的請求逾時秒數，作用於每一次阻塞的 socket 操作 |
+| `download_timeout_seconds` | 正整數或 `null` | 兩段式抓取中下載轉址目標的逾時秒數；`redirect_host` 不為 `null` 時必填，否則必須為 `null` |
+| `has_slot` | 布林 | 物件是否帶 slot（§7.3） |
+| `requires_cwa_api_key` | 布林 | 是否以查詢參數 `Authorization` 送出氣象署金鑰；為真時 `url` 必須在 `https://opendata.cwa.gov.tw/` 且不帶查詢字串 |
+| `redirect_host` | 字串或 `null` | 只用於氣象署 file API：第一個請求回 302 後，只跟隨到這個 HTTPS 主機，且不帶金鑰；其他來源為 `null`，不跟隨轉址 |
+
+六個來源：
+
+| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
+| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
+| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
+| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 |
+| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+
+- **排程只有一個欄位**：Dagster 取 `<cron_minute> * * * *`（`Source.cron_expression`），EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
+- **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
+
+### 7.2 物件 key 與內容
+
+- **key**：`source=<id>/date=<UTC 日期>/<UTC 抓取時刻>.<format>.gz`，抓取時刻精確到微秒、固定六位小數，例如 `source=taipower_supply_demand/date=2026-12-28/20261228T155530.123456Z.json.gz`。同一來源前綴內的字典序等於時間序。產生函式為 `shiro_mlops.raw_responses.objects.object_key`。
+- **內容**：來源回傳的原始位元組以 gzip 壓縮（gzip 標頭的時間固定為 0），不轉碼也不重新序列化；S3 的 `Content-Type` 為 `application/gzip`，不設 `Content-Encoding`。
+- **抓取時刻**：收到完整回應的時刻（UTC），不是排定時刻，也不是發出請求的時刻；兩段式抓取取下載回應的時刻。
+- **只存 HTTP 200**：每次拿到的 200 各存成一個物件，格式不符的也存；非 200、逾時、連線錯誤與未核准的轉址都不存，只記 log。
+
+### 7.3 中繼資料
+
+S3 物件以使用者中繼資料（`x-amz-meta-<欄位>`）保存下列欄位；本機目錄以相同欄位寫進 JSON 檔（§7.5）。值都是可列印的 ASCII 字串。
+
+| 欄位 | 值 | 說明 |
+| :--- | :--- | :--- |
+| `schema-version` | `1` | 中繼資料格式版本；讀取時不認得的版本即失敗 |
+| `source` | 來源識別碼 | 同 `id` |
+| `fetched-at` | `2026-12-28T15:55:30.123456Z` | 抓取時刻（UTC），固定六位小數 |
+| `slot` | `2026-12-28T15:50:00Z` | 抓取時刻向下取整到 10 分鐘（UTC）；只有 `has_slot` 為真的台電來源有這個欄位，氣象署的物件沒有 |
+| `source-url` | 來源清單的 `url` | 不含金鑰；鄉鎮預報記 file API 的 URL，不記轉址後的 URL |
+| `content-sha256` | 64 位小寫十六進位 | 原始內容（壓縮前）的 SHA-256 |
+| `format-check` | `match`／`mismatch` | 格式檢查結果（§7.4） |
+| `origin` | `cloud_fetch`／`local_fetch`／`backfill` | 產生方式：雲端抓取、本機抓取、歷史回填 |
+| `code-version` | 字串 | 雲端抓取取 Lambda 環境變數 `CODE_VERSION`；本機抓取取 `shiro_mlops.__version__` |
+
+不記 HTTP 狀態，因為只存 200。延誤或重送的執行寫入實際收到回應的 slot；同一 slot 可以有多個物件。`ObjectMetadata.from_mapping` 讀回 `to_mapping` 的輸出後與寫入前相等，缺欄位、多欄位或值不合時失敗。
+
+### 7.4 成功條件與格式檢查
+
+一次執行最多嘗試 `retry_wait_seconds` 個數加一次。HTTP 200 且通過格式檢查即保存並結束；重試用盡仍未成功、或寫入失敗時，以例外結束，讓 Lambda 的非同步重送接手。格式檢查只看格式，不看欄位：
+
+- **JSON**：原始位元組能以 `json.loads` 解析。
+- **CSV**：能以 UTF-8 解碼（可帶 BOM），略過空白列後至少兩列，每列欄數相同且不少於 2。HTML 維護頁因此判為不符。
+- **XML**：能以標準函式庫 `xml.etree.ElementTree` 解析為 well-formed XML。不用 defusedxml，以免帶入第三方套件；惡意文件最壞讓該次執行記憶體用盡後失敗重送，內容不被解析，不會洩漏資料。
+
+log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後的 URL 或回應內容；每次嘗試的結果只記 HTTP 狀態或例外的型別名稱。
+
+### 7.5 寫入目的地
+
+兩種目的地的 key 相同，對呼叫端的行為也相同：key 已存在時以 `ObjectExistsError` 失敗，既有內容不變。
+
+- **S3**：`PutObject` 帶 `If-None-Match: *`。S3 回 `PreconditionFailed`（412）或 `ConditionalRequestConflict`（409，同一 key 的條件寫入正在進行）時視為 key 已存在。
+- **本機目錄**：物件寫在 `<目錄>/<key>`；中繼資料寫在同一目錄的 `<物件檔名>.metadata.json`，內容是 §7.3 欄位的 JSON 物件。兩個檔案都先寫完暫存檔，再以 hard link 排他建立；中繼資料先建立，所以物件存在時它的中繼資料必定已完整寫入。中繼資料檔已存在時同樣視為 key 已存在。
+
+### 7.6 進入點
+
+- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
+- **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
