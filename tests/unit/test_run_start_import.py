@@ -3,8 +3,6 @@
 The importer is the real one on SQLite; only the objects, the waits and the clocks are fakes.
 """
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -30,27 +28,11 @@ from tests.raw_import_objects import (
     objects_holding,
     one_object_of_every_source,
 )
+from tests.run_start_imports import Waiting
 
 TODAY = date(2026, 12, 20)
 NOW = datetime(2026, 12, 20, 9, 5)
 READS = (REGIONS, OBSERVATIONS)
-
-
-@dataclass
-class Waiting:
-    """A sleep that moves the monotonic clock and may change the world while it waits."""
-
-    seconds: float = 0.0
-    waits: list[float] = field(default_factory=list)
-    then: Callable[[int], None] = lambda count: None
-
-    def sleep(self, seconds: float) -> None:
-        self.waits.append(seconds)
-        self.seconds += seconds
-        self.then(len(self.waits))
-
-    def monotonic(self) -> float:
-        return self.seconds
 
 
 @pytest.fixture(autouse=True)

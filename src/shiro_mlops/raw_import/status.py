@@ -4,9 +4,11 @@ A source that was never imported has no row, and reading says so instead of assu
 Reads touch only the database.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import Connection, Engine
@@ -98,6 +100,28 @@ def import_records(conn: Connection) -> dict[str, SourceImportRecord]:
         source_id: SourceImportRecord(source_id, statuses.get(source_id), latest.get(source_id))
         for source_id in load_sources()
     }
+
+
+def import_status_payload(records: Mapping[str, SourceImportRecord]) -> list[dict[str, Any]]:
+    """The records as JSON, one object per source in order; ``state`` is null before any import.
+
+    Times are Taiwan-local ISO strings without an offset, as in the rest of a monitoring report.
+    ``last_error_kind`` may be of an earlier import than the one that verified the source.
+    """
+    return [
+        {
+            "source_id": source_id,
+            "state": None if record.status is None else record.status.state.value,
+            "last_verified_at": None
+            if record.status is None or record.status.last_verified_at is None
+            else record.status.last_verified_at.isoformat(),
+            "last_error_kind": None
+            if record.status is None or record.status.last_error is None
+            else record.status.last_error.kind.value,
+            "unparseable_count": 0 if record.status is None else record.status.unparseable_count,
+        }
+        for source_id, record in records.items()
+    ]
 
 
 _COLUMNS = (
