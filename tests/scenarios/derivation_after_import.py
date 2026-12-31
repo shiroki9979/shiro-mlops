@@ -176,7 +176,7 @@ def a_sample_measured_well_before_its_fetch_counts_for_the_hour_it_was_measured_
     )
     host.elsewhere()
 
-    host.derive(DAY + timedelta(days=2, minutes=5))
+    host.derive(DAY + timedelta(days=9, minutes=5))
 
     assert host.load() == {morning: 32000.0}
 

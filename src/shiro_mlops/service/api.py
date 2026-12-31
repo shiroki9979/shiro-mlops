@@ -331,6 +331,18 @@ class TrackRecordBody(BaseModel):
     window_end: str
 
 
+class SourceImportBody(BaseModel):
+    source_id: str
+    state: Literal["verified", "unreachable", "inconsistent"] | None = Field(
+        description="null for a source never imported"
+    )
+    last_verified_at: str | None
+    last_error_kind: str | None = Field(
+        description="Why it was last not verified; kept after a later import verifies it"
+    )
+    unparseable_count: int
+
+
 class MonitoringReportBody(BaseModel):
     task_id: str
     as_of: str
@@ -346,6 +358,13 @@ class MonitoringReportBody(BaseModel):
     platform_days_without_win: int
     track_record: TrackRecordBody | None = Field(
         description="The serving model's core metric on the forecasts it issued; null for tasks that issue none"
+    )
+    import_status: list[SourceImportBody] | None = Field(
+        default=None,
+        description=(
+            "Each raw-response source's import state when the report was made; it never affects "
+            "status. null where importing is off and in reports made before it was recorded"
+        ),
     )
 
 
