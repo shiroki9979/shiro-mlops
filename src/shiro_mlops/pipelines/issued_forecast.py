@@ -47,6 +47,7 @@ from shiro_mlops.pipelines.execution_origin import (
 )
 from shiro_mlops.pipelines.issuing import (
     ISSUED_FORECAST_SCHEDULE,
+    ISSUED_FORECAST_TASK,
     AlreadyIssued,
     ForecastUnavailable,
     Issued,
@@ -54,6 +55,7 @@ from shiro_mlops.pipelines.issuing import (
     issue_forecast,
     issuing_decision,
 )
+from shiro_mlops.pipelines.run_start_import import import_before_reading, import_metadata
 from shiro_mlops.pipelines.schedules import (
     CWA_FORECAST_ASSET,
     CWA_OBSERVATION_ASSET,
@@ -64,7 +66,10 @@ from shiro_mlops.pipelines.task_pipelines import (
     TIME_SERIES_REPO,
     platform_model_versions,
 )
+from shiro_mlops.raw_import.run_start import RunStartImport
+from shiro_mlops.tasks.deployed import deployed_task
 from shiro_mlops.tasks.gate import ISSUE_MINUTE
+from shiro_mlops.tasks.ingested_sources import sources_of_task
 from shiro_mlops.tasks.runner import TaskRuntime
 
 ISSUED_FORECAST_ASSET = "issued_forecast"
@@ -79,6 +84,11 @@ would read rows stored after the tick as of it. The earliest such rows come 50 m
 after the :15 tick, from the next hour's derived load at :05, then 55 minutes after it
 from the station observations fetched at :10. Thirty minutes stays well clear of both,
 while a run the daemon launches normally starts seconds after its tick.
+"""
+IMPORT_TIME_LIMIT = timedelta(minutes=5)
+"""How long an issue may spend importing, from the start of the import: lock, retries and all.
+
+It keeps the forecast ahead of the runs that read it, at :25 and :35.
 """
 
 
@@ -101,18 +111,30 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
     """
     issued_at = _issue_time(context)
     repository = getattr(context.resources, TIME_SERIES_REPO)
+
+    def import_first() -> RunStartImport | None:
+        return import_before_reading(
+            context,
+            repository,
+            reads=sources_of_task(deployed_task(ISSUED_FORECAST_TASK)),
+            full_comparison_as_of=None,
+            time_limit=IMPORT_TIME_LIMIT,
+        )
+
     outcome = issue_forecast(
         issued_at,
         store=repository.issued_forecast_store,
         runtime=TaskRuntime.from_composition_root(repository),
         instance=context.instance,
         models=platform_model_versions(repository.engine),
+        import_first=import_first,
     )
+    about_the_run = {**_issued_at_metadata(issued_at), **import_metadata(outcome.imported)}
     match outcome:
         case Issued(forecast=forecast):
             return MaterializeResult(
                 metadata={
-                    **_issued_at_metadata(issued_at),
+                    **about_the_run,
                     "already_issued": MetadataValue.bool(False),
                     "load_anchor": MetadataValue.text(forecast.load_anchor.isoformat()),
                     "status": MetadataValue.text(forecast.status.value),
@@ -123,12 +145,12 @@ def issued_forecast(context: AssetExecutionContext) -> MaterializeResult[None]:
         case AlreadyIssued():
             return MaterializeResult(
                 metadata={
-                    **_issued_at_metadata(issued_at),
+                    **about_the_run,
                     "already_issued": MetadataValue.bool(True),
                 }
             )
         case ModelUnavailable(reason=reason) | ForecastUnavailable(reason=reason):
-            raise Failure(description=reason, metadata=_issued_at_metadata(issued_at))
+            raise Failure(description=reason, metadata=about_the_run)
         case _:
             assert_never(outcome)
 

@@ -10,21 +10,25 @@ found before forecasting or only when writing.
 The schedule and the issue read the same decision on whether a model can issue
 (``issuing_decision``), which comes from the task's cold-start stage: the platform records
 and the model store count, never the minimum accumulation, the load store or Dagster's
-event log. The issue loads the serving model through ``ModelVersions``, which refuses one
+event log. Where this stack imports raw responses, the issue imports before it forecasts and
+keeps how far each source had come; whatever the import comes to, it forecasts on what is
+committed by then (ADR-0021 §2.5). The issue loads the serving model through ``ModelVersions``, which refuses one
 the platform cannot serve, and records its SHA-256. The Dagster instance is read only for
 the MLflow version note.
 """
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from dagster import DagsterInstance
 
 from shiro_mlops.core.constants import DATETIME_COL, MAX_HORIZON_HOURS
-from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
+from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep, SourceAtIssue
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_issuing_decision
 from shiro_mlops.pipelines.task_pipelines import latest_recorded_model
+from shiro_mlops.raw_import.run_start import RunStartImport
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import LoadedModel
 from shiro_mlops.tasks.model_versions import ModelLoadError, ModelNotStoredError, ModelVersions
@@ -47,11 +51,17 @@ class Issued:
     """The forecast was written as the record of its issue time."""
 
     forecast: IssuedForecast
+    imported: RunStartImport | None = None
 
 
 @dataclass(frozen=True)
 class AlreadyIssued:
-    """The issue time already had a record; nothing was written."""
+    """The issue time already had a record; nothing was written.
+
+    ``imported`` is set only when the record appeared while this issue was forecasting.
+    """
+
+    imported: RunStartImport | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +71,7 @@ class ModelUnavailable:
     says why)."""
 
     reason: str
+    imported: RunStartImport | None = None
 
 
 @dataclass(frozen=True)
@@ -68,9 +79,11 @@ class ForecastUnavailable:
     """The runner could not produce a forecast; the issue time stays unissued and is not backfilled."""
 
     reason: str
+    imported: RunStartImport | None = None
 
 
 IssuingOutcome = Issued | AlreadyIssued | ModelUnavailable | ForecastUnavailable
+"""How an issue ended; ``imported`` is what its import came to, ``None`` when it ran none."""
 
 
 def issue_forecast(
@@ -80,10 +93,47 @@ def issue_forecast(
     runtime: TaskRuntime,
     instance: DagsterInstance,
     models: ModelVersions,
+    import_first: Callable[[], RunStartImport | None] = lambda: None,
 ) -> IssuingOutcome:
-    """Forecast as of ``issued_at`` and keep it, unless that issue time is already on record."""
+    """Forecast as of ``issued_at`` and keep it, unless that issue time is already on record.
+
+    ``import_first`` runs once, before anything ingested is read, and not at all for an issue
+    time on record.
+    """
     if store.exists(issued_at):
         return AlreadyIssued()
+    imported = import_first()
+    outcome = _forecast_and_keep(
+        issued_at,
+        store=store,
+        runtime=runtime,
+        instance=instance,
+        models=models,
+        import_state=None if imported is None else _import_state(imported),
+    )
+    return replace(outcome, imported=imported)
+
+
+def _import_state(imported: RunStartImport) -> tuple[SourceAtIssue, ...]:
+    return tuple(
+        SourceAtIssue(
+            source_id=source_id,
+            state=None if record.status is None else record.status.state.value,
+            watermark=record.watermark,
+        )
+        for source_id, record in imported.records.items()
+    )
+
+
+def _forecast_and_keep(
+    issued_at: datetime,
+    *,
+    store: IssuedForecastRepository,
+    runtime: TaskRuntime,
+    instance: DagsterInstance,
+    models: ModelVersions,
+    import_state: tuple[SourceAtIssue, ...] | None,
+) -> IssuingOutcome:
     loaded = _load_model(models)
     if isinstance(loaded, ModelUnavailable):
         return loaded
@@ -102,6 +152,7 @@ def issue_forecast(
         prediction,
         loaded,
         mlflow_model_version=_mlflow_model_version_note(instance, loaded.sha256),
+        import_state=import_state,
     )
     if not store.insert(forecast):
         return AlreadyIssued()
@@ -155,6 +206,7 @@ def _issued_forecast(
     loaded: LoadedModel,
     *,
     mlflow_model_version: str | None,
+    import_state: tuple[SourceAtIssue, ...] | None,
 ) -> IssuedForecast:
     """Keep every step the model produced, unfiltered and without weather."""
     return IssuedForecast(
@@ -173,4 +225,5 @@ def _issued_forecast(
                 strict=True,
             )
         ),
+        import_state=import_state,
     )
