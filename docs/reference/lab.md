@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-29
+> - Last Updated: 2026-12-31
 
 ---
 
@@ -83,7 +83,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
   1. `forecast storage`（只限標準模式）：T 之前已有氣象署預報版本入庫（`CWAWeatherStore.first_forecast_known_at()`）。標準模式可用的起點因此限於預報開始入庫之後。
   2. `load anchor`：`known_by=T` 下有負載小時，且未落後 T 超過 `stale_anchor_max_lag_hours`。由 `ServingAnchor.resolve` 判定，訊息在起點與條件之後接上它的原因，`__cause__` 為 `MissingLoadHistoryError` 或 `StaleLoadAnchorError`。
   3. `minimum history`：`datetime <= 負載起點` 的有效負載小時數達 `min_history_hours`（預設取任務設定 `training.policies.min_training_hours`）。
-  4. `lookback load completeness`：任務類型 `history_coverage` 要求的 lookback 負載完整；訊息附 lookback 內第一個缺負載的小時（`first missing: ...`）。由預測輸入關卡判定。
+  4. `lookback load completeness`：任務類型 `history_coverage` 要求的 lookback 負載完整；訊息附 lookback 內第一個缺負載的小時（`first missing: ...`）。由預測輸入關卡判定；一個缺值小時會讓多少起點不合格，見 [ML 任務設定 §2 的負載缺口的影響時間](ml-tasks.md#負載缺口的影響時間)。
   5. `horizon weather completeness`：標準模式為 serving 的天氣解析連降級都無法補上的值；「氣象已知」模式為對齊後仍缺值的觀測天氣。由預測輸入關卡判定，訊息指出第一個缺值的目標小時。
   6. `horizon load completeness`：目標小時的實際負載有值。由回測判定。
 

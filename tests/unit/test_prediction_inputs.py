@@ -9,6 +9,7 @@ from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     WeatherUnavailableError,
     admit_prediction_inputs,
+    require_load_coverage,
 )
 from shiro_mlops.tasks.types.base import HistoryCoverage, InputRequirements, WeatherInput
 
@@ -92,6 +93,38 @@ def test_missing_load_before_the_lookback_is_admitted() -> None:
     data = _admit(load=load.drop(index=0))
 
     assert data.load_history["load_mw"].notna().all()
+
+
+def test_one_missing_load_hour_refuses_every_anchor_until_it_leaves_the_window() -> None:
+    """The outage length docs/reference/ml-tasks.md states: W - 1 anchors after the last missing hour."""
+    window_hours = 168
+    missing = pd.Timestamp("2026-11-22 13:00")
+    hour = pd.Timedelta(hours=1)
+    times = pd.date_range(
+        missing - window_hours * hour, missing + (window_hours + 1) * hour, freq="h"
+    )
+    load = pd.DataFrame({"datetime": times, "load_mw": 30_000.0})
+    load = load[load["datetime"] != missing]
+    requirements = replace(
+        FORECAST_COMPLETE,
+        lookback_hours=window_hours,
+        history_coverage=HistoryCoverage.complete(window_hours),
+    )
+
+    def is_refused(anchor: pd.Timestamp) -> bool:
+        try:
+            require_load_coverage(requirements, anchor=anchor, load=load, subject="nationwide")
+        except InsufficientLoadHistoryError:
+            return True
+        return False
+
+    anchors = times[times > missing]
+    refused = [anchor for anchor in anchors if is_refused(anchor)]
+
+    assert refused == list(
+        pd.date_range(missing + hour, missing + (window_hours - 1) * hour, freq="h")
+    )
+    assert not is_refused(pd.Timestamp("2026-11-29 13:00"))
 
 
 def test_no_history_coverage_skips_the_load_completeness_check() -> None:
