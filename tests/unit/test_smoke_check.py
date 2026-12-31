@@ -17,10 +17,10 @@ from dagster import (
 )
 from sqlalchemy import create_engine, text
 
-from shiro_mlops.core.config import settings
+from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.data.gate_verdict_store import Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.pipelines.definitions import all_assets, defs
+from shiro_mlops.pipelines.definitions import all_assets, build_definitions, defs
 from shiro_mlops.pipelines.smoke_check import (
     EXPECTED_SCHEDULES,
     FORECAST_TRACK_RECORD_SCHEDULES,
@@ -93,6 +93,40 @@ def test_stopped_schedule_fails_with_instruction() -> None:
     failed = [result for result in results if result.status is CheckStatus.FAIL]
     assert [result.name for result in failed] == ["schedule hourly_actual_load_schedule"]
     assert "not running" in failed[0].detail
+
+
+@pytest.fixture
+def s3_import_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
+
+
+DIRECT_INGESTION_SCHEDULES = {
+    "taipower_supply_demand_snapshot_schedule",
+    "cwa_observation_ingestion_job_schedule",
+    "cwa_forecast_ingestion_job_schedule",
+}
+
+
+def test_direct_ingestion_fails_for_each_stopped_ingestion_schedule() -> None:
+    results = check_schedule_configuration(defs, running=ALL_SCHEDULES - DIRECT_INGESTION_SCHEDULES)
+
+    failed = {result.name for result in results if result.status is CheckStatus.FAIL}
+    assert failed == {f"schedule {name}" for name in DIRECT_INGESTION_SCHEDULES}
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_s3_import_expects_the_derivation_schedule_but_no_ingestion_schedule() -> None:
+    """After the cutover those schedules are gone; the smoke check must not fail or wait for them."""
+    definitions = build_definitions(IngestionMode.S3_IMPORT)
+
+    results = check_schedule_configuration(
+        definitions, running=ALL_SCHEDULES - DIRECT_INGESTION_SCHEDULES
+    )
+
+    statuses = _statuses(results)
+    assert not statuses.keys() & {f"schedule {name}" for name in DIRECT_INGESTION_SCHEDULES}
+    assert statuses["schedule hourly_actual_load_schedule"] is CheckStatus.PASS
+    assert set(statuses.values()) == {CheckStatus.PASS}
 
 
 def test_schedule_cron_drift_and_missing_registration_fail() -> None:
@@ -255,9 +289,9 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert "[WAIT] dynamic_horizon_forecast desired state: nothing to serve" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     # 每個任務：兩個 job 與監控 tick 通過、累積／模型／訓練 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
-    # 發布排程停用與其 tick 各等待一項；擷取、預報實績與匯出排程未啟動；source 約束通過。
+    # 發布排程停用與其 tick 各等待一項；擷取、預報實績與匯出排程未啟動；擷取模式與 source 約束通過。
     tasks = len(deployed_tasks())
-    passed = 3 * tasks + 1
+    passed = 3 * tasks + 2
     failed = ALWAYS_ON_SCHEDULES + 2 * tasks
     waiting = 5 * tasks + ISSUED_WAITS
     assert report.splitlines()[-1] == f"Summary: {passed} pass, {waiting} wait, {failed} fail"
@@ -338,7 +372,30 @@ def test_full_run_scoped_to_one_task_reports_only_that_task(
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     failed = ALWAYS_ON_SCHEDULES + 2
-    assert report.splitlines()[-1] == f"Summary: 4 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+    assert report.splitlines()[-1] == f"Summary: 5 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+
+
+@pytest.mark.parametrize("task_id", [None, DYNAMIC_HORIZON_FORECAST])
+@pytest.mark.parametrize(
+    ("bucket", "mode"),
+    [("", IngestionMode.DIRECT), ("raw-responses-bucket", IngestionMode.S3_IMPORT)],
+)
+def test_every_run_reports_the_ingestion_mode(
+    bucket: str,
+    mode: IngestionMode,
+    task_id: str | None,
+    test_repo: TimeSeriesRepository,
+    dagster_instance,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading the mode needs no key, so the check passes without one."""
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", bucket)
+    deployment = Deployment(build_definitions(mode), test_repo, dagster_instance, NOW)
+
+    report = format_report(run_smoke_check(deployment, task_id=task_id))
+
+    [line] = [line for line in report.splitlines() if "ingestion mode" in line]
+    assert line.startswith(f"[PASS] ingestion mode: {mode}; ")
 
 
 def test_unknown_task_is_a_usage_error_listing_deployed_tasks(

@@ -19,6 +19,26 @@
 - **新增帶 as_of 的排程資產**：排程回傳 `tick_run_request(context)`（需要略過時另回傳 `SkipReason`）；資產以 `run_as_of(context, without_tick=...)` 取得 as_of，宣告 `WithoutTick.REFUSE` 或 `WithoutTick.FALL_BACK_TO_NOW`；結果必須是 tick 當下的 point-in-time、不得讀到 tick 之後才入庫的資料時（如第 6 項的發布；第 7 項的彙整不受此限），另以 `max_start_delay=` 宣告啟動延遲上限。不新增 tick 設定欄位，也不在資產或排程內自取現在時刻、自讀 tick 或 Dagster 的排程名稱與重新執行標籤。
 - **邊界測試**：`tests/unit/test_pipelines_as_of_boundary.py` 掃描 `src/shiro_mlops/pipelines/`，在 `execution_origin.py` 以外抓到直接取現在時刻（`taiwan_now()`、`datetime.now()` 等）、讀取排程 tick（`scheduled_execution_time`）或讀取 tick、排程名稱、重新執行標籤時失敗。唯一例外是 `smoke_check.py`：它是操作人員在容器內執行的 CLI，不在 Dagster run 裡，以現在時刻當作 tick 評估各排程。
 
+## 擷取模式
+
+擷取模式決定擷取資料怎麼進到這個 stack 的資料庫，兩條路互斥（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。唯一的判定是 `src/shiro_mlops/core/config.py` 的 `Settings.ingestion_mode`（型別 `IngestionMode`），只看 `RAW_RESPONSES_S3_BUCKET` 有沒有值，不需要金鑰，也不連 S3；「匯入是否啟用」（`Settings.raw_import_enabled`）由它導出。**切換前，主機沒有設定 bucket，仍是現行擷取模式。**
+
+| | 現行擷取（`direct_ingestion`） | S3 匯入（`s3_import`） |
+| :--- | :--- | :--- |
+| 條件 | `RAW_RESPONSES_S3_BUCKET` 為空 | `RAW_RESPONSES_S3_BUCKET` 有值 |
+| 現行擷取的 job 與排程（第 2 至 4 項） | 註冊 | 不註冊 |
+| 其餘 job 與排程（含 `hourly_actual_load_job`，第 5 項） | 註冊 | 註冊 |
+| 五個現行擷取資產 | 註冊，可執行 | 註冊，拒絕執行 |
+| smoke check 期望的擷取排程 | 三個，未註冊、cron 不符或未開啟皆為 `FAIL` | 沒有，也不印出它們的檢查行 |
+
+- **註冊**：`pipelines/definitions.py` 的 `build_definitions(mode)` 依模式建立 Definitions。模式在 code location 載入時讀取，改了設定要重建 Dagster 容器才生效。
+- **資產的拒絕**：S3 匯入模式下，`raw_taipower_supply_demand_snapshot`、`raw_taipower_regional_supply_demand_snapshot`、`raw_taipower_unit_generation_snapshot`、`raw_cwa_station_observation` 與 `raw_cwa_township_forecast` 不論由排程、手動 materialize 或重新執行發起，都在呼叫來源之前以 `Failure` 結束，不發出請求、不寫入，也不套用重試政策。description 說明 `RAW_RESPONSES_S3_BUCKET` 已設定，擷取資料只由匯入寫入；要退回現行擷取，須先取消這項設定。資產留在 Definitions 裡，因為推算、任務與發布的資產以它們為 `deps`。`raw_taipower_load` 是推算，不受影響。
+- **smoke check**：共用檢查 `ingestion mode` 回報目前的模式，兩種模式都是 `PASS`，帶 `--task` 時也保留。`hourly_actual_load_schedule` 在兩種模式都期望。
+- **退回現行擷取時的排程狀態**：排程從 Definitions 消失後，Dagster daemon 保留它儲存的狀態約 12 小時（`DAGSTER_SCHEDULE_ORPHANED_STATE_RETENTION_SECONDS`，預設 `43200`；從 daemon 最後一次更新該狀態起算，這個時刻約每小時更新一次，所以實際可能短約一小時），之後刪除。2026-12-31 以 Dagster 1.13.19 在暫時的 instance 上實測，排程消失後再出現：
+  - 11 小時後：沿用先前的狀態。原本開啟的排程自動恢復，只補評估最近一個錯過的 tick；先前手動停用的仍是停用。
+  - 13 小時後：狀態已刪除，依程式的預設為停用，須在 Dagster UI 重新開啟。
+  - 因此退回後要到 Dagster UI 確認三個擷取排程都已開啟；沒有開啟時 smoke check 為 `FAIL`。
+
 ## 資產、job 與排程
 
 1. **任務資產工廠（`pipelines/task_pipelines.py`）**：
@@ -80,7 +100,7 @@
    - **最低累積（只限訓練）**：
      - `raw_taipower_load` 有效逐時觀測少於任務設定 `training.policies.min_training_hours`（動態視界預報任務為 `672`，即 28 日；高負載預警任務為 `1344`，即 56 日）時，訓練必須明確失敗或略過並揭露原因，不得以不足資料產出模型。監控不看最低累積，每個 tick 都執行。有效逐時觀測指 `source = 'regional_snapshot_sum'` 的列；存在 `source IS NULL` 的舊列時視為未就緒。
      - 訓練排程的 tick 以 `SkipReason` 揭露差距；runner 拋出領域錯誤 `TaskNotReady`，手動執行時由 `{task_id}__features` 轉為 Dagster `Failure` 並附 `valid_hours`／`required_hours`／`legacy_rows` metadata。
-2. **`taipower_supply_demand_snapshot_job`**：
+2. **`taipower_supply_demand_snapshot_job`**（只在[現行擷取模式](#擷取模式)註冊）：
    - **排程**：`*/10 * * * *`；抓取失敗時在同一 run 內有限次重試，不另以更高頻率輪詢。全台與機組快照最多重試兩次、每次間隔十秒；區域快照為全台逐時實際負載的唯一來源且無法回補，最多重試三次，以十秒起算指數退避（依序等待 10、30、70 秒，約 110 秒內結束）。
    - **管線鏈路**：`raw_taipower_supply_demand_snapshot`、`raw_taipower_regional_supply_demand_snapshot` 與 `raw_taipower_unit_generation_snapshot` 資產擷取台電當前全台供需、各區域供需與各機組即時淨發電量並 upsert 至 TimescaleDB；三者皆不得進入任何任務的 `{task_id}__training_job` 或 `{task_id}__monitoring_job`；區域快照僅能經由 `hourly_actual_load_job` 推算後間接供訓練使用。
    - **來源 port**：三個資產的 fetch 皆由 Dagster resource 注入（`taipower_supply_demand_source`、`taipower_regional_supply_demand_source`、`taipower_unit_generation_source`），只回傳來源原始 payload；asset 以各來源 module 的 parse 函式轉為 typed 快照後 upsert。機組資產的輸出只含機組快照，完整回應只寫入資料庫的 batch header（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables) 第 8 項）。正式環境綁定 `Taipower*Client` HTTP adapter（端點取自 settings），測試綁定 fixture adapter。
@@ -89,12 +109,12 @@
      - 全台：`curr_load` 與 `curr_util_rate` 為必填欄位；缺少、無法解析，或 HTTP／重試最終失敗時，asset 必須失敗且不得寫入快照。預估尖峰、昨日尖峰與實際最高供電能力資料組可缺少，對應 typed 欄位保存為 `NULL`，完整來源回應仍保存於 `raw_payload`。
      - 區域：來源列缺少核心 `時間`、`區域` 或 `用電(萬瓩)`、或無法解析時，略過該列且不寫入該區域快照；`發電(萬瓩)` 可缺少並保存為 `NULL`。HTTP／重試最終失敗，或成功回應中無任何有效區域列時，asset 必須失敗且不得寫入。
      - 機組：來源列缺少 `機組類型` 或 `機組名稱` 時略過該列；`淨發電量(MW)` 為 `0.0` 時仍寫入；`N/A`／`-` 的發電量、裝置容量或容量比保存為 `NULL`；備註空白保存為 `NULL`。HTTP／重試最終失敗，或成功回應中無任何有效機組列時，asset 必須失敗且不得寫入。
-3. **CWA 逐時測站觀測擷取工作**：
+3. **CWA 逐時測站觀測擷取工作**（只在[現行擷取模式](#擷取模式)註冊）：
    - **排程**：`10 * * * *`（`Asia/Taipei`）；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避（Dagster 依序等待 30／90／210 秒，約 5.5 分鐘內結束）；重試用盡時 run 必須失敗且不得改動既有資料。
    - **故障邊界**：使用獨立 job 與 schedule，不與台電即時快照、任務訓練或監控工作共用成敗狀態。
    - **來源 port**：觀測與預報資產皆由 `cwa_source` resource 注入來源；正式環境綁定 `CWAClient`（API key 取自 settings），其回傳已 parse 的 typed batch／release。
    - **覆寫計數**：`raw_cwa_station_observation` 每次 materialization 的 metadata 記下 `row_count`（這一批的測站觀測列數）、`overwritten_null_filled_rows` 與 `overwritten_value_changed_rows`：鍵 `(observed_at, station_id)` 已存在，而且預測輸入讀取的氣溫或相對濕度由空值變成有值、或由有值變成不同的值的列數。計數以寫入前已存的列為準，與寫入在同一個交易內；兩欄變化不同的列兩項都計。空值不覆寫已存的值（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以不計。計的是這次寫入實際造成的變化，因抓取時刻較舊而沒有生效的值不計。覆寫時 `created_at` 仍是最早的抓取時刻，這兩項計數就是知悉時間近似的誤差來源（[ADR-0018 §5](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#5-notes) 2026-11-30 註記）。只記數量，不保存被覆寫的舊值；缺站而失敗的 run 不產生 materialization，計數只留在 run log。
-4. **CWA 鄉鎮預報版本擷取工作**：
+4. **CWA 鄉鎮預報版本擷取工作**（只在[現行擷取模式](#擷取模式)註冊）：
    - **排程**：`40 * * * *`（`Asia/Taipei`）；每小時檢查 `F-D0047-089` 與 `F-D0047-091`，以 `(dataset_id, IssueTime, Update)` 去重；失敗時在同一 run 內最多重試三次，以三十秒起算指數退避；重試用盡時 run 必須失敗且不得改動既有預報版本。
    - **故障邊界**：使用獨立 job 與 schedule，不因觀測擷取或其他管線失敗而跳過當次預報版本。
    - **覆寫計數**：`raw_cwa_township_forecast` 每次 materialization 的 metadata 記下 `row_count`（兩個產品合計的預報列數）與 `overwritten_rows`：同一個預報版本 `(dataset_id, issued_at, source_updated_at)` 中，同一個有效時間與鄉鎮的列已存在，而且氣溫或相對濕度有變（含有值變成空值）的列數。計數方式、`created_at` 與失敗 run 的處理同測站觀測。
@@ -140,7 +160,7 @@
 10. **本機冷啟動**：
     - 空資料庫啟動後，台電即時快照排程須先累積區域快照，且 `hourly_actual_load_job` 產出的有效逐時觀測達訓練最低累積；之後由操作人員依序 materialize CWA 觀測資產、CWA 預報資產與訓練工作；完成前 `/ready` 回傳 HTTP 503。
     - 不新增一次性 bootstrap sensor，也不等待每日訓練排程自然觸發。
-    - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查排程註冊與啟用狀態（任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果、期望狀態是否生效（`{task_id} desired state`，見第 11 項）、API 是否服務最新一筆生效紀錄的模型（`{task_id} serving model`，見第 11 項），並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無現役模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間有現役模型後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）與 `platform_model_cleanup_schedule`（第 13 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 回報第 1 項的冷啟動階段，訊息為階段名稱加上階段原因：「服務中」為 `PASS`；「現役模型不在存放區」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`）；其餘五個階段都是正常的等待，為 `WAIT`，所以 `make host-update` 不因任務還沒有勝出者而記為失敗。沒有 `[training]` 的任務（只服務釘選模型）沒有累積門檻、冷啟動階段與訓練 job，只檢查新鮮度、監控 job 的 selection 邊界與監控排程的 tick。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與各 tick 皆為 `FAIL`；只讀不到平台紀錄或存放區時，這幾行之中只有冷啟動階段那一行為 `FAIL`，訊息附讀取失敗的原因（`desired state` 等同樣讀平台紀錄的檢查另依各自的規則回報）；兩者都不中斷其餘檢查。另有一行共用檢查 `raw_taipower_load source constraint`，回報負載表 `source` 是否已與全新資料庫一樣為 `NOT NULL`：已是 `NOT NULL` 為 `PASS`；仍可為 `NULL` 且還有 `source IS NULL` 舊列為 `WAIT`，表示升級途中尚未依[移除 d015046 時期舊負載資料列](../how-to/remove-legacy-d015046-load-rows.md)清除；仍可為 `NULL` 但已無舊列為 `FAIL`，表示舊列已刪卻漏了補上約束，訊息附上要執行的 `ALTER TABLE`；讀不到 TimescaleDB 時也為 `FAIL`，不中斷其餘檢查。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取、發布、預報實績與匯出排程檢查與 `source` 約束檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。`make smoke-check` 在容器內的檢查之前，先在主機上執行主要 checkout 的主機端檢查（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），任一邊有 `FAIL` 即回傳非零。
+    - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查擷取模式（`ingestion mode`）、排程註冊與啟用狀態（期望哪些擷取排程由[擷取模式](#擷取模式)決定，任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果、期望狀態是否生效（`{task_id} desired state`，見第 11 項）、API 是否服務最新一筆生效紀錄的模型（`{task_id} serving model`，見第 11 項），並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無現役模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間有現役模型後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）與 `platform_model_cleanup_schedule`（第 13 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 回報第 1 項的冷啟動階段，訊息為階段名稱加上階段原因：「服務中」為 `PASS`；「現役模型不在存放區」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`）；其餘五個階段都是正常的等待，為 `WAIT`，所以 `make host-update` 不因任務還沒有勝出者而記為失敗。沒有 `[training]` 的任務（只服務釘選模型）沒有累積門檻、冷啟動階段與訓練 job，只檢查新鮮度、監控 job 的 selection 邊界與監控排程的 tick。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與各 tick 皆為 `FAIL`；只讀不到平台紀錄或存放區時，這幾行之中只有冷啟動階段那一行為 `FAIL`，訊息附讀取失敗的原因（`desired state` 等同樣讀平台紀錄的檢查另依各自的規則回報）；兩者都不中斷其餘檢查。另有一行共用檢查 `raw_taipower_load source constraint`，回報負載表 `source` 是否已與全新資料庫一樣為 `NOT NULL`：已是 `NOT NULL` 為 `PASS`；仍可為 `NULL` 且還有 `source IS NULL` 舊列為 `WAIT`，表示升級途中尚未依[移除 d015046 時期舊負載資料列](../how-to/remove-legacy-d015046-load-rows.md)清除；仍可為 `NULL` 但已無舊列為 `FAIL`，表示舊列已刪卻漏了補上約束，訊息附上要執行的 `ALTER TABLE`；讀不到 TimescaleDB 時也為 `FAIL`，不中斷其餘檢查。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取、發布、預報實績與匯出排程檢查與 `source` 約束檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。`make smoke-check` 在容器內的檢查之前，先在主機上執行主要 checkout 的主機端檢查（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），任一邊有 `FAIL` 即回傳非零。
 11. **reconciler（`serving_reconciler` sensor，`pipelines/serving_reconciler.py`）**：
     - **觸發**：sensor，`minimum_interval_seconds = 30`，預設開啟（`DefaultSensorStatus.RUNNING`），需要 `time_series_repo`。不啟動 run：每次 tick 對每個已部署的 ML 任務（依 `task_id` 排序）重讀 `serving/<task_id>.toml`，以 `ModelVersions.reconcile` 核對，驗證通過而且目標還不是現役模型時直接寫一筆生效紀錄（規則與拒絕理由的代碼見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)）。
     - **回報**：tick 以 `SkipReason` 結束，訊息每個任務一行 `<task_id>: <outcome>[ <reconcile- 代碼>]: <detail>`；被拒的任務另以 warning 寫入 sensor 的 log。期望狀態檔無效時 tick 失敗（離線測試先擋下）。

@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
-from shiro_mlops.core.config import Settings
+from shiro_mlops.core.config import IngestionMode, Settings
 
 
 def test_settings_rejects_aws_environment() -> None:
@@ -36,3 +36,20 @@ def test_timescale_uri_preserves_password_with_url_reserved_characters() -> None
 
     assert url.password == password
     assert url.host == "db"
+
+
+@pytest.mark.parametrize(
+    ("bucket", "mode", "import_enabled"),
+    [
+        ("", IngestionMode.DIRECT, False),
+        ("raw-responses-bucket", IngestionMode.S3_IMPORT, True),
+    ],
+)
+def test_the_raw_responses_bucket_decides_the_ingestion_mode(
+    bucket: str, mode: IngestionMode, import_enabled: bool
+) -> None:
+    """The bucket name alone decides, so no key is needed to know the mode."""
+    cfg = Settings(_env_file=None, RAW_RESPONSES_S3_BUCKET=bucket)
+
+    assert cfg.ingestion_mode is mode
+    assert cfg.raw_import_enabled is import_enabled
