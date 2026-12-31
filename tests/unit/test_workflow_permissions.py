@@ -127,3 +127,27 @@ def test_only_the_dev_branch_of_this_repository_counts_as_a_release() -> None:
     assert "github.event.pull_request.head.repo.full_name == github.repository" in release
     assert all("head_ref" not in step.get("if", "") for step in job["steps"])
     assert judged["env"]["HEAD_REF"] == "${{ github.event.pull_request.head.label }}"
+
+
+def test_a_docs_only_pr_skips_only_the_pytest_steps_of_lint_and_test() -> None:
+    steps = _load(WORKFLOWS_DIR / "ci.yml")["jobs"]["lint-and-test"]["steps"]
+    skipped_on_docs = [step["name"] for step in steps if "docs_only" in str(step.get("if", ""))]
+    runs_pytest = [
+        step["name"]
+        for step in steps
+        if re.search(r"\bpytest\b|\bmake test\b", str(step.get("run", "")))
+    ]
+
+    assert (
+        skipped_on_docs
+        == runs_pytest
+        == [
+            "Run unit & integration tests",
+            "Run lab workspace tests",
+        ]
+    )
+    assert all(step["if"] == "steps.scope.outputs.docs_only != 'true'" for step in steps[-2:])
+    decides = [step for step in steps if step.get("id") == "scope"]
+    assert len(decides) == 1
+    assert decides[0]["if"] == "github.event_name == 'pull_request'"
+    assert "scripts/ci_docs_only.sh" in decides[0]["run"]
