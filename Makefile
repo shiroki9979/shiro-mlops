@@ -1,4 +1,4 @@
-.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check backup frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
@@ -24,7 +24,7 @@ help:
 	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or /predict call (after frontend-build)"
 	@echo "  make published-compat-check BASE=<ref> Check the Forecast View still reads the published JSON fixtures of <ref> (CI: the PR base on PRs into main)"
 	@echo "  make branch-flow-check BASE=<sha> HEAD=<sha> HEAD_REF=<owner:branch> Judge a PR into main by the stop-loss rule at BASE, as CI's Branch Flow does (defaults: origin/main, HEAD, the current branch)"
-	@echo "  make tracker-links-check List links in issues, PRs, comments and milestone descriptions that GitHub stored inside backticks or that point into a deleted branch, as the weekly Tracker Links workflow does"
+	@echo "  make tracker-links-check List what is out of step on the issue tracker (links that no longer render or resolve, blockers, milestone descriptions), as the weekly Tracker Links workflow does"
 	@echo "  make compare-reports BASE=<commit> Run the gate scenarios with the code and task configs of <commit> and of the working tree, and list every report value that differs (ARGS=\"--every-hour | --only <scenario>\")"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
@@ -34,7 +34,8 @@ help:
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
 	@echo "  make compose-down  Stop full local stack"
 	@echo "  make host-update   Move the deployment checkout to origin/main and record it (ARGS=\"--to <sha> | --force\")"
-	@echo "  make smoke-check   Verify the host checkout and image dependencies, then schedules, per-task readiness, forecast issuing and the load source constraint in the Dagster container"
+	@echo "  make smoke-check   Verify the host checkout and image dependencies, then schedules, per-task readiness, forecast issuing, the load source constraint and the last backup in the Dagster container"
+	@echo "  make backup        Back up the on-prem data to S3 now, as the daily backup does (e.g. before a schema or MLflow migration)"
 	@echo "  make frontend-smoke Verify both built apps (/, /history, /console/) and same-origin API routing through Nginx"
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
@@ -122,6 +123,11 @@ smoke-check:
 	docker compose -f docker/docker-compose.yml exec dagster-webserver \
 		python -m shiro_mlops.pipelines.smoke_check $(ARGS) || status=1; \
 	exit $$status
+
+# 執行每日備份的同一個 job，結果留在 Dagster 的執行紀錄；run 失敗時回傳非零。
+backup:
+	docker compose -f docker/docker-compose.yml exec dagster-webserver \
+		dagster job execute -f /workspace/src/shiro_mlops/pipelines/definitions.py -j on_prem_backup_job
 
 frontend-smoke:
 	uv run --no-project python scripts/smoke_nginx.py $(ARGS)

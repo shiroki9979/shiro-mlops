@@ -9,7 +9,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
 
 - **Domain Glossary & Semantics**: Read [GLOSSARY.md](GLOSSARY.md) for business context, power grid terminology, and degraded forecast definitions.
 - **System & Data Specifications**: `docs/reference/` holds the current contracts, one file per area; edit them in the same PR as the code they describe.
-  - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, Feast FeatureViews, artifact serialization, the raw-response source list, object keys and metadata.
+  - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, Feast FeatureViews, artifact serialization, the raw-response source list, object keys and metadata, the backup's object keys.
   - [rest-api.md](docs/reference/rest-api.md): REST contracts.
   - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation.
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
@@ -18,7 +18,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - [lab.md](docs/reference/lab.md): `lab/` data freeze, backtest, hand-off and report contracts.
   - [forecast-view-hosting.md](docs/reference/forecast-view-hosting.md): S3 + CloudFront hosting of the Forecast View.
   - [cloud-fetch.md](docs/reference/cloud-fetch.md): the data layer's cloud fetch: write-once raw-responses bucket, fetch Lambda and its zip, schedules and retries, CWA key parameter, roles.
-  - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the three Terraform layers (bootstrap, main configuration, data), S3 remote state and locking, the data layer's name contract, and the GitHub OIDC roles' trust, permissions and explicit denies.
+  - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the three Terraform layers (bootstrap, main configuration, data), S3 remote state and locking, the data layer's name contract, the backup bucket, and the GitHub OIDC roles' trust, permissions and explicit denies.
   - [github-rulesets.md](docs/reference/github-rulesets.md): GitHub Rulesets for branches and release tags, required status checks, bypass actors; the exported JSON lives in `.github/rulesets/`.
   - [github-repository-settings.md](docs/reference/github-repository-settings.md): GitHub settings outside the rulesets: visibility, fork PR approval for Actions, security features, maintainer email privacy.
   - [markdown-metadata.md](docs/reference/markdown-metadata.md): the Markdown header contract every doc follows: H1 on line 1, the `> - Key: value` metadata block, allowed keys, `Status` values and the `doc-metadata` rule codes. Read it before creating a doc or editing a header.
@@ -31,13 +31,14 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - workflows: [ADR-0016](docs/adr/0016-make-repository-public.md). The repository is public: Actions logs are public, fork PRs must be assumed, and self-hosted runners and push rulesets are out.
 - **Research Workspace (`lab/`)**: `lab/` is a `uv` workspace member that depends unidirectionally on `shiro_mlops` (`src/` must NEVER import `lab`). Use it to read data freezes (`open_freeze`, ADR-0018), run rolling-origin backtests (滾動起點回測), and record hyperparameter studies under `lab/<YYYY-MM-DD>-<topic>/`.
 - **Rules of ML**: [docs/explanation/rules-of-ml.md](docs/explanation/rules-of-ml.md) maps Google's 43 rules onto this repo, with the known gaps. Read it before changing features, training objectives, evaluation or adoption criteria, monitoring, or the training/serving data path.
-- **Milestones & Work Tickets**: planning lives in GitHub. Milestones group each unfinished `M<n>`'s issues; goals, acceptance criteria, Definition of Done and status live in the issues, and operational acceptance has its own `ops-acceptance` issues. Before planning work or opening an issue, see [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+- **Milestones & Work Tickets**: planning lives in GitHub. Milestones group each unfinished `M<n>`'s issues; goals, acceptance criteria, Definition of Done and status live in the issues, and operational acceptance has its own `ops-acceptance` issues. Before planning work, or opening or revising an issue, see [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 - **Code Review Standards**: When reviewing a change, apply [CODING_STANDARDS.md](CODING_STANDARDS.md) for repo-specific judgement rules; mechanical rules run in CI.
 - **Operational Guides**:
   - Tutorial: [docs/tutorials/quickstart-local-prediction.md](docs/tutorials/quickstart-local-prediction.md)
   - Full Local Stack: [docs/how-to/run-full-local-stack.md](docs/how-to/run-full-local-stack.md)
   - Lab Research Study: [docs/how-to/run-lab-study.md](docs/how-to/run-lab-study.md)
   - AWS Deployment: [docs/how-to/deploy-aws-infrastructure.md](docs/how-to/deploy-aws-infrastructure.md)
+  - Backup Restore: [docs/how-to/restore-on-prem-backup.md](docs/how-to/restore-on-prem-backup.md)
   - Host Update: [docs/how-to/update-host-deployment.md](docs/how-to/update-host-deployment.md)
 
 ## Development Loop & Commands

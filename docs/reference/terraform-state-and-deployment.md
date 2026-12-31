@@ -13,13 +13,13 @@
 | :--- | :--- | :--- | :--- |
 | bootstrap 層 | `infra/terraform/bootstrap/` | state bucket、GitHub OIDC provider、plan 角色、apply 角色及其 policy | 只由人以 IAM Identity Center 的管理員短期憑證在本機 apply；CI 沒有任何角色能修改它 |
 | 主設定 | `infra/terraform/` | 預報檢視的 bucket、CloudFront、網站上傳角色、地端上傳用 IAM 使用者、AWS Budgets | CI 以 apply 角色 apply；需要刪除或替換資源時由人在本機 apply |
-| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色（[雲端抓取的資源](cloud-fetch.md)）；備份的資源由之後的票加入 | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
+| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色（[雲端抓取的資源](cloud-fetch.md)）；備份 bucket（下方「備份 bucket」） | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
 
 - 主設定不建立 OIDC provider，以 data source `aws_iam_openid_connect_provider` 依 URL `https://token.actions.githubusercontent.com` 引用 bootstrap 層建立的 provider；因此必須先 apply bootstrap 層。
 - Terraform 只管理長期資源；`site/` 與 `published/` 的物件不由 Terraform 管理。
 - 只有 bootstrap 層用到帳號 ID（state bucket 名稱與 CI 角色 policy 的 ARN），由目前憑證的身分（`aws_caller_identity`）推得，沒有對應的變數；主設定不需要帳號 ID。資料層的資料 bucket 名稱含帳號 ID，同樣由目前憑證推得，不寫進 repo。
 - 變數 `github_repo` 在 bootstrap 層與主設定都預設為 `shiroki9979/shiro-mlops`，是所有角色信任條件中的儲存庫名稱；兩處預設值以 `SYNC` 註解互相指向，須一起修改。資料層沒有變數，plan 它不需要任何 secret。
-- **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy；目前只有讀取原始回應的 `shiro-mlops-data-onprem-read-raw-responses`（[雲端抓取的資源 §7](cloud-fetch.md#7-角色與權限)）。
+- **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy；目前有讀取原始回應的 `shiro-mlops-data-onprem-read-raw-responses`（[雲端抓取的資源 §7](cloud-fetch.md#7-角色與權限)）與上傳備份的 `shiro-mlops-data-onprem-write-backups`（下方「備份 bucket」）。
 
 ### 名稱的契約
 
@@ -34,6 +34,25 @@ bootstrap 層的 Deny（第 3 節）依名稱比對資料層的資源，下列�
 | Lambda 的 log group | `/aws/lambda/shiro-mlops-data-*` |
 
 Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket 為 `shiro-mlops-data-backup*`。名稱以 `shiro-mlops-data-backup` 開頭的 bucket 一律視為備份。這些前綴寫在 `infra/terraform/bootstrap/main.tf` 的 `locals`。
+
+### 備份 bucket
+
+`infra/terraform/data/backups.tf` 建立存放地端自產資料備份的 bucket（輸出 `backups_bucket_name`）。物件的配置見[資料契約 §8](data-contracts.md#8-地端自產資料的備份)。
+
+- **設定**：私有，public access block 四項全開；開啟 versioning，以 SSE-S3（`AES256`）預設加密；設有 `prevent_destroy`。
+- **強制條件寫入**：bucket policy 只有一項 Deny：任何身分建立物件時不帶 `If-None-Match` 就拒絕，既有的備份因此無法被覆寫。`s3:ObjectCreationOperation` 為假的請求不受限，即分段上傳中不接受條件標頭的步驟；完成分段上傳的請求仍要帶條件標頭。
+- **刪除**：bucket policy 不擋刪除，管理員可以清理；地端的 key 沒有刪除權限。
+- **過期規則**：
+
+  | 規則 | 範圍 | 內容 |
+  | :--- | :--- | :--- |
+  | `expire-daily-dumps` | `dumps/daily/` | 目前版本 35 天後過期，非目前版本 1 天後刪除 |
+  | `expire-monthly-dumps` | `dumps/monthly/` | 目前版本 365 天後過期，非目前版本 1 天後刪除 |
+  | `remove-expired-dump-delete-markers` | `dumps/` | 清除 dump 過期後留下的 delete marker |
+  | `abort-incomplete-multipart-uploads` | 整個 bucket | 未完成的分段上傳 7 天後中止 |
+
+  `files/` 之下的模型、交付包與凍結資料沒有過期規則：現役模型可能早於任何期限，按上傳時間過期會刪掉仍在使用的檔案。
+- **資料層使用者的權限**：只有 `s3:ListBucket` 與 `s3:PutObject`，不能讀取、刪除或變更設定。還原由管理員以短期憑證下載。
 
 ## 2. State 與鎖定
 
@@ -128,6 +147,7 @@ job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC tok
 - state bucket 開啟 versioning、SSE 與完整的 public access block。
 - 網站上傳角色只能寫 `site/*`；`budget_alert_email` 為 sensitive。
 - 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取的資源的斷言見[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取金鑰參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。三層的測試之後，`make infra-check` 再以 `scripts/check_fetch_zip.py` 檢查資料層測試組出的 Lambda zip 的實際項目（[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)）。
+- 備份 bucket 的名稱、不公開、versioning 與加密；bucket policy 拒絕不帶條件標頭的物件建立；只有 dump 的前綴有過期規則；資料層使用者對它只能列出與上傳。
 
 ## 5. Plan 安全檢查
 

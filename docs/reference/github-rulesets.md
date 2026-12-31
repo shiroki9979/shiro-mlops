@@ -39,13 +39,20 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 
 | 檢查 | Workflow | 內容 |
 | :--- | :--- | :--- |
-| `lint-and-test` | `.github/workflows/ci.yml` | Ruff lint 與 format、`src/`、`lab/`、`scripts/` 的 mypy 型別檢查、儲存庫慣例檢查（PR 上另檢查每個 commit 的檔案大小與副檔名）、`tests/` 與 `lab/tests` 的 pytest |
+| `lint-and-test` | `.github/workflows/ci.yml` | Ruff lint 與 format、`src/`、`lab/`、`scripts/` 的 mypy 型別檢查、儲存庫慣例檢查（PR 上另檢查每個 commit 的檔案大小與副檔名）、`tests/` 與 `lab/tests` 的 pytest；只改 Markdown 的 PR 不跑 pytest（見下） |
 | `frontend` | `.github/workflows/ci.yml` | 前端 lint、測試、建置，以及預報檢視 bundle 檢查；進入 `main` 的 PR 另以 `main` 上的 `tests/fixtures/published/` 驗證預報檢視的 schema（[資料契約 §6.3](data-contracts.md#63-跨版相容)） |
 | `nginx` | `.github/workflows/ci.yml` | 建置 nginx 映像檔，smoke test 兩個前端應用與 API gateway |
 | `backend` | `.github/workflows/ci.yml` | 建置後端映像檔，smoke test API 資料狀態、API readiness 與 MLflow health |
 | `infra` | `.github/workflows/ci.yml` | 測試 CloudFront Functions，檢查 Terraform 格式與有效性，執行 Terraform tests |
 | `docs` | `.github/workflows/ci.yml` | Markdown lint、離線檢查相對連結與錨點、用詞與文件日期檢查、註解種類檢查 |
 | `pr-base-branch` | `.github/workflows/branch-flow.yml` | 進入 `main` 的 PR 的 head 必須是 `dev`，止損 PR 例外（§2.2） |
+
+`lint-and-test` 在只改 Markdown 的 PR 上跳過兩個 pytest 步驟，其餘步驟照跑，job 仍回報結果：
+
+- **判定**：PR 自離開 base 分支以來變更的每個路徑都是 `.md`，而且不含根目錄的 `README.md`（`pyproject.toml` 把它打包進專案）。沒有任何測試讀取其他 Markdown 檔，所以這種 PR 改變不了 pytest 的結果。
+- **照跑的步驟**：ruff（`ruff format` 會檢查 Markdown 裡的 Python 程式碼區塊）、mypy、儲存庫慣例檢查與檔案大小檢查。
+- **規則的版本**：`scripts/ci_docs_only.sh` 從 PR 的 base commit 取出 `scripts/check_docs_only.py` 來跑。改到這條規則的 PR 由舊規則判定，舊規則看到的是程式碼變更，測試照跑；base 還沒有這條規則時也照跑。
+- **合併之後**：推送到 `dev` 與 `main` 的 run 一律跑完整的測試，`deploy` 等的是那一次。
 
 `ci.yml` 中不在必要檢查內的 job：
 
@@ -54,7 +61,7 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 | `terraform-plan` | 只在進入 `main` 的 PR | 不阻擋合併；只供審查雲端變更 |
 | `deploy` | 只在推送到 `main` | 合併後才執行，不屬於合併門禁 |
 
-`.github/workflows/tracker-links.yml` 的 `tracker-links` 也不在必要檢查內。它每週一與手動觸發時執行，另在改到 `scripts/tracker_links.py` 或這個 workflow 的 PR 上執行，列出 issue、PR、留言與 milestone 說明中被存進反引號而失效的連結，以及連到已刪除分支的連結（[issue tracker 慣例](../agents/issue-tracker.md#conventions)）。不通過時修正 GitHub 上的那則內容，不靠 commit 修：前者用 `scripts/tracker_links.py repair`，後者改連到 `dev` 上的檔案或當時的 commit。
+`.github/workflows/tracker-links.yml` 的 `tracker-links` 也不在必要檢查內。它每週一與手動觸發時執行，另在改到 `scripts/tracker_links.py` 或這個 workflow 的 PR 上執行，列出 issue tracker 上失效或彼此對不上的內容：失效的連結、本文與原生相依不一致的 `Blocked by`、漏列營運驗收的 milestone 說明（[issue tracker 慣例](../agents/issue-tracker.md#conventions)）。不通過時修正 GitHub 上的那則內容，不靠 commit 修；檢查項目與各自的修法見 `scripts/tracker_links.py --help`。
 
 ### 2.2 止損的短路與合回 `dev`
 

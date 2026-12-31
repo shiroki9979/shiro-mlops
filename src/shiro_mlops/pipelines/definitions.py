@@ -2,6 +2,7 @@
 
 from dagster import Definitions, InitResourceContext, load_assets_from_modules, resource
 
+from shiro_mlops.backup import OnPremBackup
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
@@ -28,6 +29,11 @@ from shiro_mlops.pipelines.issued_forecast import (
     issued_forecast,
     issued_forecast_job,
     issued_forecast_schedule,
+)
+from shiro_mlops.pipelines.on_prem_backup import (
+    ON_PREM_BACKUP,
+    on_prem_backup_job,
+    on_prem_backup_schedule,
 )
 from shiro_mlops.pipelines.platform_model_cleanup import (
     platform_model_cleanup_job,
@@ -108,6 +114,12 @@ def forecast_view_publisher_resource(_context: InitResourceContext) -> ForecastV
     return ForecastViewPublisher.from_settings(settings)
 
 
+@resource
+def on_prem_backup_resource(_context: InitResourceContext) -> OnPremBackup | None:
+    """Build the backup when a run needs it; a bucket without its key fails that run only."""
+    return OnPremBackup.from_settings(settings)
+
+
 defs = Definitions(
     assets=all_assets,
     schedules=[
@@ -120,6 +132,7 @@ defs = Definitions(
         forecast_track_record_schedule,
         forecast_view_export_schedule,
         platform_model_cleanup_schedule,
+        on_prem_backup_schedule,
     ],
     sensors=[serving_reconciler, handoff_evaluation],
     jobs=[
@@ -133,6 +146,7 @@ defs = Definitions(
         forecast_view_export_job,
         handoff_evaluation_job,
         platform_model_cleanup_job,
+        on_prem_backup_job,
     ],
     resources={
         "io_manager": io_manager,
@@ -145,5 +159,6 @@ defs = Definitions(
         ),
         assets.TAIPOWER_UNIT_GENERATION_SOURCE: taipower_unit_generation_source_resource,
         FORECAST_VIEW_PUBLISHER: forecast_view_publisher_resource,
+        ON_PREM_BACKUP: on_prem_backup_resource,
     },
 )

@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-30
+> - Last Updated: 2026-12-31
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -95,7 +95,7 @@
 原文：*Choose machine learning over a complex heuristic.*
 
 - **要點**：簡單的啟發式能讓產品先推出，複雜的啟發式無法維護。有了資料、也大致知道目標之後，就改用 ML；ML 模型比層層堆疊的規則容易更新。
-- **對照（已落實）**：專案中的啟發式都保持單層、說得清楚：降級預報的替代順序（測站前日同小時觀測、同月份同小時歷史平均）、高負載門檻（錨點前 28 日的 P90）。需要隨資料調整的判斷交給模型與任務設定參數，而不是增加規則分支。新增啟發式時，先看 Rule 7 的四種用法。
+- **對照（已落實）**：專案中的啟發式都保持單層、說得清楚：降級預報的替代順序（測站前日同小時觀測、歷史同期平均）、高負載門檻（錨點前 28 日的 P90）。需要隨資料調整的判斷交給模型與任務設定參數，而不是增加規則分支。新增啟發式時，先看 Rule 7 的四種用法。
 
 ### 4.2 Phase I：第一條管線（Rule 4–7）
 

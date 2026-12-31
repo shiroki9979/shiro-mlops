@@ -180,13 +180,14 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 
 - 只能選取 `issued_at <= prediction_time` 的預報版本，禁止使用預測當時尚未發布的資料。
 - 預報列與替代用的測站觀測都以知悉時間讀取（`known_by=prediction_time`）：`created_at` 晚於預測時刻的列，包括晚入庫的版本與同一版本晚補入的行政區列，在該時刻視為不存在，由下列回退規則處理。插值端點也只在已知的點中找最近的一點。
-- 每個氣象代表點、每個有效小時與 typed 欄位依序取值：發布未超過七小時的 `F-D0047-089` → 發布未超過七小時的 `F-D0047-091` → 測站前日同小時觀測 → 同月份同小時歷史平均。七小時以實際提供該數值的預報版本 `issued_at` 判定，而非兩個 dataset 中較新的版本；門檻只定義於 `shiro_mlops.data.weather_resolution.FORECAST_STALE_AFTER`。
+- 每個氣象代表點、每個有效小時與 typed 欄位依序取值：發布未超過七小時的 `F-D0047-089` → 發布未超過七小時的 `F-D0047-091` → 測站前日同小時觀測 → 歷史同期平均。七小時以實際提供該數值的預報版本 `issued_at` 判定，而非兩個 dataset 中較新的版本；門檻只定義於 `shiro_mlops.data.weather_resolution.FORECAST_STALE_AFTER`。
+- 歷史同期平均取同一測站、與有效小時同一個小時、該欄位有值的已知觀測，日期與目標日或目標日往前一年的同一天相差不超過 21 天者計入；至少須涵蓋 7 個不同日期（同一日期的多筆觀測只算一天），否則視為無可用替代資料。視窗半寬與最少天數只定義於 `shiro_mlops.data.weather_resolution`。
 - 同一 dataset 內，每個小時與欄位由新到舊逐一嘗試所有發布未超過七小時、且 `source_updated_at <= prediction_time` 的版本（`issued_at` 較新者先，同一 `issued_at` 取 `source_updated_at` 較新者先），取第一個能提供該值的版本；最新版本的有效時間尚未涵蓋、或該欄位為空的小時，由仍新鮮的較舊版本提供，不降級。較舊的 `F-D0047-089` 版本優先於任何 `F-D0047-091` 版本。
 - `F-D0047-089` 的連續數值點資料在同一版本的相鄰時間點間線性插值，兩端點不得取自不同版本；`F-D0047-091` 的區間平均值展開為有效區間內每小時固定值；風向與文字／代碼不得線性插值。
 - 可消費缺漏清單非空的版本中已存在的指定行政區資料；指定行政區缺少時，該版本對此代表點不提供任何值，由上一條的逐版本回退處理，不要求較舊版本的缺漏清單為空。
 - 只讀 `issued_at` 在預測時刻前七小時以內的版本（`CWAWeatherStore.fetch_cwa_forecast_rows` 的 `issued_after`），更早的版本不會被讀取：它們無論持有什麼都已過期、會被丟棄，所以結果不變，而讀取不必掃過該行政區的全部歷史。Store 不選版本，以一次有界查詢讀出這些版本在有效時間窗內的列，每個版本各自帶上窗外最近的插值端點；選版、投影與降級都由 `shiro_mlops.data.weather_resolution.resolve_weather` 負責。
 - 預報與觀測皆取自同一氣象代表點：預報讀其 `geocode`，替代資料讀其 `station_id`。
-- 改用 `F-D0047-091` 仍屬正常預報；只有以觀測填補的數值才使整次預報成為 `mode: degraded`，其餘仍有效的預報數值照常採用。月份／小時常模至少須涵蓋七個不同日期，否則視為無可用替代資料；任一數值無替代資料即無法產出。
+- 改用 `F-D0047-091` 仍屬正常預報；只有以觀測填補的數值才使整次預報成為 `mode: degraded`，其餘仍有效的預報數值照常採用。任一數值無替代資料即無法產出。
 - Data Explorer 狀態的 `latest_release_stale` 只表示該資料集最新發布是否超過同一七小時門檻，屬資料集層級的粗略訊號，不等同單次請求的降級判定。
 - 多氣象代表點（[ADR-0012](../adr/0012-combine-weather-reference-points-into-weighted-weather.md)）：每個代表點各自依上列規則選版、投影與降級，再依任務設定權重逐小時合成加權天氣。任一點降級，整次即為 `mode: degraded`；任一點連替代資料都無法涵蓋某小時，整次即無法產出（HTTP 503），不剔除該點、不重新正規化。
 
@@ -555,3 +556,21 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 - **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
 - **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
+
+## 8. 地端自產資料的備份
+
+`src/shiro_mlops/backup.py` 把只存在主機上的資料備份到資料層的備份 bucket（[ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)）。執行時機見 [Dagster 排程](dagster-schedules.md)第 14 項，bucket 的保護與過期規則見 [Terraform state 與部署權責](terraform-state-and-deployment.md#備份-bucket)，還原步驟見[還原指南](../how-to/restore-on-prem-backup.md)。
+
+| key | 內容 | 期限 |
+| :--- | :--- | :--- |
+| `dumps/daily/<時刻>.dump` | 整個資料庫的 `pg_dump` custom format，不以 `--table` 挑表 | 35 天 |
+| `dumps/daily/<時刻>.json` | 該份 dump 的伺服器版本：`{"postgresql": "15.18", "timescaledb": "2.28.3"}` | 與 dump 相同 |
+| `dumps/monthly/<時刻>.dump`、`.json` | 當月第一次存成的每月 dump，與同一次備份的每日 dump 內容與檔名都相同 | 365 天 |
+| `files/<相對於 DATA_DIR 的路徑>` | `models/`、`handoffs/` 與 `lab/freezes/` 的檔案，例如 `files/models/<task_id>/<sha256>/declaration.json` | 不過期 |
+
+- **時刻**：開始備份的台灣本地時間，格式 `YYYY-MM-DDTHHMMSS`，例如 `2027-01-03T044500`。月份也以它判定；`dumps/monthly/` 已有當月的 `.dump` 時不再寫。
+- **順序**：先存 dump 再上傳檔案，dump 的紀錄指到的模型因此都在備份裡。每份 dump 的 `.json` 先寫，所以 bucket 裡的 dump 必定查得到版本。
+- **略過的檔案**：三個目錄的第一層中以 `.` 開頭的項目，即模型儲存的鎖檔與暫存目錄、凍結進行中的 `.partial`。模型目錄之內以 `.` 開頭的檔案屬於模型的雜湊，照樣備份。
+- **只新增**：這些檔案寫入後不再改變，所以只比對 key，bucket 已有的不重傳。本機刪除的檔案仍留在 bucket。
+- **條件寫入**：每個物件都以單次 `PutObject` 帶 `If-None-Match: *` 建立。檔案的 key 已存在（412）視為已備份；dump 的 key 已存在則失敗，除非是 botocore 重送時遇到自己先前寫入的物件。409 一律失敗，因為另一個寫入的結果還不確定。
+- **大小上限**：S3 的單次 `PutObject` 上限為 5 GB，任何一個檔案超過時該次備份失敗。
