@@ -16,11 +16,11 @@ from shiro_mlops.raw_responses.sources import Format
 
 def matches_format(expected: Format, body: bytes) -> bool:
     """Whether ``body`` parses as ``expected``; a body the parser gives up on does not."""
+    try:
+        return _CHECKS[expected](body)
     # WHY-NOT(Exception): a parser can also stop at a limit, such as json.loads raising
     # RecursionError on deep nesting; letting that escape would end the run without saving the
     # 200 or retrying it, so any failure to parse is a mismatch.
-    try:
-        return _CHECKS[expected](body)
     except Exception:
         return False
 
