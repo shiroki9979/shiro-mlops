@@ -142,6 +142,10 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       # 須等於 terraform output aws_region；預設值與 infra/terraform/variables.tf 的 aws_region 同步。
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-northeast-1}
+      # 地端自產資料的每日備份；bucket 留空時不備份。DATA_AWS_* 是資料層使用者的 key，與上面那組不同。
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      DATA_AWS_ACCESS_KEY_ID: ${DATA_AWS_ACCESS_KEY_ID:-}
+      DATA_AWS_SECRET_ACCESS_KEY: ${DATA_AWS_SECRET_ACCESS_KEY:-}
       REDIS_HOST: redis
       MLFLOW_TRACKING_URI: http://mlflow:5000
       TIMESCALE_HOST: postgres

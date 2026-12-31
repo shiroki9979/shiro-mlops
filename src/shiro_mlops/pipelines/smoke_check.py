@@ -1,4 +1,4 @@
-"""Container smoke check: image dependencies, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, and the load source constraint.
+"""Container smoke check: image dependencies, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, the load source constraint, and the last backup.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -8,8 +8,8 @@ TimescaleDB connection are the deployed ones::
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
 ``issued_forecast_schedule`` stays off until a model serves).
-``--task`` keeps the shared ingestion, issuing, track record, export and load source
-constraint checks and limits task checks to one task, so a task whose threshold is met can be accepted
+``--task`` keeps the shared ingestion, issuing, track record, export, load source
+constraint and backup checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
 The image dependency check runs first; when the worktree locks other production
 dependencies than the image installed, it is the only check reported.
@@ -32,7 +32,14 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
-from dagster import DagsterInstance, Definitions, ScheduleDefinition, build_schedule_context
+from dagster import (
+    DagsterInstance,
+    DagsterRunStatus,
+    Definitions,
+    RunsFilter,
+    ScheduleDefinition,
+    build_schedule_context,
+)
 
 # Dagster 未公開排程狀態型別；僅此處依賴內部路徑，升級時由離線測試揭露破壞。
 from dagster._core.scheduler.instigation import InstigatorType
@@ -49,6 +56,7 @@ from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.cold_start import ColdStartStage, read_cold_start
+from shiro_mlops.pipelines.on_prem_backup import BACKUP_BUCKET_TAG, ON_PREM_BACKUP_JOB
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
     HOURLY_ACTUAL_LOAD_ASSET,
@@ -65,7 +73,7 @@ from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
     "Container smoke check: schedule configuration, per-task readiness, forecast issuing, "
-    "and the load source constraint."
+    "the load source constraint, and the last backup."
 )
 
 # 任務的訓練與監控只能讀 raw_taipower_load 資料表；執行下列資產即代表會讀快照表或呼叫外部 API。
@@ -77,6 +85,8 @@ FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
 IMAGE_DEPENDENCIES_CHECK = "image dependencies"
 API_TIMEOUT_SECONDS = 10.0
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
+BACKUP_CHECK = "on-prem backup"
+BACKUP_MAX_AGE = timedelta(hours=48)
 REMOVE_LEGACY_ROWS_GUIDE = "docs/how-to/remove-legacy-d015046-load-rows.md"
 
 
@@ -176,6 +186,20 @@ PLATFORM_MODEL_CLEANUP_SCHEDULES: dict[str, ExpectedSchedule] = {
 }
 
 
+# SYNC(src/shiro_mlops/pipelines/on_prem_backup.py, docs/reference/dagster-schedules.md): 排程名稱、
+# job 與 cron 三處一起修改（文件第 14 項）
+ON_PREM_BACKUP_SCHEDULES: dict[str, ExpectedSchedule] = {
+    "on_prem_backup_schedule": ExpectedSchedule(
+        "on_prem_backup_job",
+        "45 4 * * *",
+        TAIWAN_TZ,
+        # WHY-NOT(status_when_stopped): 沒有設定備份 bucket 時排程照常開啟、每次 tick 略過，
+        # 所以停用是部署錯誤；否則日後設定了 bucket，備份仍不會執行。
+        status_when_stopped=CheckStatus.FAIL,
+    ),
+}
+
+
 # WHY-NOT(_MODEL_STATUS): 還沒有現役模型的階段都是正常的等待，判 FAIL 會讓 make host-update 在有結果勝出
 # 之前每次都記為失敗；只有現役模型的成品遺失才是故障。
 _MODEL_STATUS = {
@@ -221,17 +245,19 @@ def run_smoke_check(deployment: Deployment, task_id: str | None = None) -> list[
         *check_desired_states(deployment, tasks),
         *check_issued_forecast_ticks(deployment),
         check_load_source_constraint(deployment),
+        check_backup(deployment),
     ]
 
 
 def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule]:
-    """Ingestion, issuing, track record, export and cleanup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
+    """Ingestion, issuing, track record, export, cleanup and backup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
     expected = {
         **EXPECTED_SCHEDULES,
         **ISSUED_FORECAST_SCHEDULES,
         **FORECAST_TRACK_RECORD_SCHEDULES,
         **FORECAST_VIEW_EXPORT_SCHEDULES,
         **PLATFORM_MODEL_CLEANUP_SCHEDULES,
+        **ON_PREM_BACKUP_SCHEDULES,
     }
     for task in (tasks or deployed_tasks()).values():
         names = TaskPipelineNames(task.task_id)
@@ -438,6 +464,51 @@ def check_load_source_constraint(deployment: Deployment) -> CheckResult:
     )
 
 
+def check_backup(deployment: Deployment) -> CheckResult:
+    """Whether the last successful backup is recent, read from the Dagster run records, never S3.
+
+    Its age counts from the run's start: the dump holds no later data. A stack without a
+    backup bucket passes, also under ``--require-ready``.
+    """
+    bucket = settings.BACKUP_S3_BUCKET
+    if not bucket:
+        return CheckResult(
+            BACKUP_CHECK,
+            CheckStatus.PASS,
+            "not configured: BACKUP_S3_BUCKET is empty, so nothing is backed up",
+        )
+    records = deployment.instance.get_run_records(
+        RunsFilter(
+            job_name=ON_PREM_BACKUP_JOB,
+            statuses=[DagsterRunStatus.SUCCESS],
+            tags={BACKUP_BUCKET_TAG: bucket},
+        ),
+        limit=1,
+    )
+    if not records or records[0].start_time is None:
+        return CheckResult(
+            BACKUP_CHECK,
+            CheckStatus.FAIL,
+            f"no successful backup recorded; run 'make backup' and see {ON_PREM_BACKUP_JOB}'s runs",
+        )
+    started_at = datetime.fromtimestamp(records[0].start_time, ZoneInfo(TAIWAN_TZ))
+    age = deployment.now - started_at.replace(tzinfo=None)
+    detail = (
+        f"last successful backup started {started_at:%Y-%m-%dT%H:%M:%S}, {_to_the_second(age)} ago"
+    )
+    if age > BACKUP_MAX_AGE:
+        return CheckResult(
+            BACKUP_CHECK,
+            CheckStatus.FAIL,
+            f"{detail} (> {BACKUP_MAX_AGE}); see {ON_PREM_BACKUP_JOB}'s runs",
+        )
+    return CheckResult(BACKUP_CHECK, CheckStatus.PASS, detail)
+
+
+def _to_the_second(age: timedelta) -> timedelta:
+    return timedelta(seconds=int(age.total_seconds()))
+
+
 def running_schedule_names(instance: DagsterInstance) -> frozenset[str]:
     """Names of schedules the instance's daemon will tick."""
     states = instance.all_instigator_state(instigator_type=InstigatorType.SCHEDULE)
@@ -492,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(deployed_tasks()),
         help=(
             "Check only this task, plus the shared ingestion, issuing, track record "
-            "and export schedules and the load source constraint."
+            "and export schedules, the load source constraint and the last backup."
         ),
     )
     args = parser.parse_args(argv)
