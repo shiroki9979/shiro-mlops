@@ -24,8 +24,9 @@ terraform {
 }
 
 provider "aws" {
-  # SYNC(infra/terraform/main.tf): backend blocks cannot read variables, so both layers'
-  # backends name this region literally; the state bucket must live where they look.
+  # SYNC(infra/terraform/main.tf, infra/terraform/data/main.tf): backend blocks cannot read
+  # variables, so all three layers' backends name this region literally; the state bucket must
+  # live where they look.
   region = "ap-northeast-1"
 
   default_tags {
@@ -88,8 +89,71 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  account_id = data.aws_caller_identity.current.account_id
+
   # SYNC(infra/terraform/main.tf): the key in the main configuration's backend block.
   forecast_view_state_key = "forecast-view/terraform.tfstate"
+  # SYNC(infra/terraform/data/main.tf): the key in the data layer's backend block.
+  data_state_key = "data/terraform.tfstate"
+  # The key in this layer's own backend block above.
+  bootstrap_state_key = "bootstrap/terraform.tfstate"
+
+  # The data layer (infra/terraform/data) is applied only by a person, and the CI roles are
+  # denied its resources by name: these prefixes are a contract that the data layer's bucket,
+  # parameter, IAM and Lambda names must keep (docs/reference/terraform-state-and-deployment.md).
+  # Both data buckets start with the first prefix, the backup bucket also with the second.
+  data_bucket_prefix        = "shiro-mlops-data-"
+  data_backup_bucket_prefix = "shiro-mlops-data-backup"
+  data_parameter_path       = "/shiro-mlops/data"
+  data_iam_prefix           = "shiro-mlops-data-"
+  data_log_group_prefix     = "/aws/lambda/shiro-mlops-data-"
+
+  # Denied to both CI roles. Reading the configuration of these buckets, parameters and log
+  # groups stays allowed, since planning the data layer needs it, and so does reading raw
+  # responses, which are public data: each statement names its actions, never a wildcard.
+  data_read_denials = [
+    {
+      Sid      = "DenyDataBackupReads"
+      Effect   = "Deny"
+      Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+      Resource = "arn:aws:s3:::${local.data_backup_bucket_prefix}*/*"
+    },
+    {
+      Sid    = "DenyDataParameterValues"
+      Effect = "Deny"
+      Action = [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+        "ssm:GetParameterHistory"
+      ]
+      Resource = [
+        "arn:aws:ssm:*:${local.account_id}:parameter${local.data_parameter_path}",
+        "arn:aws:ssm:*:${local.account_id}:parameter${local.data_parameter_path}/*"
+      ]
+    },
+    {
+      # A recursive GetParametersByPath on a parent path (/ or /shiro-mlops) returns the
+      # parameters below it without checking access to each, so the statement above alone
+      # would not stop it. Terraform does not call it for any layer.
+      Sid      = "DenyParameterPathReads"
+      Effect   = "Deny"
+      Action   = "ssm:GetParametersByPath"
+      Resource = "*"
+    },
+    {
+      # A log group's ARN also prefixes its log streams' ARNs, which GetLogEvents names.
+      Sid    = "DenyDataLambdaLogEvents"
+      Effect = "Deny"
+      Action = [
+        "logs:GetLogEvents",
+        "logs:FilterLogEvents",
+        "logs:StartQuery",
+        "logs:StartLiveTail"
+      ]
+      Resource = "arn:aws:logs:*:${local.account_id}:log-group:${local.data_log_group_prefix}*"
+    }
+  ]
 
   # Each role trusts exactly one token subject; none accepts repo:<repo>:*.
   github_subjects = {
@@ -132,8 +196,8 @@ resource "aws_iam_role_policy_attachment" "terraform_plan_read_only" {
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
-# ReadOnlyAccess already covers these today; stating them keeps the plan working if AWS ever
-# narrows the managed policy's S3 reads.
+# ReadOnlyAccess already covers these today; stating them keeps the release PR's plan of all
+# three layers working if AWS ever narrows the managed policy's S3 reads.
 resource "aws_iam_role_policy" "terraform_plan_state" {
   name = "shiro-mlops-terraform-plan-state"
   role = aws_iam_role.terraform_plan.name
@@ -148,12 +212,28 @@ resource "aws_iam_role_policy" "terraform_plan_state" {
         Resource = aws_s3_bucket.state.arn
       },
       {
-        Sid      = "ReadForecastViewState"
-        Effect   = "Allow"
-        Action   = "s3:GetObject"
-        Resource = "${aws_s3_bucket.state.arn}/${local.forecast_view_state_key}"
+        Sid    = "ReadLayerStates"
+        Effect = "Allow"
+        Action = "s3:GetObject"
+        Resource = [
+          "${aws_s3_bucket.state.arn}/${local.bootstrap_state_key}",
+          "${aws_s3_bucket.state.arn}/${local.forecast_view_state_key}",
+          "${aws_s3_bucket.state.arn}/${local.data_state_key}"
+        ]
       }
     ]
+  })
+}
+
+# ReadOnlyAccess reads every bucket's objects, every parameter's value and every log event, and
+# any pull request can assume this role; these denials keep the data layer's secrets out of it.
+resource "aws_iam_role_policy" "terraform_plan_data_denials" {
+  name = "shiro-mlops-terraform-plan-data-denials"
+  role = aws_iam_role.terraform_plan.name
+
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.data_read_denials
   })
 }
 
@@ -172,7 +252,7 @@ resource "aws_iam_role_policy" "terraform_apply" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         # NotResource keeps the state bucket out of the S3 grant, so the bootstrap state and
         # any other object there stay unreachable; the next two statements open only what
@@ -223,9 +303,9 @@ resource "aws_iam_role_policy" "terraform_apply" {
         Effect = "Allow"
         Action = "iam:*"
         Resource = [
-          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/shiro-mlops-*",
-          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/shiro-mlops-*",
-          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:user/shiro-mlops-*"
+          "arn:aws:iam::${local.account_id}:role/shiro-mlops-*",
+          "arn:aws:iam::${local.account_id}:policy/shiro-mlops-*",
+          "arn:aws:iam::${local.account_id}:user/shiro-mlops-*"
         ]
       },
       {
@@ -268,7 +348,30 @@ resource "aws_iam_role_policy" "terraform_apply" {
           aws_iam_role.terraform_plan.arn,
           aws_iam_role.terraform_apply.arn
         ]
+      },
+      {
+        # Reads and lists stay, so the role can still read raw responses and plan; writing,
+        # deleting, creating a data bucket or changing its configuration does not.
+        Sid       = "DenyDataBucketChanges"
+        Effect    = "Deny"
+        NotAction = ["s3:Get*", "s3:List*"]
+        Resource = [
+          "arn:aws:s3:::${local.data_bucket_prefix}*",
+          "arn:aws:s3:::${local.data_bucket_prefix}*/*"
+        ]
+      },
+      {
+        # These names match shiro-mlops-*, so without this ManageProjectIam would let CI widen a
+        # data-layer identity or create an access key for the data-layer user.
+        Sid    = "DenyDataLayerIam"
+        Effect = "Deny"
+        Action = "iam:*"
+        Resource = [
+          "arn:aws:iam::${local.account_id}:user/${local.data_iam_prefix}*",
+          "arn:aws:iam::${local.account_id}:role/${local.data_iam_prefix}*",
+          "arn:aws:iam::${local.account_id}:policy/${local.data_iam_prefix}*"
+        ]
       }
-    ]
+    ], local.data_read_denials)
   })
 }

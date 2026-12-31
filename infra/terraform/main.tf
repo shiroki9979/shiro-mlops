@@ -4,8 +4,8 @@ terraform {
 
   # Partial configuration: the state bucket name carries the account ID, so it stays out of
   # the repo and comes from -backend-config (the untracked infra/terraform/state.s3.tfbackend
-  # locally, a repository variable in CI). The bootstrap layer keeps its state in the same
-  # bucket under another key.
+  # locally, a repository variable in CI). The bootstrap and data layers keep their state in
+  # the same bucket under other keys.
   backend "s3" {
     # SYNC(infra/terraform/bootstrap/main.tf): the apply and plan roles grant access to this key.
     key          = "forecast-view/terraform.tfstate"
