@@ -399,7 +399,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
   - `source_id` (VARCHAR(64), NOT NULL)：來源識別碼。
   - `state` (VARCHAR(16), NOT NULL)：`verified`、`unreachable` 或 `inconsistent`，定義見下表；資料庫以 CHECK 約束。
   - `last_verified_at` (TIMESTAMPTZ)：最近一次判為已驗證的時刻；之後未驗證時保留。
-  - `last_full_comparison_at` (TIMESTAMPTZ)、`last_full_comparison_passed` (BOOLEAN)：最近一次列完整個前綴的全量比對的時刻與結果。清單沒有列完或離線時不更新。
+  - `last_full_comparison_at` (TIMESTAMPTZ)、`last_full_comparison_passed` (BOOLEAN)：最近一次列完整個前綴的全量比對的時刻與結果。清單沒有列完或離線時不更新；只有離線匯入略過損壞的鏡像檔案時，結果改記為未通過（§9.1）。
   - `last_error_at` (TIMESTAMPTZ)、`last_error_kind` (VARCHAR(32))、`last_error_message` (TEXT)：最近一次未驗證的時刻、種類與訊息；之後驗證通過時保留，所以要連同時刻一起看。訊息不含金鑰、帳號資訊與資料庫密碼。
   - `unparseable_count` (BIGINT, NOT NULL)：帳本裡該來源無法解析的物件總數。
   - **Constraint**: `PRIMARY KEY (source_id)`。
@@ -427,7 +427,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
   - `imported_through` (TIMESTAMPTZ, NOT NULL)：已涵蓋的最晚匯入時刻，取自帳本的 `imported_at`，不取當下時刻。
   - **Constraint**: `PRIMARY KEY (subject)`。
 - **沒有列**代表帳本涵蓋的小時都還沒有依匯入推算過。
-- **更新**：推算寫入負載之後才更新。slot 晚於這次推算所屬小時的物件不計入，記號停在它們之前，所以遲了很久才執行的 run 不會讓後面的小時被略過。
+- **更新**：推算寫入負載之後才更新。準時的推算把記號推進到帳本最新的匯入時刻，還沒結束的小時由下一次的推算窗口涵蓋。遲了很久才執行或重新執行舊 tick 的 run（帳本裡有評估時刻所在小時結束後才匯入的物件），記號停在第一個 slot 落在該小時或之後的物件之前，後面的小時因此留給下一次推算，不會被略過。
 - **重建不清空它**：重建後的匯入時刻必定晚於清空前的（§3.11），全部歷史因此重算一次。
 - 凍結資料不含這張表的列。
 
@@ -686,7 +686,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 - **本機目錄**：`Settings.raw_responses_dir`，即 `DATA_DIR/raw-responses`，格式同 §7.5。目錄不存在時視為連不到；目錄在而來源的前綴不在時，視為該來源沒有物件。
 - **鏡像**：從 S3 下載的物件連同中繼資料存進同一個目錄。讀物件時先讀鏡像，解壓後的 SHA-256 等於中繼資料所記，且檔案的 MD5 等於清單的 ETag，才採用；任一不符或缺少時從 S3 下載並覆寫鏡像。內容相同時不重寫。鏡像寫不進去時匯入中止，已提交的部分保留。
-- **離線時的鏡像**：沒有清單可比對，只驗 SHA-256。不符的檔案不匯入也不記帳，數量寫進錯誤訊息；它在 S3 上可能是好的，之後以全量比對補上。
+- **離線時的鏡像**：沒有清單可比對，只驗 SHA-256。不符的檔案不匯入也不記帳，數量寫進錯誤訊息；它在 S3 上可能是好的，所以該來源的最近一次全量比對改記為未通過，之後以全量比對補上才回到已驗證。
 
 ### 9.2 匯入一個物件
 

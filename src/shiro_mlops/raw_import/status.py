@@ -59,7 +59,8 @@ class ImportStatus:
 
     ``last_error`` stays after a later import verifies the source, as ``last_verified_at`` stays
     after a later one does not. ``last_full_comparison_passed`` is ``None`` until a full listing
-    has completed. ``unparseable_count`` counts every unparseable object in the ledger.
+    has completed, and ``False`` again once an offline import left out a damaged copy.
+    ``unparseable_count`` counts every unparseable object in the ledger.
     """
 
     state: ImportState

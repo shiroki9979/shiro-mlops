@@ -55,10 +55,7 @@ class DerivationBacklog:
         Without a marker that is every hour the ledger reaches.
         """
         completed_before = floor_to_hour(evaluated_at)
-        entries = _up_to_the_evaluated_hour(
-            self._ledger.entries_imported_after(self._marker(), source_ids=[REGIONAL_SOURCE]),
-            completed_before,
-        )
+        entries = self._ledger.entries_imported_after(self._marker(), source_ids=[REGIONAL_SOURCE])
         slots = {
             entry.slot
             for entry in entries
@@ -68,7 +65,7 @@ class DerivationBacklog:
             hours=tuple(
                 sorted(hour for hour in self._hours(slots) if hour + ONE_HOUR <= completed_before)
             ),
-            through=entries[-1].imported_at if entries else None,
+            through=_covered_through(entries, completed_before),
         )
 
     def settle(self, imported: ImportedHours) -> None:
@@ -105,17 +102,25 @@ class DerivationBacklog:
         return around | {floor_to_hour(at) for at in self._snapshots.source_times(slots)}
 
 
-def _up_to_the_evaluated_hour(
-    entries: Sequence[LedgerEntry], completed_before: datetime
-) -> list[LedgerEntry]:
-    """``entries``, oldest import first, before the first one fetched after the evaluated hour.
+def _covered_through(entries: Sequence[LedgerEntry], completed_before: datetime) -> datetime | None:
+    """The last import time that deriving the hours before ``completed_before`` covers.
 
-    A run that starts long after its tick finds objects of hours it does not derive. The marker
-    must stop short of them, or no later derivation would look for those hours.
+    ``entries`` come oldest import first. The hour that begins at ``completed_before`` is not
+    derived yet. While it is still running, the next tick's window derives it. An object imported
+    after its end shows a run long after its tick, an old tick run again or one that waited: no
+    later window need reach that hour, so the marker stops short of the first object fetched in
+    it or later.
     """
-    beyond = [
+    if all(entry.imported_at < completed_before + ONE_HOUR for entry in entries):
+        return entries[-1].imported_at if entries else None
+    not_derived = [
         entry.imported_at
         for entry in entries
-        if entry.slot is not None and entry.slot >= completed_before + ONE_HOUR
+        if entry.slot is not None and entry.slot >= completed_before
     ]
-    return [entry for entry in entries if not beyond or entry.imported_at < beyond[0]]
+    covered = [
+        entry.imported_at
+        for entry in entries
+        if not not_derived or entry.imported_at < not_derived[0]
+    ]
+    return covered[-1] if covered else None

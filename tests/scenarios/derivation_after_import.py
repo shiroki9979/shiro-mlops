@@ -229,6 +229,36 @@ def a_run_long_after_its_tick_leaves_the_later_hours_to_the_next(host: Host) -> 
     assert host.load() == dict.fromkeys([DAY, later], 32000.0)
 
 
+def a_tick_run_again_leaves_a_sample_of_its_open_hour_to_the_next(host: Host) -> None:
+    """02:05 run again days later: 02:00 was still open then, and no later window reaches it."""
+    hour = DAY + timedelta(hours=2)
+    host.s3.objects.add(*hour_of(hour))
+    host.derive(DAY + timedelta(days=9, minutes=5))
+    host.s3.objects.add(sample(hour + timedelta(minutes=45), 900.0))
+    host.elsewhere()
+
+    host.derive(hour + timedelta(minutes=5))
+    host.derive(DAY + timedelta(days=9, hours=1, minutes=5))
+
+    assert host.load() == {hour: pytest.approx((4 * 32000.0 + 36000.0) / 5)}
+
+
+def a_run_on_time_derives_a_late_sample_at_once_and_only_once(host: Host) -> None:
+    """The same import brought an object of the hour still running, as every run on time finds."""
+    host.s3.objects.add(*hour_of(DAY))
+    host.elsewhere(clock=lambda: DAY + timedelta(days=2))
+    host.derive(DAY + timedelta(days=2, minutes=5))
+    now = DAY + timedelta(days=2, hours=1)
+    host.s3.objects.add(sample(DAY + timedelta(minutes=45), 900.0), sample(now))
+    host.elsewhere(clock=lambda: now + timedelta(minutes=4))
+
+    metadata = host.derive(now + timedelta(minutes=5))
+
+    assert host.load() == {DAY: pytest.approx((4 * 32000.0 + 36000.0) / 5)}
+    assert metadata["imported_windows"] == [_window(DAY - timedelta(hours=1), 2)]
+    assert host.derive(now + timedelta(hours=1, minutes=5))["imported_windows"] == []
+
+
 def a_rebuild_has_every_hour_derived_again(host: Host) -> None:
     host.s3.objects.add(*hour_of(DAY, 700.0))
     host.derive(DAY + timedelta(hours=1, minutes=5))
@@ -268,6 +298,8 @@ SCENARIOS: dict[str, Callable[[Host], None]] = {
         objects_parsed_again_count_as_imported,
         a_failed_derivation_leaves_its_hours_to_the_next,
         a_run_long_after_its_tick_leaves_the_later_hours_to_the_next,
+        a_tick_run_again_leaves_a_sample_of_its_open_hour_to_the_next,
+        a_run_on_time_derives_a_late_sample_at_once_and_only_once,
         a_rebuild_has_every_hour_derived_again,
     )
 } | {
