@@ -1,7 +1,7 @@
 # GitHub Rulesets
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -44,7 +44,7 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 | `nginx` | `.github/workflows/ci.yml` | 建置 nginx 映像檔，smoke test 兩個前端應用與 API gateway |
 | `backend` | `.github/workflows/ci.yml` | 建置後端映像檔，smoke test API 資料狀態、API readiness 與 MLflow health |
 | `infra` | `.github/workflows/ci.yml` | 測試 CloudFront Functions，檢查 Terraform 格式與有效性，執行 Terraform tests |
-| `docs` | `.github/workflows/ci.yml` | Markdown lint、離線檢查相對連結與錨點、用詞與文件日期檢查、註解種類檢查 |
+| `docs` | `.github/workflows/ci.yml` | Markdown lint、離線檢查相對連結與錨點、用詞檢查；進入 `dev` 的 PR 另檢查變更範圍內的文件日期與註解種類（進入 `main` 的 PR 不檢查：發布的內容已在各自的 PR 檢查過，止損 PR 不含文件與 Python 檔） |
 | `pr-base-branch` | `.github/workflows/branch-flow.yml` | 進入 `main` 的 PR 的 head 必須是 `dev`，止損 PR 例外（§2.2） |
 
 `lint-and-test` 在只改 Markdown 的 PR 上跳過兩個 pytest 步驟，其餘步驟照跑，job 仍回報結果：
