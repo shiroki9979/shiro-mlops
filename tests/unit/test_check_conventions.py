@@ -18,6 +18,7 @@ from check_conventions import (
     find_lab_artifact_writes,
     find_lab_data_access,
     find_last_updated,
+    find_ticket_references,
     find_unlinked_debt_markers,
     find_unpinned_actions,
     find_unpinned_compose_images,
@@ -27,6 +28,7 @@ from check_conventions import (
     is_debt_marker_source,
     is_lab_data_access_source,
     is_terms_exempt_path,
+    is_ticket_reference_source,
     python_comments,
 )
 
@@ -335,6 +337,60 @@ def test_docs_data_and_the_checker_itself_are_not_scanned_for_debt_markers() -> 
     ]
 
     assert not any(is_debt_marker_source(path) for path in skipped)
+
+
+def test_text_that_points_at_the_ticket_it_was_written_for_is_flagged() -> None:
+    source = (
+        "# This ticket's own policy; others add theirs beside it.\n"
+        "keep = true\n"
+        "本票加上的 inline policy，這張票之後不再修改。\n"
+    )
+
+    hits = find_ticket_references(source)
+
+    assert [(hit.line, hit.text) for hit in hits] == [
+        (1, "This ticket"),
+        (3, "本票"),
+        (3, "這張票"),
+    ]
+
+
+def test_text_that_names_an_issue_or_a_capability_is_allowed() -> None:
+    source = (
+        "# The data-layer user's read policy (#590); each capability adds its own.\n"
+        "A store whose read misses a record that is committed by the time this issue writes.\n"
+        "ticketing = this_ticket_id\n"
+    )
+
+    assert find_ticket_references(source) == []
+
+
+def test_source_files_and_docs_are_scanned_for_ticket_references() -> None:
+    scanned = [
+        "src/shiro_mlops/raw_responses/fetch.py",
+        "infra/terraform/data/raw_responses.tf",
+        "scripts/plan_terraform.sh",
+        "docs/reference/cloud-fetch.md",
+        "docs/how-to/deploy-aws-infrastructure.md",
+        "README.md",
+    ]
+
+    assert all(is_ticket_reference_source(path) for path in scanned)
+
+
+def test_agent_docs_lab_data_and_the_checker_itself_are_not_scanned_for_ticket_references() -> None:
+    skipped = [
+        "docs/agents/issue-tracker.md",
+        "lab/2026-12-01-study/README.md",
+        "data/notes.md",
+        "tests/fixtures/taipower_load.json",
+        "scripts/check_conventions.py",
+        "tests/unit/test_check_conventions.py",
+        "tests/integration/test_check_conventions_git.py",
+        "frontend/node_modules/pkg/README.md",
+    ]
+
+    assert not any(is_ticket_reference_source(path) for path in skipped)
 
 
 def test_comments_are_full_line_only_when_nothing_but_indentation_precedes_them() -> None:
