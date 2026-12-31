@@ -227,6 +227,12 @@ def test_the_day_is_the_one_the_import_starts_on_and_the_freeze_instant_follows_
     [call] = stack.calls
     assert call["full_comparison_day"] == datetime(2026, 12, 20).date()
     assert "time_limit" not in call
+    assert call["reads"] == (
+        "taipower_regional_supply_demand",
+        "cwa_observation",
+        "cwa_forecast_f_d0047_089",
+        "cwa_forecast_f_d0047_091",
+    )
     assert read_freeze_manifest(frozen).frozen_at > ended[0]
 
 
