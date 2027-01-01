@@ -3,6 +3,9 @@ import type { HealthResponse } from '@/schemas/api'
 import { type QueryResultLike, toQueryView } from '@shiro-mlops/shared/query-view'
 import { useQuery } from '@tanstack/react-query'
 
+// ADR-0022 §2.3: the console names the dynamic horizon forecast in frontend code.
+const DYNAMIC_HORIZON_FORECAST = 'dynamic_horizon_forecast'
+
 export function useHealth(refetchInterval = 30000) {
   return useQuery({
     queryKey: ['health'],
@@ -24,7 +27,9 @@ export function serviceStateOf(healthQuery: QueryResultLike<HealthResponse>): Se
   const view = toQueryView(healthQuery, { policy: 'error-first' })
   switch (view.kind) {
     case 'content':
-      return view.content.model_loaded ? { kind: 'healthy', health: view.content } : { kind: 'modelNotLoaded' }
+      return view.content.tasks[DYNAMIC_HORIZON_FORECAST]?.model_loaded
+        ? { kind: 'healthy', health: view.content }
+        : { kind: 'modelNotLoaded' }
     case 'error':
     case 'paused':
       return { kind: 'unreachable' }

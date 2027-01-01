@@ -15,7 +15,6 @@
     "status": "ok",
     "version": "0.4.0",
     "environment": "local",
-    "model_loaded": true,
     "tasks": {
       "dynamic_horizon_forecast": {
         "task_type": "recursive_regression",
@@ -41,14 +40,14 @@
   ```
 
 - 此端點只代表 process liveness，存活時固定回傳 HTTP 200；不得因模型或資料尚未就緒而改回 503。
-- `model_loaded` 為相容欄位，僅代表 `/predict` 所服務的動態視界預報任務模型；`tasks` 以 `task_id` 為鍵，逐一揭露每個已部署任務的任務類型與模型載入狀態。
+- `tasks` 以 `task_id` 為鍵，逐一揭露每個已部署任務的任務類型與模型載入狀態。
 - `tasks.<task_id>.task_type` 為載入的模型宣告的任務類型，沒有模型時為任務設定 `[training]` 的任務類型；只能靠釘選上線的任務（沒有 `[training]`，[ML 任務設定 §1](ml-tasks.md#1-任務設定-schemataskstask_idtoml)）沒有模型時為 `null`。預測回應的 `task_type` 同樣取自載入的模型宣告；只能靠釘選上線的任務在 OpenAPI 中為字串，不是常數。
-- `tasks.<task_id>.model_sha256` 為 API 目前實際載入的模型目錄雜湊，即 API 最近一次成功載入的那筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）的 SHA（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放ml_tasksmodel_storepy)），與已發布預報的 `model_sha256` 同一定義；沒有模型時為 `null`。`reason` 在沒有模型時說明原因，與該任務 `/ready` 的 `reason` 相同（未訓練或載入失敗，見 [§2](#2-就緒狀態檢查)）；模型已載入時為 `null`。
+- `tasks.<task_id>.model_sha256` 為 API 目前實際載入的模型目錄雜湊，即 API 最近一次成功載入的那筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）的 SHA（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放ml_tasksmodel_storepy)），與已發布預報的 `model_sha256` 同一定義；沒有模型時為 `null`。`reason` 在沒有模型時說明原因，與該任務 `/tasks/{task_id}/ready` 的 `reason` 相同（未訓練或載入失敗，見 [§2](#2-就緒狀態檢查)）；模型已載入時為 `null`。
 - `data_explorer_enabled` 表示當前 process 是否開放 Data Explorer 讀取面（`ENVIRONMENT=local` 或 `DATA_EXPLORER_ENABLED=true`）。
 
 ## 2. 就緒狀態檢查
 
-- **路徑**：`GET /tasks/{task_id}/ready`；`GET /ready` 為動態視界預報任務 `dynamic_horizon_forecast` 的別名，回應與 `GET /tasks/dynamic_horizon_forecast/ready` 相同。
+- **路徑**：`GET /tasks/{task_id}/ready`。
 - **未知任務**：`task_id` 不在已部署任務設定中時回傳 HTTP 404。
 - **回應 Body**：`status`（`ready` 或 `not_ready`）、`mode`、`model_loaded`（該任務）、`reason`、`desired_sha`、`desired_error`、`serving_sha`。`mode` 在 OpenAPI 為 `ForecastMode` enum（`normal`、`degraded`）或 `null`；未就緒時為 `null`。
 - **`desired_sha`、`desired_error` 與 `serving_sha`**：`serving_sha` 是這個 API process 目前服務的模型 SHA-256，沒有模型時為 `null`；`desired_sha` 是期望狀態指到的模型（[ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對ml_tasksserving_statepyml_tasksreconcilerpy)：釘選的 `pinned_model`，沒有釘選時為平台模型），取 reconciler 不寫入的判斷 `ModelVersions.plan(...).desired_sha256`；沒有可服務的對象，或讀不到期望的模型時為 `null`。`desired_error` 區分這兩種 `null`：讀不到時是原因（例如期望狀態檔不合 schema 時為 `ServingStateError: Invalid desired state ...`；資料庫無法連線時為固定的 `Persistence unavailable`，資料庫錯誤本身只記在 warning 日誌），讀到了（包括沒有可服務的對象）為 `null`。這些欄位不影響狀態碼與 `status`：期望未生效（例如釘選了存放區沒有的 SHA）或讀不到期望時，現役模型就緒仍回 HTTP 200。三個欄位在 200 與 503 的 body 都有。
@@ -63,79 +62,32 @@
   | 就緒（正常） | 200 | `ready` | `normal` | `true` | `null` |
   | 就緒（降級） | 200 | `ready` | `degraded` | `true` | `null` |
 
-- **例外分類**：就緒檢查與預測（[§4](#4-通用任務推論) 的錯誤對應）共用同一條規則。runner 的拒絕與持久層不可用歸為輸入不可用，不記 traceback；持久層不可用時 `reason` 與該任務 `/predict` 的 `detail` 同為固定字串 `Persistence unavailable`，不帶資料庫錯誤原文（可能含主機、連接埠、SQL 與參數），原文以一行 warning 日誌記錄例外類型與訊息（訊息內的換行與連續空白壓成單一空白），不帶 traceback。其他非預期錯誤記下 traceback 後歸為失敗。兩者只差在 HTTP 對映：就緒檢查的失敗回傳 HTTP 503 `not_ready`（traceback 寫入日誌），不回 500；預測的失敗回傳 HTTP 500。
+- **例外分類**：就緒檢查與預測（[§4](#4-通用任務推論) 的錯誤對應）共用同一條規則。runner 的拒絕與持久層不可用歸為輸入不可用，不記 traceback；持久層不可用時 `reason` 與該任務 `/tasks/{task_id}/predict` 的 `detail` 同為固定字串 `Persistence unavailable`，不帶資料庫錯誤原文（可能含主機、連接埠、SQL 與參數），原文以一行 warning 日誌記錄例外類型與訊息（訊息內的換行與連續空白壓成單一空白），不帶 traceback。其他非預期錯誤記下 traceback 後歸為失敗。兩者只差在 HTTP 對映：就緒檢查的失敗回傳 HTTP 503 `not_ready`（traceback 寫入日誌），不回 500；預測的失敗回傳 HTTP 500。
 - **語意**：模型已載入、負載起點未過舊，且預報天氣任務的正常或降級氣象來源可涵蓋完整 168 小時時回傳 HTTP 200；body 必須揭露 `mode: normal` 或 `mode: degraded`。模型或必要資料不足、或負載起點過舊時回傳 HTTP 503，並列出未就緒原因。
 - **觀測天氣任務**（任務類型 `requirements().weather` 為 `OBSERVED`，例如 `load_pattern_anomaly`）：不讀預報、不降級；模型已載入、負載起點未過舊，且錨點結束小時有完整的負載與測站觀測評分窗時回傳 HTTP 200 與 `mode: normal`，否則回傳 HTTP 503。
-- **負載起點過舊**：最新推算列（`source = 'regional_snapshot_sum'`）的 `raw_taipower_load.time` 早於請求時間超過任務設定 `stale_anchor_max_lag_hours`（預設 `3`）小時；此狀態不降級，`/ready` 與 `/predict` 皆回傳 HTTP 503。
+- **負載起點過舊**：最新推算列（`source = 'regional_snapshot_sum'`）的 `raw_taipower_load.time` 早於請求時間超過任務設定 `stale_anchor_max_lag_hours`（預設 `3`）小時；此狀態不降級，該任務的 `/tasks/{task_id}/ready` 與 `/tasks/{task_id}/predict` 皆回傳 HTTP 503。
 - **模型**：API 載入每個任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）指到的模型目錄：平台模型在 `DATA_DIR/models/<task_id>/<sha256>/`，交付包在 `DATA_DIR/handoffs/<task_id>/<sha256>/`（[ML 任務設定 §4](ml-tasks.md#4-模型存放ml_tasksmodel_storepy)）。每次載入先做可服務檢查（[ML 任務設定 §7](ml-tasks.md#7-可服務檢查ml_tasksservabilitypy)，帶入生效紀錄的 SHA 作為 `expected_sha256`），通過才依 SHA 載入；每一次嘗試，不論成功或失敗，都寫一筆載入紀錄（[資料契約 §3.9](data-contracts.md#39-載入紀錄-model_load)）。
-  - **啟動**：任一任務最新一筆生效紀錄的模型不在存放區、雜湊與目錄名不符、未通過可服務檢查或載入失敗時，API 啟動失敗（`StartupLoadError`，訊息列出 `<task_id>: <sha256>: <原因>`），不自動改用其他模型，也不退回較早的生效紀錄。生效紀錄讀不到（資料庫錯誤）時只有該任務為載入失敗，`reason` 為 `Model failed to load: <例外類型>: <訊息>`，完整 traceback 寫入日誌，之後的輪詢讀得到時即載入。未訓練（沒有生效紀錄）時 `reason` 為 `Model is not loaded or trained yet.`。兩者皆回傳 HTTP 503，該任務的 `/predict` 以同一字串作為 `detail`。既有 `DATA_DIR/model.joblib` 不載入。任務設定無效時 API 啟動失敗。
+  - **啟動**：任一任務最新一筆生效紀錄的模型不在存放區、雜湊與目錄名不符、未通過可服務檢查或載入失敗時，API 啟動失敗（`StartupLoadError`，訊息列出 `<task_id>: <sha256>: <原因>`），不自動改用其他模型，也不退回較早的生效紀錄。生效紀錄讀不到（資料庫錯誤）時只有該任務為載入失敗，`reason` 為 `Model failed to load: <例外類型>: <訊息>`，完整 traceback 寫入日誌，之後的輪詢讀得到時即載入。未訓練（沒有生效紀錄）時 `reason` 為 `Model is not loaded or trained yet.`。兩者皆回傳 HTTP 503，該任務的 `/tasks/{task_id}/predict` 以同一字串作為 `detail`。既有 `DATA_DIR/model.joblib` 不載入。任務設定無效時 API 啟動失敗。
   - **熱替換**：API 每 `MODEL_POLL_INTERVAL_SECONDS`（預設 30 秒）讀一次每個任務最新一筆生效紀錄；SHA 與目前載入的不同時，載入新的模型並以一次替換換上，不必重啟。新的模型未通過可服務檢查或載入失敗時，舊的模型繼續服務，回應仍帶舊的 SHA，載入紀錄多一筆失敗；之後的輪詢照樣重試，但同一個 SHA、同一個原因的失敗不重寫，原因改變或重試成功時才再寫一筆。替換期間進來的請求只會用到完整的舊模型或完整的新模型，回應帶的 SHA 就是做出那次預測的模型。
   - **不牽動發布**：退回的資格仍看生效紀錄；Dagster 的已發布預報讀同一筆生效紀錄，不等 API 載入成功。
 - 空資料庫首次啟動時 API process 可存活，但不得由 API lifespan 直接呼叫 CWA 或以測試資料建立正式模型。
 - **資料庫**：API 啟動時確保一次 schema（`init_db`），之後所有 request 共用同一個 repository 與連線池，不再逐 request 執行 DDL。啟動時資料庫無法連線只記錄錯誤，API 之後不會自行補建 schema；資料庫恢復連線後即可讀取既有資料表。資料庫記錄了本程式不認得的 schema 遷移（由較新版本的程式遷移過）時 API 啟動失敗，不支援降版（[資料模型與契約 §3.4](data-contracts.md#34-schema-遷移紀錄-schema_migration)）。
 
-## 3. 隨需動態視界負載預報
+## 3. 隨需預測的共用規則
 
-- **路徑**：`POST /predict`（動態視界預報任務 `dynamic_horizon_forecast` 的別名，與 §4 共用 runner `predict_task` 與錯誤對應；預測 item 即該任務輸出契約 `load_curve` 的 item（`PredictionItem`：`datetime`、`predicted_load_mw`、`inputs`），同一請求的 `predictions` 與 `POST /tasks/dynamic_horizon_forecast/predict` 相同）
+每個 ML 任務以自己的入口做隨需預測（[§4](#4-通用任務推論)）。下列規則對每個任務的預測都成立。
+
 - **預測對象**：固定為 `nationwide`，並於回應 `subject` 揭露；模型只預測全台負載，不宣稱支援區域負載模型。
-- **相容性欄位**：請求 `location` 為選填，於 OpenAPI 標示 `deprecated`；任何值皆被忽略，不影響預測對象，也不再回傳 HTTP 400。回應不再包含 `location`。
 - **資料來源**：只讀 canonical TimescaleDB tables。負載歷史與遞迴起點只取 `source = 'regional_snapshot_sum'` 的列，`source IS NULL` 的 d015046 舊列一律忽略。氣象以請求時間為 `as_of`：只採用請求當下已發布且已更新的預報版本；某數值沒有發布未超過七小時的預報版本可提供時（以提供該數值的版本判定，[資料契約 §3.3](data-contracts.md#33-cwa-預報版本選取與逐時投影)），該數值依序退回氣象代表點測站的前日同小時觀測、歷史同期平均，並回傳 `mode: "degraded"`；替代資料皆不存在，或負載起點過舊（§2）時回傳 HTTP 503。
 - **狀態欄位**：`status` 表示請求成功（固定為 `success`）；`mode` 表示預報運行狀態（`normal` 或 `degraded`），兩者不得混用。`mode` 為 required，OpenAPI 以 `ForecastMode` enum 描述，無預設值。
 - **`model_sha256`**：做出這次預測的模型 SHA-256（required），與 `/health` 的 `tasks.<task_id>.model_sha256`、已發布預報的 `model_sha256` 同一定義（§2 熱替換）。
 - **不寫入已發布預報**：隨需預報只讀不寫；已發布預報只由每小時的 `issued_forecast_schedule` 產生（[Dagster 排程](dagster-schedules.md)、ADR-0013）。
 - **輸入回聲 `inputs`**：每個預測點的 `inputs` 是形狀固定的物件，依「氣象欄位 → 氣象代表點別名 → 值與來源」逐一揭露每個代表點自己的值（`value`，該點該小時沒有值時為 `null`）與來源，以及可用的預報發布／更新時間；只有一個代表點時也採同一形狀。任務的天氣欄位或代表點改變時只改變 `inputs` 的鍵，item 的 schema 不變。模型使用的是各代表點依權重加權後的值（ADR-0012），`inputs` 列出加權前各點的值。同一時點允許不同欄位或不同代表點來自不同產品或降級來源。每個值一律帶齊 `value`、`source`、`dataset_id`、`issued_at`、`source_updated_at`、`observed_at` 六個鍵；`source` 屬於封閉集合（OpenAPI 的 `WeatherSourceKind`），其餘鍵是否有值由 `source` 決定：`three_day`、`weekly` 帶預報版本 `dataset_id`、`issued_at`、`source_updated_at`；降級來源 `previous_day_observation`、`climatology` 皆為 `null`；觀測天氣任務的 `station_observation` 只有 `observed_at`。來源中的時間為台灣本地時間，ISO 8601 不帶時區。天氣的值與來源只在 `inputs` 之下，item 上沒有 `temperature`、`relative_humidity` 或 `weather_sources` 欄位。
-- **請求 Body**：
-
-  ```json
-  {
-    "horizon_hours": 24
-  }
-  ```
-
-- **回應 Body**：
-
-  ```json
-  {
-    "status": "success",
-    "horizon_hours": 24,
-    "subject": "nationwide",
-    "mode": "normal",
-    "model_sha256": "3f6c…（64 字元）",
-    "predictions": [
-      {
-        "datetime": "2026-08-22 00:00:00",
-        "predicted_load_mw": 26850.4,
-        "inputs": {
-          "temperature": {
-            "Taipei": {
-              "value": 28.5,
-              "source": "three_day",
-              "dataset_id": "F-D0047-089",
-              "issued_at": "2026-08-21T23:00:00",
-              "source_updated_at": "2026-08-21T23:20:00",
-              "observed_at": null
-            }
-          },
-          "relative_humidity": {
-            "Taipei": {
-              "value": 82.0,
-              "source": "weekly",
-              "dataset_id": "F-D0047-091",
-              "issued_at": "2026-08-21T23:00:00",
-              "source_updated_at": "2026-08-21T23:25:00",
-              "observed_at": null
-            }
-          }
-        }
-      }
-    ]
-  }
-  ```
 
 ## 4. 通用任務推論
 
 - **路徑**：`POST /tasks/{task_id}/predict`（ADR-0009）
-- **請求 Body**：`horizon_hours`（整數 1–168，預設 24）；不接受 `location`。語意依任務的天氣輸入而定：
+- **請求 Body**：`horizon_hours`（整數 1–168，預設 24）。語意依任務的天氣輸入而定：
   - 預報天氣任務（`FORECAST`）：負載起點之後預測的小時數（預測視界）。
   - 觀測天氣任務（`OBSERVED`）：評分最近幾個時間窗結束小時，由負載起點往回算，即結束小時落在 `(anchor - horizon_hours, anchor]`；不預測未來。資料有缺口的時間窗不評分，因此回傳筆數可能少於 `horizon_hours`，但不以常數補值。
 - **回應 Body**：共通欄位 `status`（固定為 `success`）、`task_id`、`task_type`、`output_contract`（任務設定指名的輸出契約）、`subject`、`mode`（required 的 `ForecastMode` enum，同 §3）、`model_sha256`（做出這次預測的模型，同 §3），以及 `predictions`；`predictions` 的 item schema 由任務的輸出契約決定（[ML 任務設定 §5](ml-tasks.md#5-輸出契約contractsoutput_contractspy)）：契約的欄位加上固定形狀的 `inputs` 物件（§3），每個 item 都有 `inputs`，觀測天氣任務亦同。OpenAPI 以每個任務的 `<TaskId>TaskPredictionResponse` 逐一描述，以 `task_id` 常數區分；item 為輸出契約的 `<OutputContract>PredictionItem`（`LoadCurvePredictionItem`、`HighLoadAlertPredictionItem`、`AnomalyFlagPredictionItem`），同一契約的任務共用。回應模型於建構時驗證，端點不再以聯集重驗。

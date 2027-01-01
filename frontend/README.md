@@ -1,7 +1,7 @@
 # shiro-mlops Frontend
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 
 React 19 + TypeScript + Vite + TanStack 的 pnpm workspace，依 [ADR-0014](../docs/adr/0014-keep-engineering-console-local-and-split-frontend-apps.md) 拆成兩個應用與一個共用套件：
 
@@ -60,7 +60,7 @@ pnpm run test
 # shared 型別檢查，再對兩個應用執行 TypeScript 型別檢查與生產打包
 pnpm run build
 
-# 確認預報檢視的建置產物不含工程主控台的路徑與專用相依，也不含隨需推論的 /predict（需先 build；腳本在 scripts/，CI 呼叫同一 Makefile target）
+# 確認預報檢視的建置產物不含工程主控台的路徑與專用相依，也不含隨需推論的 /tasks/dynamic_horizon_forecast/predict（需先 build；腳本在 scripts/，CI 呼叫同一 Makefile target）
 make -C .. frontend-bundle-check
 
 # 程式碼風格、Lint 與 workspace 邊界檢查

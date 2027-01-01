@@ -1,10 +1,17 @@
 import { z } from 'zod'
 
+export const TaskModelHealthSchema = z.object({
+  task_type: z.string().nullable(),
+  model_loaded: z.boolean(),
+  model_sha256: z.string().nullable(),
+  reason: z.string().nullable(),
+})
+
 export const HealthResponseSchema = z.object({
   status: z.string(),
   version: z.string(),
   environment: z.string(),
-  model_loaded: z.boolean(),
+  tasks: z.record(z.string(), TaskModelHealthSchema),
   data_explorer_enabled: z.boolean().optional().default(false),
 })
 
@@ -40,8 +47,12 @@ export type PredictionRequest = z.infer<typeof PredictionRequestSchema>
 
 export const PredictionResponseSchema = z.object({
   status: z.string(),
-  horizon_hours: z.number().int(),
+  task_id: z.string(),
+  task_type: z.string(),
+  output_contract: z.string(),
   subject: z.string(),
+  mode: z.string(),
+  model_sha256: z.string(),
   predictions: z.array(PredictionItemSchema),
 })
 

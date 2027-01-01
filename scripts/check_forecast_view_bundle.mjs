@@ -25,7 +25,11 @@ export const FORBIDDEN_PATH_GROUPS = [
   { label: 'console paths', paths: ['/console', '/monitoring', '/data/'] },
   // API endpoints for on-demand inference, which the cloud surface has no origin for (ADR-0015).
   // Whole word, so names such as `/prediction-table` are not mistaken for the endpoint.
-  { label: 'on-demand inference paths', paths: ['/predict'], wholeWord: true },
+  {
+    label: 'on-demand inference paths',
+    paths: ['/tasks/dynamic_horizon_forecast/predict'],
+    wholeWord: true,
+  },
 ]
 
 function containsPath(text, path, wholeWord) {

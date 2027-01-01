@@ -86,7 +86,7 @@ def test_no_request_or_task_code_can_start_an_import(package: str) -> None:
 
 
 def test_serving_requests_never_loads_the_import() -> None:
-    """``/predict`` and ``/ready`` answer from the database, whatever the import state."""
+    """Task predict and ready answer from the database, whatever the import state."""
     program = (
         "import sys\n"
         "import shiro_mlops.service.api\n"

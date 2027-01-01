@@ -20,7 +20,7 @@ DAYS_PER_WEEK = 7
 # pandas dayofweek：Monday = 0，故 Saturday 起（5、6）為週末。
 SATURDAY = 5
 DEFAULT_HORIZON_HOURS = 24
-MAX_HORIZON_HOURS = 168  # 1 week, the longest horizon the API accepts and /ready verifies
+MAX_HORIZON_HOURS = 168  # 1 week, the longest horizon the API accepts and task ready verifies
 
 # Model defaults
 DEFAULT_MODEL_NAME = "taipower_lightgbm_forecaster"

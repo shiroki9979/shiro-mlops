@@ -42,7 +42,7 @@ docker compose -f docker/docker-compose.yml restart api
 curl -s http://localhost:8000/health
 ```
 
-預期 `tasks` 列出 `evening_peak_alert`，`model_loaded` 為 `false`，`reason` 指出尚未訓練。
+預期 `tasks` 列出 `evening_peak_alert`，該任務的 `model_loaded` 為 `false`，`reason` 指出尚未訓練。
 
 ## 4. 重新載入 Dagster
 

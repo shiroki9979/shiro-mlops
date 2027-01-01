@@ -381,7 +381,8 @@ export const en: Messages = {
     },
     tester: {
       title: 'Manual Inference Test',
-      description: 'Send a POST /predict request to check the model response and structure',
+      description:
+        'Send a POST /tasks/dynamic_horizon_forecast/predict request to check the model response and structure',
       success: '200 OK',
       failure: 'Error',
       horizonLabel: 'Horizon Hours (1-168)',

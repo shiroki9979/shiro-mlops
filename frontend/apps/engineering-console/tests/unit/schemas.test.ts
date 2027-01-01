@@ -7,19 +7,26 @@ describe('API Zod Schemas Validation', () => {
       status: 'ok',
       version: '0.1.0',
       environment: 'production',
-      model_loaded: true,
+      tasks: {
+        dynamic_horizon_forecast: {
+          task_type: 'recursive_regression',
+          model_loaded: true,
+          model_sha256: 'a'.repeat(64),
+          reason: null,
+        },
+      },
     }
     const result = HealthResponseSchema.safeParse(validData)
     expect(result.success).toBe(true)
     if (result.success) {
-      expect(result.data.model_loaded).toBe(true)
+      expect(result.data.tasks.dynamic_horizon_forecast.model_loaded).toBe(true)
     }
   })
 
   it('rejects invalid HealthResponse when fields are missing', () => {
     const invalidData = {
       status: 'ok',
-      // missing version, environment, model_loaded
+      // missing version, environment, tasks
     }
     const result = HealthResponseSchema.safeParse(invalidData)
     expect(result.success).toBe(false)

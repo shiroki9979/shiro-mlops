@@ -23,6 +23,8 @@ import {
 // The API caps a list page at 200 rows (MAX_LIMIT in src/shiro_mlops/service/data_explorer/query.py);
 // asking for the cap lets one day of regional snapshots fit in three pages.
 const LIST_PAGE_SIZE = '200'
+// ADR-0022 §2.3: the console names the dynamic horizon forecast in frontend code.
+const DYNAMIC_HORIZON_FORECAST = 'dynamic_horizon_forecast'
 
 export type QueryParams = Record<string, string | string[] | undefined>
 
@@ -107,7 +109,7 @@ export const apiClient = {
 
   async predict(params: PredictionRequest): Promise<PredictionResponse> {
     return request<PredictionResponse>(
-      '/predict',
+      `/tasks/${DYNAMIC_HORIZON_FORECAST}/predict`,
       {
         method: 'POST',
         body: JSON.stringify(params),

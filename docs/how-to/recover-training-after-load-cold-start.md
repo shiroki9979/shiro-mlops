@@ -1,7 +1,7 @@
 # 如何在逐時負載冷啟動後恢復訓練與監控排程
 
 > - Created: 2026-09-26
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 負責地端 Docker Compose Stack 的操作人員可依本指南，從空的 `raw_taipower_load` 開始累積全台逐時實際負載並確認累積進度，在門檻達成後讓 `dynamic_horizon_forecast__training_job` 恢復訓練；監控排程不等待累積，從冷啟動當天就每個 tick 執行。有現役模型後開啟 `issued_forecast_schedule` 每小時發布預報；`forecast_track_record_schedule` 每小時彙整預報實績，`forecast_view_export_schedule` 每小時匯出預報檢視的公開 JSON，這兩個排程從冷啟動當天就開啟。推算規則與 28 日門檻的設計理由見 [ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)，排程與失敗政策契約見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。
 
@@ -125,7 +125,7 @@ Summary: 29 pass, 17 wait, 0 fail
    - `AWAITING_ACTIVATION`（`WAIT`）：結果勝出，生效紀錄由 reconciler（`serving_reconciler` sensor，每 30 秒）寫入。約 30 秒後重跑同一指令；`dynamic_horizon_forecast desired state` 轉為 `FAIL` 時，依訊息裡的理由處理。
    - `AWAITING_GATE_WINNER`（`WAIT`）：結果沒有勝過 naive 基準（`failed`）或資料不足以判定（`inconclusive`），不存入模型。這是正常結果，等之後的訓練勝出；不帶 `--require-ready` 的 smoke check 與 `make host-update` 不受影響。
 4. `dynamic_horizon_forecast model` 為 `SERVING` 後，在 **Automation** 頁面開啟 `issued_forecast_schedule`，再重跑同一指令，預期所有項目皆為 `PASS` 且結束碼為 `0`。之後每小時第 15 分鐘由 `issued_forecast_job` 寫入一份已發布預報；未開啟的每一小時都不會留下已發布預報，事後也無法回補，因此有現役模型後應立即開啟。發布排程只發布 `dynamic_horizon_forecast`，其他任務有現役模型後，以各自的 `--task <task_id>` 驗收，全部就緒時不帶 `--task` 的 `--require-ready` 才會回傳 `0`。
-5. API 不必重啟：它每 30 秒輪詢生效紀錄，做可服務檢查後換上最新一筆指到的 `data/models/<task_id>/<sha256>/`。smoke check 的 `<task_id> serving model` 為 `PASS` 即已換上；API 還沒輪詢到時為 `WAIT`，載入失敗時為 `FAIL` 並附原因（舊的模型繼續服務）。再以 `curl -i http://localhost:8000/ready` 與 `curl -i http://localhost:8000/tasks/load_pattern_anomaly/ready` 確認回傳 HTTP 200，`serving_sha` 即現役模型。既有的 `data/model.joblib` 已失效且不再載入（ADR-0010），因此有現役模型之前 `/ready` 一律為 `not_ready`。
+5. API 不必重啟：它每 30 秒輪詢生效紀錄，做可服務檢查後換上最新一筆指到的 `data/models/<task_id>/<sha256>/`。smoke check 的 `<task_id> serving model` 為 `PASS` 即已換上；API 還沒輪詢到時為 `WAIT`，載入失敗時為 `FAIL` 並附原因（舊的模型繼續服務）。再以 `curl -i http://localhost:8000/tasks/dynamic_horizon_forecast/ready` 與 `curl -i http://localhost:8000/tasks/load_pattern_anomaly/ready` 確認回傳 HTTP 200，`serving_sha` 即現役模型。既有的 `data/model.joblib` 已失效且不再載入（ADR-0010），因此有現役模型之前該任務的 `/tasks/{task_id}/ready` 一律為 `not_ready`。
 
 ---
 
@@ -139,8 +139,8 @@ Summary: 29 pass, 17 wait, 0 fail
 | 訓練過但沒有結果勝出 | smoke check `<task_id> model` `WAIT`（`AWAITING_GATE_WINNER`，訊息附最新一次的判定與理由） | 發布略過，原因相同；訓練與監控照常 | 不必處理，等之後的訓練勝出；連續 3 天沒有勝出時監控報告為 `WARNING`（`no_platform_win`） |
 | 現役模型的成品不在存放區（例如刪除了 `data/models/<task_id>/`） | smoke check `<task_id> model` `FAIL`（`SERVING_MODEL_NOT_STORED`，訊息點名 SHA-256 與目錄）；`dynamic_horizon_forecast` 另有 `tick issued_forecast_schedule` `WAIT`，略過原因相同 | 發布略過，缺漏的小時無法回補；監控 run 失敗；執行中的 API 繼續以已載入的模型服務，但重啟後啟動失敗。不見的是平台模型時，重新訓練也會失敗，因為對手就是這一份 | 依第 7 節還原或退回，完成之前不要重啟 API |
 | `dagster_home` volume 被刪除，資料庫與 `data/models/` 仍在 | 各 `schedule ...` 項目回報未開啟；`<task_id> model` 維持 `PASS`（`SERVING`） | 排程的開啟狀態隨 instance 一起消失，所有排程停止；不影響現役模型 | 依第 2 節重新開啟排程，發布排程一併開啟；不需重新訓練。下一次訓練之前，已發布預報的 MLflow 附註留空 |
-| 最新推算小時落後超過 `stale_anchor_max_lag_hours` | smoke check `dynamic_horizon_forecast load freshness` `FAIL` | 累積停滯；`/ready` 與 `/predict` 同時回 HTTP 503 | 檢查 `taipower_supply_demand_snapshot_job` 與 `hourly_actual_load_job` 最近 run 是否失敗；停擺期間錯過的快照永久缺失 |
-| 逐時負載缺過小時，之後的小時已恢復推算 | `/ready`、`/predict`（高負載預警為 `/tasks/high_load_alert/` 下的同名端點）回 HTTP 503，訊息為 `Only {n} nationwide load hours in the {W}-hour window ending at anchor ...; {W} required.`；Dagster `issued_forecast_job` run 失敗，原因相同。smoke check 不檢查這一項，`load freshness` 與 `tick issued_forecast_schedule` 仍為 `PASS` | 缺值小時移出窗之前無法產出預報，缺漏的已發布預報無法回補：`dynamic_horizon_forecast`（`W` 為 168）自最後一個缺值小時起 7 日，`high_load_alert`（`W` 為 672）28 日（[負載缺口的影響時間](../reference/ml-tasks.md#負載缺口的影響時間)） | 以[重算腳本](migrate-load-subject-to-nationwide.md#6-停機超過補算上限時補算缺口)的 `--dry-run` 檢查缺口區間：列出缺值小時表示快照已入庫，去掉 `--dry-run` 補算，窗內缺值全部補上後立即恢復；沒有列出表示快照沒抓到或樣本不足，無法回補，只能等待。區間內仍有 `source IS NULL` 舊列時，該小時同樣不會列出，先依[舊列清除指南](remove-legacy-d015046-load-rows.md)清除再檢查 |
+| 最新推算小時落後超過 `stale_anchor_max_lag_hours` | smoke check `dynamic_horizon_forecast load freshness` `FAIL` | 累積停滯；該任務的 `/tasks/{task_id}/ready` 與 `/tasks/{task_id}/predict` 同時回 HTTP 503 | 檢查 `taipower_supply_demand_snapshot_job` 與 `hourly_actual_load_job` 最近 run 是否失敗；停擺期間錯過的快照永久缺失 |
+| 逐時負載缺過小時，之後的小時已恢復推算 | `/tasks/{task_id}/ready`、`/tasks/{task_id}/predict` 回 HTTP 503，訊息為 `Only {n} nationwide load hours in the {W}-hour window ending at anchor ...; {W} required.`；Dagster `issued_forecast_job` run 失敗，原因相同。smoke check 不檢查這一項，`load freshness` 與 `tick issued_forecast_schedule` 仍為 `PASS` | 缺值小時移出窗之前無法產出預報，缺漏的已發布預報無法回補：`dynamic_horizon_forecast`（`W` 為 168）自最後一個缺值小時起 7 日，`high_load_alert`（`W` 為 672）28 日（[負載缺口的影響時間](../reference/ml-tasks.md#負載缺口的影響時間)） | 以[重算腳本](migrate-load-subject-to-nationwide.md#6-停機超過補算上限時補算缺口)的 `--dry-run` 檢查缺口區間：列出缺值小時表示快照已入庫，去掉 `--dry-run` 補算，窗內缺值全部補上後立即恢復；沒有列出表示快照沒抓到或樣本不足，無法回補，只能等待。區間內仍有 `source IS NULL` 舊列時，該小時同樣不會列出，先依[舊列清除指南](remove-legacy-d015046-load-rows.md)清除再檢查 |
 | 擷取、預報實績、匯出、清理、備份或任務排程未開啟 | smoke check `schedule ...` `FAIL` | 該排程不會 tick；預報實績排程未開啟時，彙整停在最後一次執行的統計截至時刻；匯出排程未開啟時，`/published/` 停在最後一次匯出的內容 | 依第 2 節開啟；預報實績排程開啟後，下一個 tick 即計入期間的已發布預報 |
 | 匯出排程未註冊或 cron 不符 | smoke check `schedule forecast_view_export_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
 | 匯出失敗 | Dagster `forecast_view_export_job` run 失敗 | 從未彙整過預報實績時 input 讀取失敗；有設定 S3 時上傳失敗，但地端目錄已更新 | 先確認 `forecast_track_record_schedule` 已有成功 run；上傳失敗時檢查 `.env` 的 `FORECAST_VIEW_S3_BUCKET` 與 access key（[預報檢視託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限)） |
