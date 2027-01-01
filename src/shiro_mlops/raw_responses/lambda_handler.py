@@ -2,7 +2,8 @@
 
 The event is ``{"source": "<source id>"}``. The bucket, the SSM parameter holding the CWA key
 and the code version come from the environment; the key itself is read and decrypted at run
-time, and only for CWA sources. A cold start logs the runtime's boto3 and botocore versions: the
+time, and only for CWA sources. A run that saves a well-formed response reports it to CloudWatch
+(``metrics``), whose alarms notify when a source stays silent too long. A cold start logs the runtime's boto3 and botocore versions: the
 zip carries no SDK, and the conditional writes need botocore 1.35 or later.
 """
 
@@ -18,6 +19,11 @@ import botocore
 
 from shiro_mlops.raw_responses.fetch import FetchRuntime, fetch_source, utc_now
 from shiro_mlops.raw_responses.http import Transport, UrllibTransport
+from shiro_mlops.raw_responses.metrics import (
+    PutMetricDataClient,
+    cloudwatch_client,
+    report_success,
+)
 from shiro_mlops.raw_responses.objects import Origin, Provenance
 from shiro_mlops.raw_responses.s3 import S3Destination
 from shiro_mlops.raw_responses.sources import Source, load_sources
@@ -62,6 +68,7 @@ def handler(event: Any, context: Any) -> dict[str, Any]:
         os.environ,
         s3_client=boto3.client("s3"),
         ssm_client=boto3.client("ssm"),
+        metric_client=cloudwatch_client(),
         transport=UrllibTransport(),
     )
 
@@ -72,11 +79,12 @@ def run(
     *,
     s3_client: "S3Client",
     ssm_client: GetParameterClient,
+    metric_client: PutMetricDataClient,
     transport: Transport,
     clock: Callable[[], datetime] = utc_now,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Validate the configuration, then fetch the event's source into the bucket."""
+    """Validate the configuration, then fetch the event's source into the bucket and report it."""
     missing = [name for name in _REQUIRED_ENV if not environ.get(name)]
     if missing:
         raise ConfigurationError(f"missing environment variables: {', '.join(missing)}")
@@ -96,6 +104,7 @@ def run(
         runtime=FetchRuntime(transport, clock, sleep),
         api_key=api_key,
     )
+    report_success(metric_client, result.source, result.fetched_at)
     return {"source": result.source, "keys": list(result.keys)}
 
 

@@ -11,11 +11,13 @@ from typing import Any
 import boto3
 import botocore
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.stub import ANY, Stubber
 
 from shiro_mlops import __version__
 from shiro_mlops.raw_responses import cli
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
+from shiro_mlops.raw_responses.fetch import FetchFailedError
 from shiro_mlops.raw_responses.lambda_handler import (
     BUCKET_ENV,
     CODE_VERSION_ENV,
@@ -23,9 +25,10 @@ from shiro_mlops.raw_responses.lambda_handler import (
     ConfigurationError,
     run,
 )
+from shiro_mlops.raw_responses.metrics import cloudwatch_client
 from shiro_mlops.raw_responses.objects import Origin
 from shiro_mlops.raw_responses.sources import load_sources
-from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect
+from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect, status
 from tests.source_scan import SRC_DIR
 
 SOURCES = load_sources()
@@ -46,18 +49,34 @@ def _client(service: str) -> Any:
     )
 
 
+class RecordingCloudWatch:
+    """Keeps each PutMetricData request, or fails it with ``error``."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.requests: list[dict[str, Any]] = []
+
+    def put_metric_data(self, **request: Any) -> dict[str, Any]:
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return {}
+
+
 def _run(
     event: Any,
     environ: dict[str, str],
     transport: FakeTransport,
     s3: Any,
     ssm: Any,
+    cloudwatch: Any = None,
 ) -> dict[str, Any]:
     return run(
         event,
         environ,
         s3_client=s3,
         ssm_client=ssm,
+        metric_client=cloudwatch or RecordingCloudWatch(),
         transport=transport,
         clock=transport.clock,
         sleep=Sleeps(),
@@ -117,6 +136,150 @@ def test_a_cwa_run_reads_the_key_from_ssm_and_records_a_cloud_fetch() -> None:
     assert written["Metadata"]["code-version"] == "abc1234"
     assert written["Metadata"]["source-url"] == source.url
     assert gzip.decompress(written["Body"]) == b"<a/>"
+
+
+def test_a_successful_run_sends_one_data_point_at_the_fetch_time() -> None:
+    s3, cloudwatch = _client("s3"), _client("cloudwatch")
+    transport = FakeTransport(FakeClock(FETCHED_AT), [ok(b"{}")])
+    with Stubber(s3) as s3_stub, Stubber(cloudwatch) as cloudwatch_stub:
+        s3_stub.add_response("put_object", {}, None)
+        cloudwatch_stub.add_response(
+            "put_metric_data",
+            {},
+            {
+                "Namespace": "ShiroMlops/CloudFetch",
+                "MetricData": [
+                    {
+                        "MetricName": "FetchSucceeded",
+                        "Dimensions": [{"Name": "Source", "Value": "taipower_supply_demand"}],
+                        "Timestamp": FETCHED_AT,
+                        "Value": 1.0,
+                    }
+                ],
+            },
+        )
+
+        _run(
+            {"source": "taipower_supply_demand"},
+            ENVIRON,
+            transport,
+            s3,
+            _client("ssm"),
+            cloudwatch,
+        )
+
+        cloudwatch_stub.assert_no_pending_responses()
+
+
+def test_only_the_response_that_passes_the_format_check_is_reported() -> None:
+    """A maintenance page and an error come first; both are retried and neither is reported."""
+    s3, cloudwatch = _client("s3"), RecordingCloudWatch()
+    transport = FakeTransport(
+        FakeClock(FETCHED_AT), [ok(b"<html>"), status(503), ok(b"{}")], timedelta(seconds=7)
+    )
+    with Stubber(s3) as s3_stub:
+        s3_stub.add_response("put_object", {}, None)
+        s3_stub.add_response("put_object", {}, None)
+
+        _run(
+            {"source": "taipower_supply_demand"}, ENVIRON, transport, s3, _client("ssm"), cloudwatch
+        )
+
+    (request,) = cloudwatch.requests
+    (data_point,) = request["MetricData"]
+    assert data_point["Timestamp"] == FETCHED_AT + timedelta(seconds=21)
+
+
+@pytest.mark.parametrize(
+    ("replies", "saved"),
+    [
+        ([ok(b"<html>")] * 4, 4),
+        ([status(503)] * 4, 0),
+        ([TimeoutError()] * 4, 0),
+        ([ConnectionResetError()] * 4, 0),
+    ],
+    ids=["format-mismatch", "http-503", "timeout", "connection-error"],
+)
+def test_a_run_without_a_well_formed_response_reports_nothing(
+    replies: list[Any], saved: int
+) -> None:
+    s3, cloudwatch = _client("s3"), RecordingCloudWatch()
+    transport = FakeTransport(FakeClock(FETCHED_AT), replies, timedelta(seconds=1))
+    with Stubber(s3) as s3_stub:
+        for _ in range(saved):
+            s3_stub.add_response("put_object", {}, None)
+
+        with pytest.raises(FetchFailedError):
+            _run(
+                {"source": "taipower_supply_demand"},
+                ENVIRON,
+                transport,
+                s3,
+                _client("ssm"),
+                cloudwatch,
+            )
+
+    assert cloudwatch.requests == []
+
+
+def test_a_response_that_could_not_be_written_reports_nothing() -> None:
+    s3, cloudwatch = _client("s3"), RecordingCloudWatch()
+    transport = FakeTransport(FakeClock(FETCHED_AT), [ok(b"{}")])
+    with Stubber(s3) as s3_stub:
+        s3_stub.add_client_error("put_object", "AccessDenied", http_status_code=403)
+
+        with pytest.raises(ClientError):
+            _run(
+                {"source": "taipower_supply_demand"},
+                ENVIRON,
+                transport,
+                s3,
+                _client("ssm"),
+                cloudwatch,
+            )
+
+    assert cloudwatch.requests == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "PutMetricData"),
+        EndpointConnectionError(endpoint_url="https://monitoring.ap-northeast-1.amazonaws.com"),
+        TimeoutError(),
+    ],
+    ids=["denied", "unreachable", "timeout"],
+)
+def test_a_run_still_succeeds_with_one_warning_when_the_data_point_is_not_sent(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    s3, ssm = _client("s3"), _client("ssm")
+    transport = FakeTransport(FakeClock(FETCHED_AT), [ok(b'{"response": "content"}')])
+    with Stubber(s3) as s3_stub, Stubber(ssm) as ssm_stub:
+        ssm_stub.add_response(
+            "get_parameter",
+            {"Parameter": {"Name": PARAMETER, "Type": "SecureString", "Value": API_KEY}},
+            {"Name": PARAMETER, "WithDecryption": True},
+        )
+        s3_stub.add_response("put_object", {}, None)
+
+        result = _run(
+            {"source": "cwa_observation"}, ENVIRON, transport, s3, ssm, RecordingCloudWatch(error)
+        )
+
+    assert len(result["keys"]) == 1
+    (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "cwa_observation" in warning
+    assert API_KEY not in warning
+    assert "content" not in warning
+
+
+def test_sending_a_data_point_takes_at_most_ten_seconds() -> None:
+    """One attempt, so no backoff: only the connection and the response can take time."""
+    config = cloudwatch_client(region_name="ap-northeast-1").meta.config
+
+    assert config.retries["total_max_attempts"] == 1
+    assert config.connect_timeout + config.read_timeout <= 10
 
 
 @pytest.mark.parametrize("missing", [BUCKET_ENV, CWA_API_KEY_PARAMETER_ENV, CODE_VERSION_ENV])
@@ -187,6 +350,26 @@ def test_the_module_entry_point_writes_any_source_into_the_directory(
     assert transport.calls[0].params == (
         {"Authorization": API_KEY} if source.requires_cwa_api_key else {}
     )
+
+
+def test_the_module_entry_point_reports_no_metric_and_needs_no_aws_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_client(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the local entry point must not build an AWS client")
+
+    monkeypatch.setattr(boto3, "client", no_client)
+    transport = FakeTransport(FakeClock(FETCHED_AT), [ok(b"{}")])
+
+    exit_code = cli.main(
+        ["--source", "taipower_supply_demand", "--output-dir", str(tmp_path)],
+        environ={},
+        transport=transport,
+        clock=transport.clock,
+        sleep=Sleeps(),
+    )
+
+    assert exit_code == 0
 
 
 def test_the_module_entry_point_needs_cwa_api_key_only_for_cwa_sources(
