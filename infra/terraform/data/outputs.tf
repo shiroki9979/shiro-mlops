@@ -22,3 +22,13 @@ output "backups_bucket_name" {
   value       = aws_s3_bucket.backups.bucket
   description = "Bucket the on-prem host backs up to; BACKUP_S3_BUCKET in its .env"
 }
+
+output "notifications_topic_arn" {
+  value       = aws_sns_topic.notifications.arn
+  description = "SNS topic every data-layer alarm publishes to; people subscribe their email to it with the AWS CLI"
+}
+
+output "notify_discord_log_group_name" {
+  value       = aws_cloudwatch_log_group.notify_discord.name
+  description = "CloudWatch log group of the function that forwards notifications to Discord (30-day retention)"
+}

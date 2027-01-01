@@ -68,7 +68,8 @@ resource "aws_iam_role" "fetch" {
 }
 
 # Only what one run does: put new objects (never list, read or delete them), read the CWA key
-# parameter, and write to the log group Terraform created. No KMS statement: the parameter uses
+# parameter, report a success to the cloud fetch's own metric namespace, and write to the log
+# group Terraform created. No KMS statement: the parameter uses
 # the AWS managed aws/ssm key, whose policy cannot be changed; the first apply's acceptance
 # confirms the decrypting read works.
 resource "aws_iam_role_policy" "fetch" {
@@ -89,6 +90,18 @@ resource "aws_iam_role_policy" "fetch" {
         Effect   = "Allow"
         Action   = "ssm:GetParameter"
         Resource = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${local.cwa_api_key_parameter}"
+      },
+      {
+        Sid    = "ReportFetchSuccess"
+        Effect = "Allow"
+        Action = "cloudwatch:PutMetricData"
+        # PutMetricData takes no resource; the namespace condition is what limits it.
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "cloudwatch:namespace" = local.fetch_metric_namespace
+          }
+        }
       },
       {
         Sid      = "WriteOwnLogs"

@@ -1,6 +1,6 @@
-"""Offline tests for scripts/check_fetch_zip.py, the check of the fetcher zip's actual entries.
+"""Offline tests for scripts/check_lambda_zip.py, the check of a Lambda zip's actual entries.
 
-`make infra-check` runs it on the zip the data layer's `terraform test` built
+`make infra-check` runs it on both zips the data layer's `terraform test` built
 (docs/reference/cloud-fetch.md §3). Each test builds a small `src/` tree and a zip in tmp_path.
 """
 
@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from check_fetch_zip import main
+from check_lambda_zip import main
 
 FETCHER_FILES = {
     "shiro_mlops/__init__.py": b'__version__ = "0.4.0"\n',
@@ -53,7 +53,7 @@ def _fetcher_entries() -> dict[str, tuple[bytes, int]]:
 
 
 def _check(zip_path: Path, src: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
-    exit_code = main([str(zip_path), "--src", str(src)])
+    exit_code = main([str(zip_path), "--package", "raw_responses", "--src", str(src)])
     return exit_code, capsys.readouterr().err
 
 
@@ -131,6 +131,25 @@ def test_an_entry_that_differs_from_its_source_file_fails(
 
     assert exit_code == 1
     assert "shiro_mlops/raw_responses/sources.json differs from src/" in errors
+
+
+def test_each_package_is_checked_against_its_own_files(tmp_path: Path, src: Path, capsys) -> None:
+    """The forwarder's zip holding the fetcher's files fails, and its own files pass."""
+    discord = {
+        "shiro_mlops/__init__.py": FETCHER_FILES["shiro_mlops/__init__.py"],
+        "shiro_mlops/discord/webhook.py": b"def send_message(): ...\n",
+    }
+    (src / "shiro_mlops/discord").mkdir()
+    (src / "shiro_mlops/discord/webhook.py").write_bytes(discord["shiro_mlops/discord/webhook.py"])
+    arguments = ["--package", "discord", "--src", str(src)]
+    entries = {name: (content, stat.S_IFREG | 0o644) for name, content in discord.items()}
+
+    own = _zip(tmp_path / "notify.zip", entries)
+    fetcher = _zip(tmp_path / "fetch.zip", _fetcher_entries())
+
+    assert main([str(own), *arguments]) == 0
+    assert main([str(fetcher), *arguments]) == 1
+    assert "missing entry shiro_mlops/discord/webhook.py" in capsys.readouterr().err
 
 
 def test_a_missing_zip_exits_2(tmp_path: Path, src: Path, capsys) -> None:

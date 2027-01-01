@@ -21,7 +21,8 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.73"
     }
-    # Builds the fetcher's zip from src/ at plan time (fetch.tf); only this layer uses it.
+    # Builds the Lambdas' zips from src/ at plan time (fetch.tf, notifications.tf); only this
+    # layer uses it.
     archive = {
       source  = "hashicorp/archive"
       version = "~> 2.8"
