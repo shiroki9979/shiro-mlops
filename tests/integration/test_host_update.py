@@ -2,6 +2,8 @@
 
 import os
 import subprocess
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,10 +16,12 @@ from shiro_mlops.data.worktree_update_store import (
     UpdateOutcome,
     WorktreeUpdateStore,
 )
+from shiro_mlops.deployment import host_update
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.deployment.host_update import (
     LinkedWorktreeError,
     UpdateOptions,
+    main,
     update_host,
 )
 
@@ -99,6 +103,7 @@ class FakeServices:
     clock: FakeClock
     runs_finish_at: datetime | None = None
     smoke_check_passes: bool = True
+    on_stop: Callable[[], None] = lambda: None
     calls: list[str] = field(default_factory=list)
 
     def in_progress_runs(self) -> int:
@@ -109,6 +114,7 @@ class FakeServices:
 
     def stop(self) -> None:
         self.calls.append("stop")
+        self.on_stop()
 
     def rebuild_and_start(self) -> None:
         self.calls.append("rebuild_and_start")
@@ -374,3 +380,168 @@ def test_uncommitted_changes_abort_without_moving(
     assert repos.host_head() == before
     assert record.outcome == UpdateOutcome.ABORTED
     assert "src/app.py" in record.detail
+
+
+def _fail_an_update(
+    repos: Repos, services: FakeServices, clock: FakeClock, engine: Engine, files: dict[str, str]
+) -> str:
+    """Release ``files``, let its smoke check fail, and return the commit the host is left on."""
+    released = repos.release(files)
+    services.smoke_check_passes = False
+    assert _update(repos, services, clock, engine).outcome == UpdateOutcome.FAILED
+    services.smoke_check_passes = True
+    services.calls.clear()
+    return released
+
+
+def test_rerun_after_a_failed_update_restarts_and_checks_the_unmoved_commit(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    released = _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert repos.host_head() == released
+    assert services.service_calls() == ["stop", "rebuild_and_start", "smoke_check"]
+    assert WorktreeUpdateStore(sqlite_engine).latest() == record
+    assert (record.from_commit, record.to_commit) == (released, released)
+    assert (record.method, record.outcome) == (UpdateMethod.FULL, UpdateOutcome.SUCCEEDED)
+
+
+def test_rerun_after_a_failed_update_waits_for_the_capture_gap(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+    clock.now_value = datetime(2026, 12, 1, 10, 7)
+
+    _update(
+        repos, services, clock, sqlite_engine, UpdateOptions(downtime_budget=timedelta(minutes=5))
+    )
+
+    assert clock.now() == datetime(2026, 12, 1, 10, 11)
+
+
+def test_rerun_that_fails_again_does_not_suggest_moving_back_to_the_same_commit(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    released = _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+    services.smoke_check_passes = False
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert (record.method, record.outcome) == (UpdateMethod.FULL, UpdateOutcome.FAILED)
+    assert (record.from_commit, record.to_commit) == (released, released)
+    assert "smoke check failed" in record.detail
+    assert f"--to {released}" not in record.detail
+
+
+def test_serving_only_release_after_a_failed_update_restarts_the_stack(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+    released = repos.release({"serving/task.toml": "auto_train = false\n"})
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert repos.host_head() == released
+    assert services.service_calls() == ["stop", "rebuild_and_start", "smoke_check"]
+    assert (record.method, record.outcome) == (UpdateMethod.FULL, UpdateOutcome.SUCCEEDED)
+
+
+def test_moving_back_over_serving_changes_after_a_failed_update_restarts_the_stack(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    earlier = repos.release({"src/app.py": "V = 2\n"})
+    _fail_an_update(
+        repos, services, clock, sqlite_engine, {"serving/task.toml": "auto_train = false\n"}
+    )
+
+    record = _update(repos, services, clock, sqlite_engine, UpdateOptions(to=earlier))
+
+    assert repos.host_head() == earlier
+    assert services.service_calls() == ["stop", "rebuild_and_start", "smoke_check"]
+    assert (record.method, record.outcome) == (UpdateMethod.FULL, UpdateOutcome.SUCCEEDED)
+
+
+def test_serving_only_release_after_the_repair_stops_nothing(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+    _update(repos, services, clock, sqlite_engine)
+    services.calls.clear()
+    repos.release({"serving/task.toml": "auto_train = false\n"})
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert services.calls == []
+    assert (record.method, record.outcome) == (UpdateMethod.SERVING_ONLY, UpdateOutcome.SUCCEEDED)
+
+
+@pytest.fixture
+def host_command(
+    repos: Repos,
+    services: FakeServices,
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[], int]:
+    """``main --force`` in the host's checkout, on the fake stack and the test database."""
+
+    def ensure_schema(engine: Engine) -> None:
+        services.calls.append("ensure_schema")
+
+    monkeypatch.chdir(repos.host)
+    monkeypatch.setattr(host_update, "get_timescale_engine", lambda: sqlite_engine)
+    monkeypatch.setattr(host_update, "ensure_timescale_hypertables", ensure_schema)
+    monkeypatch.setattr(host_update, "ComposeServices", lambda repo_root: services)
+    return lambda: main(["--force"])
+
+
+def test_run_started_during_another_is_refused_and_touches_nothing(
+    repos: Repos,
+    services: FakeServices,
+    sqlite_engine: Engine,
+    host_command: Callable[[], int],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = repos.host_head()
+    released = repos.release({"src/app.py": "V = 2\n"})
+    second_run: list[object] = []
+
+    def start_second_run() -> None:
+        services.on_stop = lambda: None
+        second_run.append(host_command())
+        second_run.append(repos.host_head())
+        second_run.append(WorktreeUpdateStore(sqlite_engine).latest())
+
+    services.on_stop = start_second_run
+
+    first_exit_code = host_command()
+
+    assert second_run == [3, before, None]
+    assert "another host update is running" in capsys.readouterr().err
+    assert services.calls == ["ensure_schema", "stop", "rebuild_and_start", "smoke_check"]
+    assert first_exit_code == 0
+    assert repos.host_head() == released
+
+
+def test_killed_run_leaves_no_lock_behind(repos: Repos, host_command: Callable[[], int]) -> None:
+    holder_code = (
+        "import time\n"
+        "from pathlib import Path\n"
+        "from shiro_mlops.deployment.git_checkout import GitCheckout\n"
+        "from shiro_mlops.deployment.host_update import exclusive_run\n"
+        "with exclusive_run(GitCheckout(Path.cwd())):\n"
+        "    print('held', flush=True)\n"
+        "    time.sleep(60)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", holder_code], cwd=repos.host, stdout=subprocess.PIPE, text=True
+    ) as holder:
+        assert holder.stdout is not None
+        assert holder.stdout.readline() == "held\n"
+        while_held = host_command()
+        holder.kill()
+
+    after_kill = host_command()
+
+    assert (while_held, after_kill) == (3, 0)

@@ -1,7 +1,7 @@
 # 如何退回、解除釘選與下架 ML 任務
 
 > - Created: 2026-12-02
-> - Last Updated: 2026-12-02
+> - Last Updated: 2027-01-01
 
 平台維護者可依本指南在現役模型出問題時止損，三條路都不經過評估閘門：退回到一份生效過的模型版本、解除釘選回到平台模型，或下架只能靠釘選上線的 ML 任務。決策與理由見 [ADR-0020 §2.5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#25-退回解除釘選與下架)；核對規則與拒絕理由的代碼見 [ML 任務設定 §9](../reference/ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)。
 
@@ -45,7 +45,7 @@
 
    只能靠釘選上線的任務維持 `auto_train = false`。
 
-3. 合併 PR 之後在主機執行 `make host-update`。只改 `serving/` 時更新不停服務。
+3. 合併 PR 之後在主機執行 `make host-update`。只改 `serving/` 時更新不停服務，除非上一次完整更新失敗而還沒解決（[如何更新地端主機的部署 §4](update-host-deployment.md#4-完整更新失敗時)）。
 4. 等下一次 reconciler tick（30 秒內），確認退回生效：
 
    ```bash

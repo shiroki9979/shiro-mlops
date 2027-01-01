@@ -19,6 +19,7 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.append_only_table import AppendOnlyTable
 
+_TABLE = "worktree_update"
 _COLUMNS = (
     "updated_at",
     "from_commit",
@@ -39,10 +40,10 @@ class UpdateMethod(StrEnum):
 
 
 class UpdateOutcome(StrEnum):
-    """How a run ended. Only ``succeeded`` and ``failed`` moved the worktree.
+    """How a run ended. ``aborted`` and ``up_to_date`` leave the worktree where it was.
 
-    ``failed`` means the worktree moved but the services did not come back or the smoke
-    check failed; the command never moves it back by itself.
+    ``failed`` means the worktree is on the target but the services did not come back or
+    the smoke check failed; the command never moves it back by itself.
     """
 
     SUCCEEDED = "succeeded"
@@ -74,7 +75,8 @@ class WorktreeUpdateStore:
     """Append and read worktree update records."""
 
     def __init__(self, engine: Engine) -> None:
-        self._table = AppendOnlyTable(engine, "worktree_update", _COLUMNS, _from_row)
+        self._table = AppendOnlyTable(engine, _TABLE, _COLUMNS, _from_row)
+        self._ids = AppendOnlyTable(engine, _TABLE, _COLUMNS, _row_id)
 
     def append(self, update: WorktreeUpdate) -> None:
         """Write one record; records are never changed or removed afterwards."""
@@ -99,6 +101,24 @@ class WorktreeUpdateStore:
         """Return the commit the host runs: ``to_commit`` of the newest record."""
         latest = self.latest()
         return None if latest is None else latest.to_commit
+
+    def has_unresolved_failure(self) -> bool:
+        """True when no ``full`` run has succeeded since the newest ``failed`` record.
+
+        Only a full run restarts and checks the services, so no other record shows that
+        they work again.
+        """
+        failed = self._ids.newest(outcome=UpdateOutcome.FAILED.value)
+        if failed is None:
+            return False
+        repaired = self._ids.newest(
+            outcome=UpdateOutcome.SUCCEEDED.value, method=UpdateMethod.FULL.value
+        )
+        return repaired is None or repaired < failed
+
+
+def _row_id(row: Any) -> int:
+    return int(row["id"])
 
 
 def _from_row(row: Any) -> WorktreeUpdate:

@@ -7,28 +7,37 @@ Run by hand on the host, from the main checkout that holds ``data/`` (ADR-0020 �
 It fetches the release branch and compares the checkout's commit with the target, by
 default the release branch's newest commit:
 
+- already on the target: nothing is touched;
 - every changed path is under ``serving/``: fast-forward, no service is stopped;
 - anything else: wait for running Dagster runs to finish and for a gap between two
   Taipower snapshot captures, stop the API and Dagster, move the worktree, rebuild and
   start, then run the container smoke check. A failed smoke check is reported with the
   previous commit; nothing is moved back automatically.
 
+After a failed run, until a full update succeeds, every run takes the full path: also when
+only ``serving/`` changed, and when the checkout is already on the target, where the
+services are restarted and checked without a move.
+
 ``--to`` names an earlier ancestor of the release branch to move back to, unless the
 move would drop a schema migration. Every run in the main checkout appends one
 ``worktree_update`` record, the authority on which commit the host runs; a run in a
-linked worktree is refused before anything is touched or recorded.
+linked worktree, or while another run is in progress, is refused before anything is
+touched or recorded.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -53,6 +62,9 @@ RELEASE_REMOTE = "origin"
 RELEASE_BRANCH = "main"
 SERVING_DIR = "serving/"
 SCHEMA_MIGRATIONS_PATH = "src/shiro_mlops/core/schema_migrations.py"
+LOCK_FILE = "shiro-host-update.lock"
+EXIT_LINKED_WORKTREE = 2
+EXIT_ANOTHER_RUN = 3
 _MIGRATION_ID = re.compile(r"SchemaMigration\(\s*\"(\d{4}_\w+)\"")
 
 # SYNC(src/shiro_mlops/pipelines/schedules.py, src/shiro_mlops/pipelines/smoke_check.py): 台電快照擷取的 cron 為每 10 分鐘
@@ -77,6 +89,10 @@ query InProgressRuns {
 
 class LinkedWorktreeError(RuntimeError):
     """The command was run in a linked worktree, which is never the host's deployment."""
+
+
+class AnotherRunError(RuntimeError):
+    """Another host update holds the lock."""
 
 
 class ServiceError(RuntimeError):
@@ -108,9 +124,10 @@ class UpdateOptions:
 
 @dataclass
 class _Run:
-    """What one run decided so far; becomes the record when it ends."""
+    """What one run knows and decided so far; becomes the record when it ends."""
 
     start: str
+    repairs_failure: bool
     target: str | None = None
     method: UpdateMethod | None = None
 
@@ -124,6 +141,32 @@ class _RunEndedError(Exception):
         self.detail = detail
 
 
+@contextmanager
+def exclusive_run(checkout: GitCheckout) -> Iterator[None]:
+    """Hold the repository's host update lock; the kernel drops it when the process dies.
+
+    The lock file is in the git directory, where it never counts as an uncommitted change.
+
+    Raises
+    ------
+    AnotherRunError
+        When another run holds the lock; it is not waited for.
+    """
+    lock_path = checkout.common_dir() / LOCK_FILE
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise AnotherRunError(
+                f"another host update is running (it holds {lock_path}). Nothing was touched; "
+                "run the update again after it ends."
+            ) from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def update_host(
     checkout: GitCheckout,
     services: HostServices,
@@ -133,7 +176,9 @@ def update_host(
     now: Callable[[], datetime] = taiwan_now,
     sleep: Callable[[float], None] = time.sleep,
 ) -> WorktreeUpdate:
-    """Run the update once and append its record; idempotent at the release's tip.
+    """Run the update once and append its record; idempotent once the release's tip works.
+
+    The caller holds ``exclusive_run``.
 
     Raises
     ------
@@ -145,11 +190,11 @@ def update_host(
             f"{checkout.directory} is a linked worktree; the host update runs only in the "
             "main checkout that holds data/."
         )
-    run = _Run(start=checkout.head())
+    run = _Run(start=checkout.head(), repairs_failure=store.has_unresolved_failure())
     try:
         _update(checkout, services, options, run, now, sleep)
         outcome, detail = UpdateOutcome.SUCCEEDED, ""
-        if run.target == run.start:
+        if run.method is None:
             outcome = UpdateOutcome.UP_TO_DATE
     except _RunEndedError as ended:
         outcome, detail = ended.outcome, ended.detail
@@ -179,11 +224,10 @@ def _update(
 ) -> None:
     _require_clean_release_checkout(checkout)
     run.target = _resolve_target(checkout, run.start, options.to)
-    if run.target == run.start:
+    if run.target == run.start and not run.repairs_failure:
         return
     move = _choose_move(checkout, run.start, run.target)
-    changed = checkout.changed_paths(run.start, run.target)
-    if all(path.startswith(SERVING_DIR) for path in changed):
+    if not run.repairs_failure and _changes_only_serving(checkout, run.start, run.target):
         run.method = UpdateMethod.SERVING_ONLY
         move(run.target)
         return
@@ -191,6 +235,10 @@ def _update(
     if not options.force:
         _wait_for_quiet_window(services, options, now, sleep)
     _restart_around(services, move, run.target, run.start)
+
+
+def _changes_only_serving(checkout: GitCheckout, start: str, target: str) -> bool:
+    return all(path.startswith(SERVING_DIR) for path in checkout.changed_paths(start, target))
 
 
 def _abort(detail: str) -> _RunEndedError:
@@ -287,7 +335,10 @@ def _runs_in_progress(services: HostServices) -> bool:
 def _restart_around(
     services: HostServices, move: Callable[[str], None], target: str, start: str
 ) -> None:
-    """Stop, move, rebuild and start, then smoke check; a failure never moves back."""
+    """Stop, move, rebuild and start, then smoke check; a failure never moves back.
+
+    Moving to the commit the worktree is already on changes nothing.
+    """
     try:
         services.stop()
     except ServiceError as error:
@@ -296,15 +347,24 @@ def _restart_around(
         move(target)
     except GitError as error:
         raise _abort(f"cannot move the worktree: {error}; {_start_again(services)}") from error
-    move_back = f"to move back, run the update with --to {start}"
+    advice = _failure_advice(start, target)
     try:
         services.rebuild_and_start()
     except ServiceError as error:
         raise _RunEndedError(
-            UpdateOutcome.FAILED, f"rebuild or start failed: {error}; {move_back}"
+            UpdateOutcome.FAILED, f"rebuild or start failed: {error}; {advice}"
         ) from error
     if not services.smoke_check():
-        raise _RunEndedError(UpdateOutcome.FAILED, f"smoke check failed; {move_back}")
+        raise _RunEndedError(UpdateOutcome.FAILED, f"smoke check failed; {advice}")
+
+
+def _failure_advice(start: str, target: str) -> str:
+    if target == start:
+        return (
+            f"the worktree was already on {start}; run the update again to retry, or with "
+            "--to and an earlier release to move back"
+        )
+    return f"to move back, run the update with --to {start}"
 
 
 def _start_again(services: HostServices) -> str:
@@ -394,7 +454,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Exit 0 when the host runs the target, 1 when the run aborted or failed, 2 when refused."""
+    """Exit 0 when the host runs the target, 1 when the run aborted or failed.
+
+    A refused run exits 2 in a linked worktree and 3 while another run is in progress.
+    """
     args = _parse_args(argv)
     checkout = GitCheckout(Path.cwd())
     if checkout.is_linked_worktree():
@@ -403,7 +466,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             "checkout.",
             file=sys.stderr,
         )
-        return 2
+        return EXIT_LINKED_WORKTREE
+    try:
+        with exclusive_run(checkout):
+            record = _run_from_command_line(checkout, args)
+    except AnotherRunError as error:
+        print(f"Refused: {error}", file=sys.stderr)
+        return EXIT_ANOTHER_RUN
+    print(
+        f"{record.outcome.value}: {record.from_commit} -> {record.to_commit} "
+        f"({record.method.value if record.method else 'no move'})"
+    )
+    if record.detail:
+        print(record.detail)
+    return 0 if record.outcome in (UpdateOutcome.SUCCEEDED, UpdateOutcome.UP_TO_DATE) else 1
+
+
+def _run_from_command_line(checkout: GitCheckout, args: argparse.Namespace) -> WorktreeUpdate:
     engine = get_timescale_engine()
     # WHY-NOT(ensure_timescale_hypertables): 在移動工作樹之前套用 schema；移動之後重啟的新版程式可能
     # 記下這個 process 不認得的遷移，此時再呼叫會拋 UnknownSchemaMigrationError，紀錄就寫不進去。
@@ -415,16 +494,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_wait_timeout=timedelta(seconds=args.run_wait_timeout),
         downtime_budget=timedelta(seconds=args.downtime_budget),
     )
-    record = update_host(
+    return update_host(
         checkout, ComposeServices(repo_root=root), WorktreeUpdateStore(engine), options
     )
-    print(
-        f"{record.outcome.value}: {record.from_commit} -> {record.to_commit} "
-        f"({record.method.value if record.method else 'no move'})"
-    )
-    if record.detail:
-        print(record.detail)
-    return 0 if record.outcome in (UpdateOutcome.SUCCEEDED, UpdateOutcome.UP_TO_DATE) else 1
 
 
 if __name__ == "__main__":
