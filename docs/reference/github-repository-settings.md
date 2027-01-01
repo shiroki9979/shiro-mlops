@@ -35,21 +35,7 @@ fork PR 的 workflow 執行時：
 
 `.github/workflows/` 不使用自架 runner，也不以 `pull_request_target` 或 `workflow_run` 執行未信任的程式碼（[ADR-0016 §2.3](../adr/0016-make-repository-public.md#23-公開後的設計限制)）。
 
-同一個 repo 內的 push 與 PR 所得到的 `GITHUB_TOKEN` 權限不依賴 **Settings → Actions → General → Workflow permissions** 的預設值：每個 workflow 在檔案最上層宣告 `permissions`（`ci.yml`、`branch-flow.yml`、`host-ssh-trial.yml` 與 `tracker-links.yml` 都是 `contents: read`），只有三個 job 另加 `id-token: write`：以 OIDC 取得 AWS 角色的 `terraform-plan` 與 `deploy`，以及以 OIDC 加入 tailnet 的 `read-deployed-commit`。`tests/unit/test_workflow_permissions.py` 檢查這三點，新增 workflow 或 job 時一併適用。
-
-### Environment
-
-`host-ssh-trial` 是唯一的 environment，只供[主機 SSH 試作](../how-to/try-host-ssh-over-tailscale.md)的 `read-deployed-commit` job 使用，由維護者在 **Settings → Environments** 建立。試作不採用時連同 workflow 一起移除。
-
-| 設定 | 值 | 原因 |
-| :--- | :--- | :--- |
-| Required reviewers | 維護者 | 核准前 job 不執行，也讀不到 environment secret |
-| Prevent self-review | 關閉 | 只有一位協作者，開啟後沒有人能核准 |
-| Allow administrators to bypass configured protection rules | 關閉 | GitHub 預設開啟，管理員可以略過核准 |
-| Deployment branches and tags | 只有 `dev` | 其他分支上改過的 workflow 拿不到 secret，也拿不到 tailnet 接受的 OIDC `sub` |
-| Environment secrets | `TAILSCALE_CLIENT_ID`、`TAILSCALE_AUDIENCE`、`HOST_LOGIN`、`HOST_PUBLIC_KEY`、`SSH_PRIVATE_KEY`、`CLOSED_PORT` | 主機的連線資訊不得出現在公開的 log；environment variables 的值不會被遮蔽 |
-
-job 使用 environment 時，OIDC token 的 `sub` 以 `environment:<name>` 結尾，不含分支名稱，因此不符合任何 AWS 角色的信任條件（[Terraform state 與部署權責 §3](terraform-state-and-deployment.md#3-角色的信任與權限)）。
+同一個 repo 內的 push 與 PR 所得到的 `GITHUB_TOKEN` 權限不依賴 **Settings → Actions → General → Workflow permissions** 的預設值：每個 workflow 在檔案最上層宣告 `permissions`（`ci.yml`、`branch-flow.yml` 與 `tracker-links.yml` 都是 `contents: read`），只有以 OIDC 取得 AWS 角色的 `terraform-plan` 與 `deploy` 兩個 job 另加 `id-token: write`。`tests/unit/test_workflow_permissions.py` 檢查這三點，新增 workflow 或 job 時一併適用。
 
 ## 3. 安全功能
 
