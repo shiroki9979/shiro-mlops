@@ -151,6 +151,8 @@ services:
       # 匯入與備份共用的資料層使用者的 key，不可退回上面的上傳用 key。
       DATA_AWS_ACCESS_KEY_ID: ${DATA_AWS_ACCESS_KEY_ID:-}
       DATA_AWS_SECRET_ACCESS_KEY: ${DATA_AWS_SECRET_ACCESS_KEY:-}
+      # 匯入與備份成功時送訊號到 CloudWatch（ADR-0021 §2.9）；只有正式主機設為 true。
+      SUCCESS_SIGNALS_ENABLED: ${SUCCESS_SIGNALS_ENABLED:-false}
       REDIS_HOST: redis
       MLFLOW_TRACKING_URI: http://mlflow:5000
       TIMESCALE_HOST: postgres

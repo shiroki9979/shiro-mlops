@@ -50,6 +50,7 @@ from shiro_mlops.raw_import.status import (
     import_records,
     record_status,
 )
+from shiro_mlops.raw_import.success_report import report_import
 from shiro_mlops.raw_responses.objects import object_key
 from shiro_mlops.raw_responses.sources import Source, load_sources
 
@@ -138,6 +139,8 @@ def import_raw_responses(
 ) -> ImportReport:
     """Import every source of the source list into ``engine``'s database under its import lock.
 
+    An import that verified every source is then reported (``shiro_mlops.raw_import.success_report``).
+
     Parameters
     ----------
     objects : ObjectSource
@@ -158,7 +161,8 @@ def import_raw_responses(
     look_back : timedelta
         How far before a source's import watermark an ordinary listing starts.
     time_limit : timedelta | None
-        Stop this long after the call, waiting for the lock included.
+        Stop this long after the call, waiting for the lock and sending the success signal
+        included.
     clock : Callable[[], datetime]
         Taiwan-local now, for import times and states.
     monotonic, sleep
@@ -200,10 +204,12 @@ def import_raw_responses(
             look_back=look_back,
             objects_per_transaction=objects_per_transaction,
         )
-        return ImportReport(
+        report = ImportReport(
             lock_acquired=True,
             sources=tuple(run.import_source(source, records[source.id]) for source in sources),
         )
+    report_import(engine, objects, report, deadline)
+    return report
 
 
 def _in_order(priority: Sequence[str]) -> list[Source]:

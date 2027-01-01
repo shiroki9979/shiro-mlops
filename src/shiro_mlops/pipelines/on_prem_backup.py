@@ -4,6 +4,7 @@ A successful run of this job is a successful backup; the smoke check and ``make 
 rely on that. The one exception is a run in a stack without a backup bucket, which backs up
 nothing and succeeds: only a run that had a bucket carries ``BACKUP_BUCKET_TAG``. A failed
 step fails the run, and the next run takes a new dump, so running it again is always safe.
+On the host a successful backup also sends a success signal, last and without failing the run.
 """
 
 from dagster import (
@@ -19,6 +20,7 @@ from dagster import (
 from shiro_mlops.backup import OnPremBackup
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.core.success_signals import SuccessSignal, send_success_signal
 from shiro_mlops.pipelines.execution_origin import tick_run_key
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與
@@ -41,6 +43,7 @@ def back_up_on_prem_data(context: OpExecutionContext) -> None:
         return
     context.instance.add_run_tags(context.run_id, {BACKUP_BUCKET_TAG: backup.bucket})
     context.log.info(backup.run().summary())
+    send_success_signal(settings, SuccessSignal.BACKUP)
 
 
 @job(

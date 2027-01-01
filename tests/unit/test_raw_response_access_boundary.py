@@ -28,6 +28,8 @@ EXCEPTIONS = {
     "src/shiro_mlops/backup.py",
     # 只上傳預報檢視到它自己的公開 bucket（ADR-0015），不讀任何原始回應。
     "src/shiro_mlops/core/forecast_view_publisher.py",
+    # 只把匯入與備份的成功訊號送到 CloudWatch（ADR-0021 §2.9），不碰 S3。
+    "src/shiro_mlops/core/success_signals.py",
     # 在雲端轉送通知的 Lambda，只以 SSM 讀 Discord webhook 的網址（ADR-0021 §2.9），不碰 S3。
     "src/shiro_mlops/discord/lambda_handler.py",
 }

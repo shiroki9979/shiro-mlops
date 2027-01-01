@@ -119,6 +119,10 @@ class Settings(BaseSettings):
     # (src/shiro_mlops/core/data_layer_s3.py).
     DATA_AWS_ACCESS_KEY_ID: str = ""
     DATA_AWS_SECRET_ACCESS_KEY: SecretStr = SecretStr("")
+    # WHY-NOT(SUCCESS_SIGNALS_ENABLED): its own switch, not derived from the buckets. A second
+    # stack with the host's buckets and key would otherwise signal success while the host is down.
+    SUCCESS_SIGNALS_ENABLED: bool = False
+    """Whether a successful import or backup is reported to CloudWatch (ADR-0021 §2.9)."""
 
     @property
     def ingestion_mode(self) -> IngestionMode:
