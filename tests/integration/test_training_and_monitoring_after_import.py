@@ -1,4 +1,4 @@
-"""Training and monitoring where this stack imports: one refuses unverified data, one reports it (#594)."""
+"""Training and monitoring where this stack imports: one refuses unverified data, one reports it (#594, #657)."""
 
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,13 +21,17 @@ from dagster._core.execution.api import create_execution_plan, execute_run
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.io_managers import get_parquet_io_manager
+from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.pipelines import task_pipelines
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import build_task_pipeline
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.raw_import.status import ImportState, read_import_records
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.monitoring import read_published_report
+from shiro_mlops.tasks.servability import check_servability
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
@@ -92,6 +96,44 @@ def _materialize(repo: TimeSeriesRepository, instance: Any, tmp_path: Path, *ass
             instance=instance,
             raise_on_error=False,
         )
+
+
+PARTS = ("selected", "resumed")
+"""The two ways to execute a part of the training job: select its assets, or redo steps of a run."""
+
+
+def _training_job(repo: TimeSeriesRepository, tmp_path: Path) -> Any:
+    return Definitions(
+        assets=list(_assets(DYNAMIC_HORIZON_FORECAST).values()),
+        jobs=[
+            define_asset_job(
+                NAMES.training_job, selection=AssetSelection.assets(NAMES.features).downstream()
+            )
+        ],
+        resources={
+            "time_series_repo": repo,
+            "io_manager": get_parquet_io_manager(data_dir=tmp_path),
+        },
+        executor=in_process_executor,
+    ).resolve_job_def(NAMES.training_job)
+
+
+def _execute_part(
+    repo: TimeSeriesRepository, instance: Any, tmp_path: Path, part: str, *names: str
+) -> Any:
+    """Execute only ``names`` of the training job, over the table an earlier run's features left."""
+    job = _training_job(repo, tmp_path)
+    tracked = TrackedRun(run_id="run-1", model_version="1")
+    with patch("shiro_mlops.pipelines.task_pipelines.log_training_run", return_value=tracked):
+        if part == "selected":
+            return job.execute_in_process(
+                instance=instance,
+                asset_selection=[AssetKey(name) for name in names],
+                raise_on_error=False,
+            )
+        plan = create_execution_plan(job, step_keys_to_execute=list(names))
+        run = instance.create_run_for_job(job, execution_plan=plan)
+        return execute_run(InMemoryJob(job), run, instance)
 
 
 def _metadata(result: Any, node: str) -> dict[str, Any]:
@@ -223,6 +265,7 @@ def test_a_training_run_imports_once_and_its_monitoring_lists_the_states_it_left
 
     assert result.success
     assert len(importing.calls) == 1
+    assert not [key for key in _metadata(result, NAMES.model) if key.startswith("raw_import")]
     metadata = _metadata(result, NAMES.monitoring)
     assert set(states(metadata).values()) == {"verified"}
     assert "raw_import_attempt_count" not in metadata
@@ -236,30 +279,107 @@ def test_monitoring_alone_imports_even_in_a_part_of_the_training_job(
     repo: TimeSeriesRepository, dagster_instance: Any, tmp_path: Path, importing: ImportingStack
 ) -> None:
     """Selecting or re-executing only the monitoring of a training run reads ingested data anew."""
-    job = Definitions(
-        assets=list(_assets(DYNAMIC_HORIZON_FORECAST).values()),
-        jobs=[
-            define_asset_job(
-                NAMES.training_job, selection=AssetSelection.assets(NAMES.features).downstream()
-            )
-        ],
-        resources={
-            "time_series_repo": repo,
-            "io_manager": get_parquet_io_manager(data_dir=tmp_path),
-        },
-        executor=in_process_executor,
-    ).resolve_job_def(NAMES.training_job)
+    for count, part in enumerate(PARTS, start=1):
+        assert _execute_part(repo, dagster_instance, tmp_path, part, NAMES.monitoring).success
+        assert len(importing.calls) == count
 
-    plan = create_execution_plan(job, step_keys_to_execute=[NAMES.monitoring])
-    resumed = dagster_instance.create_run_for_job(job, execution_plan=plan)
 
-    selected = job.execute_in_process(
-        instance=dagster_instance, asset_selection=[AssetKey(NAMES.monitoring)]
-    )
-    assert selected.success
-    assert len(importing.calls) == 1
-    assert execute_run(InMemoryJob(job), resumed, dagster_instance).success
-    assert len(importing.calls) == 2
+@pytest.fixture
+def training_table(
+    repo: TimeSeriesRepository, dagster_instance: Any, tmp_path: Path, importing: ImportingStack
+) -> None:
+    """The training table of an earlier run, whose import is not counted."""
+    assert _features(repo, dagster_instance, tmp_path, DYNAMIC_HORIZON_FORECAST).success
+    importing.calls.clear()
+
+
+@pytest.mark.usefixtures("training_table")
+@pytest.mark.parametrize("part", PARTS)
+@pytest.mark.parametrize("how", NOT_VERIFIED)
+def test_a_model_without_its_features_is_not_trained_or_judged_on_unverified_data(
+    repo: TimeSeriesRepository,
+    dagster_instance: Any,
+    tmp_path: Path,
+    importing: ImportingStack,
+    isolated_models_dir: Path,
+    how: str,
+    part: str,
+) -> None:
+    importing.fail(repo.engine, OBSERVATIONS, how)
+    stored = sorted(isolated_models_dir.rglob("*"))
+
+    result = _execute_part(repo, dagster_instance, tmp_path, part, NAMES.model, NAMES.monitoring)
+
+    description, metadata = _failure(result)
+    assert f"{OBSERVATIONS}: {how} (" in description
+    assert REGIONS not in description
+    assert states(metadata)[OBSERVATIONS] == how
+    assert metadata["raw_import_attempt_count"] == (4 if how == "unreachable" else 1)
+    assert result.asset_materializations_for_node(NAMES.model) == []
+    assert ServabilityReportStore(repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
+    assert GateVerdictStore(repo.engine).history(DYNAMIC_HORIZON_FORECAST) == ()
+    assert sorted(isolated_models_dir.rglob("*")) == stored
+
+
+@pytest.mark.usefixtures("training_table")
+@pytest.mark.parametrize("part", PARTS)
+def test_a_model_without_its_features_imports_once_before_it_trains(
+    repo: TimeSeriesRepository,
+    dagster_instance: Any,
+    tmp_path: Path,
+    importing: ImportingStack,
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+) -> None:
+    """A source the task does not read is left unverified and changes nothing."""
+    importing.fail(repo.engine, UNITS, "unreachable")
+    fit = task_pipelines.fit_task
+    imports_before_fit: list[int] = []
+
+    def counting_fit(*args: Any) -> Any:
+        imports_before_fit.append(len(importing.calls))
+        return fit(*args)
+
+    monkeypatch.setattr(task_pipelines, "fit_task", counting_fit)
+    before = taiwan_now().date()
+
+    result = _execute_part(repo, dagster_instance, tmp_path, part, NAMES.model, NAMES.monitoring)
+
+    assert result.success
+    assert imports_before_fit == [1]
+    [call] = importing.calls
+    assert call["full_comparison_day"] in {before, taiwan_now().date()}
+    expected = {**dict.fromkeys(SOURCES, "verified"), UNITS: "unreachable"}
+    metadata = _metadata(result, NAMES.model)
+    assert metadata["raw_import_result"] == "verified"
+    assert metadata["raw_import_attempt_count"] == 1
+    assert states(metadata) == expected
+    [verdict] = GateVerdictStore(repo.engine).history(DYNAMIC_HORIZON_FORECAST)
+    assert metadata["gate_verdict_id"] == verdict.id
+    monitored = _metadata(result, NAMES.monitoring)
+    assert states(monitored) == expected
+    assert "raw_import_attempt_count" not in monitored
+    report = read_published_report(settings.monitoring_dir, DYNAMIC_HORIZON_FORECAST)
+    assert report is not None
+    assert {s["source_id"]: s["state"] for s in report["import_status"]} == expected
+    assert report["import_outcome"] is None, "the monitoring itself imported nothing"
+
+
+@pytest.mark.usefixtures("training_table")
+def test_a_model_that_imported_and_is_not_servable_says_both(
+    repo: TimeSeriesRepository,
+    dagster_instance: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(check_servability.__kwdefaults__, "max_total_bytes", 1)
+
+    result = _execute_part(repo, dagster_instance, tmp_path, "selected", NAMES.model)
+
+    _, metadata = _failure(result)
+    assert metadata["servability_rules"]
+    assert metadata["raw_import_result"] == "verified"
+    assert set(states(metadata).values()) == {"verified"}
 
 
 def _monitor(repo: TimeSeriesRepository, instance: Any, tmp_path: Path) -> dict[str, Any]:
