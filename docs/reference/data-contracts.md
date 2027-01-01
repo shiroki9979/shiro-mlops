@@ -667,7 +667,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 ### 7.7 歷史回填（`shiro_mlops.raw_backfill`）
 
-由人執行的程式，把資料庫保存的歷史回應做成本節格式的物件，寫到指定的 bucket 或本機目錄（[ADR-0021 §2.10](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#210-歷史資料與切換)）。**回填物件的內容是重組的，不是來源回傳的原始位元組**：資料庫只存解析後的 JSON、XML 的文字與區域供需的逐列欄位。`content-sha256` 因此是重組內容的雜湊，不能拿來和雲端抓取的物件比對。程式只讀來源資料庫；TimescaleDB 以 `REPEATABLE READ READ ONLY` 的單一交易讀取，檢查與寫入看到的是同一批列。
+由人執行的程式，把資料庫保存的歷史回應做成本節格式的物件，寫到指定的 bucket 或本機目錄（[ADR-0021 §2.10](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#210-歷史資料與切換)）。**回填物件的內容是重組的，不是來源回傳的原始位元組**：資料庫只存解析後的 JSON、XML 的文字與區域供需的逐列欄位。`content-sha256` 因此是重組內容的雜湊，不能拿來和雲端抓取的物件比對。程式以拒絕寫入的連線讀來源資料庫；TimescaleDB 為 `REPEATABLE READ READ ONLY` 的單一交易，檢查與寫入看到的是同一批列。
 
 #### 物件與時刻
 
@@ -702,13 +702,24 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `unusable_time` | 全部 | 取不到 `created_at`（機組為該 slot 沒有機組列，或任一列為 `NULL`），或 `observed_at` 不在整秒上，`slot` 記不下 |
 | `regional_slot_mixed_created_at` | 區域供需 | 各列 `created_at` 不同的 slot |
 | `regional_slot_mixed_source_time` | 區域供需 | 各列 `source_time` 不同的 slot |
-| `unit_row_from_earlier_response` | 機組 | `source_time` 早於同一 slot 最晚者的機組列，header 的回應裡沒有它 |
+| `unit_row_from_earlier_response` | 機組 | header 保存的回應裡沒有的機組列：`source_time` 早於同一 slot 最晚者、`fetched_at` 早於 header，或 header 有 `fetched_at` 而該列沒有 |
+| `unit_row_added_later` | 機組 | `created_at` 晚於同一 slot 最早者的機組列，即同一 slot 重抓時才出現的機組。一個 slot 只有一個物件，重建後它的知悉時間會提前到該 slot 的第一次抓取 |
 | `unit_slot_without_header` | 機組 | 沒有 batch header 的 slot |
 | `observation_without_batch` | 觀測 | `created_at` 對不到任何觀測 batch 的 `created_at` 的測站列 |
 | `forecast_row_without_release` | 鄉鎮預報 | 沒有對應 release 的鄉鎮列 |
+| `forecast_row_from_earlier_response` | 鄉鎮預報 | release 保存的回應裡沒有的鄉鎮列：`fetched_at` 早於其 release，或行政區列在 release 的 `missing_geocodes` |
 | `forecast_row_added_later` | 鄉鎮預報 | `created_at` 為空或晚於其 release 的鄉鎮列 |
 
-盤點只看列與 header 的對應，不重新解析內容。同一版本重抓時少了某個行政區，或同一 slot 重抓時少了某部機組而 `source_time` 相同，留下的舊列不會被盤點列出，要由匯入後的逐表比對發現。
+同時符合兩項的機組列或鄉鎮列只計入表中較前的一項。
+
+**重抓後消失的列**：header 與 release 只保存最後一份回應，之前的回應才有的列無法重建。每次寫入都會更新回應中每一列的 `fetched_at`，值沒變也一樣；較早抓取的回應晚到時，header 與列都保留較晚的時刻（§3 擷取資料表的寫入規則）。`fetched_at` 較早的列因此不在 header 保存的回應裡。
+
+盤點只看列與 header 的對應，不重新解析內容，以下情形看不出來：
+
+- **沒有 `fetched_at` 的列**（遷移 `0013_add_row_fetch_times` 之前寫入，之後沒有再抓到）：同一 slot 少了某部機組而 `source_time` 相同，且 header 也沒有 `fetched_at`；或行政區還在，只少了部分有效時間。
+- **解析結果和當時不同**：設定移除了鄉鎮或測站，或解析器改過。
+
+這些列要由匯入後的切換模式逐表比對（§10.1）發現，而比對只涵蓋 `--before` 之前首次保存的列。落在範圍之後的，沒有任何檢查會列出：並行檢查只比對 slot 與版本是否存在，以及兩邊都有的列。
 
 盤點的結果型別是 `shiro_mlops.raw_backfill.audit` 的 `Audit`：`passed`、逐來源逐項的 `counts`，以及帶有問題鍵的 `problems`。
 
@@ -730,7 +741,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 | 選項 | 適用 | 說明 |
 | :--- | :--- | :--- |
-| `--database <URI>` | 全部 | 來源資料庫，預設為設定的 TimescaleDB |
+| `--database <URI>` | 全部 | 來源資料庫，預設為設定的 TimescaleDB。SQLite 檔案不存在時視為用法錯誤，不建立它 |
 | `--all-rows` | 全部 | 列出每個有問題的鍵；預設每項只列前 10 個 |
 | `--include-refetched-forecasts` | `preview`、`upload` | 納入仍在重抓的預報版本 |
 | `--bucket <名稱>`、`--output-dir <目錄>` | `upload` | 目的地，必須且只能給一個；不從 `Settings` 取預設值 |
@@ -857,6 +868,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 - **schema 遷移紀錄**：兩邊的 `schema_migration` 不同時拒絕執行，並列出各自多出的遷移。
 - **值的比較與資料庫種類無關**：時間比較同一個瞬間；JSON 比較解析後的內容，不受鍵的順序與數字寫法影響；空值只等於空值，JSON 的 `null` 不等於 SQL `NULL`。所有欄位都由 schema 讀出，遷移新增的欄位自動納入。
 - **記憶體**：兩邊依同一個順序串流對齊，用量不隨列數成長。
+- **沒有比對到資料就是失敗**：八張擷取資料表在兩邊都沒有任何列（匯入帳本不算），或基準在期間內沒有首次保存任何項目時，即使沒有差異也判為失敗，並說明原因。個別的資料表或來源為 0 時不算失敗，只標示 `NO ROWS COMPARED`、`NOTHING CHECKED` 或 `NOTHING COMPARED`；它沒有被驗證，由執行的人確認是否合理。
 
 ### 10.1 逐表比對
 
@@ -911,6 +923,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
   - 同一個來源時間有多列時，所有列的值都要相同；來源在同一時間下改過值時因此會失敗。
 - **只在受檢一側**：受檢在期間內首次保存、基準完全沒有的項目，只輸出筆數，不算失敗。
 - 沒有 `created_at` 的列視為在期間內。
+- **不涵蓋**：slot 或版本兩邊都有，而受檢少了其中某部機組、區域或鄉鎮列時，不會回報。
 
 ### 10.3 指令
 
@@ -924,6 +937,6 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `--before <時刻>` | `tables` | 範圍；不給時比對全部 |
 | `--start <時刻>`、`--end <時刻>` | `parallel` | 必填，期間的起訖 |
 
-- **時刻**：ISO 8601；沒有時差時視為台灣本地時間。
-- **結束碼**：沒有任何失敗時為 0；有失敗、遷移紀錄不同或資料庫讀不到時為 1；用法錯誤為 2。
+- **時刻**：ISO 8601；沒有時差時視為台灣本地時間。輸出的時刻一律為台灣時間並帶時差，例如 `2026-12-20T09:00:00+08:00`。
+- **結束碼**：沒有任何失敗時為 0；有失敗、沒有比對到資料、遷移紀錄不同，或資料庫讀不到、途中出錯時為 1；用法錯誤（包括 SQLite 檔案不存在）為 2。資料庫的錯誤只印種類。
 - 輸出不含資料庫密碼、`raw_payload` 的內容與其他欄位的值。
