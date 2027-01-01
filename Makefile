@@ -28,7 +28,7 @@ help:
 	@echo "  make compare-reports BASE=<commit> Run the gate scenarios with the code and task configs of <commit> and of the working tree, and list every report value that differs (ARGS=\"--every-hour | --only <scenario>\")"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
-	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core"
+	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core; the summary lists failures, errors and skip reasons"
 	@echo "  make lint          Check code style and lint with ruff"
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
@@ -85,9 +85,10 @@ mlflow:
 
 # -n auto 依實體核心數開 worker，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
 # 每個 worker 的數學函式庫只開一條執行緒，由 tests/conftest.py 設定。
+# -q 也會縮短斷言失敗的差異，verbosity_assertions=1 保留與 -v 相同的內容；寫進 pyproject.toml 會讓 -vv 失效。
 test:
 	uv run --no-project python scripts/run_exclusive.py "$(TEST_LOCK)" -- \
-		uv run pytest tests/ -v -n auto --dist worksteal
+		uv run pytest tests/ -q -o verbosity_assertions=1 -n auto --dist worksteal
 
 lint:
 	uv run ruff check .
