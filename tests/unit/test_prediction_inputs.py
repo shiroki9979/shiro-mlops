@@ -5,13 +5,13 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
+from shiro_mlops.contracts.task_type import HistoryCoverage, InputRequirements, WeatherInput
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     WeatherUnavailableError,
     admit_prediction_inputs,
     require_load_coverage,
 )
-from shiro_mlops.tasks.types.base import HistoryCoverage, InputRequirements, WeatherInput
 
 ANCHOR = pd.Timestamp("2026-11-20 12:00")
 LOOKBACK_HOURS = 6

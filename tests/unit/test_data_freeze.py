@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from shiro_mlops import freeze as freeze_module
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
@@ -40,7 +41,6 @@ from shiro_mlops.tasks.runner import (
     load_training_data,
     predict_task,
 )
-from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     FIXTURE_FETCHED_AT,
     canonical_observation_batch,

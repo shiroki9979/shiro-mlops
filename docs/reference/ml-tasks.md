@@ -5,7 +5,27 @@
 
 ---
 
-> 依 [ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md) 與 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。程式位於 `src/shiro_mlops/tasks/`；任務設定在 repo 根目錄的 `tasks/`，不隨映像發布。
+> 依 [ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md) 與 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。契約在 `src/shiro_mlops/contracts/`，任務類型在 `src/shiro_mlops/task_types/`，其餘 ML 任務流程仍在 `src/shiro_mlops/tasks/`；任務設定在 repo 根目錄的 `tasks/`，不隨映像發布。
+
+## 套件分層
+
+平台程式分成三層，相依只往契約走，由 `tests/unit/test_task_type_import_boundary.py` 掃描直接 import 強制。規則只管 `src/`；`lab/` 與 `tests/` 仍可直接 import 特定任務類型。
+
+| 層 | 套件 | 內容 |
+| :--- | :--- | :--- |
+| 契約 | `contracts/` | 宣告、輸入目錄、輸出契約、`TaskType` 介面與它的資料型別、特徵詞彙 |
+| 任務類型 | `task_types/` | 三個任務類型、共用的 LightGBM helper 與 registry |
+| ML 任務流程 | `tasks/` | 任務設定、已部署任務、runner、評估閘門、模型版本與存放、可服務檢查、reconciler、監控、保留等 |
+
+特徵轉換（`features/transformers.py`）與評估函式（`models/evaluator.py`）留在原處，不屬於任何一層；任務類型可以 import 它們。
+
+三條規則：
+
+1. `contracts` 不 import `task_types` 或 `tasks`。
+2. `task_types` 只 import `contracts`、特徵轉換、評估函式，以及 `core` 的常數與時間工具。任務類型不 import 資料層、SQLAlchemy、Dagster、Feast。
+3. 除了 registry，`src/` 沒有模組 import 特定任務類型的模組。
+
+列名的例外只有兩處：registry import 三個任務類型；輸入目錄 import 氣象代表點目錄（資料層）。輸出契約仍不得 import 資料層。
 
 ## 1. 任務設定 Schema（`tasks/<task_id>.toml`）
 
@@ -60,9 +80,9 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 新任務類型需要的套件加進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊因此改變，主機更新指令（`make host-update`）重建映像。API 與 Dagster 共用同一份相依，因為兩邊都要載入同一批成品。
 
-## 2. 任務類型介面（`tasks/types/`）
+## 2. 任務類型介面（`task_types/`）
 
-任務類型為純計算 adapter，不接觸 repository；以 `tasks/types/__init__.py` 的明確 registry（`TASK_TYPES`、`get_task_type(name)`）依名稱對應。這個 registry 只把任務類型名稱對應到程式，與 MLflow Model Registry 無關，不記錄模型版本。
+任務類型為純計算 adapter，不接觸 repository；介面與資料型別在 `contracts/task_type.py`，以 `task_types/__init__.py` 的明確 registry（`TASK_TYPES`、`get_task_type(name)`）依名稱對應。這個 registry 只把任務類型名稱對應到程式，與 MLflow Model Registry 無關，不記錄模型版本。
 
 任務類型與 MLflow 的 flavor 只部分對應：flavor 只規定模型的保存與載入慣例，任務類型另承載特徵與標籤建構、估計器、訓練、評估指標、推論與輸出（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。
 
@@ -266,7 +286,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
   - `check_handoff(task, sha256, *, source_revision_on_dev) -> ServabilityReport`：交付包的可服務檢查，含祖先規則（§10.2）；不寫紀錄。
   - `directory(task_id, sha256, provenance) -> Path`：一份模型依出處種類的存放位置，不論目錄是否存在，只供給人看的訊息使用。
 
-## 5. 輸出契約（`tasks/output_contracts.py`）
+## 5. 輸出契約（`contracts/output_contracts.py`）
 
 輸出契約是 ML 任務對下游承諾的產出，也是 ML 任務的身分（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)）。同一個 ML 任務的每一份模型，不論任務類型，都以同一個契約的規則產出回應、評分與判定健康。registry 為 `OUTPUT_CONTRACTS` 與 `get_output_contract(name)`（未知名稱拋 `UnknownOutputContractError`）；模組與任務類型同受匯入邊界約束，不讀資料層。
 
@@ -306,7 +326,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 異常旗標在輸入層注入合成異常，讓評估閘門以任何任務類型的模型產出 `score` 所需的判定：`ANOMALY_FLAG.inject(load_history, kind)` 回傳依時間排序的負載歷史，只改最後一個 `injection_hours = 24` 小時：`sudden_drop` 將最後 6 小時降 20%、`pattern_swap` 將最後 24 小時循環位移 12 小時、`level_shift` 將最後 24 小時升 10%；未知的 `kind` 拋 `ValueError`。`unsupervised_reconstruction` 訓練時的評估仍在特徵列上注入（§2），兩者的幅度相同。
 
-## 6. 成品與宣告（`tasks/artifact.py`、`tasks/declaration.py`）
+## 6. 成品與宣告（`tasks/artifact.py`、`contracts/declaration.py`）
 
 成品是一個模型目錄：一份宣告檔 `declaration.json` 加上任務類型的原生模型檔（[ADR-0019 §2.1](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#21-成品一個目錄加一份宣告)）。平台訓練的結果與研究空間的模型交付包是同一種格式，只以出處種類區分。成品的身分是模型目錄的 SHA-256（§4 的 `model_directory_sha256`）。宣告只含資料，不含程式或預先算好的特徵。
 
@@ -345,7 +365,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 三份清單都採「名稱即契約，只增不改」：名稱一旦被平台存放的成品引用，語意就不再改；改語意用新名稱（[三層形狀契約說明](../explanation/three-layer-handoff-shape-contract.md)）。
 
-- **特徵詞彙**（`features/vocabulary.py` 的 `FEATURE_KINDS`；`feature_params(kind, params)` 以種類的 schema 驗證參數，未知種類拋 `UnknownFeatureKindError`）：
+- **特徵詞彙**（`contracts/vocabulary.py` 的 `FEATURE_KINDS`；`feature_params(kind, params)` 以種類的 schema 驗證參數，未知種類拋 `UnknownFeatureKindError`）：
 
 | 種類 | 參數 | 意義（欄位名稱同 `features/transformers.py`） |
 | :--- | :--- | :--- |
@@ -364,7 +384,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `weekend_window` | — | `is_weekend_t-<k>`：時間窗內每小時是否為週末 |
 | `window_end_cycle` | — | 時間窗結束小時的 `hour_sin`、`hour_cos`、`dayofweek_sin`、`dayofweek_cos` |
 
-- **輸入目錄**（`tasks/input_catalog.py`）：序列 `SERIES`（`hourly_actual_load` × `nationwide`）、天氣欄位 `WEATHER_FIELDS`（`temperature`、`relative_humidity`，即整條 serving 路徑都有降級的欄位）、代表點 `reference_points()`（CWA 擷取目錄 `CWA_LOCATION_ALLOWLIST`）、天氣模式 `WeatherInput`（`forecast`、`observed`）、日曆 `CALENDARS`（`taiwan_holidays`）。
+- **輸入目錄**（`contracts/input_catalog.py`）：序列 `SERIES`（`hourly_actual_load` × `nationwide`）、天氣欄位 `WEATHER_FIELDS`（`temperature`、`relative_humidity`，即整條 serving 路徑都有降級的欄位）、代表點 `reference_points()`（CWA 擷取目錄 `CWA_LOCATION_ALLOWLIST`）、天氣模式 `WeatherInput`（`forecast`、`observed`）、日曆 `CALENDARS`（`taiwan_holidays`）。
 - **輸出契約**：§5。
 
 部署注意：沒有宣告（`declaration.json`）的模型不接軌（§4），三個任務類型（動態視界預報、高負載預警、用電型態異常偵測）皆然；該任務沒有生效紀錄，API 回報未訓練、已發布預報不發布，要由平台訓練一次才有成品。生效紀錄指到沒有宣告的模型時，可服務檢查不通過，API 啟動失敗。
@@ -422,7 +442,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `np.load(..., allow_pickle=False)` | `.npz` |
 | `lgb.Booster(model_file=...)` | LightGBM 文字格式 `model.txt` |
 
-- **靜態**（`tests/unit/test_model_persistence_boundary.py`）：以 AST 限定 `src/shiro_mlops/tasks/types/` 只能經上表讀檔，攔下 `open`、`pickle`、`joblib`、`torch.load`、`pd.read_*` 等其他讀取；並攔下 `src/` 經 MLflow flavor 的 `log_model`／`load_model` 保存或載入模型。`src/` 的每個 `np.load` 都須明寫 `allow_pickle=False`。
+- **靜態**（`tests/unit/test_model_persistence_boundary.py`）：以 AST 限定 `src/shiro_mlops/task_types/` 只能經上表讀檔，攔下 `open`、`pickle`、`joblib`、`torch.load`、`pd.read_*` 等其他讀取；並攔下 `src/` 經 MLflow flavor 的 `log_model`／`load_model` 保存或載入模型。`src/` 的每個 `np.load` 都須明寫 `allow_pickle=False`。
 - **執行期**（`tests/unit/test_task_type_conformance.py`）：載入成品期間以 `sys.addaudithook` 攔截 `pickle.find_class`。正式行程不裝 audit hook。
 - 兩道測試都不掃 `lab/`，各有一個會被攔下的反例。
 

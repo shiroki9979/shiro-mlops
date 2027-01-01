@@ -23,6 +23,7 @@ from datetime import datetime
 
 from dagster import DagsterInstance
 
+from shiro_mlops.contracts.output_contracts import PREDICTION_COL
 from shiro_mlops.core.constants import DATETIME_COL, MAX_HORIZON_HOURS
 from shiro_mlops.data.issued_forecast import (
     ImportAtIssue,
@@ -43,7 +44,6 @@ from shiro_mlops.tasks.runner import (
     TaskRuntime,
     predict_task,
 )
-from shiro_mlops.tasks.types.recursive_regression import PREDICTION_COL
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): 排程名稱由
 # smoke_check.ISSUED_FORECAST_SCHEDULES 重述為部署契約（文件第 6 項）

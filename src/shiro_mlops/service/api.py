@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, create_model
 from starlette.responses import JSONResponse
 
 from shiro_mlops import __version__
+from shiro_mlops.contracts.output_contracts import get_output_contract
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import DATETIME_COL, DEFAULT_HORIZON_HOURS, MAX_HORIZON_HOURS
 from shiro_mlops.core.datetime_utils import taiwan_now
@@ -46,7 +47,6 @@ from shiro_mlops.tasks.deployed import (
 )
 from shiro_mlops.tasks.model_versions import open_model_versions
 from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
 from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 

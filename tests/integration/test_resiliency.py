@@ -9,6 +9,7 @@ import pytest
 from dagster import Definitions, RetryPolicy, define_asset_job
 from fastapi.testclient import TestClient
 
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.data.cwa_client import (
     CWAClient,
     CWAForecastRelease,
@@ -30,7 +31,6 @@ from shiro_mlops.pipelines.schedules import (
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.served_tasks import Loaded, ServedTasks
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     FixtureCWASource,
     insert_legacy_load_row,

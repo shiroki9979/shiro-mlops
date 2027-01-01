@@ -1,7 +1,7 @@
 # API 介面規格 (REST Interface)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -138,7 +138,7 @@
 - **請求 Body**：`horizon_hours`（整數 1–168，預設 24）；不接受 `location`。語意依任務的天氣輸入而定：
   - 預報天氣任務（`FORECAST`）：負載起點之後預測的小時數（預測視界）。
   - 觀測天氣任務（`OBSERVED`）：評分最近幾個時間窗結束小時，由負載起點往回算，即結束小時落在 `(anchor - horizon_hours, anchor]`；不預測未來。資料有缺口的時間窗不評分，因此回傳筆數可能少於 `horizon_hours`，但不以常數補值。
-- **回應 Body**：共通欄位 `status`（固定為 `success`）、`task_id`、`task_type`、`output_contract`（任務設定指名的輸出契約）、`subject`、`mode`（required 的 `ForecastMode` enum，同 §3）、`model_sha256`（做出這次預測的模型，同 §3），以及 `predictions`；`predictions` 的 item schema 由任務的輸出契約決定（[ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)）：契約的欄位加上固定形狀的 `inputs` 物件（§3），每個 item 都有 `inputs`，觀測天氣任務亦同。OpenAPI 以每個任務的 `<TaskId>TaskPredictionResponse` 逐一描述，以 `task_id` 常數區分；item 為輸出契約的 `<OutputContract>PredictionItem`（`LoadCurvePredictionItem`、`HighLoadAlertPredictionItem`、`AnomalyFlagPredictionItem`），同一契約的任務共用。回應模型於建構時驗證，端點不再以聯集重驗。
+- **回應 Body**：共通欄位 `status`（固定為 `success`）、`task_id`、`task_type`、`output_contract`（任務設定指名的輸出契約）、`subject`、`mode`（required 的 `ForecastMode` enum，同 §3）、`model_sha256`（做出這次預測的模型，同 §3），以及 `predictions`；`predictions` 的 item schema 由任務的輸出契約決定（[ML 任務設定 §5](ml-tasks.md#5-輸出契約contractsoutput_contractspy)）：契約的欄位加上固定形狀的 `inputs` 物件（§3），每個 item 都有 `inputs`，觀測天氣任務亦同。OpenAPI 以每個任務的 `<TaskId>TaskPredictionResponse` 逐一描述，以 `task_id` 常數區分；item 為輸出契約的 `<OutputContract>PredictionItem`（`LoadCurvePredictionItem`、`HighLoadAlertPredictionItem`、`AnomalyFlagPredictionItem`），同一契約的任務共用。回應模型於建構時驗證，端點不再以聯集重驗。
 - **Item 組成**：runner 回傳的預測列與 `inputs` 依位置一一對應合併後，以輸出契約的 item 驗證；`datetime` 以字串輸出（`YYYY-MM-DD HH:MM:SS`）。觀測天氣任務的 `inputs` 由 runner 對齊至被評分的結束小時（該小時以前最新一筆測站觀測，每個代表點的 `source` 為 `station_observation`、`observed_at` 為觀測小時），因此依位置合併的契約同樣成立。
 - **錯誤對應**：
 

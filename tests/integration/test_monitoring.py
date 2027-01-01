@@ -17,6 +17,9 @@ import pandas as pd
 import pytest
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.contracts.output_contracts import HealthStatus
+from shiro_mlops.contracts.task_type import PredictionData
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
@@ -25,7 +28,6 @@ from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadS
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
 from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import LoadedModel, ModelNotStoredError
@@ -42,13 +44,11 @@ from shiro_mlops.tasks.monitoring import (
     WarningSource,
     monitor_serving,
 )
-from shiro_mlops.tasks.output_contracts import HealthStatus
 from shiro_mlops.tasks.reconciler import Reconciliation
 from shiro_mlops.tasks.runner import TaskRuntime
 from shiro_mlops.tasks.servability import ServabilityRule
 from shiro_mlops.tasks.serving_state import ServingState
 from shiro_mlops.tasks.task_model_versions import TaskModelVersions
-from shiro_mlops.tasks.types.base import PredictionData
 from tests.helpers import (
     canonical_observation_batch,
     gate_verdict,

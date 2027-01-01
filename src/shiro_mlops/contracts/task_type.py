@@ -18,14 +18,13 @@ from typing import TYPE_CHECKING, ClassVar, Protocol, TypeVar, runtime_checkable
 import pandas as pd
 from pydantic import BaseModel
 
-from shiro_mlops.core.constants import DATETIME_COL
-from shiro_mlops.features.vocabulary import feature_params
-
 # WHY-NOT(WeatherInput): 天氣模式屬於輸入目錄；此處重新匯出，沿用既有的匯入路徑。
-from shiro_mlops.tasks.input_catalog import WeatherInput as WeatherInput
+from shiro_mlops.contracts.input_catalog import WeatherInput as WeatherInput
+from shiro_mlops.contracts.vocabulary import feature_params
+from shiro_mlops.core.constants import DATETIME_COL
 
 if TYPE_CHECKING:
-    from shiro_mlops.tasks.declaration import Declaration, ModelRecipe
+    from shiro_mlops.contracts.declaration import Declaration, ModelRecipe
 
 P = TypeVar("P", bound=BaseModel)
 
@@ -160,7 +159,7 @@ def require_declared_weather(
 class TaskType(Protocol[P]):
     """How one family of tasks builds features, trains and predicts.
 
-    ``output_contracts`` names the output contracts (``src/shiro_mlops/tasks/output_contracts.py``)
+    ``output_contracts`` names the output contracts (``src/shiro_mlops/contracts/output_contracts.py``)
     whose fields its predictions carry; the contract, not the task type, scores
     them and judges health, so the metrics ``train`` reports are diagnostics the
     contract's health rule reads by name. ``requirements`` derives the inputs of
@@ -168,7 +167,7 @@ class TaskType(Protocol[P]):
 
     Its models are artifacts: a declaration beside native model files.
     ``feature_kinds`` names the kinds of the feature vocabulary
-    (``src/shiro_mlops/features/vocabulary.py``) it can interpret; ``task_type_params_model`` is the
+    (``src/shiro_mlops/contracts/vocabulary.py``) it can interpret; ``task_type_params_model`` is the
     schema of the declaration's ``task_type_params``; ``artifact_files`` names the
     native files its artifacts may hold beside ``declaration.json``, and the
     servability check rejects any other file. Its inference is decided by the

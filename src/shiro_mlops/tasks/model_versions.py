@@ -42,6 +42,7 @@ from pathlib import Path
 
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import Declaration
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.activation_store import (
     Activation,
@@ -53,7 +54,6 @@ from shiro_mlops.data.activation_store import (
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.declaration import Declaration
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.model_store import LoadedModel, ModelStore, SavedModel
 from shiro_mlops.tasks.model_store import ModelLoadError as ModelLoadError

@@ -149,5 +149,5 @@ M11 之前的程式把形狀分散在三個地方，而且彼此牽連：
 
 - 成品的格式、宣告的內容、可服務檢查與任務設定的位置：[ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。
 - 成品怎麼成為現役模型（評估閘門、釘選、退回、保留份數）：[ADR-0020](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。
-- 宣告的欄位與可服務檢查的規則代碼：[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查tasksservabilitypy)。
+- 宣告的欄位與可服務檢查的規則代碼：[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpycontractsdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查tasksservabilitypy)。
 - 訓練是否改用預報天氣、全新資料來源的擷取，不在 M11 範圍內。

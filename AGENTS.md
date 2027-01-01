@@ -13,7 +13,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - [rest-api.md](docs/reference/rest-api.md): REST contracts.
   - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation.
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
-  - [ml-tasks.md](docs/reference/ml-tasks.md): task config schema, task types, runner, model store.
+  - [ml-tasks.md](docs/reference/ml-tasks.md): task config schema, contracts, task types, runner, model store.
   - [frontend-locale.md](docs/reference/frontend-locale.md): frontend locale and formatting.
   - [lab.md](docs/reference/lab.md): `lab/` data freeze, backtest, hand-off and report contracts.
   - [forecast-view-hosting.md](docs/reference/forecast-view-hosting.md): S3 + CloudFront hosting of the Forecast View.

@@ -1,6 +1,6 @@
 """Writing and reading artifacts: a declaration beside a task type's native model files.
 
-The format has one definition, here and in ``src/shiro_mlops/tasks/declaration.py`` (ADR-0019 §2.2).
+The format has one definition, here and in ``src/shiro_mlops/contracts/declaration.py`` (ADR-0019 §2.2).
 Platform training (``platform_artifact``) and research hand-offs
 (``write_handoff_artifact``) both build the declaration through this module, which
 takes the training cutoff from the training data itself: the last fitted target hour
@@ -23,11 +23,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
-from shiro_mlops.data.cwa_client import resolve_cwa_location
-from shiro_mlops.deployment.git_checkout import GitCheckout
-from shiro_mlops.tasks import input_catalog
-from shiro_mlops.tasks.declaration import (
+from shiro_mlops.contracts import input_catalog
+from shiro_mlops.contracts.declaration import (
     DECLARATION_FILE,
     FORMAT_VERSION,
     Declaration,
@@ -39,20 +36,23 @@ from shiro_mlops.tasks.declaration import (
     PlatformProvenance,
     Provenance,
 )
-from shiro_mlops.tasks.definition import (
-    TaskDefinition,
-    WeatherSpec,
-    WeightedReferencePoint,
-    require_training,
-)
-from shiro_mlops.tasks.output_contracts import get_output_contract
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import (
+from shiro_mlops.contracts.output_contracts import get_output_contract
+from shiro_mlops.contracts.task_type import (
     DeclaredTaskModel,
     InputRequirements,
     PredictionData,
     TaskModel,
     TrainingData,
+)
+from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
+from shiro_mlops.data.cwa_client import resolve_cwa_location
+from shiro_mlops.deployment.git_checkout import GitCheckout
+from shiro_mlops.task_types import get_task_type
+from shiro_mlops.tasks.definition import (
+    TaskDefinition,
+    WeatherSpec,
+    WeightedReferencePoint,
+    require_training,
 )
 
 

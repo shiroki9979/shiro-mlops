@@ -17,6 +17,7 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import MAX_HORIZON_HOURS
 from shiro_mlops.data.activation_store import ActivationStore, RecordedActivation
@@ -45,7 +46,6 @@ from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskErro
 from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
 from shiro_mlops.tasks.serving_state import ServingStateError
-from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     ModelHost,
     activate,

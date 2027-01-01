@@ -11,6 +11,12 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from shiro_mlops.contracts.declaration import (
+    DECLARATION_FILE,
+    HandoffProvenance,
+    PlatformProvenance,
+)
+from shiro_mlops.contracts.task_type import PredictionData, TrainingData
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.tasks.artifact import (
     DeclaredModel,
@@ -21,7 +27,6 @@ from shiro_mlops.tasks.artifact import (
     serving_inputs,
     write_handoff_artifact,
 )
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, HandoffProvenance, PlatformProvenance
 from shiro_mlops.tasks.definition import replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import (
@@ -30,7 +35,6 @@ from shiro_mlops.tasks.model_store import (
     save_model,
 )
 from shiro_mlops.tasks.runner import fit_task
-from shiro_mlops.tasks.types.base import PredictionData, TrainingData
 from tests.helpers import hourly_load_with_weather
 
 FIXTURES_DIR = Path(__file__).parents[1] / "fixtures"

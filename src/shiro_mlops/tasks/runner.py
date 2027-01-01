@@ -20,6 +20,13 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from shiro_mlops.contracts.task_type import (
+    PredictionData,
+    TaskModel,
+    Trained,
+    TrainingData,
+    WeatherInput,
+)
 from shiro_mlops.core.constants import (
     DATETIME_COL,
     LOAD_MW_COL,
@@ -36,6 +43,7 @@ from shiro_mlops.data.weather_resolution import (
     WeatherValueSource,
     resolve_weather,
 )
+from shiro_mlops.task_types import get_task_type
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
 from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
 from shiro_mlops.tasks.definition import TaskDefinition, WeatherSpec, require_training
@@ -50,14 +58,6 @@ from shiro_mlops.tasks.prediction_inputs import (
     WeatherUnavailableError,
     admit_prediction_inputs,
     require_load_coverage,
-)
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import (
-    PredictionData,
-    TaskModel,
-    Trained,
-    TrainingData,
-    WeatherInput,
 )
 from shiro_mlops.tasks.weighted_weather import (
     HourInputs,

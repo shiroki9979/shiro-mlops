@@ -1,7 +1,7 @@
 """The static half of the trust boundary: model files are read only by allowed loaders.
 
 ADR-0010 and ADR-0020 §2.7: an artifact is untrusted bytes, so the task types under
-``src/shiro_mlops/tasks/types/`` read files only through the allowed loader calls
+``src/shiro_mlops/task_types/`` read files only through the allowed loader calls
 ``json.loads``, ``np.load(..., allow_pickle=False)`` and
 ``lgb.Booster(model_file=...)``; a path's ``read_text``/``read_bytes`` may only feed
 ``json.loads`` directly. Nothing in ``src/`` persists models through an MLflow
@@ -18,7 +18,7 @@ import pytest
 
 from tests.source_scan import SRC_DIR, scan_sources
 
-TASK_TYPES_DIR = SRC_DIR / "shiro_mlops" / "tasks" / "types"
+TASK_TYPES_DIR = SRC_DIR / "shiro_mlops" / "task_types"
 
 _PATH = "<path>"
 _BUILTIN = "<builtin>"

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
+from shiro_mlops.contracts.task_type import TaskModel, TrainingData
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
@@ -27,6 +28,7 @@ from shiro_mlops.service.served_tasks import (
     ServedTasks,
     StartupLoadError,
 )
+from shiro_mlops.task_types import get_task_type
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
@@ -37,8 +39,6 @@ from shiro_mlops.tasks.runner import (
     TaskRuntime,
     WeatherUnavailableError,
 )
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
     ModelHost,
     activate,

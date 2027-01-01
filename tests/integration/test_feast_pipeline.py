@@ -9,6 +9,7 @@ from dagster import AssetKey, build_asset_context, build_output_context, materia
 from feast import FeatureStore
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.task_type import TrainingData
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager
 from shiro_mlops.data.activation_store import ActivationStore
@@ -30,7 +31,6 @@ from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_p
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.runner import load_training_data
-from shiro_mlops.tasks.types.base import TrainingData
 from tests.helpers import (
     FixtureCWASource,
     canonical_observation_batch,

@@ -1415,8 +1415,8 @@ def test_lab_code_is_checked_for_data_access_but_its_tests_and_src_are_not() -> 
 @pytest.mark.parametrize(
     "source",
     [
-        "from shiro_mlops.tasks.declaration import Declaration\n",
-        "import shiro_mlops.tasks.declaration\n",
+        "from shiro_mlops.contracts.declaration import Declaration\n",
+        "import shiro_mlops.contracts.declaration\n",
         "trained.model.save(directory)\n",
         "save_model(root, task.task_id, declared)\n",
         "from shiro_mlops.tasks.model_store import store_directory\n",

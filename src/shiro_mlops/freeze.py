@@ -26,6 +26,7 @@ from urllib.parse import quote
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
 
+from shiro_mlops.contracts.input_catalog import WeatherInput
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.datetime_utils import taiwan_now
@@ -40,7 +41,6 @@ from shiro_mlops.raw_import.run_start import UnverifiedSource, import_at_run_sta
 from shiro_mlops.raw_import.status import read_import_records
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
 from shiro_mlops.tasks.ingested_sources import sources_of_inputs
-from shiro_mlops.tasks.input_catalog import WeatherInput
 from shiro_mlops.tasks.runner import TaskRuntime
 
 FROZEN_TABLES = (

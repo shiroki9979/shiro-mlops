@@ -9,14 +9,14 @@ from collections.abc import Iterable, Mapping
 import pandas as pd
 import pytest
 
-from shiro_mlops.tasks.gate import PairSufficiency, pair_sufficiency
-from shiro_mlops.tasks.output_contracts import (
+from shiro_mlops.contracts.output_contracts import (
     ANOMALY_FLAG,
     LOAD_CURVE,
     ORIGIN_COL,
     AnomalyFlag,
     LoadCurve,
 )
+from shiro_mlops.tasks.gate import PairSufficiency, pair_sufficiency
 
 WHOLE_WINDOW = range(1, 9)
 """November days with one origin each: one more than the 7 every lead hour needs."""

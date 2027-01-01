@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE
 from shiro_mlops.data.activation_store import (
     Activation,
     ActivationBasis,
@@ -21,7 +22,6 @@ from shiro_mlops.data.activation_store import (
     Provenance,
 )
 from shiro_mlops.tasks import model_store
-from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import (
     ModelNotStoredError,

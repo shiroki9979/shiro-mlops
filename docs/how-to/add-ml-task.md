@@ -1,16 +1,16 @@
 # 如何新增 ML 任務
 
 > - Created: 2026-12-01
-> - Last Updated: 2026-12-02
+> - Last Updated: 2027-01-01
 
-平台維護者可依本指南，沿用已註冊的任務類型新增一個 ML 任務：只新增一份任務設定與一份期望狀態檔，不改 `src/`，也不重建映像。任務設定的欄位與驗證規則見 [ML 任務 §1](../reference/ml-tasks.md#1-任務設定-schemataskstask_idtoml)，生成的資產與排程見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。需要新的任務類型時，要先以 PR 把任務類型加進 `src/shiro_mlops/tasks/types/`，不適用本指南。
+平台維護者可依本指南，沿用已註冊的任務類型新增一個 ML 任務：只新增一份任務設定與一份期望狀態檔，不改 `src/`，也不重建映像。任務設定的欄位與驗證規則見 [ML 任務 §1](../reference/ml-tasks.md#1-任務設定-schemataskstask_idtoml)，生成的資產與排程見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。需要新的任務類型時，要先以 PR 把任務類型加進 `src/shiro_mlops/task_types/`，不適用本指南。
 
 ---
 
 ## 1. 前置需求
 
 - 地端 Docker Compose Stack 已依[如何啟動完整地端環境](run-full-local-stack.md)啟動，API 與 Dagster 執行的是掛載到 `/workspace` 的這份工作樹。
-- 要沿用的任務類型已在 [ML 任務 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes) 列出。
+- 要沿用的任務類型已在 [ML 任務 §2](../reference/ml-tasks.md#2-任務類型介面task_types) 列出。
 
 ## 2. 新增任務設定
 

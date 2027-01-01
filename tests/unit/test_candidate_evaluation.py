@@ -564,7 +564,7 @@ def test_a_platform_model_that_does_not_load_leaves_the_check_and_no_verdict(
 
 
 def test_the_module_knows_neither_dagster_nor_mlflow_nor_the_settings() -> None:
-    """Direct imports only: ``shiro_mlops.tasks.input_catalog`` reads the settings for itself."""
+    """Direct imports only: ``shiro_mlops.contracts.input_catalog`` reads the settings for itself."""
     path = Path(candidate_evaluation.__file__)
     source, package = path.read_text(encoding="utf-8"), package_of(path)
 

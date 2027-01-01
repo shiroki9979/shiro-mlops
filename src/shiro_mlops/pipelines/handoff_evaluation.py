@@ -29,6 +29,8 @@ from dagster import (
 )
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import Declaration
+from shiro_mlops.contracts.output_contracts import Score, get_output_contract
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.handoff_store import HandoffStore
@@ -42,7 +44,6 @@ from shiro_mlops.pipelines.run_start_import import import_before_reading, import
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
 from shiro_mlops.raw_import.run_start import RunStartImport
 from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
-from shiro_mlops.tasks.declaration import Declaration
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_tasks
 from shiro_mlops.tasks.gate import (
@@ -63,7 +64,6 @@ from shiro_mlops.tasks.ingested_sources import (
     sources_of_models,
     sources_of_task,
 )
-from shiro_mlops.tasks.output_contracts import Score, get_output_contract
 from shiro_mlops.tasks.runner import TaskRuntime
 
 # SYNC(docs/reference/dagster-schedules.md): 名稱與間隔寫在 dagster-schedules.md 的交付評估一節

@@ -28,10 +28,10 @@ from pydantic import (
     model_validator,
 )
 
+from shiro_mlops.contracts.declaration import WEIGHT_SUM_TOLERANCE
+from shiro_mlops.contracts.output_contracts import UnknownOutputContractError, get_output_contract
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
-from shiro_mlops.tasks.declaration import WEIGHT_SUM_TOLERANCE
-from shiro_mlops.tasks.output_contracts import UnknownOutputContractError, get_output_contract
-from shiro_mlops.tasks.types import UnknownTaskTypeError, get_task_type
+from shiro_mlops.task_types import UnknownTaskTypeError, get_task_type
 
 HOURLY_ACTUAL_LOAD_TARGET = "hourly_actual_load"
 # 訓練讀測站觀測、預報讀鄉鎮預報；兩者同時提供的欄位才可作為任務的氣象欄位。

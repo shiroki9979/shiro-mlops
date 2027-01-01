@@ -16,11 +16,18 @@ from functools import cached_property
 
 import pandas as pd
 from pydantic import BaseModel
+from shiro_mlops.contracts.output_contracts import LOAD_CURVE, ORIGIN_COL
+from shiro_mlops.contracts.task_type import PredictionData, TrainingData, WeatherInput
 from shiro_mlops.core.constants import DATETIME_COL, HOURS_PER_DAY, LOAD_MW_COL, SUBJECT_COL
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.features.transformers import merge_weather_features
+from shiro_mlops.task_types.recursive_regression import TASK_TYPE_NAME as RECURSIVE_REGRESSION
+from shiro_mlops.task_types.recursive_regression import (
+    RecursiveRegressionParams,
+    training_features,
+)
 from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.artifact import (
     DeclaredModel,
@@ -30,7 +37,6 @@ from shiro_mlops.tasks.artifact import (
 )
 from shiro_mlops.tasks.definition import TaskDefinition, require_training
 from shiro_mlops.tasks.gate import ISSUE_MINUTE
-from shiro_mlops.tasks.output_contracts import LOAD_CURVE, ORIGIN_COL
 from shiro_mlops.tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     TaskUnavailableError,
@@ -42,12 +48,6 @@ from shiro_mlops.tasks.runner import (
     TaskRuntime,
     fit_task,
     predict_prepared,
-)
-from shiro_mlops.tasks.types.base import PredictionData, TrainingData, WeatherInput
-from shiro_mlops.tasks.types.recursive_regression import TASK_TYPE_NAME as RECURSIVE_REGRESSION
-from shiro_mlops.tasks.types.recursive_regression import (
-    RecursiveRegressionParams,
-    training_features,
 )
 
 from lab.timestamps import normalize_taiwan_timestamp

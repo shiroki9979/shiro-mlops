@@ -25,6 +25,7 @@ from dagster import (
 )
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
 from shiro_mlops.data.activation_store import ActivationStore
@@ -66,7 +67,6 @@ from shiro_mlops.pipelines.task_pipelines import (
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
 from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256

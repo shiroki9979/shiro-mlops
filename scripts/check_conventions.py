@@ -117,7 +117,7 @@ Checks:
   lab-artifact-writes
              Python files under lab/, outside lab/tests/, must write an artifact only through
              src/'s writers, `write_handoff_artifact` in src/shiro_mlops/tasks/artifact.py
-             (ADR-0019 §2.2): they must not import `shiro_mlops.tasks.declaration`, name
+             (ADR-0019 §2.2): they must not import `shiro_mlops.contracts.declaration`, name
              `declaration.json` or `DECLARATION_FILE`, call `save_model` or `store_directory`,
              or call a `.save(...)` method (a model's own `save` writes its native files
              without the declaration). Defining a `save` method is allowed.
@@ -172,7 +172,7 @@ LAB_DATA_ACCESS_NAMES = frozenset(
 )
 LAB_DATA_ACCESS_MODULE = "shiro_mlops.data.repository"
 LAB_CONNECTION_SETTING_PREFIX = "TIMESCALE_"
-LAB_ARTIFACT_WRITE_MODULE = "shiro_mlops.tasks.declaration"
+LAB_ARTIFACT_WRITE_MODULE = "shiro_mlops.contracts.declaration"
 LAB_ARTIFACT_WRITE_NAMES = frozenset({"save_model", "store_directory", "DECLARATION_FILE"})
 LAB_ARTIFACT_WRITE_METHOD = "save"
 LAB_DECLARATION_FILE = "declaration.json"

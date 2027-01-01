@@ -30,10 +30,10 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE
 from shiro_mlops.core.sha256 import is_sha256
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.definition import TaskDefinition
 
 

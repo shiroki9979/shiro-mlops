@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.handoff_store import HandoffStore
@@ -30,7 +31,6 @@ from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.freeze import FreezeManifest
 from shiro_mlops.handoff import HandoffHost, HandoffRefusedError, main
-from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.tasks.model_versions import open_model_versions

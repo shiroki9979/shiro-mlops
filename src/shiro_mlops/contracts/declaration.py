@@ -8,9 +8,9 @@ are not declared: the task type derives them from the feature recipe.
 
 This module is only the schema of format version 1. Writing and reading an artifact
 live in ``src/shiro_mlops/tasks/artifact.py``; the names a declaration may use come
-from the feature vocabulary (``src/shiro_mlops/features/vocabulary.py``), the input
-catalog (``src/shiro_mlops/tasks/input_catalog.py``) and the output contracts
-(``src/shiro_mlops/tasks/output_contracts.py``).
+from the feature vocabulary (``src/shiro_mlops/contracts/vocabulary.py``), the input
+catalog (``src/shiro_mlops/contracts/input_catalog.py``) and the output contracts
+(``src/shiro_mlops/contracts/output_contracts.py``).
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
+from shiro_mlops.contracts.input_catalog import WeatherInput
 from shiro_mlops.core.sha256 import SHA256_PATTERN
-from shiro_mlops.tasks.input_catalog import WeatherInput
 
 DECLARATION_FILE = "declaration.json"
 FORMAT_VERSION = 1

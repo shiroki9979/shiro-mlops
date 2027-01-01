@@ -17,13 +17,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.contracts.task_type import PredictionData, TaskModel
+from shiro_mlops.task_types.recursive_regression import RecursiveRegression
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.model_store import model_directory_sha256
 from shiro_mlops.tasks.servability import ServabilityRule, ServabilityStage, check_servability
-from shiro_mlops.tasks.types.base import PredictionData, TaskModel
-from shiro_mlops.tasks.types.recursive_regression import RecursiveRegression
 from tests.helpers import handoff_provenance
 
 GOLDEN_V1 = (

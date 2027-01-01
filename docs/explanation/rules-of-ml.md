@@ -113,7 +113,7 @@
 原文：*Test the infrastructure independently from the machine learning.*
 
 - **要點**：把學習的部分封裝起來，周圍的一切都要可測。具體是兩端：資料進入演算法（該有值的特徵欄有值、在隱私許可下人工檢視輸入、與他處處理的同一份資料比對統計）；模型離開訓練（訓練環境與 serving 環境中的同一模型給出相同分數）。serving 也要能載入並使用一個固定的模型。
-- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；推論端的輸入只取自成品的宣告，載入時原生檔的特徵須恰為宣告配方推出的欄位，不一致即拒絕（[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy)）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
+- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；推論端的輸入只取自成品的宣告，載入時原生檔的特徵須恰為宣告配方推出的欄位，不一致即拒絕（[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpycontractsdeclarationpy)）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
 
 #### Rule 6：複製管線時小心被丟掉的資料
 
@@ -127,7 +127,7 @@
 原文：*Turn heuristics into features, or handle them externally.*
 
 - **要點**：要解決的問題多半已有現行規則，裡面藏著對系統的直覺，不要丟掉。四種用法：以啟發式做前處理（例如已列黑名單的寄件者直接擋下）、把啟發式的輸出直接當特徵、拆出啟發式的原始輸入分別餵給模型、以啟發式修改標籤。同時要留意增加的複雜度，想想有沒有更簡單的做法。
-- **對照（已落實）**：高負載門檻同時定義標籤並作為特徵：標籤為目標小時負載是否超過錨點的門檻，`threshold_mw` 也是特徵（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。政府辦公日曆以 `is_day_off` 特徵進入模型。天氣解析、預報版本回退與降級則在模型外處理，任務類型只收到完整的天氣值。
+- **對照（已落實）**：高負載門檻同時定義標籤並作為特徵：標籤為目標小時負載是否超過錨點的門檻，`threshold_mw` 也是特徵（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）。政府辦公日曆以 `is_day_off` 特徵進入模型。天氣解析、預報版本回退與降級則在模型外處理，任務類型只收到完整的天氣值。
 
 ### 4.3 Phase I：監控（Rule 8–11）
 
@@ -300,7 +300,7 @@
 
 原文定義 training-serving skew 為訓練時與 serving 時表現的差異，成因有三：訓練與 serving 管線處理資料的方式不同；訓練到 serving 之間資料改變；模型與演算法之間的回饋迴路。最好的解法是明確監控它，讓系統與資料的變更不會悄悄引入偏差。
 
-本專案最主要的偏差來源是天氣：訓練一律以測站觀測天氣建特徵（`TrainingData.weather`），serving 以氣象署預報或降級來源推論（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。遞迴預報另有一個結構性差異：訓練時的 lag 都是實際負載，推論時從第二步起，lag 開始包含模型自己的預測。
+本專案最主要的偏差來源是天氣：訓練一律以測站觀測天氣建特徵（`TrainingData.weather`），serving 以氣象署預報或降級來源推論（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）。遞迴預報另有一個結構性差異：訓練時的 lag 都是實際負載，推論時從第二步起，lag 開始包含模型自己的預測。
 
 #### Rule 29：要確保訓練如同 serving，最好的方法是保存 serving 時的特徵，訓練時拿來用
 
@@ -328,14 +328,14 @@
 原文：*Re-use code between your training pipeline and your serving pipeline whenever possible.*
 
 - **要點**：批次與線上處理不同，但可以把查詢與 join 的結果存成人能讀、容易測試的物件，訓練與 serving 都經同一個方法轉成模型要的格式，消除一個偏差來源。訓練與 serving 不要用兩種程式語言。
-- **對照（已落實）**：預測輸入關卡（`admit_prediction_inputs`）是 serving 與滾動起點回測共用的入口，兩者接受同一批起點（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）；研究空間直接呼叫 `src/` 的 runner 與任務類型，不另寫研究版的特徵轉換（[ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)）；日曆特徵在訓練與推論都由 `create_calendar_features` 產生。例外是遞迴回歸的 lag 與 rolling：訓練以 pandas 特徵管線計算，推論以逐步更新的歷史緩衝計算，兩份實作由 parity 測試約束（[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py)）。修改任一邊的特徵計算時，parity 測試要涵蓋改動的部分。
+- **對照（已落實）**：預測輸入關卡（`admit_prediction_inputs`）是 serving 與滾動起點回測共用的入口，兩者接受同一批起點（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）；研究空間直接呼叫 `src/` 的 runner 與任務類型，不另寫研究版的特徵轉換（[ADR-0011](../adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md)）；日曆特徵在訓練與推論都由 `create_calendar_features` 產生。例外是遞迴回歸的 lag 與 rolling：訓練以 pandas 特徵管線計算，推論以逐步更新的歷史緩衝計算，兩份實作由 parity 測試約束（[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py)）。修改任一邊的特徵計算時，parity 測試要涵蓋改動的部分。
 
 #### Rule 33：以 1 月 5 日以前的資料訓練的模型，用 1 月 6 日以後的資料測試
 
 原文：*If you produce a model based on the data until January 5th, test the model on the data from January 6th and after.*
 
 - **要點**：以訓練資料之後蒐集的資料評估模型，較能反映正式表現。新資料上的表現會差一些，但不應差太多。
-- **對照（已落實）**：依時間切分是共用元件：runner 以固定的最後 14 天驗證窗推導 `validation_start`（與評估閘門的評估窗一致），任務類型不得自行切分（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)）。滾動起點回測在每個起點只用起點以前的資料訓練；超參數搜尋與採用判定分用兩組起點，評估起點全部晚於搜尋起點，且兩組的目標時段不重疊（[研究空間 §3](../reference/lab.md#3-搜尋起點與評估起點)）。GLOSSARY 也明列不以會打亂時間順序的交叉驗證代替滾動起點回測。
+- **對照（已落實）**：依時間切分是共用元件：runner 以固定的最後 14 天驗證窗推導 `validation_start`（與評估閘門的評估窗一致），任務類型不得自行切分（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）。滾動起點回測在每個起點只用起點以前的資料訓練；超參數搜尋與採用判定分用兩組起點，評估起點全部晚於搜尋起點，且兩組的目標時段不重疊（[研究空間 §3](../reference/lab.md#3-搜尋起點與評估起點)）。GLOSSARY 也明列不以會打亂時間順序的交叉驗證代替滾動起點回測。
 
 #### Rule 34：在過濾用的二元分類中，以短期表現換取非常乾淨的資料
 

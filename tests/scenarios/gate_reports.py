@@ -32,8 +32,7 @@ from shiro_mlops.tasks import gate
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.types.base import PredictionData, TaskModel
+from shiro_mlops.tasks.runner import PredictionData, TaskModel, TaskRuntime
 from tests.scenarios.gate_builders import (
     ARTIFACTS,
     AS_OF,

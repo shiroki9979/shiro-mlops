@@ -40,12 +40,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from shiro_mlops.contracts.output_contracts import get_output_contract
 from shiro_mlops.data.activation_store import ActivationBasis, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import RecordedGateVerdict, Verdict
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import standing_verdict
 from shiro_mlops.tasks.model_store import model_directory_sha256
-from shiro_mlops.tasks.output_contracts import get_output_contract
 from shiro_mlops.tasks.servability import check_servability
 from shiro_mlops.tasks.serving_state import ServingState, pinned_only_problem
 from shiro_mlops.tasks.task_model_versions import TaskModelVersions

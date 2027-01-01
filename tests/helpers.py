@@ -29,6 +29,9 @@ from dagster import (
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, DeclaredReferencePoint
+from shiro_mlops.contracts.output_contracts import Score
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
@@ -82,15 +85,12 @@ from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
 from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, read_artifact
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
 from shiro_mlops.tasks.model_store import SavedModel, store_directory
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
-from shiro_mlops.tasks.types.base import TaskModel
 from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 
