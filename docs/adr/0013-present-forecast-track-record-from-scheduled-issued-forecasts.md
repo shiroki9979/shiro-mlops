@@ -1,10 +1,11 @@
 # ADR-0013：預報檢視以定時發布的預報實績呈現歷史表現
 
 > - Created: 2026-11-18
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0003](0003-recursive-multi-step-forecasting.md)、[ADR-0004](0004-dagster-asset-based-orchestration.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)、[GLOSSARY.md](../../GLOSSARY.md)
+> - Superseded by: [ADR-0022](0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)
 > - Revisions: [Notes](#5-notes)
 
 ---
@@ -94,3 +95,4 @@ M4 要把預報檢視公開上雲（[GitHub #123](https://github.com/shiroki9979
 - 分支 `claude/determined-mayer-nrnxyq` 的 GLOSSARY「預報檢視」定義寫作「歷史回測表現」，併入 `dev` 時須改為「預報實績」。
 - 2026-11-19：[ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md) 決定雲端只公開預先算好的預報，`/` 顯示最新一份已發布預報，§3 所列「`/` 與 `/history` 來源不同」的風險不再成立。§2.3 的公開欄位加入統計截至時刻；預報實績經地端匯出資產以靜態 JSON 送上雲，超過 24 小時未更新時顯示中性提示。
 - 2026-11-20：預報實績彙整的設計訪談（[GitHub #140](https://github.com/shiroki9979/shiro-mlops/issues/140)）釐清三點，未另開 ADR。提前時數不足一小時的部分以一小時計（GLOSSARY.md 已補）。已發布預報自負載起點往後 168 步，而負載起點至少落後發布時刻一小時，提前時數最大只到 167；§2.3 的提前時數曲線仍保留 1–168，沒有配對的提前時數為空值，因此提前 168 在正常營運下恆為空值。30 天窗以統計截至時刻（本次彙整的排程時點取整點；手動執行時取執行當下的整點）為終點，涵蓋其前 720 個目標小時；累積天數為窗內有配對的目標日數。具體規則見 [Dagster 排程](../reference/dagster-schedules.md) 與 [資料契約](../reference/data-contracts.md)。
+- 2027-01-01：§2.1 的「每小時發布一份動態視界預報」與 §2.2 的預報實績，前提是只有一個 ML 任務發布，這個前提被 [ADR-0022](0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md) 取代：每個加入的 ML 任務各自發布、各自統計，§2.1 提到的 `/predict` 也一併移除。不可變保存、只有定時發布才算、提前時數、計入範圍與 §2.3 的呈現內容照舊有效，預報檢視仍只呈現一個 ML 任務。正文不動。
