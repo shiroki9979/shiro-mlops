@@ -1,23 +1,31 @@
 """Repository managing persistence and queries for Taipower regional supply-demand snapshots."""
 
 import logging
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import from_storage_time, half_open_window, to_storage_time
+from shiro_mlops.data.fetched_table import FetchedTable
 from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
 from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
+    KnownRegionalSupplyDemandSnapshot,
     TaipowerRegionalSupplyDemandSnapshot,
 )
 
 logger = logging.getLogger(__name__)
 
 _TABLE = "raw_taipower_regional_supply_demand_snapshot"
+_SNAPSHOT = FetchedTable(
+    name=_TABLE,
+    key=("observed_at", "region"),
+    values=("source_time", "generation_wan_kw", "load_wan_kw", "raw_payload"),
+)
 
 
 class TaipowerRegionalSupplyDemandRepository:
@@ -41,51 +49,19 @@ class TaipowerRegionalSupplyDemandRepository:
         if auto_init:
             ensure_timescale_hypertables(self.engine)
 
-    def upsert(self, snapshots: list[TaipowerRegionalSupplyDemandSnapshot]) -> int:
-        """Upsert regional supply-demand snapshots keyed by (observed_at, region)."""
+    def upsert(
+        self, snapshots: list[TaipowerRegionalSupplyDemandSnapshot], *, fetched_at: datetime
+    ) -> int:
+        """Upsert one response's regional snapshots keyed by (observed_at, region).
+
+        ``fetched_at`` is when the response was received, in Taiwan-local time; a region of the
+        same slot fetched later, or missing from this response, stays.
+        """
         if not snapshots:
             return 0
 
-        upsert_stmt = text(
-            """
-            INSERT INTO raw_taipower_regional_supply_demand_snapshot (
-                observed_at,
-                region,
-                source_time,
-                generation_wan_kw,
-                load_wan_kw,
-                raw_payload
-            ) VALUES (
-                :observed_at,
-                :region,
-                :source_time,
-                :generation_wan_kw,
-                :load_wan_kw,
-                :raw_payload
-            )
-            ON CONFLICT (observed_at, region) DO UPDATE SET
-                source_time = EXCLUDED.source_time,
-                generation_wan_kw = EXCLUDED.generation_wan_kw,
-                load_wan_kw = EXCLUDED.load_wan_kw,
-                raw_payload = EXCLUDED.raw_payload
-            """
-        )
-
-        records = []
-        for snapshot in snapshots:
-            records.append(
-                {
-                    "observed_at": to_storage_time(snapshot.observed_at),
-                    "region": snapshot.region,
-                    "source_time": to_storage_time(snapshot.source_time),
-                    "generation_wan_kw": snapshot.generation_wan_kw,
-                    "load_wan_kw": float(snapshot.load_wan_kw),
-                    "raw_payload": serialize_raw_payload(snapshot.raw_payload),
-                }
-            )
-
         with self.engine.begin() as conn:
-            conn.execute(upsert_stmt, records)
+            self.upsert_in(conn, snapshots, fetched_at=fetched_at)
 
         logger.info(
             "Upserted %s regional supply-demand snapshots for observed_at=%s",
@@ -93,6 +69,27 @@ class TaipowerRegionalSupplyDemandRepository:
             snapshots[0].observed_at.isoformat(),
         )
         return len(snapshots)
+
+    @staticmethod
+    def upsert_in(
+        conn: Connection,
+        snapshots: Sequence[TaipowerRegionalSupplyDemandSnapshot],
+        *,
+        fetched_at: datetime,
+    ) -> None:
+        """``upsert`` inside the caller's transaction."""
+        records = [
+            {
+                "observed_at": to_storage_time(snapshot.observed_at),
+                "region": snapshot.region,
+                "source_time": to_storage_time(snapshot.source_time),
+                "generation_wan_kw": snapshot.generation_wan_kw,
+                "load_wan_kw": float(snapshot.load_wan_kw),
+                "raw_payload": serialize_raw_payload(snapshot.raw_payload),
+            }
+            for snapshot in snapshots
+        ]
+        _SNAPSHOT.upsert(conn, records, fetched_at=fetched_at)
 
     def fetch(self, observed_at: datetime) -> list[TaipowerRegionalSupplyDemandSnapshot]:
         """Fetch regional snapshots for a Taiwan-local observation slot."""
@@ -118,8 +115,11 @@ class TaipowerRegionalSupplyDemandRepository:
 
     def fetch_by_source_time(
         self, start_time: datetime, end_time: datetime
-    ) -> list[TaipowerRegionalSupplyDemandSnapshot]:
-        """Fetch snapshots whose Taiwan-local source_time is in [start_time, end_time)."""
+    ) -> list[KnownRegionalSupplyDemandSnapshot]:
+        """Fetch snapshots whose Taiwan-local source_time is in [start_time, end_time).
+
+        Each carries the instant it became known, stored as ``created_at``.
+        """
         window = half_open_window("source_time", start_time, end_time)
         query = text(
             f"""
@@ -131,7 +131,32 @@ class TaipowerRegionalSupplyDemandRepository:
 
         with self.engine.connect() as conn:
             rows = conn.execute(query, window.params).mappings().all()
-        return [_row_to_snapshot(row) for row in rows]
+        return [
+            KnownRegionalSupplyDemandSnapshot(
+                **vars(_row_to_snapshot(row)), known_at=_required_instant(row, "created_at")
+            )
+            for row in rows
+        ]
+
+    def source_times(self, slots: Collection[datetime]) -> set[datetime]:
+        """The Taiwan-local source times stored in the given observation slots."""
+        if not slots:
+            return set()
+        query = text(
+            """
+            SELECT DISTINCT observed_at, source_time
+            FROM raw_taipower_regional_supply_demand_snapshot
+            WHERE observed_at BETWEEN :first AND :last
+            """
+        )
+        bounds = {"first": to_storage_time(min(slots)), "last": to_storage_time(max(slots))}
+        with self.engine.connect() as conn:
+            rows = conn.execute(query, bounds).all()
+        return {
+            from_storage_time(row.source_time, column=f"{_TABLE}.source_time")
+            for row in rows
+            if from_storage_time(row.observed_at, column=f"{_TABLE}.observed_at") in slots
+        }
 
 
 _SELECT_SNAPSHOT_COLUMNS = """
@@ -141,7 +166,8 @@ _SELECT_SNAPSHOT_COLUMNS = """
         source_time,
         generation_wan_kw,
         load_wan_kw,
-        raw_payload
+        raw_payload,
+        created_at
     FROM raw_taipower_regional_supply_demand_snapshot
 """
 

@@ -33,7 +33,7 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
 from shiro_mlops.core.schema_migrations import MIGRATIONS
-from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.data.activation_store import (
     Activation,
     ActivationBasis,
@@ -58,6 +58,9 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import (
     TaipowerRegionalSupplyDemandSnapshot,
     parse_regional_supply_demand_csv,
+)
+from shiro_mlops.data.taipower_regional_supply_demand_repository import (
+    TaipowerRegionalSupplyDemandRepository,
 )
 from shiro_mlops.data.taipower_supply_demand import (
     TaipowerSupplyDemandSnapshot,
@@ -88,12 +91,13 @@ from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.output_contracts import Score
 from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.tasks.types.base import TaskModel
+from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
 # 測試資料視為在每個測試的 as_of 之前就已寫入，如同 serving 在 as_of 當下執行；
-# 要模擬晚到的列，另建一個帶較晚 clock 的 store 寫入。
+# 要模擬晚到的列：負載以較晚的 known_at 寫入，天氣與快照以較晚的抓取時刻寫入。
 FIXTURE_WRITTEN_AT = datetime(2000, 1, 1)
 
 
@@ -221,23 +225,39 @@ def forecast_release(
     forecasts: tuple[CWATownshipForecast, ...],
     *,
     raw_payload: dict[str, Any] | None = None,
+    fetched_at: datetime | None = None,
 ) -> CWAForecastRelease:
-    """集中 release 識別與完整度預設值，讓分頁測試聚焦版本行為。"""
+    """集中 release 識別與完整度預設值，讓分頁測試聚焦版本行為；未指定時視為發布當下抓到。"""
     return CWAForecastRelease(
         dataset_id="F-D0047-089",
         issued_at=pd.Timestamp(issued_at),
         source_updated_at=pd.Timestamp(issued_at),
-        fetched_at=issued_at,
+        fetched_at=fetched_at or issued_at,
         missing_geocodes=(),
         raw_payload=raw_payload or {},
         forecasts=forecasts,
     )
 
 
+def store_regional_snapshots(
+    engine: Engine, snapshots: list[TaipowerRegionalSupplyDemandSnapshot], *, known_at: datetime
+) -> None:
+    """Store regional snapshots of a response fetched at ``known_at``."""
+    TaipowerRegionalSupplyDemandRepository(engine, auto_init=False).upsert(
+        snapshots, fetched_at=known_at
+    )
+
+
 def derived_hourly_load(hours: int, last_hour: datetime) -> pd.DataFrame:
-    """Build contiguous derived hourly load ending at ``last_hour`` with HH:00 timestamps."""
+    """Contiguous derived hourly load ending at ``last_hour``, known before any test reads it."""
     times = pd.date_range(end=last_hour, periods=hours, freq="h")
-    return pd.DataFrame({"datetime": times, "load_mw": [30000.0 + i for i in range(hours)]})
+    return pd.DataFrame(
+        {
+            "datetime": times,
+            "load_mw": [30000.0 + i for i in range(hours)],
+            "known_at": FIXTURE_WRITTEN_AT,
+        }
+    )
 
 
 class _ModelFilesDouble:
@@ -533,15 +553,34 @@ def make_model_store_unreadable(models_root: Path, task_id: str = DYNAMIC_HORIZO
 
 
 def write_derived_load(
-    engine: Engine, hourly_load: pd.DataFrame, *, subject: str = NATIONWIDE_SUBJECT
+    engine: Engine,
+    hourly_load: pd.DataFrame,
+    *,
+    known_at: datetime = FIXTURE_WRITTEN_AT,
+    subject: str = NATIONWIDE_SUBJECT,
 ) -> None:
-    """Seed derived hours from ``datetime`` and ``load_mw`` columns the way the schedule writes them."""
-    HourlyActualLoadStore(engine, clock=fixture_clock).write(hourly_load, subject=subject)
+    """Seed derived hours from ``datetime`` and ``load_mw`` columns, all known from ``known_at``."""
+    HourlyActualLoadStore(engine).write(hourly_load.assign(known_at=known_at), subject=subject)
 
 
 def derived_load_series(engine: Engine, *, subject: str = NATIONWIDE_SUBJECT) -> pd.DataFrame:
     """Every derived hour stored for ``subject``, oldest first, in ``datetime`` and ``load_mw``."""
     return HourlyActualLoadStore(engine).series(end=datetime.max, known_by=None, subject=subject)
+
+
+def stored_load_known_at(engine: Engine) -> dict[datetime, datetime]:
+    """The stored knowledge time of every nationwide row, by hour, both Taiwan-local."""
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT time, created_at FROM raw_taipower_load WHERE subject = :subject"),
+            {"subject": NATIONWIDE_SUBJECT},
+        ).all()
+    return {
+        from_storage_time(row.time, column="time"): from_storage_time(
+            row.created_at, column="created_at"
+        )
+        for row in rows
+    }
 
 
 # 0001 至 0004 早於紀錄表，各自檢視 schema 決定是否已套用，可在已遷移的資料庫上重跑（ADR-0017 §2.1）。

@@ -14,6 +14,11 @@ def serialize_raw_payload(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def serialize_optional_raw_payload(payload: Any | None) -> str | None:
+    """Serialize a whole response, or give SQL NULL for a row imported from its object (ADR-0021)."""
+    return None if payload is None else serialize_raw_payload(payload)
+
+
 def deserialize_raw_payload(payload: Any) -> Any:
     """Decode a stored payload from JSON text, passing already-parsed values through.
 

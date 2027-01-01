@@ -1101,6 +1101,45 @@ def test_monitoring_lists_each_tasks_published_report_and_null_before_the_first(
     assert reports[HIGH_LOAD_ALERT] == {"task_id": HIGH_LOAD_ALERT, "report": None, "error": None}
 
 
+def test_monitoring_passes_on_the_import_states_and_null_for_a_report_made_without_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    import_status = [
+        {
+            "source_id": "cwa_observation",
+            "state": "unreachable",
+            "last_verified_at": "2026-11-30T22:15:03",
+            "last_error_kind": "listing_failed",
+            "unparseable_count": 2,
+        },
+        {
+            "source_id": "taipower_unit_generation",
+            "state": "never_imported",
+            "last_verified_at": None,
+            "last_error_kind": None,
+            "unparseable_count": 0,
+        },
+    ]
+    publish_report(
+        settings.monitoring_dir,
+        {
+            **_published_report(DYNAMIC_HORIZON_FORECAST),
+            "import_outcome": "failed",
+            "import_status": import_status,
+        },
+    )
+    publish_report(settings.monitoring_dir, _published_report(HIGH_LOAD_ALERT))
+
+    entries = _client({}, _fake_runtime()).get("/monitoring").json()["tasks"]
+
+    reports = {entry["task_id"]: entry["report"] for entry in entries}
+    assert reports[DYNAMIC_HORIZON_FORECAST]["import_outcome"] == "failed"
+    assert reports[DYNAMIC_HORIZON_FORECAST]["import_status"] == import_status
+    assert reports[HIGH_LOAD_ALERT]["import_outcome"] is None
+    assert reports[HIGH_LOAD_ALERT]["import_status"] is None
+
+
 def test_an_unreadable_published_report_is_reported_per_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

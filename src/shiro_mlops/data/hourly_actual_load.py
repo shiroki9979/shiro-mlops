@@ -6,17 +6,19 @@ See ADR-0008 and docs/reference/data-contracts.md §1 for the derivation contrac
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from math import fsum
 from statistics import fmean
 from typing import Any
 
 import pandas as pd
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
+from shiro_mlops.core.constants import DATETIME_COL, KNOWN_AT_COL, LOAD_MW_COL
 from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
+    KnownRegionalSupplyDemandSnapshot,
     TaipowerRegionalSupplyDemandSnapshot,
 )
 
@@ -100,8 +102,47 @@ def uncovered_gap(latest_derived_hour: datetime | None, window: HourWindow) -> H
     return HourWindow(start=gap_start, end=window.start)
 
 
+def contiguous_windows(hours: Iterable[datetime], *, longest: int) -> tuple[HourWindow, ...]:
+    """The windows of consecutive ``hours``, oldest first, none longer than ``longest`` hours."""
+    windows: list[HourWindow] = []
+    for hour in sorted(set(hours)):
+        last = windows[-1] if windows else None
+        if last is not None and last.end == hour and hour - last.start < longest * ONE_HOUR:
+            windows[-1] = HourWindow(last.start, hour + ONE_HOUR)
+        else:
+            windows.append(HourWindow(hour, hour + ONE_HOUR))
+    return tuple(windows)
+
+
+def gap_left_by(gap: HourWindow | None, derived: Iterable[HourWindow]) -> HourWindow | None:
+    """The part of ``gap`` from its first to its last hour outside every ``derived`` window."""
+    if gap is None:
+        return None
+    windows = tuple(derived)
+    left = [
+        hour
+        for hour in _hours_of(gap)
+        if not any(window.start <= hour < window.end for window in windows)
+    ]
+    return HourWindow(left[0], left[-1] + ONE_HOUR) if left else None
+
+
+def _hours_of(window: HourWindow) -> list[datetime]:
+    return [
+        window.start + index * ONE_HOUR for index in range((window.end - window.start) // ONE_HOUR)
+    ]
+
+
+@dataclass(frozen=True)
+class _NationwideSample:
+    """One source_time with all four regions: their load sum and the knowledge time."""
+
+    load_mw: float
+    known_at: datetime
+
+
 def derive_hourly_actual_load(
-    snapshots: Iterable[TaipowerRegionalSupplyDemandSnapshot],
+    snapshots: Iterable[KnownRegionalSupplyDemandSnapshot],
     *,
     completed_before: datetime,
     min_samples: int,
@@ -110,22 +151,25 @@ def derive_hourly_actual_load(
 
     Hours with fewer than ``min_samples`` valid samples are omitted rather than
     interpolated, and hours ending after ``completed_before`` are never produced.
+    An hour's ``known_at`` is the latest knowledge time of its samples, and never before
+    the hour ends (ADR-0018 §2.1); every column depends only on the snapshots given.
     """
     if min_samples < 1:
         raise ValueError(f"min_samples must be at least 1, got {min_samples}")
 
-    samples_by_hour: dict[datetime, list[float]] = defaultdict(list)
-    for source_time, total_mw in _valid_nationwide_samples(snapshots).items():
-        samples_by_hour[floor_to_hour(source_time)].append(total_mw)
+    samples_by_hour: dict[datetime, list[_NationwideSample]] = defaultdict(list)
+    for source_time, sample in _valid_nationwide_samples(list(snapshots)).items():
+        samples_by_hour[floor_to_hour(source_time)].append(sample)
 
     rows = [
         {
             DATETIME_COL: hour,
-            LOAD_MW_COL: fmean(values),
-            SAMPLE_COUNT_COL: len(values),
+            LOAD_MW_COL: fmean(sample.load_mw for sample in samples),
+            SAMPLE_COUNT_COL: len(samples),
+            KNOWN_AT_COL: max(hour + ONE_HOUR, *(sample.known_at for sample in samples)),
         }
-        for hour, values in sorted(samples_by_hour.items())
-        if hour + ONE_HOUR <= completed_before and len(values) >= min_samples
+        for hour, samples in sorted(samples_by_hour.items())
+        if hour + ONE_HOUR <= completed_before and len(samples) >= min_samples
     ]
     return _to_frame(rows)
 
@@ -147,13 +191,33 @@ def complete_region_loads(
 
 
 def _valid_nationwide_samples(
-    snapshots: Iterable[TaipowerRegionalSupplyDemandSnapshot],
-) -> dict[datetime, float]:
-    """Map each complete source_time to its four-region load sum in MW."""
+    snapshots: Sequence[KnownRegionalSupplyDemandSnapshot],
+) -> dict[datetime, _NationwideSample]:
+    """Map each complete source_time to its four-region load sum in MW and its knowledge time."""
+    known_at = _known_at_by_source_time(snapshots)
     return {
-        source_time: sum(region_loads.values()) * WAN_KW_TO_MW
+        source_time: _NationwideSample(
+            load_mw=fsum(region_loads.values()) * WAN_KW_TO_MW,
+            known_at=known_at[source_time],
+        )
         for source_time, region_loads in complete_region_loads(snapshots).items()
     }
+
+
+def _known_at_by_source_time(
+    snapshots: Iterable[KnownRegionalSupplyDemandSnapshot],
+) -> dict[datetime, datetime]:
+    """When every region captured for a source_time had arrived.
+
+    A region is known from its earliest capture in any slot, whichever slot gives its load.
+    """
+    region_known_at: dict[datetime, dict[str, datetime]] = defaultdict(dict)
+    for snapshot in snapshots:
+        regions = region_known_at[snapshot.source_time]
+        regions[snapshot.region] = min(
+            snapshot.known_at, regions.get(snapshot.region, snapshot.known_at)
+        )
+    return {source_time: max(regions.values()) for source_time, regions in region_known_at.items()}
 
 
 def _latest_region_loads_by_source_time(
@@ -171,6 +235,7 @@ def _latest_region_loads_by_source_time(
 
 
 def _to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
-    frame = pd.DataFrame(rows, columns=[DATETIME_COL, LOAD_MW_COL, SAMPLE_COUNT_COL])
-    frame[DATETIME_COL] = pd.to_datetime(frame[DATETIME_COL])
+    frame = pd.DataFrame(rows, columns=[DATETIME_COL, LOAD_MW_COL, SAMPLE_COUNT_COL, KNOWN_AT_COL])
+    for column in (DATETIME_COL, KNOWN_AT_COL):
+        frame[column] = pd.to_datetime(frame[column])
     return frame

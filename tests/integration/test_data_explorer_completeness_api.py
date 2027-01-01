@@ -12,6 +12,7 @@ from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservati
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.api import create_app
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     forecast_release,
     regional_supply_demand_snapshots,
     rfc3339,
@@ -53,7 +54,8 @@ def test_regional_completeness_lists_only_absent_allowlisted_regions(
     partial = datetime(2026, 9, 5, 17, 30)
     complete = partial - timedelta(minutes=10)
     test_repo.regional_supply_demand_store.upsert(
-        regional_supply_demand_snapshots(complete) + regional_supply_demand_snapshots(partial)[:2]
+        regional_supply_demand_snapshots(complete) + regional_supply_demand_snapshots(partial)[:2],
+        fetched_at=FIXTURE_FETCHED_AT,
     )
 
     page = client.get(
@@ -161,8 +163,12 @@ def test_national_list_reports_the_ten_minute_hole_between_snapshots(
     """全台供需每個 slot 預期一筆；20 分鐘間隔必須揭露中間缺口。"""
     later = datetime(2026, 9, 5, 17, 30)
     earlier = later - timedelta(minutes=20)
-    test_repo.supply_demand_store.upsert(supply_demand_snapshot(earlier))
-    test_repo.supply_demand_store.upsert(supply_demand_snapshot(later))
+    test_repo.supply_demand_store.upsert(
+        supply_demand_snapshot(earlier), fetched_at=FIXTURE_FETCHED_AT
+    )
+    test_repo.supply_demand_store.upsert(
+        supply_demand_snapshot(later), fetched_at=FIXTURE_FETCHED_AT
+    )
 
     page = client.get(
         "/data/power/supply-demand", params={"start": rfc3339(earlier), "end": rfc3339(later)}

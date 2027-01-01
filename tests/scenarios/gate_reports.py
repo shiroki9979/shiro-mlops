@@ -187,7 +187,7 @@ def scenario_report(scenario: Scenario, *, origin_step_hours: int) -> dict[str, 
     with TemporaryDirectory() as directory:
         engine = get_timescale_engine(f"sqlite:///{directory}/gate.db")
         ensure_timescale_hypertables(engine)
-        repository = TimeSeriesRepository(engine=engine, clock=lambda: always_known(AS_OF))
+        repository = TimeSeriesRepository(engine=engine)
         seed_weather(repository, weather)
         if known_at is not None:
             seed_load(repository, load, known_at)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -12,6 +13,20 @@ from sqlalchemy.engine import URL
 
 if TYPE_CHECKING:
     from shiro_mlops.data.cwa_client import CWALocation
+
+
+class IngestionMode(StrEnum):
+    """How ingested data reaches this stack's database (ADR-0021 §2.8).
+
+    It decides which ingestion jobs and schedules are registered, whether the assets that fetch
+    from the external sources may run, and which schedules the smoke check expects.
+    """
+
+    DIRECT = "direct_ingestion"
+    """The ingestion assets fetch from the external sources and write what they receive."""
+
+    S3_IMPORT = "s3_import"
+    """Only the import writes ingested data, from the raw responses in S3."""
 
 
 class Settings(BaseSettings):
@@ -79,6 +94,11 @@ class Settings(BaseSettings):
         """Local directory of the Forecast View's published JSON, served under ``/published/``."""
         return self.DATA_DIR / "published"
 
+    @property
+    def raw_responses_dir(self) -> Path:
+        """Root of the local raw responses, each at its object key (ADR-0021 §2.4)."""
+        return self.DATA_DIR / "raw-responses"
+
     # Forecast View export upload (ADR-0015 §2.3). An empty bucket exports locally only.
     FORECAST_VIEW_S3_BUCKET: str = ""
     # The dedicated upload user's key; empty values leave boto3 to its default credential chain.
@@ -88,15 +108,33 @@ class Settings(BaseSettings):
     # aws_region output this must equal. Keep the default in sync with that variable's default.
     AWS_DEFAULT_REGION: str = "ap-northeast-1"
 
-    # WHY-NOT(BACKUP_S3_BUCKET): AWS_DEFAULT_REGION signs for this bucket too, so it must also equal
-    # the region in infra/terraform/data/main.tf. Empty means this stack makes no backup, which is not a failure;
-    # a stack without AWS keeps working (src/shiro_mlops/backup.py).
+    # WHY-NOT(RAW_RESPONSES_S3_BUCKET): AWS_DEFAULT_REGION signs for this bucket and the next one
+    # too, so it must also equal the region in infra/terraform/data/main.tf.
+    RAW_RESPONSES_S3_BUCKET: str = ""
+    """Bucket the raw-response import reads (ADR-0021 §2.4); empty means this stack uses no S3."""
     BACKUP_S3_BUCKET: str = ""
+    """Bucket the on-prem backup writes (ADR-0021 §2.7); empty means no backup, not a failure."""
     # WHY-NOT(DATA_AWS_ACCESS_KEY_ID): separate from AWS_ACCESS_KEY_ID, which may only upload the
     # Forecast View. Empty is an error once a data bucket is set, never boto3's default chain
     # (src/shiro_mlops/core/data_layer_s3.py).
     DATA_AWS_ACCESS_KEY_ID: str = ""
     DATA_AWS_SECRET_ACCESS_KEY: SecretStr = SecretStr("")
+
+    @property
+    def ingestion_mode(self) -> IngestionMode:
+        """This stack's ingestion mode: the one place that judges the bucket setting.
+
+        It needs no key and builds no client.
+        """
+        return IngestionMode.S3_IMPORT if self.RAW_RESPONSES_S3_BUCKET else IngestionMode.DIRECT
+
+    @property
+    def raw_import_enabled(self) -> bool:
+        """Whether this stack's operations import raw responses before reading ingested data.
+
+        Derived from the ingestion mode. The import command runs either way.
+        """
+        return self.ingestion_mode is not IngestionMode.DIRECT
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5001"

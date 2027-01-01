@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 import pytest
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.hourly_actual_load import HourlyLoadAccumulation, HourWindow
@@ -13,15 +14,15 @@ from shiro_mlops.data.hourly_actual_load_store import (
     HourlyLoadObservation,
     ScheduledDerivationPolicy,
 )
-from shiro_mlops.data.taipower_regional_supply_demand_repository import (
-    TaipowerRegionalSupplyDemandRepository,
-)
 from tests.helpers import (
+    FIXTURE_WRITTEN_AT,
     derived_hourly_load,
     derived_load_series,
     insert_legacy_load_row,
     insert_other_source_load_row,
     regional_supply_demand_snapshots,
+    store_regional_snapshots,
+    stored_load_known_at,
 )
 
 TICK = datetime(2026, 9, 5, 18, 5)
@@ -154,12 +155,11 @@ def test_series_is_oldest_first_whatever_order_the_hours_were_written(
             {
                 "datetime": ["2026-08-20 03:00", "2026-08-20 01:00", "2026-08-20 02:00"],
                 "load_mw": [23800.0, 25200.0, 24300.0],
+                "known_at": FIXTURE_WRITTEN_AT,
             }
         )
     )
-    store.write(
-        pd.DataFrame({"datetime": ["2026-08-20 02:00"], "load_mw": [18000.0]}), subject="south"
-    )
+    store.write(derived_hourly_load(1, datetime(2026, 8, 20, 2)), subject="south")
 
     series = store.series(
         start=datetime(2026, 8, 20, 1), end=datetime(2026, 8, 20, 3), known_by=None
@@ -247,23 +247,40 @@ def test_write_rejects_the_storage_time_column(store: HourlyActualLoadStore) -> 
         store.write(stored_form)
 
 
-def test_rewriting_a_derived_hour_updates_its_load_in_place(store: HourlyActualLoadStore) -> None:
+def test_rewriting_a_derived_hour_updates_its_load_and_knowledge_time_in_place(
+    store: HourlyActualLoadStore, sqlite_engine: Engine
+) -> None:
+    hour, next_hour = datetime(2026, 8, 20, 0), datetime(2026, 8, 20, 1)
+    first_known, later_known = datetime(2026, 8, 20, 2), datetime(2026, 8, 20, 5, 7)
     store.write(
         pd.DataFrame(
-            {"datetime": ["2026-08-20 00:00", "2026-08-20 01:00"], "load_mw": [25000.0, 24000.0]}
+            {
+                "datetime": [hour, next_hour],
+                "load_mw": [25000.0, 24000.0],
+                "known_at": first_known,
+            }
         )
     )
 
-    store.write(pd.DataFrame({"datetime": ["2026-08-20 00:00"], "load_mw": [26800.0]}))
+    store.write(pd.DataFrame({"datetime": [hour], "load_mw": [26800.0], "known_at": later_known}))
 
-    series = store.series(end=datetime(2026, 8, 21), known_by=None)
-    assert len(series) == 2
-    row_00 = series[series["datetime"] == pd.Timestamp("2026-08-20 00:00")].iloc[0]
-    assert row_00["load_mw"] == pytest.approx(26800.0)
+    assert _persisted_load(sqlite_engine) == {hour: 26800.0, next_hour: 24000.0}
+    assert stored_load_known_at(sqlite_engine) == {hour: later_known, next_hour: first_known}
+
+
+def test_write_rejects_hours_without_a_knowledge_time(store: HourlyActualLoadStore) -> None:
+    """The time of writing must never stand in for a missing one (ADR-0018 §2.1)."""
+    hours = derived_hourly_load(2, datetime(2026, 9, 5, 16))
+
+    with pytest.raises(KeyError, match="'known_at'"):
+        store.write(hours.drop(columns="known_at"))
+    with pytest.raises(ValueError, match="instant is required"):
+        store.write(hours.assign(known_at=[pd.Timestamp("2026-09-05 16:00"), pd.NaT]))
+    assert store.accumulation().valid_hours == 0
 
 
 def test_writing_no_hours_writes_nothing(store: HourlyActualLoadStore) -> None:
-    assert store.write(pd.DataFrame(columns=["datetime", "load_mw"])) == 0
+    assert store.write(pd.DataFrame(columns=["datetime", "load_mw", "known_at"])) == 0
 
 
 def test_rerunning_a_tick_recomputes_the_recent_hours_to_the_same_load(
@@ -332,6 +349,65 @@ def test_resumed_schedule_derives_the_boundary_hour_left_by_an_outage(
     )
 
 
+def test_an_hour_caught_up_after_an_outage_is_known_from_its_samples_not_from_the_catch_up(
+    store: HourlyActualLoadStore, sqlite_engine: Engine
+) -> None:
+    _store_samples(sqlite_engine, datetime(2026, 9, 5, 10), 6)
+    _store_samples(
+        sqlite_engine, datetime(2026, 9, 5, 11), 6, known_at=datetime(2026, 9, 5, 12, 20)
+    )
+
+    store.derive_scheduled(TICK, POLICY)
+
+    assert stored_load_known_at(sqlite_engine) == {
+        datetime(2026, 9, 5, 10): datetime(2026, 9, 5, 11),
+        datetime(2026, 9, 5, 11): datetime(2026, 9, 5, 12, 20),
+    }
+
+
+def test_a_late_sample_moves_the_knowledge_time_of_its_hour_and_a_rerun_does_not(
+    store: HourlyActualLoadStore, sqlite_engine: Engine
+) -> None:
+    hour = datetime(2026, 9, 5, 16)
+    _store_samples(sqlite_engine, hour, 4)
+    store.derive_scheduled(TICK, POLICY)
+    store.derive_scheduled(TICK, POLICY)
+    before_the_late_sample = stored_load_known_at(sqlite_engine)
+    late_slot = hour + timedelta(minutes=50)
+    late = [
+        replace(snapshot, source_time=late_slot, load_wan_kw=1000.0)
+        for snapshot in regional_supply_demand_snapshots(late_slot)
+    ]
+    store_regional_snapshots(sqlite_engine, late, known_at=datetime(2026, 9, 5, 17, 42))
+
+    store.derive_scheduled(TICK, POLICY)
+
+    assert before_the_late_sample == {hour: datetime(2026, 9, 5, 17)}
+    assert stored_load_known_at(sqlite_engine) == {hour: datetime(2026, 9, 5, 17, 42)}
+    assert _persisted_load(sqlite_engine) == {
+        hour: pytest.approx((4 * FIXTURE_TOTAL_MW + 40000.0) / 5)
+    }
+
+
+def test_rederiving_a_lost_load_table_restores_every_value_and_knowledge_time(
+    store: HourlyActualLoadStore, sqlite_engine: Engine
+) -> None:
+    _store_samples(sqlite_engine, datetime(2026, 9, 5, 14), 6)
+    _store_samples(
+        sqlite_engine, datetime(2026, 9, 5, 15), 5, known_at=datetime(2026, 9, 5, 16, 33)
+    )
+    store.derive_scheduled(TICK, POLICY)
+    load, known_at = _persisted_load(sqlite_engine), stored_load_known_at(sqlite_engine)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("DELETE FROM raw_taipower_load"))
+
+    store.derive_scheduled(TICK + timedelta(days=2), POLICY)
+
+    assert len(load) == 2
+    assert _persisted_load(sqlite_engine) == load
+    assert stored_load_known_at(sqlite_engine) == known_at
+
+
 def test_derived_hours_newer_than_the_tick_do_not_move_its_window(
     store: HourlyActualLoadStore, sqlite_engine: Engine
 ) -> None:
@@ -379,16 +455,22 @@ def test_window_reaching_the_latest_derived_hour_leaves_no_gap(
     assert store.derive_scheduled(TICK, POLICY).uncovered_gap is None
 
 
-def _store_samples(engine: Engine, start: datetime, count: int) -> None:
-    """Store four-region snapshots every ten minutes, each slot its own source time."""
-    snapshots = TaipowerRegionalSupplyDemandRepository(engine, auto_init=False)
+def _store_samples(
+    engine: Engine, start: datetime, count: int, *, known_at: datetime | None = None
+) -> None:
+    """Store four-region snapshots every ten minutes, each slot its own source time.
+
+    A slot is known as it is captured, unless ``known_at`` says otherwise.
+    """
     for index in range(count):
         slot = start + timedelta(minutes=10 * index)
-        snapshots.upsert(
+        store_regional_snapshots(
+            engine,
             [
                 replace(snapshot, source_time=slot)
                 for snapshot in regional_supply_demand_snapshots(slot)
-            ]
+            ],
+            known_at=known_at or slot,
         )
 
 

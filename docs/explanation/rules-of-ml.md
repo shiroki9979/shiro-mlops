@@ -1,7 +1,7 @@
 # Rules of ML 對照：本專案的 ML 工程準則
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 > - Related: [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)、[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md)
 
 本文消化 Martin Zinkevich 的《Rules of Machine Learning: Best Practices for ML Engineering》（Google，共 43 條規則），保留原文的規則編號與英文標題，逐條說明要點，並對照本專案已經怎麼做、還缺什麼、哪些條目不適用。原文以搜尋排序、廣告與推薦系統為例；本專案是以時間為索引的電力負載預報，需要轉譯的地方會說明轉譯方式。
@@ -321,7 +321,7 @@
 原文：*Beware that if you join data from a table at training and serving time, the data in the table may change.*
 
 - **要點**：訓練到 serving 之間，join 進來的特徵值可能已被更新，同一筆樣本的預測因此不同。最簡單的解法是在 serving 時記錄特徵（Rule 29）；表變動緩慢時，也可以每小時或每天保存一份表的副本，但無法完全解決。
-- **對照（已落實）**：[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 處理的正是這個問題：預測輸入以知悉時間（`created_at <= T`）篩選，serving 與標準回測走同一段程式，以過去的 T 回溯時看不到 T 之後才入庫的資料；研究讀凍結資料，不再讀訓練表快照。訓練與監控讀最終值（[ML 任務設定 §3](../reference/ml-tasks.md#3-runnertasksrunnerpy)）。已知的殘餘：測站觀測以後到的值覆寫先前的空值時 `created_at` 不變（ADR-0018 §3）。
+- **對照（已落實）**：[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 處理的正是這個問題：預測輸入以知悉時間（`created_at <= T`）篩選，serving 與標準回測走同一段程式，以過去的 T 回溯時看不到知悉時間晚於 T 的資料，也就是 T 之後才抓到的擷取資料，以及有樣本在 T 之後才已知的負載小時；T 之前已抓到、之後才匯入或推算的資料則看得到；研究讀凍結資料，不再讀訓練表快照。訓練與監控讀最終值（[ML 任務設定 §3](../reference/ml-tasks.md#3-runnertasksrunnerpy)）。已知的殘餘：擷取資料的值取抓取時刻最晚的回應，`created_at` 卻是最早的抓取時刻，所以回溯會讀到 T 之後才抓到的修正，包括測站觀測後來補上的空值（ADR-0018 §3）。
 
 #### Rule 32：盡可能在訓練與 serving 管線之間共用程式
 

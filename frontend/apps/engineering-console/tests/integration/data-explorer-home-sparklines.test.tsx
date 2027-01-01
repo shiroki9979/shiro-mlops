@@ -53,6 +53,7 @@ const allStatuses = {
     latest_release_stale: null,
     href,
   })),
+  imports: null,
 }
 
 const emptySeries = { timezone: 'Asia/Taipei', bucket: 'raw', agg: null, series: [] }

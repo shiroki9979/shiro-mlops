@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -60,12 +60,30 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 - **時間契約**：
   - 擷取與特徵工程邊界的無時區時間均表示台灣本地時間（`Asia/Taipei`）；帶時區的來源時間保留其原始瞬間。
   - 儲存時刻轉換只經 `shiro_mlops.core.storage_time`，所有 store 與 Data Explorer 皆然：寫入值與查詢參數以 `to_storage_time`（nullable 欄位用 `to_storage_time_or_none`）轉換；半開窗 `[start, end)` 以 `half_open_window` 產生 SQL 條件與參數，無起點的窗以 `window_before` 產生；讀回以 `from_storage_time`、`from_storage_time_series` 轉為無時區的台灣本地時間。
-  - 綁定參數一律為帶時區的 UTC，寫入 `TIMESTAMPTZ` 因此不依賴 session `TimeZone`。此規則只適用於應用程式寫入的時刻欄位；DDL 預設值（下一條以外各表的 `created_at`）與 `legacy_cwa_weather` 不在此列，讀回時無時區的儲存值視為 UTC。
-  - **知悉時間**（GLOSSARY 知悉時間，[ADR-0018 §2.1](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#21-point-in-time-語意)）：`raw_taipower_load`、`raw_cwa_observation_batch`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast` 的 `created_at` 由 store 明確寫入：`HourlyActualLoadStore` 與 `CWAWeatherStore` 以建構時注入的 `clock`（預設為當下的台灣本地時間，`TimeSeriesRepository(clock=...)` 一併傳入）經 `to_storage_time` 綁定，同一次寫入的列共用一個值，不依賴 DDL 預設值。覆寫既有的列（upsert 的 `DO UPDATE`）不改寫 `created_at`，所以它是首次寫入時間；`tests/unit/test_knowledge_time.py` 對這四張表各以覆寫鎖住此前提。
+  - 綁定參數一律為帶時區的 UTC，寫入 `TIMESTAMPTZ` 因此不依賴 session `TimeZone`。此規則只適用於應用程式寫入的時刻欄位；DDL 預設值（下一條沒有列出的表的 `created_at`）與 `legacy_cwa_weather` 不在此列，讀回時無時區的儲存值視為 UTC。
+  - **知悉時間**（GLOSSARY 知悉時間，[ADR-0018 §2.1](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#21-point-in-time-語意)）：記在 `created_at`，由程式明確寫入，不依賴 DDL 預設值。
+    - **八張擷取資料表**（下述「擷取資料表的寫入規則」）：產出這一列的各回應中最早的抓取時刻。
+    - **`raw_taipower_load`**：由推算規則算出，不取寫入時刻，見下一條。
+  - **全台逐時實際負載的知悉時間**：由 `derive_hourly_actual_load` 與 `load_mw` 一起算出，只取決於區域快照表的內容，與何時推算、推算幾次無關：
+    - 某區在某 `source_time` 的知悉時間，是抓到它的各觀測 slot 的列中最早的 `created_at`；樣本（§1 的有效樣本）的知悉時間是四區中最晚者，也就是四區到齊的時刻。同一 `source_time` 的值仍取最晚的 slot，兩者分開判定。
+    - 小時的 `created_at` 是所用樣本中最晚的知悉時間，且不早於該小時結束。樣本都在該小時結束前抓到時，它等於該小時結束。
+    - 快照列的 `created_at` 為 `NULL` 時視為儲存損毀並失敗。
+    - 推算結果以 `known_at` 欄（台灣本地時間）帶著知悉時間；`HourlyActualLoadStore` 的每一種寫入都取這一欄，缺欄或空值時失敗，不以當下時刻代替。
   - **以知悉時間讀取**：預測輸入的讀取有必填的關鍵字參數 `known_by`，只取 `created_at <= known_by` 的列：`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`、`CWAWeatherStore.fetch_cwa_forecast_rows`、`CWAWeatherStore.fetch_cwa_station_observations` 與包裝後者的 `fetch_weather_range`。`known_by=None` 明示讀取全部的列（取最終值），供訓練、排程推算與擷取檢查使用；漏傳 `known_by` 在型別檢查與執行時都會失敗。條件由 `shiro_mlops.core.storage_time.known_by_condition` 產生，同一段 SQL 在 TimescaleDB 與 SQLite 都成立。runner 與 `resolve_weather` 的傳法見 [ML 任務 §3](ml-tasks.md#3-runnertasksrunnerpy)。`CWAWeatherStore.first_forecast_known_at()` 回傳 `raw_cwa_forecast_release` 最早的 `created_at`（沒有預報版本時為 `None`），標準回測以它界定可用起點（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）。
   - NOT NULL 時刻欄位讀到 `NULL` 視為儲存損毀並失敗，不以查詢條件代填；nullable 時刻欄位讀回 `None`。
   - SQLite 只用於測試，時刻以文字保存為單一形式 `YYYY-MM-DD HH:MM:SS[.ffffff]+00:00`（小數秒僅在非零時出現），字串比較、排序與跨表等值 join 因此與 TimescaleDB 的時刻比較一致。測試環境註冊的 SQLite adapter 拒絕無時區或非 UTC 的 datetime 綁定，繞過 `shiro_mlops.core.storage_time` 的寫入或查詢會直接失敗。
+- **擷取資料表的寫入規則**：八張擷取資料表是 `raw_cwa_observation_batch`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast`、`raw_taipower_supply_demand_snapshot`、`raw_taipower_regional_supply_demand_snapshot`、`raw_taipower_unit_generation_batch`、`raw_taipower_unit_generation_snapshot`。每一列的內容只由「產出過它的回應各在何時抓到」決定，與寫入順序、分幾次寫入無關（[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)）。規則由 `src/shiro_mlops/data/fetched_table.py` 的 `FetchedTable.upsert` 實作，八張表共用：
+  - **抓取時刻**：收到該次回應的時刻，一律由呼叫端提供；store 與 parser 不取當下時刻，缺少時失敗。氣象署由 `CWAObservationBatch.fetched_at` 與 `CWAForecastRelease.fetched_at` 帶入，台電三個 repository 的 `upsert` 有必填的關鍵字參數 `fetched_at`。地端擷取以 `CWAClient` 與 `src/shiro_mlops/data/fetch_time.py` 的 `fetch_with_receipt_time` 在收到回應後取得。
+  - **值**：取抓取時刻最晚的回應；較早的回應晚到時不覆寫。抓取時刻相同時可以覆寫，所以同一回應重寫是冪等的，解析器修正後重新解析同一回應也會生效。
+  - **`fetched_at`**：目前的值來自哪個抓取時刻，與值一起更新。
+  - **`created_at`**：最早的抓取時刻，與值分開判定；較早的回應晚到時，值不變而 `created_at` 前移。
+  - **空值不覆寫的欄位**：`raw_cwa_station_observation` 的 `temperature_c` 與 `relative_humidity_pct` 各自取抓取時刻最晚的非空值，並各以 `temperature_c_fetched_at`、`relative_humidity_pct_fetched_at` 記住它來自哪個抓取時刻；沒有值時為 `NULL`。
+  - **缺席的列**：回應裡沒有的測站、行政區、區域或機組，保留舊列與它自己的抓取時刻。
+  - **沒有抓取時刻的列**：遷移 `0013_add_row_fetch_times`（§3.4）之前寫入的列，新欄位為 `NULL`，不回填。它們視為最舊，任何寫入都可覆寫（空值仍不覆寫上述兩欄）；`created_at` 只在新寫入的抓取時刻更早時才改變。
+  - 情境由 `tests/scenarios/fetch_time.py` 定義，SQLite 與 TimescaleDB（opt-in）共用。
 - **Payload 契約**：`raw_payload` 與 `missing_*` 等 `JSONB` 欄位一律以同一份序列化寫入合法 JSON 文字：物件與陣列保存為 JSON 物件與陣列（保留非 ASCII 字元），字串 payload（如氣象署預報原始 XML）保存為 JSON 字串字面值，不得原樣寫入。讀回時 TimescaleDB 的 `JSONB` 與 SQLite 的 `TEXT` 一律以 JSON 文字交給 repository，由對應的反序列化解碼一次還原為原值；engine 不得讓驅動預先解析 `JSONB`，否則字串 payload 會被解碼兩次。
+  - **完整回應的四張表**：`raw_cwa_observation_batch`、`raw_cwa_forecast_release`、`raw_taipower_supply_demand_snapshot`、`raw_taipower_unit_generation_batch` 的 `raw_payload` 可為空。現行地端擷取照舊寫入完整回應；匯入寫 SQL `NULL`（不是 JSON 的 `null`），讀回為 `None`。`raw_payload` 與同一列的其他值一起取抓取時刻最晚者，所以較晚的物件匯入後，會把該列由地端擷取存下的完整回應換成 `NULL`：需要這些歷史回應的回填，要在對正式資料庫匯入之前完成。
+- **由匯入寫入**：匯入（§9）把台電三種快照的 `observed_at` 記為中繼資料的 slot，氣象署的 `fetched_at` 記為抓取時刻，其餘規則與地端擷取相同。切換前，八張表仍由現行的地端擷取寫入。
 - **Schema 版本**：基線 DDL（`src/shiro_mlops/core/sql/01_init_hypertables.sql`）加上依序套用的遷移即為現行 schema（[ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)），規則見 §3.4。下列主表結構描述現行 schema。
 - **主表結構**：
   1. `raw_taipower_load`:
@@ -73,17 +91,17 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `subject` (VARCHAR(64), NOT NULL)：預測對象識別碼；全台逐時實際負載為 `nationwide`。
      - `load_mw` (DOUBLE PRECISION, NOT NULL)
      - `source` (VARCHAR(32), NOT NULL)：推算來源；目前唯一值為 `regional_snapshot_sum`。
-     - `created_at` (TIMESTAMPTZ DEFAULT NOW())：知悉時間，由 store 明確寫入，重算覆寫時不變。一次性補推的小時在補推之前的起點上仍屬未知。
+     - `created_at` (TIMESTAMPTZ DEFAULT NOW())：知悉時間，由該小時所用樣本的知悉時間推算（規則見上方「全台逐時實際負載的知悉時間」），每次寫入都重新計算並覆寫。較早的版本記首次寫入時刻，這些列在排程重算或歷史重算之前保留舊值。
      - **預測對象遷移**：ADR-0009 之前的資料庫以 `location = 'Taipei'` 保存全台負載。遷移 `0003_migrate_taipower_load_subject` 在單一交易內將 `location` 改名為 `subject`，並把 `Taipei` 列改為 `nationwide`；已遷移的資料庫不改動任何列。新建資料庫直接採 `subject`。升級順序見[遷移全台負載預測對象](../how-to/migrate-load-subject-to-nationwide.md)。
      - 啟用推算前須確認並清除 d015046 時期留下的資料列，不得與推算序列混用。既有資料庫升級時只補上可為 `NULL` 的 `source`，不改寫或刪除任何列；`source IS NULL` 即 d015046 時期資料列。清除與補上 `NOT NULL` 由操作人員依[移除 d015046 時期舊負載資料列](../how-to/remove-legacy-d015046-load-rows.md)執行後，才開啟 `hourly_actual_load_schedule`。約束是否已補上由 container smoke check 的 `raw_taipower_load source constraint` 回報（[Dagster 排程規格](dagster-schedules.md)）。
-     - **存取**：由全台逐時實際負載 store（`src/shiro_mlops/data/hourly_actual_load_store.py` 的 `HourlyActualLoadStore`）擁有。寫入的每一列由 store 固定帶推算來源；推算序列以台灣本地半開窗 `[start, end)` 讀取，最新推算小時、推算序列與累積盤點都只含推算來源的列，舊列只計入累積盤點的 `legacy_rows`。排程推算以 upsert 更新重算的小時；區間補推只寫入尚無任何列（不論來源）的小時，由 `ON CONFLICT DO NOTHING` 保證不覆寫既有列。推算來源常數 `REGIONAL_SNAPSHOT_SUM_SOURCE` 只在 store 定義。store 以外只有 schema 初始化與遷移、營運資料檢視器的逐時負載資料集定義與預報實績 join（`src/shiro_mlops/data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs`）讀寫此表，後兩者以 store 的常數綁定口徑條件；`tests/unit/test_hourly_actual_load_ownership.py` 掃描 `src/`、`scripts/` 與 `lab/` 檢查此邊界。
+     - **存取**：由全台逐時實際負載 store（`src/shiro_mlops/data/hourly_actual_load_store.py` 的 `HourlyActualLoadStore`）擁有。寫入的每一列由 store 固定帶推算來源；推算序列以台灣本地半開窗 `[start, end)` 讀取，最新推算小時、推算序列與累積盤點都只含推算來源的列，舊列只計入累積盤點的 `legacy_rows`。排程推算以 upsert 更新重算的小時；區間補推只寫入尚無任何列（不論來源）的小時，由 `ON CONFLICT DO NOTHING` 保證不覆寫既有列。歷史重算（`recompute_stored`，入口為 `scripts/rederive_hourly_actual_load.py --recompute-existing`）相反，只重算指定範圍內已存在的推算來源列，改寫 `load_mw` 與 `created_at`：沒有快照或有效樣本不足的小時保留原樣並列出，其他來源與 `source IS NULL` 的列不動，也不新增小時；重複執行不再改變任何列。推算來源常數 `REGIONAL_SNAPSHOT_SUM_SOURCE` 只在 store 定義。store 以外只有 schema 初始化與遷移、營運資料檢視器的逐時負載資料集定義與預報實績 join（`src/shiro_mlops/data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs`）讀寫此表，後兩者以 store 的常數綁定口徑條件；`tests/unit/test_hourly_actual_load_ownership.py` 掃描 `src/`、`scripts/` 與 `lab/` 檢查此邊界。
      - **Constraint**: `PRIMARY KEY (time, subject)`
      - **Hypertable**: `create_hypertable('raw_taipower_load', 'time')`
   2. `raw_cwa_observation_batch`:
      - 每次逐時觀測 API 成功回應保存一筆批次 header；完整來源回應僅在此保存一次，不複製到各測站觀測列。
-     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：實際開始擷取時間，為批次識別。
+     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：抓取時刻，即收到回應的時刻，為批次識別；程式寫入的 `created_at` 與它相同。
      - `missing_station_ids` (JSONB, NOT NULL)：未出現在成功回應中的 allowlist 測站編號，為批次完整度的唯一事實：空陣列即完整，非空即不完整。header 不保存完整度欄位；批次的 `complete`／`incomplete` 由此清單推導，判定與兩個字面值只由 CWA 擷取模組 `shiro_mlops.data.cwa_client` 擁有，以兩種形式提供：由清單推導的 Python 函式，與以清單欄位為參數的 SQL 運算式；Data Explorer 讀取 header 時使用 SQL 形式，不另行定義判定。批次建立時不接受完整度。
-     - `raw_payload` (JSONB, NOT NULL)：完整成功回應。
+     - `raw_payload` (JSONB, NULL)：完整成功回應；`NULL` 表示這一列由匯入寫入（§9），完整回應是帳本裡同一來源、同一抓取時刻的物件。
      - **完整度欄位遷移**：舊資料庫的 header 帶有 `status` 欄。遷移 `0004_drop_cwa_header_status_columns` 移除此欄，其他欄位與資料列不變；已移除時不做任何事。PostgreSQL 以 `DROP COLUMN IF EXISTS` 移除：遷移紀錄出現前的程式版本不取遷移鎖，與它同時執行時不因欄位已被移除而失敗。此表不是 hypertable。
      - **Constraint**: `PRIMARY KEY (fetched_at)`。
   3. `raw_cwa_station_observation`:
@@ -91,16 +109,17 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `station_id` (VARCHAR(16), NOT NULL)：來源 `StationId`。
      - `station_name`、`town_code`：顯示名稱與預報行政區映射資訊，不參與觀測身分判定。
      - typed 氣象欄位為 `temperature_c`、`relative_humidity_pct`、`air_pressure_hpa`、`precipitation_mm`、`wind_speed_m_s`、`wind_direction_deg`，可因來源缺值為 `NULL`。
-     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時更新同一筆資料，`created_at` 不變；`temperature_c` 與 `relative_humidity_pct` 的空值不覆寫已存的值。
+     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時依抓取時刻更新同一筆資料；`temperature_c` 與 `relative_humidity_pct` 的空值不覆寫已存的值。
+     - `fetched_at`、`temperature_c_fetched_at`、`relative_humidity_pct_fetched_at` (TIMESTAMPTZ, NULL)：整列與這兩欄目前的值各來自哪個抓取時刻。
      - **Hypertable**: `create_hypertable('raw_cwa_station_observation', 'observed_at')`。
   4. `raw_cwa_forecast_release`:
      - 每個新 `IssueTime` 保存一筆預報版本 header；完整來源回應僅在此保存一次。
      - `dataset_id` (VARCHAR(16), NOT NULL)：`F-D0047-089` 或 `F-D0047-091`。
      - `issued_at` (TIMESTAMPTZ, NOT NULL)：來源 `IssueTime`，為預報版本識別。
      - `source_updated_at` (TIMESTAMPTZ, NOT NULL)：來源 `Update`；同一發布時間的修正版以此區分。
-     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：最近一次取得此版本的時間。每小時的擷取只要仍取得同一版本，就以該次回應更新 `fetched_at`、`missing_geocodes` 與 `raw_payload`。首次寫入時間記在 `created_at`，重新擷取時不變。Data Explorer 以此欄計算鄉鎮預報與預報版本審計的最新入庫時間與 `ingestion_age_seconds`，所以擷取停止時擷取年齡會持續增加，與看 `issued_at` 的來源年齡分開。
+     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：取得此版本的最晚抓取時刻。每小時的擷取只要仍取得同一版本，就以該次回應更新 `fetched_at`、`missing_geocodes` 與 `raw_payload`。最早的抓取時刻記在 `created_at`。Data Explorer 以此欄計算鄉鎮預報與預報版本審計的最新入庫時間與 `ingestion_age_seconds`，所以擷取停止時擷取年齡會持續增加，與看 `issued_at` 的來源年齡分開。
      - `missing_geocodes` (JSONB, NOT NULL)：未出現在此版本中的 allowlist 行政區代碼；完整度語意與 `status` 欄遷移同觀測批次的 `missing_station_ids`。
-     - `raw_payload` (JSONB, NOT NULL)：完整來源回應。
+     - `raw_payload` (JSONB, NULL)：完整來源回應；`NULL` 表示這一列由匯入寫入（§9），完整回應是帳本裡同一來源、同一抓取時刻的物件。
      - **Constraint**: `PRIMARY KEY (dataset_id, issued_at, source_updated_at)`；每小時檢查時以此去重。
   5. `raw_cwa_township_forecast`:
      - `dataset_id` (VARCHAR(16), NOT NULL)：識別三日或一週預報產品。
@@ -110,21 +129,24 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `geocode` (VARCHAR(16), NOT NULL)：來源行政區代碼；行政區名稱不參與身分判定。
      - typed 氣象欄位為 `temperature_c`、`dew_point_c`、`apparent_temperature_c`、`relative_humidity_pct`、`probability_of_precipitation_pct`、`wind_speed_m_s`、`wind_direction`，可因來源解析度或缺值為 `NULL`。
      - **Constraint**: `PRIMARY KEY (dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode)`；不同預報產品與來源更新不得互相覆寫。
+     - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻；版本重抓時缺少的行政區，其列早於 header 的 `fetched_at`。
      - **Hypertable**: `create_hypertable('raw_cwa_township_forecast', 'valid_from')`。
   6. `raw_taipower_supply_demand_snapshot`:
      - **資料來源**：台電官方開放資料端點 `https://service.taipower.com.tw/data/opendata/apply/file/d006020/001.json`。
      - 保存台電電力供需快照，與 `raw_taipower_load` 的逐時實際負載資料分離，且不得成為既有訓練特徵的輸入。
-     - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間，為唯一鍵；同一排程 tick 重跑時更新同一筆快照。
+     - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間，為唯一鍵；同一排程 tick 重跑時依抓取時刻更新同一筆快照。
+     - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻。
      - `source_publish_time` (TIMESTAMPTZ, NULL)：來源 payload 的預估尖峰發布時間，僅作資料欄位，不參與唯一鍵。
      - 功率欄位以來源單位 `萬瓩` 保存，欄位名使用 `*_wan_kw`；使用率與備轉率使用 `*_pct`。typed 欄位包括目前用電／使用率、預估最大供電能力／尖峰用電／備轉容量／備轉率／指標／尖峰時段、昨日日期與對應尖峰供需資訊，以及實際最高供電能力與尖峰時間。
-     - `raw_payload` (JSONB, NOT NULL) 保存完整成功回應；原始字串中的民國曆發布時間同時解析至 `source_publish_time`，並以 `Asia/Taipei` 解讀後寫入 UTC。
+     - `raw_payload` (JSONB, NULL) 保存完整成功回應；`NULL` 表示這一列由匯入寫入（§9），完整回應是帳本裡同一來源、同一抓取時刻的物件。原始字串中的民國曆發布時間同時解析至 `source_publish_time`，並以 `Asia/Taipei` 解讀後寫入 UTC。
      - 永久保留歷史快照，不設定資料保留政策。
   7. `raw_taipower_regional_supply_demand_snapshot`:
      - **資料來源**：台電官方開放資料端點 `https://service.taipower.com.tw/data/opendata/apply/file/d006019/001.csv`（政府資料開放平臺資料集「今日區域別用電情況」）。
      - 保存北、中、南、東四區的區域發電量與區域用電負載成對快照，與全台 `raw_taipower_supply_demand_snapshot` 及 `raw_taipower_load` 分離，且不得直接成為訓練特徵的輸入；唯一例外為 §1 全台逐時實際負載推算。
      - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間。
      - `region` (VARCHAR(16), NOT NULL)：來源區域名稱，正規化後為 `北部`／`中部`／`南部`／`東部`。
-     - **Constraint**: `PRIMARY KEY (observed_at, region)`；同一排程 tick 重跑時更新同一區域快照。
+     - **Constraint**: `PRIMARY KEY (observed_at, region)`；同一排程 tick 重跑時依抓取時刻更新同一區域快照。
+     - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻。
      - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 CSV `時間` 欄位（`YYYYMMDDTHHMMSS`，以 `Asia/Taipei` 解讀後寫入 UTC）。
      - 功率欄位以來源單位 `萬瓩` 保存：`generation_wan_kw`（可為 NULL）、`load_wan_kw`（必填）。
      - `raw_payload` (JSONB, NOT NULL) 保存該列來源欄位物件。
@@ -135,13 +157,15 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - 每次成功回應寫入一筆 batch header 與其機組快照，兩者在同一交易內寫入；完整來源回應僅在 header 保存一次，不複製到各機組列。header 存在而沒有任何機組列代表儲存毀損，讀取時拒絕（`ValueError`）。
      - **`raw_taipower_unit_generation_batch`**（一般資料表，非 hypertable）：
        - `observed_at` (TIMESTAMPTZ, NOT NULL)：與機組快照相同的排程觀測時間，為 batch 識別。
-       - `raw_payload` (JSONB, NOT NULL)：該次成功回應的完整 JSON，包含頂層 `DateTime` 與全部 `aaData` 機組列，含解析時略過的列。
-       - **Constraint**: `PRIMARY KEY (observed_at)`；同一排程 tick 重跑時以新回應更新 header。重跑的回應少了某機組時，該機組的快照列不刪除、維持前一次的值，但 header 只保存新回應，因此該列的來源物件不再可追溯。
+       - `raw_payload` (JSONB, NULL)：該次成功回應的完整 JSON，包含頂層 `DateTime` 與全部 `aaData` 機組列，含解析時略過的列；`NULL` 表示這一列由匯入寫入（§9），完整回應是帳本裡同一來源、同一抓取時刻的物件。
+       - **Constraint**: `PRIMARY KEY (observed_at)`；同一排程 tick 重跑時 header 保存抓取時刻最晚的回應。該回應少了某機組時，該機組的快照列不刪除，維持最後一次含有它的回應的值，但 header 只保存最晚的回應，因此該列的來源物件不再可追溯。
+       - `fetched_at` (TIMESTAMPTZ, NULL)：header 的回應的抓取時刻。
      - **`raw_taipower_unit_generation_snapshot`**：
        - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間。
        - `unit_type` (VARCHAR(128), NOT NULL)：來源 `機組類型`（去除明顯 HTML 標記後保存）。
        - `unit_name` (VARCHAR(128), NOT NULL)：來源 `機組名稱`，為機組識別之一部分。
-       - **Constraint**: `PRIMARY KEY (observed_at, unit_type, unit_name)`；同一排程 tick 重跑時更新同一機組快照。
+       - **Constraint**: `PRIMARY KEY (observed_at, unit_type, unit_name)`；同一排程 tick 重跑時依抓取時刻更新同一機組快照。
+       - `fetched_at` (TIMESTAMPTZ, NULL)：這一列的值來自哪個抓取時刻；早於 header 的 `fetched_at` 時，表示最晚的回應缺少這部機組。
        - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 payload 的 `DateTime`（以 `Asia/Taipei` 解讀後寫入 UTC）。
        - 功率與比率以來源單位保存：`capacity_mw`、`net_generation_mw`（可為 NULL，含 `N/A` 或 `-`）、`capacity_ratio_pct`（可為 NULL；來源百分比字串去除 `%` 後保存）、`remark`（可為 NULL；空白備註視為空值）。零發電（`0.0`）為合法數值並保留停機／歲修等備註。
      - **回應移入 header 的遷移**：舊資料庫的每個機組列都帶 `raw_payload`，內容為該觀測時刻的完整回應。遷移 `0006_move_unit_generation_payload_to_batch` 為每個 `observed_at` 建立一筆 header，取 `source_time` 最新的一列的 `raw_payload`（同為最新時依 `(unit_type, unit_name)` 取第一列），再移除機組列的 `raw_payload` 欄。同一 tick 重跑時回應少了某機組，該機組列仍帶較早的回應與較早的 `source_time`，因此不會被選為 header。遷移後仍在執行舊版程式的 process 寫入機組快照時會因欄位不存在而失敗；新啟動的舊版程式遇到紀錄表裡的 `0006` 會拒絕啟動（§3.4 不支援降版）。移除欄位不會立即釋放磁碟空間：PostgreSQL 在列被改寫前仍保留已移除欄位的值。回收方式是逐 chunk 執行 `VACUUM FULL`，步驟見[回收機組快照表已移除欄位佔用的磁碟空間](../how-to/reclaim-dropped-unit-payload-space.md)。
@@ -153,6 +177,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - `status` (VARCHAR(16), NOT NULL)：預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）`normal`／`degraded`，由預報當時各天氣數值的來源推導（§3.3）。資料庫不設 CHECK 約束；`IssuedForecast` 建構時以 `ForecastMode` 驗證，寫入與讀出遇到其他值皆拒絕（`ValueError`）。
      - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊，也就是當時最新一筆生效紀錄（§3.6）的 `model_sha256`（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），不依賴 MLflow。
      - `mlflow_model_version` (VARCHAR(64))：MLflow 版本附註，可為 `NULL`；只作參考，模型版本以 `model_sha256` 為準。發布時從 Dagster instance 讀 `dynamic_horizon_forecast__model` 最新一次 materialization 的 metadata（[Dagster 排程](dagster-schedules.md)）：只有其 `model_sha256` 等於本次實際載入模型的雜湊時，才填入其 `mlflow_model_version`；雜湊不符（例如訓練恰在載入模型後完成）、缺少 metadata 或 MLflow 版本為空時為 `NULL`（寧缺勿錯）。不另呼叫 MLflow，附註的有無不影響是否發布。
+     - `import_state` (TEXT)：發布當時的匯入狀態，JSON 物件，有兩個欄位。`outcome` 是這次發布自己的匯入怎麼結束（§3.12 的匯入結局）；`sources` 以六個來源識別碼（§7.1）為鍵，各對應當下持久化的 `state`（§3.12；還沒有匯入紀錄時為 `never_imported`）與 `watermark`（匯入水位，帶 `+08:00` 的 ISO 字串，沒有物件時為 `null`）。`outcome` 不是 `completed` 時，這次匯入沒有判定完每個來源，`sources` 可能是先前的匯入留下的，其中的 `verified` 不代表發布當時的資料經過驗證。它事後重建不出來，所以與預報在同一個交易寫入，之後不更新。未啟用匯入時寫入的列，以及遷移 `0015_add_issued_forecast_import_state` 之前的列為 `NULL`。`IssuedForecast.import_state` 讀回為 `ImportAtIssue`；讀取遷移前做好的凍結資料時（沒有這個欄位）為 `None`。預報檢視的公開 JSON 與營運資料檢視器不含它。
      - **Constraint**: `PRIMARY KEY (issued_at)`；只新增、沒有更新路徑。同一發布時刻已存在時以 `ON CONFLICT (issued_at) DO NOTHING` 略過，header 與步數皆不改動。
      - 永久保留，不設定資料保留政策。
   10. `issued_forecast_step`（已發布預報步數）：
@@ -218,6 +243,9 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0010_create_gate_verdict` | 建立 append-only 的 `gate_verdict` 與拒絕修改、刪除的 trigger（§3.8） |
 | `0011_create_model_load` | 建立 append-only 的 `model_load` 與拒絕修改、刪除的 trigger（§3.9） |
 | `0012_create_model_handoff` | 建立 append-only 的 `model_handoff` 與拒絕修改、刪除的 trigger（§3.10） |
+| `0013_add_row_fetch_times` | 六張擷取資料表補上可為 `NULL` 的 `fetched_at`，`raw_cwa_station_observation` 另加 `temperature_c_fetched_at` 與 `relative_humidity_pct_fetched_at`；既有列不回填（§3 擷取資料表的寫入規則）。`raw_cwa_observation_batch` 與 `raw_cwa_forecast_release` 沿用原有的 `fetched_at` |
+| `0014_allow_null_whole_responses` | `raw_cwa_observation_batch`、`raw_cwa_forecast_release`、`raw_taipower_supply_demand_snapshot`、`raw_taipower_unit_generation_batch` 的 `raw_payload` 改為可為 `NULL`；既有列不變。SQLite 不能移除欄位約束，改以重建資料表並搬移資料列達成 |
+| `0015_add_issued_forecast_import_state` | `issued_forecast` 加上可為 `NULL` 的 `import_state`；既有列為 `NULL` |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
 - **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
@@ -344,6 +372,67 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `model_handoff is append-only`。全部保留：`delete` 只刪成品，紀錄留著。
 - **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
 - **寫入者**：只有 `python -m shiro_mlops.handoff submit`。
+
+### 3.11 匯入帳本 `raw_import_object`
+
+[ADR-0021 §2.4](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證) 的匯入帳本：每個原始回應物件（§7.2）一列，與該物件的資料列在同一個交易寫入。只有匯入（§9）寫這張表；讀取經 `shiro_mlops.raw_import.ledger` 的 `ImportLedger`。
+
+- **資料表**：一般資料表，非 hypertable，由基線 DDL 建立。重新解析會改寫、重建會清空，所以不是 append-only 的紀錄表。
+  - `object_key` (TEXT, NOT NULL)：物件 key。
+  - `source_id` (VARCHAR(64), NOT NULL)：來源識別碼（§7.1）。
+  - `etag` (VARCHAR(128), NOT NULL)、`size_bytes` (BIGINT, NOT NULL)：清單上的 ETag（去掉引號）與大小。物件來源是本機目錄時，ETag 記檔案位元組的 MD5；雲端以單一 `PutObject` 寫入，S3 的 ETag 也是同一個值。
+  - `fetched_at` (TIMESTAMPTZ, NULL)：抓取時刻，取自中繼資料；中繼資料不可用時取自 key，key 也不是該來源會寫出的格式時為 `NULL`。
+  - `slot` (TIMESTAMPTZ, NULL)：中繼資料的 slot，只有台電來源有。
+  - `outcome` (VARCHAR(16), NOT NULL)：`imported`（已入庫，至少產出一列）或 `unparseable`（無法解析，產不出任何列）；資料庫以 CHECK 約束。
+  - `unparseable_reason` (TEXT)：無法解析的原因；只有 `unparseable` 有值，資料庫以 CHECK 約束。
+  - `warnings` (JSONB, NOT NULL)：字串陣列，列出已入庫的物件缺了什麼（§9.2）；沒有時為空陣列。
+  - `imported_at` (TIMESTAMPTZ, NOT NULL)：匯入時刻。同一交易的物件相同；後一個交易必定晚於前一個，時鐘停住或倒退時以前一個交易的時刻加一微秒代替，重建後的第一個交易也晚於清空前的最後一個。它只存在帳本，不寫進擷取資料表。
+  - **Constraint**: `PRIMARY KEY (object_key)`。
+- **由資料列找物件**：擷取資料表不存 key。來源與該列的 `fetched_at` 以 `object_key` 算出 key，再對到帳本。
+- **查詢某時刻之後匯入的物件**：`ImportLedger.entries_imported_after(moment, source_ids=...)` 取匯入時刻晚於 `moment` 的物件，`None` 取全部。`moment` 要取自先前的 `ImportLedger.latest_import_time()`，不取當下時刻：正在提交的交易帶著提交之前的匯入時刻，以當下時刻為界會漏掉它。重新解析的物件帶新的匯入時刻。
+
+### 3.12 匯入狀態 `raw_import_status`
+
+每個來源一列，由匯入在處理完該來源時改寫；讀取經 `shiro_mlops.raw_import.status` 的 `read_import_records`，只讀資料庫，不連 S3。
+
+- **資料表**：一般資料表，非 hypertable，由基線 DDL 建立。
+  - `source_id` (VARCHAR(64), NOT NULL)：來源識別碼。
+  - `state` (VARCHAR(16), NOT NULL)：`verified`、`unreachable` 或 `inconsistent`，定義見下表；資料庫以 CHECK 約束。
+  - `last_verified_at` (TIMESTAMPTZ)：最近一次判為已驗證的時刻；之後未驗證時保留。
+  - `last_full_comparison_at` (TIMESTAMPTZ)、`last_full_comparison_passed` (BOOLEAN)：最近一次列完整個前綴的全量比對的時刻與結果。清單沒有列完或離線時不更新；只有離線匯入記進了任何物件，或略過損壞的鏡像檔案時，結果改記為未通過（§9.1）。
+  - `last_error_at` (TIMESTAMPTZ)、`last_error_kind` (VARCHAR(32))、`last_error_message` (TEXT)：最近一次未驗證的時刻、種類與訊息；之後驗證通過時保留，所以要連同時刻一起看。訊息不含金鑰、帳號資訊與資料庫密碼。
+  - `unparseable_count` (BIGINT, NOT NULL)：帳本裡該來源無法解析的物件總數。
+  - **Constraint**: `PRIMARY KEY (source_id)`。
+
+| 狀態 | 條件 | `last_error_kind` |
+| :--- | :--- | :--- |
+| 已驗證 `verified` | 這次列出的每個 key 都在帳本裡、ETag 與大小相同，而且最近一次全量比對通過 | 不更新 |
+| 連不到 `unreachable` | 列不出清單、下載不到物件，或以離線模式執行 | `listing_failed`、`read_failed`、`offline` |
+| 不一致 `inconsistent` | 因期限中止而沒有處理完（包括還沒輪到、連清單都沒列的來源）、有物件寫不進資料庫或鏡像（§9.2）、同一個 key 的 ETag 或大小與帳本不同，或最近一次全量比對沒有通過或不曾完成 | `time_limit`、`write_failed`、`object_changed`、`full_comparison_not_passed` |
+
+- **還沒有紀錄**：來源沒有列時代表從未完成過一次匯入。`read_import_records` 對來源清單上的每個來源各回傳一筆 `SourceImportRecord`，沒有列時 `status` 為 `None`，不代填任何狀態。對外輸出的狀態一律取自 `SourceImportRecord.state`，沒有列時為 `never_imported`：監控報告、`GET /data/status`、run metadata 與 `issued_forecast.import_state` 用同一種寫法。
+- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。單一來源的物件寫不進去不算 `failed`：它是該來源的 `inconsistent`，其餘來源照常處理。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`issued_forecast.import_state` 與監控報告另記它。
+- **匯入水位**：`SourceImportRecord.watermark` 是帳本裡該來源最晚的抓取時刻，讀取時由帳本算出，不另存；帳本沒有該來源時為 `None`。
+- **不影響狀態的情形**：無法解析的物件在帳本裡有著落，不擋驗證。全量比對發現帳本有、清單沒有的 key 時，只列在回報裡。
+
+### 3.13 擷取資料表
+
+重建（§9.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§3 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生，列在 `RAW_TABLES_A_REBUILD_KEEPS`）、推算記號 `hourly_load_import_marker`、`issued_forecast`、平台紀錄表與 `schema_migration`。新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
+
+### 3.14 推算記號 `hourly_load_import_marker`
+
+全台逐時實際負載的推算已涵蓋到匯入帳本的哪個匯入時刻（[Dagster 排程](dagster-schedules.md)第 5 項）。只有匯入啟用時的排程推算讀寫它，經 `shiro_mlops.raw_import.derivation_backlog` 的 `DerivationBacklog`。
+
+- **資料表**：一般資料表，非 hypertable，由基線 DDL 建立。
+  - `subject` (VARCHAR(64), NOT NULL)：預測對象，目前只有 `nationwide`。
+  - `imported_through` (TIMESTAMPTZ, NOT NULL)：已涵蓋的最晚匯入時刻，取自帳本的 `imported_at`，不取當下時刻。
+  - **Constraint**: `PRIMARY KEY (subject)`。
+- **沒有列**代表帳本涵蓋的小時都還沒有依匯入推算過。
+- **更新**：推算寫入負載之後才更新。準時的推算把記號推進到帳本最新的匯入時刻，還沒結束的小時由下一次的推算窗口涵蓋。遲了很久才執行或重新執行舊 tick 的 run（帳本裡有評估時刻所在小時結束後才匯入的物件），記號停在第一個 slot 落在該小時或之後的物件之前，後面的小時因此留給下一次推算，不會被略過。
+- **重建不清空它**：重建後的匯入時刻必定晚於清空前的（§3.11），全部歷史因此重算一次。
+- 凍結資料不含這張表的列。
+
+---
 
 ## 4. Feast 特徵庫視圖 (Feature View Schema)
 
@@ -476,7 +565,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ## 7. 外部資料原始回應（`shiro_mlops.raw_responses`）
 
-[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫、boto3／botocore 與頂層的 `shiro_mlops`（只取 `__version__`），不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行；匯入由後續的票接上。
+[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫、boto3／botocore 與頂層的 `shiro_mlops`（只取 `__version__`），不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式只負責抓取與寫入，在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行。讀取這些物件並匯入資料庫的程式在另一個子套件，見 [§9](#9-原始回應的匯入shiro_mlopsraw_import)。
 
 ### 7.1 來源清單 `src/shiro_mlops/raw_responses/sources.json`
 
@@ -557,6 +646,8 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 - **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
 - **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
 
+---
+
 ## 8. 地端自產資料的備份
 
 `src/shiro_mlops/backup.py` 把只存在主機上的資料備份到資料層的備份 bucket（[ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)）。執行時機見 [Dagster 排程](dagster-schedules.md)第 14 項，bucket 的保護與過期規則見 [Terraform state 與部署權責](terraform-state-and-deployment.md#備份-bucket)，還原步驟見[還原指南](../how-to/restore-on-prem-backup.md)。
@@ -569,8 +660,93 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `files/<相對於 DATA_DIR 的路徑>` | `models/`、`handoffs/` 與 `lab/freezes/` 的檔案，例如 `files/models/<task_id>/<sha256>/declaration.json` | 不過期 |
 
 - **時刻**：開始備份的台灣本地時間，格式 `YYYY-MM-DDTHHMMSS`，例如 `2027-01-03T044500`。月份也以它判定；`dumps/monthly/` 已有當月的 `.dump` 時不再寫。
+- **資料表**：dump 不排除任何表。擷取資料表、匯入帳本（§3.11）與匯入狀態（§3.12）可由原始回應重建，一樣在 dump 裡；推算記號（§3.14）遺失時只會多重算一次。已發布預報的 `import_state`（§3）重建不出來，只能靠 dump。原始回應的本機鏡像 `raw-responses/` 不備份，它的正本在 S3。
 - **順序**：先存 dump 再上傳檔案，dump 的紀錄指到的模型因此都在備份裡。每份 dump 的 `.json` 先寫，所以 bucket 裡的 dump 必定查得到版本。
 - **略過的檔案**：三個目錄的第一層中以 `.` 開頭的項目，即模型儲存的鎖檔與暫存目錄、凍結進行中的 `.partial`。模型目錄之內以 `.` 開頭的檔案屬於模型的雜湊，照樣備份。
 - **只新增**：這些檔案寫入後不再改變，所以只比對 key，bucket 已有的不重傳。本機刪除的檔案仍留在 bucket。
 - **條件寫入**：每個物件都以單次 `PutObject` 帶 `If-None-Match: *` 建立。檔案的 key 已存在（412）視為已備份；dump 的 key 已存在則失敗，除非是 botocore 重送時遇到自己先前寫入的物件。409 一律失敗，因為另一個寫入的結果還不確定。
 - **大小上限**：S3 的單次 `PutObject` 上限為 5 GB，任何一個檔案超過時該次備份失敗。
+
+---
+
+## 9. 原始回應的匯入（`shiro_mlops.raw_import`）
+
+依 [ADR-0021 §2.4](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)，把 §7 的物件解析進擷取資料表（§3.13）、記進匯入帳本（§3.11），並逐來源判定狀態（§3.12）。由五種操作在 run 開頭執行（[Dagster 排程](dagster-schedules.md#run-開頭的匯入)），凍結資料的指令也在開頭執行（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy)），也可以手動執行（§9.6）。**切換前現行擷取不變**：沒有設定 bucket 的 stack 行為與加入匯入之前相同。
+
+地端對原始回應只讀：匯入、重建與重新解析對 bucket 只發出 `ListObjectsV2` 與 `GetObject`，不寫入也不刪除。
+
+### 9.1 物件來源與本機鏡像
+
+| 情形 | 清單與物件來自 | 可達到的狀態 |
+| :--- | :--- | :--- |
+| 設定了 `RAW_RESPONSES_S3_BUCKET` | S3，經本機鏡像讀取 | 已驗證 |
+| 沒有設定 bucket | 本機目錄，它就是正本 | 已驗證 |
+| 以選項要求離線 | 只有本機鏡像 | 一律為連不到 |
+
+只列出來源清單上六個來源的前綴。離線要明確指定，連不到 S3 時不會自動退回。
+
+- **本機目錄**：`Settings.raw_responses_dir`，即 `DATA_DIR/raw-responses`，格式同 §7.5。目錄不存在時視為連不到；目錄在而來源的前綴不在時，視為該來源沒有物件。
+- **鏡像**：從 S3 下載的物件連同中繼資料存進同一個目錄。讀物件時先讀鏡像，解壓後的 SHA-256 等於中繼資料所記，且檔案的 MD5 等於清單的 ETag，才採用；任一不符或缺少時從 S3 下載並覆寫鏡像。內容相同時不重寫。鏡像寫不進去時，該來源停在這個物件，記為不一致（`write_failed`，§9.2），其餘來源照常匯入。
+- **離線時的鏡像**：沒有清單可比對，只驗 SHA-256。不符的檔案不匯入也不記帳，數量寫進錯誤訊息；它在 S3 上可能是好的。鏡像缺了哪些檔案則無從得知。兩者都可能比匯入水位往前回看的範圍還早，增量列出不會再看到，所以離線匯入記進了任何物件（匯入水位可能因此前進）或略過損壞檔案的來源，最近一次全量比對改記為未通過，之後以全量比對補上才回到已驗證。
+
+### 9.2 匯入一個物件
+
+六個來源走同一條流程，`shiro_mlops.raw_import.declarations.SOURCE_IMPORTS` 逐來源宣告解析、寫入與警告三件事。寫入一律經 §3 的擷取資料表寫入規則。
+
+- **時刻**：抓取時刻與 slot 取自中繼資料，不自行推算。
+- **格式檢查結果不影響匯入**：`format-check` 為 `mismatch` 的物件照樣解析，以解析結果為準。
+- **無法解析**：key 不是該來源會寫出的格式（不下載）；中繼資料缺漏、不合法，或與 key 的來源、抓取時刻不一致；解壓失敗；內容的 SHA-256 不符；解析拋出任何例外；沒有任何設定中的測站或鄉鎮。原因記進帳本。
+- **已入庫但有警告**：氣象署缺測站（`missing station <編號>`）或鄉鎮（`missing township <代碼>`），區域供需或機組的個別列被略過（`skipped row <列號>: <原因>`）。
+- **寫入失敗**不算無法解析，也不略過：物件的資料列寫不進資料庫（例如值超過欄位長度，或含有 PostgreSQL 存不了的 NUL 字元），或下載後存不進鏡像時，該來源停在這個物件，它與之後的物件都不記帳，下一次匯入從它重試。
+  - 同一批裡排在它之前的物件照常提交：整批寫入失敗後改為逐一提交，直到失敗的那一個。
+  - 該來源記為不一致，種類為 `write_failed`。訊息指出物件 key；資料庫錯誤另附例外型別與 SQLSTATE，不含寫入的值與 SQL。其餘來源照常匯入。手動執行時結束碼為 1。
+  - 資料庫斷線例外：匯入鎖隨連線失去，所以整個匯入立刻失敗，不再寫入任何資料或狀態。
+- **測站與鄉鎮清單改變後要重建**：氣象署以匯入當下的 `settings.cwa_locations` 解析。清單改變後，已入庫的物件不會自動重新解析；要讓新的測站或鄉鎮有歷史資料，須重建（§9.4）。
+
+### 9.3 順序、交易、鎖與期限
+
+- **順序**：來源依來源清單的順序處理；指定優先來源時，它們依給定的順序先處理，其餘接在後面，每次仍涵蓋全部六個來源。同一來源內依抓取時刻由早到晚。
+- **交易**：每個交易含至多 20 個連續的物件，資料列與帳本列一起提交。帳本已有的 key 不再處理，中斷後再執行一次匯入即接著做。
+- **清單範圍**：增量列出從匯入水位往前回看一段時間（預設 24 小時）開始；帳本沒有該來源時，列出的就是全部，並視為一次全量比對。更早才寫入的物件由全量比對找出。全量比對以選項要求；匯入函式的這個選項也接受一個函式，在取得鎖之後以當時的狀態決定，同時啟動的匯入因此不會各做一次。
+- **鎖**：同一個資料庫同時只有一個匯入或重建。TimescaleDB 用 session 層級的 advisory lock（鍵值與 schema 遷移的不同），所有寫入都走持有鎖的那條連線；SQLite 用資料庫檔案旁 `<檔名>.import.lock` 的 `flock`。
+- **期限**：選用，自呼叫起算，等鎖的時間計入，在物件之間檢查；單一 S3 請求有自己的逾時與重試上限，所以可能超過期限數十秒。到期時提交手上的物件後停止，還沒處理完的來源記為不一致。期限內拿不到鎖時不匯入，已持久化的狀態不變。
+
+### 9.4 重建
+
+清空 §3.13 的資料表，再走同一條流程從空帳本匯入。只在明確要求時清空；清空在取得鎖之後以單一交易進行。中斷後以一般的匯入接著做即可補齊資料；因為中斷的那次沒有通過全量比對，要再做一次全量比對才會回到已驗證。
+
+清空之前先確認補得回來。下列任一情形拒絕重建（`RebuildRefusedError`），不清空任何表：任一來源列不出清單；六個來源都沒有物件；有來源沒有物件，資料庫卻還有它的列（訊息指出是哪些來源，例如回填漏掉的）；期限已過。兩個鄉鎮預報來源共用資料表，以 `dataset_id` 分辨。沒有物件也沒有列的來源不妨礙重建。
+
+重建後，匯入寫入的列沒有完整回應（§3 Payload 契約），歷史回填須先完成。
+
+### 9.5 重新解析
+
+以選項要求，把帳本裡無法解析的物件再解析一次，成功的改記為已入庫。一般的匯入不會自動重試它們。
+
+### 9.6 設定與進入點
+
+| 變數 | 說明 |
+| :--- | :--- |
+| `RAW_RESPONSES_S3_BUCKET` | 原始回應 bucket；留空代表不使用 S3 |
+| `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` | 資料層使用者的 key。設定了 bucket 而缺任一把時，在建立 client 之前以 `MissingDataLayerKeyError` 失敗並指出變數；不讀 `AWS_ACCESS_KEY_ID`，也不退回 boto3 的預設憑證鏈 |
+| `AWS_DEFAULT_REGION` | bucket 的區域 |
+
+- **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把三個變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
+- **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None)`，由呼叫端先以 `raw_import_enabled` 判斷。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
+- **指令**：`python -m shiro_mlops.raw_import`，逐來源印出狀態、數量與涵蓋範圍。
+
+| 選項 | 說明 |
+| :--- | :--- |
+| `--database <URI>` | 目標資料庫，預設為設定的 TimescaleDB |
+| `--full-comparison` | 列出每個物件 |
+| `--rebuild`、`--confirm-rebuild` | 重建。兩者都給才會清空；執行前印出目標資料庫與要清空的表，只給前者時印出後結束 |
+| `--reparse` | 重新解析；不能與 `--rebuild` 並用 |
+| `--offline` | 只讀本機鏡像 |
+| `--look-back-hours <小時>` | 增量列出的回看長度，預設 24 |
+| `--time-limit-seconds <秒>` | 期限，預設不限 |
+| `--mirror-dir <目錄>` | 本機目錄或鏡像的位置，預設 `DATA_DIR/raw-responses` |
+| `--priority <來源識別碼>` | 優先來源，可重複，依給定順序 |
+
+- **結束碼**：所有來源都已驗證時為 0；任一來源未驗證、拿不到鎖、拒絕重建、缺 key 或沒有確認重建時為 1；用法錯誤（包括不在來源清單上的優先來源）為 2，不匯入也不清空。
+- **由誰執行**：Dagster 容器以 root 寫入 `data/`，主機使用者可能寫不進鏡像。設定了 bucket 的主機在容器內執行：`docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import`。
+- 輸出不含金鑰與資料庫密碼。

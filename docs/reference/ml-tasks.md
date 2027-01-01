@@ -122,7 +122,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 缺值小時能否提早補上，取決於區域供需快照是否已入庫：
 
-- **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。滾動起點回測依知悉時間讀取，補算寫入之前的起點仍視該小時為未知，維持被拒絕。
+- **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。滾動起點回測依知悉時間讀取，而補算的小時的知悉時間由樣本推算，不是補算當下（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以補算後，樣本已知之後的起點都視該小時為已知，不再因它被拒絕。
 - **快照沒抓到，或該小時的有效樣本不足**：無法回補，也不內插，只能等 `W` 小時過去。
 
 ## 3. Runner（`tasks/runner.py`）
@@ -562,7 +562,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 | 子命令 | 行為 |
 | :--- | :--- |
-| `submit <dir>` | 依序：讀宣告，必須是 `handoff` 出處而且 `task_id` 是已部署的 ML 任務；被引用的凍結檔 `DATA_DIR/lab/freezes/<frozen_at>.sqlite` 必須存在而且 SHA-256 等於宣告的 `freeze_sha256`；`git fetch origin dev` 後檢查 `source_revision` 是否為 `origin/dev` 的祖先（本機沒有這個 commit 也算不是）；以 `ModelVersions.store_handoff`（§4.2）複製進 `DATA_DIR/handoffs/<task_id>/<sha256>/` 並重新雜湊；寫一筆 `model_handoff`（[資料契約 §3.10](data-contracts.md#310-交付紀錄-model_handoff)），記下祖先檢查的結果。祖先檢查未通過照樣存放與記錄，由正式的可服務檢查判 `servability-source-revision-not-on-dev`。印出存放位置與 SHA-256 |
+| `submit <dir>` | 依序：讀宣告，必須是 `handoff` 出處而且 `task_id` 是已部署的 ML 任務；被引用的凍結檔 `DATA_DIR/lab/freezes/<frozen_at>.sqlite` 必須存在而且 SHA-256 等於宣告的 `freeze_sha256`；凍結檔旁的清單必須讀得出來，而且沒有標明未驗證的來源（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy) 的 `unverified_sources`；沒有這個鍵時視為已驗證）；`git fetch origin dev` 後檢查 `source_revision` 是否為 `origin/dev` 的祖先（本機沒有這個 commit 也算不是）；以 `ModelVersions.store_handoff`（§4.2）複製進 `DATA_DIR/handoffs/<task_id>/<sha256>/` 並重新雜湊；寫一筆 `model_handoff`（[資料契約 §3.10](data-contracts.md#310-交付紀錄-model_handoff)），記下祖先檢查的結果。祖先檢查未通過照樣存放與記錄，由正式的可服務檢查判 `servability-source-revision-not-on-dev`。印出存放位置與 SHA-256 |
 | `status <sha256> [--json]` | 印出人看的報告，`--json` 改印 JSON：研究出處、各次交付時刻、最新的可服務檢查（`servable`、`stage`、違規）、最新的閘門判定（值、原因、對手 SHA 或 naive 基準、評分器版本、核心指標名稱、雙方與 naive 基準的核心指標、評估窗、雙方被拒的起點）、`pending_days`、`awaiting_verdict`、`ever_activated`、現役模型 SHA，以及 `rollback_sha256s`。研究者把報告貼進釘選的 PR |
 | `serving <task_id>` | 印出該 ML 任務現役模型的 SHA-256（最新一筆生效紀錄；沒有時印空行） |
 | `delete <sha256>` | 只刪除從未生效、而且不在等待判定的交付包的成品；紀錄都保留。生效過的由 `ModelVersions.delete_handoff`（§4.2）拒絕，等待判定的由本指令依交付紀錄拒絕；兩者都成立時回報生效過 |
@@ -578,6 +578,8 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 - `due(tasks, *, today) -> list[DueEvaluation]` 重讀各任務的期望狀態、判定哪些交付包要評估。
 - `evaluate(task, sha256, reason, runtime, *, as_of) -> HandoffEvaluation(servability, gate)` 依原因委派給 `CandidateEvaluator`，檢查紀錄與判定都由它寫入：`submitted` 用 `evaluate_handoff`，`inconclusive` 與 `stale_pin` 用 `reevaluate_handoff`。原因是 `inconclusive`、但最新一筆判定已經不是 `inconclusive` 時不做事，兩個欄位都是 `None`。
+
+匯入啟用時，候選或對手讀的來源未通過匯入驗證的評估不評分，三種原因都判 `inconclusive`：op 以 `evaluate` 換上只回報原因的評分函式，把關順序、沿用判定與重評的規則都不變（[Dagster 排程](dagster-schedules.md) 第 12 項）。
 
 對手一律是評估當下的現役模型，沒有時是 naive 基準；判定的 `provenance` 為 `handoff`，必須嚴格優於。
 

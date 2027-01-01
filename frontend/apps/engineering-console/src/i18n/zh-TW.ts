@@ -106,6 +106,42 @@ export const zhTW = {
     completeness: { complete: '完整', incomplete: '不完整' },
     overall: { healthy: '健康', warning: '警告' },
   },
+  // Keys mirror the API's source ids, states and error kinds.
+  importStatus: {
+    title: '原始回應匯入狀態',
+    description: '各來源最近一次匯入後的狀態；最後錯誤在之後驗證通過時仍保留，請連同時間一起看。',
+    notEnabled: '這個環境沒有啟用原始回應匯入，因此沒有匯入狀態。',
+    columns: {
+      source: '來源',
+      state: '匯入狀態',
+      lastVerified: '最後驗證時間',
+      lastError: '最後錯誤',
+      unparseable: '無法解析的物件數',
+    },
+    sources: {
+      taipower_supply_demand: '台電電力供需快照',
+      taipower_regional_supply_demand: '台電區域供需快照',
+      taipower_unit_generation: '台電機組即時淨發電量快照',
+      cwa_observation: '氣象署逐時測站觀測',
+      cwa_forecast_f_d0047_089: '氣象署鄉鎮預報 F-D0047-089',
+      cwa_forecast_f_d0047_091: '氣象署鄉鎮預報 F-D0047-091',
+    },
+    states: {
+      verified: '已驗證',
+      unreachable: '連不到',
+      inconsistent: '不一致',
+      never_imported: '尚未匯入',
+    },
+    errorKinds: {
+      listing_failed: '列不出物件清單',
+      read_failed: '下載不到物件',
+      offline: '以離線模式執行',
+      time_limit: '超過期限而中止',
+      write_failed: '寫入資料庫或鏡像失敗',
+      object_changed: '物件與匯入帳本不同',
+      full_comparison_not_passed: '全量比對未通過',
+    },
+  },
   explorer: {
     title: '營運資料檢視器',
     overviewDescription: '查驗已入庫電力與氣象資料的新鮮度與完整度。',

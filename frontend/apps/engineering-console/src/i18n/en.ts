@@ -110,6 +110,42 @@ export const en: Messages = {
     completeness: { complete: 'Complete', incomplete: 'Incomplete' },
     overall: { healthy: 'Healthy', warning: 'Warning' },
   },
+  importStatus: {
+    title: 'Raw Response Import Status',
+    description:
+      'The state the last import left each source in. The last error is kept after a later import verifies the source, so read it with its time.',
+    notEnabled: 'Raw response import is not enabled in this environment, so there is no import status.',
+    columns: {
+      source: 'Source',
+      state: 'Import Status',
+      lastVerified: 'Last Verified',
+      lastError: 'Last Error',
+      unparseable: 'Unparseable Objects',
+    },
+    sources: {
+      taipower_supply_demand: 'Taipower Power Supply-Demand Snapshot',
+      taipower_regional_supply_demand: 'Taipower Regional Supply-Demand Snapshot',
+      taipower_unit_generation: 'Taipower Unit Net Generation Snapshot',
+      cwa_observation: 'CWA Hourly Station Observation',
+      cwa_forecast_f_d0047_089: 'CWA Township Forecast F-D0047-089',
+      cwa_forecast_f_d0047_091: 'CWA Township Forecast F-D0047-091',
+    },
+    states: {
+      verified: 'Verified',
+      unreachable: 'Unreachable',
+      inconsistent: 'Inconsistent',
+      never_imported: 'Never imported',
+    },
+    errorKinds: {
+      listing_failed: 'Objects could not be listed',
+      read_failed: 'Objects could not be downloaded',
+      offline: 'Ran in offline mode',
+      time_limit: 'Stopped at the time limit',
+      write_failed: 'Could not write to the database or mirror',
+      object_changed: 'Object differs from the import ledger',
+      full_comparison_not_passed: 'Full comparison did not pass',
+    },
+  },
   explorer: {
     title: 'Data Explorer',
     overviewDescription: 'Verify the freshness and completeness of ingested power and weather data.',

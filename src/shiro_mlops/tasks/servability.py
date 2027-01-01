@@ -194,6 +194,25 @@ def _schema_violations(
     ]
 
 
+def read_declaration(directory: Path) -> tuple[Declaration | None, list[Violation]]:
+    """An artifact's declaration, or ``None`` and why it cannot be read; judges nothing it says."""
+
+    def unreadable(message: str) -> tuple[None, list[Violation]]:
+        return None, [Violation(ServabilityRule.DECLARATION_SCHEMA, "", message)]
+
+    path = directory / DECLARATION_FILE
+    if path.is_symlink() or not path.is_file():
+        return unreadable(f"no regular {DECLARATION_FILE}")
+    if path.stat().st_size > MAX_DECLARATION_BYTES:
+        return unreadable(f"{DECLARATION_FILE} exceeds {MAX_DECLARATION_BYTES} bytes")
+    try:
+        return Declaration.from_json(path.read_text(encoding="utf-8")), []
+    except ValidationError as error:
+        return None, _schema_violations(ServabilityRule.DECLARATION_SCHEMA, error)
+    except UnicodeDecodeError as error:
+        return unreadable(_describe(error))
+
+
 class _StaticCheck:
     """Every static rule, listing all violations; parses nothing but ``declaration.json``."""
 
@@ -221,7 +240,7 @@ class _StaticCheck:
                     ServabilityRule.FILE_NOT_ALLOWED, "", f"{self.directory} is not a directory"
                 )
             ]
-        self.declaration = self._parse_declaration()
+        self.declaration, self.violations = read_declaration(self.directory)
         if self.declaration is not None:
             self.task_type = self._registered_task_type(self.declaration)
             self._check_declaration(self.declaration)
@@ -231,26 +250,6 @@ class _StaticCheck:
 
     def _flag(self, rule: ServabilityRule, path: str, message: str) -> None:
         self.violations.append(Violation(rule, path, message))
-
-    def _parse_declaration(self) -> Declaration | None:
-        path = self.directory / DECLARATION_FILE
-        if path.is_symlink() or not path.is_file():
-            self._flag(ServabilityRule.DECLARATION_SCHEMA, "", f"no regular {DECLARATION_FILE}")
-            return None
-        if path.stat().st_size > MAX_DECLARATION_BYTES:
-            self._flag(
-                ServabilityRule.DECLARATION_SCHEMA,
-                "",
-                f"{DECLARATION_FILE} exceeds {MAX_DECLARATION_BYTES} bytes",
-            )
-            return None
-        try:
-            return Declaration.from_json(path.read_text(encoding="utf-8"))
-        except ValidationError as error:
-            self.violations += _schema_violations(ServabilityRule.DECLARATION_SCHEMA, error)
-        except UnicodeDecodeError as error:
-            self._flag(ServabilityRule.DECLARATION_SCHEMA, "", _describe(error))
-        return None
 
     def _registered_task_type(self, declaration: Declaration) -> TaskType[Any] | None:
         task_type = self.task_types.get(declaration.task_type)

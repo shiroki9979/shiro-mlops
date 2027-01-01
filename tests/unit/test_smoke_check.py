@@ -4,7 +4,7 @@ import gc
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -17,10 +17,10 @@ from dagster import (
 )
 from sqlalchemy import create_engine, text
 
-from shiro_mlops.core.config import settings
+from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.data.gate_verdict_store import Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.pipelines.definitions import all_assets, defs
+from shiro_mlops.pipelines.definitions import all_assets, build_definitions, defs
 from shiro_mlops.pipelines.smoke_check import (
     EXPECTED_SCHEDULES,
     FORECAST_TRACK_RECORD_SCHEDULES,
@@ -32,6 +32,7 @@ from shiro_mlops.pipelines.smoke_check import (
     CheckStatus,
     Deployment,
     check_downstream_readiness,
+    check_import_states,
     check_load_consumer_boundaries,
     check_load_source_constraint,
     check_schedule_configuration,
@@ -42,6 +43,8 @@ from shiro_mlops.pipelines.smoke_check import (
     running_schedule_names,
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
+from shiro_mlops.raw_import.run_start import import_at_run_start
+from shiro_mlops.raw_import.status import ImportState, ImportStatus
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from tests.conftest import TEST_MIN_LOAD_HOURS
 from tests.helpers import (
@@ -53,6 +56,16 @@ from tests.helpers import (
     record_verdict,
     unactivated_model_double,
     write_derived_load,
+)
+from tests.import_states import EVERY_STATE, import_status, record_states
+from tests.raw_import_objects import (
+    OBSERVATIONS,
+    SOURCES,
+    T0,
+    UNITS,
+    objects_holding,
+    one_object_of_every_source,
+    refuse_rows,
 )
 
 # 監控與發布排程的 tick 讀 DATA_DIR 下的模型目錄；隔離後主機上的 data/models 不會影響判定。
@@ -95,6 +108,35 @@ def test_stopped_schedule_fails_with_instruction() -> None:
     failed = [result for result in results if result.status is CheckStatus.FAIL]
     assert [result.name for result in failed] == ["schedule hourly_actual_load_schedule"]
     assert "not running" in failed[0].detail
+
+
+DIRECT_INGESTION_SCHEDULES = {
+    "taipower_supply_demand_snapshot_schedule",
+    "cwa_observation_ingestion_job_schedule",
+    "cwa_forecast_ingestion_job_schedule",
+}
+
+
+def test_direct_ingestion_fails_for_each_stopped_ingestion_schedule() -> None:
+    results = check_schedule_configuration(defs, running=ALL_SCHEDULES - DIRECT_INGESTION_SCHEDULES)
+
+    failed = {result.name for result in results if result.status is CheckStatus.FAIL}
+    assert failed == {f"schedule {name}" for name in DIRECT_INGESTION_SCHEDULES}
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_s3_import_expects_the_derivation_schedule_but_no_ingestion_schedule() -> None:
+    """After the cutover those schedules are gone; the smoke check must not fail or wait for them."""
+    definitions = build_definitions(IngestionMode.S3_IMPORT)
+
+    results = check_schedule_configuration(
+        definitions, running=ALL_SCHEDULES - DIRECT_INGESTION_SCHEDULES
+    )
+
+    statuses = _statuses(results)
+    assert not statuses.keys() & {f"schedule {name}" for name in DIRECT_INGESTION_SCHEDULES}
+    assert statuses["schedule hourly_actual_load_schedule"] is CheckStatus.PASS
+    assert set(statuses.values()) == {CheckStatus.PASS}
 
 
 def test_schedule_cron_drift_and_missing_registration_fail() -> None:
@@ -257,9 +299,10 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert "[WAIT] dynamic_horizon_forecast desired state: nothing to serve" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     # 每個任務：兩個 job 與監控 tick 通過、累積／模型／訓練 tick／期望狀態等待、新鮮度通過、兩個排程未啟動；
-    # 發布排程停用與其 tick 各等待一項；擷取、預報實績、匯出、清理與備份排程未啟動；source 約束與未設定的備份通過。
+    # 發布排程停用與其 tick 各等待一項；擷取、預報實績、匯出、清理與備份排程未啟動；擷取模式、
+    # 未啟用匯入、source 約束與未設定的備份通過。
     tasks = len(deployed_tasks())
-    passed = 3 * tasks + 2
+    passed = 3 * tasks + 4
     failed = ALWAYS_ON_SCHEDULES + 2 * tasks
     waiting = 5 * tasks + ISSUED_WAITS
     assert report.splitlines()[-1] == f"Summary: {passed} pass, {waiting} wait, {failed} fail"
@@ -341,7 +384,149 @@ def test_full_run_scoped_to_one_task_reports_only_that_task(
     assert f"[FAIL] schedule {EXPORT_SCHEDULE}" in report
     assert f"[PASS] {LOAD_SOURCE_CHECK}" in report
     failed = ALWAYS_ON_SCHEDULES + 2
-    assert report.splitlines()[-1] == f"Summary: 5 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+    assert report.splitlines()[-1] == f"Summary: 7 pass, {5 + ISSUED_WAITS} wait, {failed} fail"
+
+
+@pytest.mark.parametrize("task_id", [None, DYNAMIC_HORIZON_FORECAST])
+@pytest.mark.parametrize(
+    ("bucket", "mode"),
+    [("", IngestionMode.DIRECT), ("raw-responses-bucket", IngestionMode.S3_IMPORT)],
+)
+def test_every_run_reports_the_ingestion_mode(
+    bucket: str,
+    mode: IngestionMode,
+    task_id: str | None,
+    test_repo: TimeSeriesRepository,
+    dagster_instance,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading the mode needs no key, so the check passes without one."""
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", bucket)
+    deployment = Deployment(build_definitions(mode), test_repo, dagster_instance, NOW)
+
+    report = format_report(run_smoke_check(deployment, task_id=task_id))
+
+    [line] = [line for line in report.splitlines() if "ingestion mode" in line]
+    assert line.startswith(f"[PASS] ingestion mode: {mode}; ")
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_each_source_reports_its_import_state(
+    test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    record_states(test_repo.engine, EVERY_STATE)
+
+    results = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
+
+    assert format_report(results).splitlines() == [
+        "[WAIT] import taipower_supply_demand: never imported",
+        "[PASS] import taipower_regional_supply_demand: verified; "
+        "last verified 2026-12-20T09:05:00; no error recorded; 2 unparseable object(s)",
+        "[PASS] import taipower_unit_generation: verified; "
+        "last verified 2026-12-20T09:05:00; last error read_failed at 2026-12-20T08:05:00; "
+        "0 unparseable object(s)",
+        "[WAIT] import cwa_observation: unreachable; "
+        "last verified 2026-12-20T09:05:00; last error listing_failed at 2026-12-20T10:05:00; "
+        "0 unparseable object(s)",
+        "[WAIT] import cwa_forecast_f_d0047_089: inconsistent; "
+        "last verified 2026-12-20T09:05:00; last error object_changed at 2026-12-20T10:05:00; "
+        "0 unparseable object(s)",
+        "[WAIT] import cwa_forecast_f_d0047_091: unreachable; "
+        "never verified; last error read_failed at 2026-12-20T10:05:00; 0 unparseable object(s)",
+        "Summary: 2 pass, 4 wait, 0 fail",
+    ]
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+@pytest.mark.parametrize(
+    "states",
+    [
+        {OBSERVATIONS: import_status(ImportState.UNREACHABLE)},
+        {OBSERVATIONS: import_status(ImportState.INCONSISTENT)},
+        {},
+    ],
+    ids=["unreachable", "inconsistent", "never imported"],
+)
+def test_an_unverified_source_waits_so_only_require_ready_fails(
+    states: dict[str, ImportStatus], test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    verified = {} if not states else dict.fromkeys(SOURCES, import_status())
+    record_states(test_repo.engine, verified | states)
+
+    results = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
+
+    assert exit_code(results, require_ready=False) == 0
+    assert exit_code(results, require_ready=True) == 1
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_a_source_whose_rows_cannot_be_written_waits(
+    test_repo: TimeSeriesRepository, dagster_instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An import that keeps failing must not leave every source looking verified."""
+    objects = one_object_of_every_source()
+    import_at_run_start(
+        test_repo.engine,
+        reads=[OBSERVATIONS],
+        full_comparison_day=None,
+        objects=objects_holding(objects),
+    )
+    later = one_object_of_every_source(T0 + timedelta(minutes=10))
+    [refused] = [obj for obj in later if obj.metadata.source == UNITS]
+    refuse_rows(monkeypatch, refused)
+    import_at_run_start(
+        test_repo.engine,
+        reads=[OBSERVATIONS],
+        full_comparison_day=None,
+        objects=objects_holding([*objects, *later]),
+    )
+
+    results = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
+
+    [waiting] = [result for result in results if result.status is not CheckStatus.PASS]
+    assert (waiting.name, waiting.status) == (f"import {UNITS}", CheckStatus.WAIT)
+    assert "inconsistent" in waiting.detail and "last error write_failed" in waiting.detail
+
+
+def test_a_stack_that_does_not_import_passes_with_one_line(
+    test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    record_states(test_repo.engine, EVERY_STATE)
+
+    [result] = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
+
+    assert result.status is CheckStatus.PASS
+    assert "not enabled" in result.detail
+    assert exit_code([result], require_ready=True) == 0
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_unreadable_import_states_fail_instead_of_raising(dagster_instance, tmp_path) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'missing' / 'database.db'}")
+    unreachable = TimeSeriesRepository(engine=engine, auto_init=False)
+
+    try:
+        [result] = check_import_states(Deployment(defs, unreachable, dagster_instance, NOW))
+    finally:
+        engine.dispose()
+
+    assert result.status is CheckStatus.FAIL
+    assert "unable to open database file" in result.detail
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_every_run_reports_the_import_states_even_for_one_task(
+    test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    deployment = Deployment(
+        build_definitions(IngestionMode.S3_IMPORT), test_repo, dagster_instance, NOW
+    )
+
+    for task_id in (None, DYNAMIC_HORIZON_FORECAST):
+        names = [result.name for result in run_smoke_check(deployment, task_id=task_id)]
+        assert [name for name in names if name.startswith("import ")] == [
+            f"import {source_id}" for source_id in SOURCES
+        ]
 
 
 def test_unknown_task_is_a_usage_error_listing_deployed_tasks(

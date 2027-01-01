@@ -285,7 +285,7 @@ def _field_names(fields: Sequence[StrEnum] | None) -> list[str] | None:
 
 @router.get("/data/status", response_model=StatusResponse)
 def get_status(request: Request) -> StatusResponse:
-    """Return shared dataset availability, freshness, and completeness."""
+    """Return shared dataset availability, freshness, and completeness, and the persisted import state of each raw-response source."""
     _ensure_enabled()
     with _explorer_errors():
         return DatasetQuery(_engine(request)).status()

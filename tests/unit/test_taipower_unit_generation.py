@@ -345,3 +345,23 @@ def test_unit_generation_batch_requires_snapshots_from_its_own_slot() -> None:
             raw_payload={},
             snapshots=(_snapshot(datetime(2026, 9, 5, 17, 40)),),
         )
+
+
+def test_skipped_unit_rows_are_handed_back_with_their_reasons() -> None:
+    payload = {
+        "DateTime": "2026-09-05T17:30:00",
+        "aaData": [
+            {"機組類型": "燃氣", "機組名稱": "A", "淨發電量(MW)": "10.0"},
+            "not an object",
+            {"機組類型": "燃氣", "機組名稱": "-"},
+            {"機組類型": "燃氣", "機組名稱": "B", "淨發電量(MW)": "broken"},
+        ],
+    }
+
+    batch = parse_unit_generation_payload(payload, observed_at=datetime(2026, 9, 5, 17, 30))
+
+    assert [snapshot.unit_name for snapshot in batch.snapshots] == ["A"]
+    not_an_object, no_identity, bad_number = batch.skipped_rows
+    assert not_an_object == "row 2: Row is not an object: 'not an object'"
+    assert no_identity.startswith("row 3: Missing or invalid unit identity")
+    assert bad_number.startswith("row 4: (燃氣, B)") and "broken" in bad_number

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import boto3
 
 if TYPE_CHECKING:
+    from botocore.config import Config
     from mypy_boto3_s3 import S3Client
 
     from shiro_mlops.core.config import Settings
@@ -21,8 +22,11 @@ class MissingDataLayerKeyError(ValueError):
     """A data-layer bucket is configured, but its access key is not."""
 
 
-def data_layer_s3_client(settings: Settings) -> S3Client:
-    """Build the client from ``DATA_AWS_*``; raise ``MissingDataLayerKeyError`` when either is empty."""
+def data_layer_s3_client(settings: Settings, config: Config | None = None) -> S3Client:
+    """Build the client from ``DATA_AWS_*``; raise ``MissingDataLayerKeyError`` when either is empty.
+
+    ``config`` replaces botocore's defaults, such as its timeouts.
+    """
     key = {
         "DATA_AWS_ACCESS_KEY_ID": settings.DATA_AWS_ACCESS_KEY_ID,
         "DATA_AWS_SECRET_ACCESS_KEY": settings.DATA_AWS_SECRET_ACCESS_KEY.get_secret_value(),
@@ -38,4 +42,5 @@ def data_layer_s3_client(settings: Settings) -> S3Client:
         region_name=settings.AWS_DEFAULT_REGION,
         aws_access_key_id=key["DATA_AWS_ACCESS_KEY_ID"],
         aws_secret_access_key=key["DATA_AWS_SECRET_ACCESS_KEY"],
+        config=config,
     )

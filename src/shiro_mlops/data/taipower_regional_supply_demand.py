@@ -56,6 +56,13 @@ class TaipowerRegionalSupplyDemandSnapshot:
             raise ValueError(f"Invalid generation_wan_kw: {self.generation_wan_kw!r}")
 
 
+@dataclass(frozen=True)
+class KnownRegionalSupplyDemandSnapshot(TaipowerRegionalSupplyDemandSnapshot):
+    """A stored snapshot with its Taiwan-local knowledge time (知悉時間, ADR-0018 §2.1)."""
+
+    known_at: datetime
+
+
 def _strip_bom(value: Any) -> str:
     if value is None:
         return ""
@@ -118,19 +125,11 @@ def _parse_row(
     row: dict[str, str],
     *,
     observed_at: datetime,
-) -> TaipowerRegionalSupplyDemandSnapshot | None:
-    try:
-        source_time = _parse_source_time(row.get("時間", ""))
-        region = _normalize_region(row.get("區域", ""))
-        load_wan_kw = _parse_required_float(row.get("用電(萬瓩)", ""), "用電(萬瓩)")
-        generation_wan_kw = _parse_optional_float(row.get("發電(萬瓩)", ""), "發電(萬瓩)")
-    except RegionalSupplyDemandFormatError as exc:
-        logger.warning("Skipping regional row due to format error: %s (row=%r)", exc, row)
-        return None
-    except ValueError as exc:
-        logger.warning("Skipping regional row due to missing required field: %s (row=%r)", exc, row)
-        return None
-
+) -> TaipowerRegionalSupplyDemandSnapshot:
+    source_time = _parse_source_time(row.get("時間", ""))
+    region = _normalize_region(row.get("區域", ""))
+    load_wan_kw = _parse_required_float(row.get("用電(萬瓩)", ""), "用電(萬瓩)")
+    generation_wan_kw = _parse_optional_float(row.get("發電(萬瓩)", ""), "發電(萬瓩)")
     raw_payload = {key: _strip_bom(value) for key, value in row.items()}
     return TaipowerRegionalSupplyDemandSnapshot(
         observed_at=observed_at,
@@ -142,12 +141,29 @@ def _parse_row(
     )
 
 
+@dataclass(frozen=True)
+class RegionalSupplyDemandRows:
+    """What one CSV response held: its usable rows, and the reason for each row that was not."""
+
+    snapshots: tuple[TaipowerRegionalSupplyDemandSnapshot, ...]
+    skipped_rows: tuple[str, ...]
+
+
 def parse_regional_supply_demand_csv(
     csv_text: str,
     *,
     observed_at: datetime,
 ) -> list[TaipowerRegionalSupplyDemandSnapshot]:
     """Validate CSV rows into typed regional snapshots; skip incomplete rows."""
+    return list(parse_regional_supply_demand_rows(csv_text, observed_at=observed_at).snapshots)
+
+
+def parse_regional_supply_demand_rows(
+    csv_text: str,
+    *,
+    observed_at: datetime,
+) -> RegionalSupplyDemandRows:
+    """``parse_regional_supply_demand_csv``, also handing back why each skipped row was skipped."""
     reader = csv.DictReader(io.StringIO(csv_text))
     if reader.fieldnames is None:
         raise RegionalSupplyDemandParseError("No valid regional rows")
@@ -159,15 +175,23 @@ def parse_regional_supply_demand_csv(
         raise RegionalSupplyDemandParseError(f"Missing required CSV headers: {sorted(missing)}")
 
     snapshots: list[TaipowerRegionalSupplyDemandSnapshot] = []
-    for row in reader:
+    skipped_rows: list[str] = []
+    for number, row in enumerate(reader, start=1):
         normalized = {_strip_bom(key): value for key, value in row.items() if key is not None}
-        snapshot = _parse_row(normalized, observed_at=observed_at)
-        if snapshot is not None:
-            snapshots.append(snapshot)
+        try:
+            snapshots.append(_parse_row(normalized, observed_at=observed_at))
+        except ValueError as exc:
+            cause = (
+                "format error"
+                if isinstance(exc, RegionalSupplyDemandFormatError)
+                else "missing required field"
+            )
+            logger.warning("Skipping regional row due to %s: %s (row=%r)", cause, exc, normalized)
+            skipped_rows.append(f"row {number}: {exc}")
 
     if not snapshots:
         raise RegionalSupplyDemandParseError("No valid regional rows")
-    return snapshots
+    return RegionalSupplyDemandRows(tuple(snapshots), tuple(skipped_rows))
 
 
 class RegionalSupplyDemandSource(Protocol):

@@ -22,8 +22,8 @@ from shiro_mlops.data.weather_resolution import (
     resolve_weather,
 )
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     canonical_observation_batch,
-    fixture_clock,
     forecast_release,
     township_forecast,
 )
@@ -33,7 +33,7 @@ TAIPEI = CWALocation("Taipei", "466920", "63000000")
 
 @pytest.fixture
 def store(sqlite_engine: Engine) -> CWAWeatherStore:
-    return CWAWeatherStore(sqlite_engine, clock=fixture_clock)
+    return CWAWeatherStore(sqlite_engine)
 
 
 @pytest.mark.parametrize("hour", [14, 15, 16])
@@ -678,7 +678,12 @@ def test_resolver_degrades_when_the_tail_crosses_into_a_month_never_observed(
         )
 
 
-def _store_noon_temperatures(store: CWAWeatherStore, temperatures: dict[str, float]) -> None:
+def _store_noon_temperatures(
+    store: CWAWeatherStore,
+    temperatures: dict[str, float],
+    *,
+    fetched_at: datetime = FIXTURE_FETCHED_AT,
+) -> None:
     """One Taipei observation at noon on each date."""
     store.upsert_cwa_observation_batch(
         canonical_observation_batch(
@@ -689,7 +694,8 @@ def _store_noon_temperatures(store: CWAWeatherStore, temperatures: dict[str, flo
                     "temperature": list(temperatures.values()),
                     "relative_humidity": 75.0,
                 }
-            )
+            ),
+            fetched_at=fetched_at,
         )
     )
 
@@ -745,12 +751,12 @@ def test_climatology_includes_both_halves_of_the_window_one_year_earlier(
 
 
 def test_climatology_ignores_observations_learned_after_the_as_of_time(
-    store: CWAWeatherStore, sqlite_engine: Engine
+    store: CWAWeatherStore,
 ) -> None:
-    """A seventh day written late was unknown at ``as_of``, so six days remain too few."""
+    """A seventh day fetched late was unknown at ``as_of``, so six days remain too few."""
     _store_noon_temperatures(store, {f"2026-08-0{day}": 27.0 for day in range(1, 7)})
-    late_store = CWAWeatherStore(sqlite_engine, clock=lambda: datetime(2026, 8, 20, 12, 1))
-    _store_noon_temperatures(late_store, {"2026-08-07": 27.0})
+    late = datetime(2026, 8, 20, 12, 1)
+    _store_noon_temperatures(store, {"2026-08-07": 27.0}, fetched_at=late)
 
     with pytest.raises(WeatherCoverageError):
         _resolve_noon_temperature(store)

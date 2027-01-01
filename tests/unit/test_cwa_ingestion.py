@@ -23,6 +23,7 @@ from shiro_mlops.data.cwa_client import (
     parse_observation_batch,
 )
 from shiro_mlops.data.repository import TimeSeriesRepository
+from tests.observations import FIXTURE_FETCHED_AT
 from tests.scenarios.cwa_ingestion_status import (
     COMPLETENESS_CASES,
     assert_python_and_sql_judge_alike,
@@ -188,6 +189,29 @@ def test_client_parses_a_successful_observation_response() -> None:
     assert requested[0].params["Authorization"] == api_key
 
 
+def test_client_dates_each_response_by_when_it_was_received() -> None:
+    """The fetch time (抓取時刻) is taken after the response, the last redirect included."""
+    minutes = {"answered": 0}
+    forecast_transport, _ = _serving_forecast_file(_forecast_file_payload())
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        minutes["answered"] += 1
+        if "fileapi" in request.url.path or request.url.host != "opendata.cwa.gov.tw":
+            return forecast_transport.handle_request(request)
+        return httpx.Response(200, json=_observation_payload())
+
+    client = CWAClient(
+        transport=httpx.MockTransport(answer),
+        clock=lambda: datetime(2026, 9, 15, 5, 40 + minutes["answered"]),
+    )
+
+    batch = client.fetch_observation_batch()
+    release = client.fetch_forecast_release("F-D0047-089")
+
+    assert batch.fetched_at == datetime(2026, 9, 15, 5, 41)
+    assert release.fetched_at == datetime(2026, 9, 15, 5, 43)
+
+
 def test_client_rejects_xml_entities_in_forecast_files() -> None:
     """Forecast XML parsing must reject entity declarations from external input."""
     payload = """<!DOCTYPE cwaopendata [<!ENTITY unsafe "unsafe">]>
@@ -245,7 +269,7 @@ def test_observation_missing_marker_is_recognised_in_any_numeric_spelling(
     elements["RelativeHumidity"] = missing
     elements["Now"] = {"Precipitation": missing}
 
-    observation = parse_observation_batch(payload).observations[0]
+    observation = parse_observation_batch(payload, fetched_at=FIXTURE_FETCHED_AT).observations[0]
 
     assert observation.temperature_c is None
     assert observation.relative_humidity_pct is None
@@ -259,7 +283,7 @@ def test_observation_trace_precipitation_is_zero_in_any_numeric_spelling(
     payload = _observation_payload()
     payload["records"]["Station"][0]["WeatherElement"]["Now"] = {"Precipitation": trace}
 
-    observation = parse_observation_batch(payload).observations[0]
+    observation = parse_observation_batch(payload, fetched_at=FIXTURE_FETCHED_AT).observations[0]
 
     assert observation.precipitation_mm == 0.0
 
@@ -268,7 +292,7 @@ def test_trace_marker_stays_a_plain_number_outside_precipitation() -> None:
     payload = _observation_payload()
     payload["records"]["Station"][0]["WeatherElement"]["AirTemperature"] = -98.0
 
-    observation = parse_observation_batch(payload).observations[0]
+    observation = parse_observation_batch(payload, fetched_at=FIXTURE_FETCHED_AT).observations[0]
 
     assert observation.temperature_c == -98.0
 
@@ -357,7 +381,7 @@ def test_observation_parser_rejects_invalid_numbers_with_source_context(value: s
     payload["records"]["Station"][0]["WeatherElement"]["AirTemperature"] = value
 
     with pytest.raises(ValueError, match="466920.*temperature_c"):
-        parse_observation_batch(payload)
+        parse_observation_batch(payload, fetched_at=FIXTURE_FETCHED_AT)
 
 
 def test_forecast_parser_rejects_invalid_numbers_with_source_context() -> None:
@@ -389,7 +413,7 @@ def test_forecast_parser_rejects_invalid_numbers_with_source_context() -> None:
     }
 
     with pytest.raises(ValueError, match="F-D0047-089.*63000000.*temperature_c"):
-        parse_forecast_release(payload, dataset_id="F-D0047-089")
+        parse_forecast_release(payload, dataset_id="F-D0047-089", fetched_at=FIXTURE_FETCHED_AT)
 
 
 def test_forecast_parser_treats_hyphen_as_missing_numeric_and_text() -> None:
@@ -442,7 +466,9 @@ def test_forecast_parser_treats_hyphen_as_missing_numeric_and_text() -> None:
         }
     }
 
-    release = parse_forecast_release(payload, dataset_id="F-D0047-091")
+    release = parse_forecast_release(
+        payload, dataset_id="F-D0047-091", fetched_at=FIXTURE_FETCHED_AT
+    )
     point = release.forecasts[0]
 
     assert point.valid_from == pd.Timestamp("2026-10-03 06:00:00")
@@ -515,7 +541,9 @@ def test_parse_forecast_release_preserves_vintage_and_typed_elements() -> None:
         }
     }
 
-    release = parse_forecast_release(payload, dataset_id="F-D0047-089")
+    release = parse_forecast_release(
+        payload, dataset_id="F-D0047-089", fetched_at=FIXTURE_FETCHED_AT
+    )
 
     assert release.issued_at == pd.Timestamp("2026-08-20 11:00:00")
     assert release.source_updated_at == pd.Timestamp("2026-08-20 11:20:00")
@@ -598,7 +626,7 @@ def test_parse_forecast_release_rejects_invalid_source_vintage() -> None:
     }
 
     with pytest.raises(ValueError, match="missing or invalid IssueTime/Update"):
-        parse_forecast_release(payload, dataset_id="F-D0047-089")
+        parse_forecast_release(payload, dataset_id="F-D0047-089", fetched_at=FIXTURE_FETCHED_AT)
 
 
 def test_parse_forecast_release_reads_dataset_info_vintage() -> None:
@@ -651,7 +679,9 @@ def test_parse_forecast_release_uses_interval_boundaries() -> None:
         }
     }
 
-    release = parse_forecast_release(payload, dataset_id="F-D0047-091")
+    release = parse_forecast_release(
+        payload, dataset_id="F-D0047-091", fetched_at=FIXTURE_FETCHED_AT
+    )
     point = release.forecasts[0]
 
     assert point.valid_from == pd.Timestamp("2026-08-20 12:00:00")
@@ -687,7 +717,9 @@ def test_parse_forecast_release_marks_a_geocode_missing_when_all_its_times_are_i
         }
     }
 
-    release = parse_forecast_release(payload, dataset_id="F-D0047-089")
+    release = parse_forecast_release(
+        payload, dataset_id="F-D0047-089", fetched_at=FIXTURE_FETCHED_AT
+    )
 
     assert "63000000" in release.missing_geocodes
 
@@ -721,10 +753,11 @@ def test_repository_persists_forecast_vintages_without_overwriting(
             ],
         }
     }
-    first = parse_forecast_release(payload, dataset_id="F-D0047-089")
+    first = parse_forecast_release(payload, dataset_id="F-D0047-089", fetched_at=FIXTURE_FETCHED_AT)
     corrected = parse_forecast_release(
         {**payload, "records": {**payload["records"], "Update": "2026-08-20T11:25:00+08:00"}},
         dataset_id="F-D0047-089",
+        fetched_at=FIXTURE_FETCHED_AT,
     )
 
     assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([first]).rows == 1
@@ -773,6 +806,7 @@ def test_repository_json_encodes_xml_forecast_raw_payload(
         },
         dataset_id="F-D0047-089",
         raw_payload=source_xml,
+        fetched_at=FIXTURE_FETCHED_AT,
     )
 
     assert test_repo.cwa_weather_store.upsert_cwa_forecast_releases([release]).rows == 0
@@ -835,3 +869,16 @@ def test_forecast_query_uses_previous_complete_release_when_latest_lacks_request
     )
 
     assert list(rows["temperature_c"]) == [30.0]
+
+
+@pytest.mark.parametrize("unreadable", ["NaT", float("nan"), "yesterday"])
+def test_a_station_with_an_unreadable_time_is_missing_not_stored_without_one(
+    unreadable: object,
+) -> None:
+    payload = _observation_payload()
+    payload["records"]["Station"][0]["ObsTime"] = {"DateTime": unreadable}
+
+    batch = parse_observation_batch(payload, fetched_at=FIXTURE_FETCHED_AT)
+
+    assert batch.observations == ()
+    assert "466920" in batch.missing_station_ids

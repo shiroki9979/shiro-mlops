@@ -23,6 +23,7 @@ recorded without redoing work. A migration added from 0005 on needs no probe.
 """
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -421,6 +422,82 @@ def _create_model_handoff(connection: Connection) -> None:
     _reject_row_changes(connection, "model_handoff")
 
 
+_ROW_FETCH_TIME_COLUMNS = {
+    "raw_cwa_station_observation": (
+        "fetched_at",
+        "temperature_c_fetched_at",
+        "relative_humidity_pct_fetched_at",
+    ),
+    "raw_cwa_township_forecast": ("fetched_at",),
+    "raw_taipower_supply_demand_snapshot": ("fetched_at",),
+    "raw_taipower_regional_supply_demand_snapshot": ("fetched_at",),
+    "raw_taipower_unit_generation_batch": ("fetched_at",),
+    "raw_taipower_unit_generation_snapshot": ("fetched_at",),
+}
+
+
+def _add_row_fetch_times(connection: Connection) -> None:
+    """Record on each ingested row when the response its values came from was fetched (ADR-0021).
+
+    The two CWA headers already hold a ``fetched_at``. The columns stay NULL on the rows
+    stored before them: nobody recorded those fetch times, and a NULL one counts as fetched
+    before any other. A nullable column without a default changes only the catalog, so the
+    hypertables' chunks are not rewritten.
+    """
+    _, time_type = _record_columns(connection)
+    for table, columns in _ROW_FETCH_TIME_COLUMNS.items():
+        for column in columns:
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {time_type}"))
+
+
+_WHOLE_RESPONSE_TABLES = (
+    "raw_cwa_observation_batch",
+    "raw_cwa_forecast_release",
+    "raw_taipower_supply_demand_snapshot",
+    "raw_taipower_unit_generation_batch",
+)
+
+
+def _allow_null_whole_responses(connection: Connection) -> None:
+    """Let the four tables that held whole responses leave ``raw_payload`` NULL (ADR-0021).
+
+    An imported row's response is the object it came from, so the import stores none; rows the
+    host's own ingestion writes keep theirs. SQLite cannot drop a column constraint, so there
+    each table is rebuilt with its rows.
+    """
+    for table in _WHOLE_RESPONSE_TABLES:
+        if connection.dialect.name == "sqlite":
+            _rebuild_with_nullable_raw_payload(connection, table)
+        else:
+            connection.execute(text(f"ALTER TABLE {table} ALTER COLUMN raw_payload DROP NOT NULL"))
+
+
+def _rebuild_with_nullable_raw_payload(connection: Connection, table: str) -> None:
+    create = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name"),
+        {"name": table},
+    ).scalar_one()
+    relaxed, replaced = re.subn(
+        r"(\braw_payload\s+\w+)\s+NOT\s+NULL", r"\1", create, flags=re.IGNORECASE
+    )
+    if replaced != 1:
+        raise RuntimeError(f"Cannot relax NOT NULL on {table}.raw_payload: {create}")
+    columns = ", ".join(column["name"] for column in inspect(connection).get_columns(table))
+    before = f"{table}_before_nullable_payload"
+    connection.execute(text(f"ALTER TABLE {table} RENAME TO {before}"))
+    connection.execute(text(relaxed))
+    connection.execute(text(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {before}"))
+    connection.execute(text(f"DROP TABLE {before}"))
+
+
+def _add_issued_forecast_import_state(connection: Connection) -> None:
+    """Record the import state and watermark of every source as of each issue (ADR-0021 §2.5).
+
+    JSON text, null on the forecasts issued before this column and where importing is off.
+    """
+    connection.execute(text("ALTER TABLE issued_forecast ADD COLUMN import_state TEXT"))
+
+
 def _record_columns(connection: Connection) -> tuple[str, str]:
     """The id column and timestamp type of a platform record table on this dialect."""
     if connection.dialect.name == "sqlite":
@@ -474,6 +551,9 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0010_create_gate_verdict", _create_gate_verdict),
     SchemaMigration("0011_create_model_load", _create_model_load),
     SchemaMigration("0012_create_model_handoff", _create_model_handoff),
+    SchemaMigration("0013_add_row_fetch_times", _add_row_fetch_times),
+    SchemaMigration("0014_allow_null_whole_responses", _allow_null_whole_responses),
+    SchemaMigration("0015_add_issued_forecast_import_state", _add_issued_forecast_import_state),
 )
 
 

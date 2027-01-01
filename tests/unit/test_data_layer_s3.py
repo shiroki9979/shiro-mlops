@@ -20,6 +20,7 @@ def test_the_client_signs_with_the_data_layer_key_in_the_configured_region(mocke
         region_name="us-west-2",
         aws_access_key_id="AKIADATALAYER",
         aws_secret_access_key="data-secret",
+        config=None,
     )
 
 

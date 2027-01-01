@@ -1,7 +1,7 @@
 # ADR-0018：研究只讀凍結下來的資料副本，並以資料的取得時間判斷當時是否已知
 
 > - Created: 2026-11-25
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0012](0012-combine-weather-reference-points-into-weighted-weather.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -41,9 +41,9 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 
 ### 2.2 凍結資料
 
-- **範圍**：可作為 ML 任務目標、輸入或比較對象的資料表，也就是 `raw_taipower_load`、`raw_taipower_regional_supply_demand_snapshot`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast`、`issued_forecast`、`issued_forecast_step` 與 `schema_migration`。不帶 `raw_cwa_observation_batch`、台電電力供需快照、機組快照與 `legacy_cwa_weather`。除了區域供需快照之外，`raw_payload` 一律以 NULL 表示，凍結檔的 schema 只在這一點上放寬 NOT NULL。擴充範圍以修改這份清單的 PR 進行。
+- **範圍**：可作為 ML 任務目標、輸入或比較對象的資料表，也就是 `raw_taipower_load`、`raw_taipower_regional_supply_demand_snapshot`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast`、`issued_forecast`、`issued_forecast_step` 與 `schema_migration`。不帶 `raw_cwa_observation_batch`、台電電力供需快照、機組快照與 `legacy_cwa_weather`。除了區域供需快照之外，`raw_payload` 一律以 NULL 表示；正式資料庫的這個欄位同樣可為空，凍結檔不另外放寬 schema。擴充範圍以修改這份清單的 PR 進行。
 - **一致切面**：凍結在 PostgreSQL 上開一個 `REPEATABLE READ READ ONLY` 交易，凍結時刻取交易開始時間，只取 `created_at ≤ 凍結時刻` 的列。`created_at` 依 `storage_time` 規則明確寫入，不依賴 SQLite 的預設值。
-- **執行者**：凍結程式是 `src/` 內的唯讀 CLI，由研究者隨需執行，不建 Dagster asset 或排程。凍結時刻一律是執行當下，不接受參數。
+- **執行者**：凍結程式是 `src/` 內的 CLI，由研究者隨需執行，不建 Dagster asset 或排程。凍結本身只讀資料庫；啟用匯入的 stack 會先匯入一次，寫入資料庫與原始回應的本機鏡像，來源未驗證時的處理見 [ADR-0021 §2.5](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#25-匯入失敗或未驗證時)。凍結時刻一律是執行當下，有匯入時在匯入之後才取，不接受參數。
 - **識別與不可覆寫**：存放於 `data/lab/freezes/<凍結時刻>.sqlite`（不進版控），旁附清單，內容為凍結時刻、git revision、schema 遷移版本、各表列數、檔案 SHA-256，以及被排除的表與欄位。目標已存在時拋 `FileExistsError`；先寫暫存檔，再以 hard link 放到定位。
 - **保留**：被研究報告或模型交付包以 SHA-256 引用的凍結資料不得刪除，其餘由研究者手動清理，平台不自動清理。凍結資料怎麼隨交付包搬到平台，不在本 ADR 決定。
 
@@ -82,7 +82,7 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
   - serving 與回測共用知悉時間的篩選程式，`known_by` 是必填參數，漏傳會在型別檢查階段被抓到。
 - **代價與風險（Trade-offs & Risks）**：
   - 凍結檔比訓練表快照大得多，而且隨歷史增長。原始回應已經排除，但實際體積在正式資料上還沒量測。
-  - 讀取 SQL 必須持續在 TimescaleDB 與 SQLite 兩種方言下都成立；凍結檔的 schema 在 `raw_payload` 的 NOT NULL 上與正式資料庫不同。
+  - 讀取 SQL 必須持續在 TimescaleDB 與 SQLite 兩種方言下都成立。
   - 標準回測可用的起點，限於氣象署預報開始入庫之後的時段，比現行「氣象已知」模式少。
   - **匯入延遲期間偏樂觀**：地端停機或匯入延遲時，回測看得到 serving 當時還沒匯入的資料。這些資料在該時點已由雲端取得，不算偷看未來；serving 當時匯入到哪裡，由已發布預報保存的匯入進度回答。
   - **修正後的值提早可見**：值取較晚的回應，知悉時間卻取最早的回應，以過去時點為起點的回測會讀到當時還沒有的修正。幅度由擷取端的覆寫計數累積後評估；太大時再改為「值有變動才後移知悉時間」，原始回應都在，可以重新解析。
@@ -98,7 +98,7 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 ## 4. Compliance
 
 - 單元測試（往返等價）：以 SQLite fixture 模擬正式資料庫，凍結後以 `open_freeze` 開啟。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
-- 單元測試（知悉時間）：`created_at` 晚於 T 的列，包括晚到的預報版本、晚補的行政區列與一次性補算的負載小時，不得出現在 `known_by=T` 的預測輸入中。
+- 單元測試（知悉時間）：`created_at` 晚於 T 的列，包括晚到的預報版本、晚補的行政區列與有樣本在 T 之後才已知的負載小時，不得出現在 `known_by=T` 的預測輸入中。
 - 單元測試（知悉時間的來源）：同一列由多個原始回應產出時，不論匯入順序，`created_at` 都等於最早的抓取時刻；負載的 `created_at` 等於所用樣本中最晚的知悉時間且不早於該小時結束，重算時隨之改寫。
 - 單元測試（凍結檔）：`open_freeze` 回傳的 runtime 寫入時失敗；SHA-256 與清單不符時拋錯；對已存在的凍結時刻再次凍結時拋 `FileExistsError`，原檔不變。
 - 慣例檢查：`lab/` 除了經由 `open_freeze` 之外，不得建構 `TimeSeriesRepository` 或讀取資料庫連線設定。
@@ -112,3 +112,4 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 - 2026-11-30：§4 增加一項單元測試：runner 以知悉時間查詢的每一張表，覆寫既有的列之後 `created_at` 不變。§3 增加一項風險：測站觀測以後到的非空值覆寫先前的空值時 `created_at` 不變，以過去時點為起點的回測會讀到當時還沒有的觀測值，結果偏樂觀。各表沒有記錄覆寫時間，過去的覆寫幅度無法量化；改由擷取端往後記錄每次覆寫的列數，累積後再評估。正文不動。
 - 2026-12-02：M11 落地後只更新指標，決策不變：§2 的負載查詢改寫成現行的方法名（`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`）；2026-11-28 條目指向的研究空間契約 §6 草案已全部落地並刪除，連結改指 ML 任務設定 §10。
 - 2026-12-30：配合 [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，§2.1 加入知悉時間的取法，取捨一改寫負載的部分，§3 增加三項已知偏差，§4 增加一項測試。新規則隨抓取搬上雲端實作；完成前，`created_at` 仍是首次寫入時間，2026-11-30 註記的「覆寫之後 `created_at` 不變」測試照舊有效，完成後由 §4 的新測試取代。已做好的凍結資料不重做，既有研究報告的依據不受影響。
+- 2026-12-31：§2.1 的全台逐時實際負載規則已實作，負載的 `created_at` 改由樣本推算。2026-11-30 註記的「覆寫之後 `created_at` 不變」測試不再包含負載；天氣資料表的案例由 §4 的新測試取代。

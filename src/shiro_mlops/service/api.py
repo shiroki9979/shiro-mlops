@@ -22,6 +22,7 @@ from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
+from shiro_mlops.raw_import.status import AttemptOutcome, ReportedImportState
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
 from shiro_mlops.service.served_tasks import (
@@ -331,6 +332,16 @@ class TrackRecordBody(BaseModel):
     window_end: str
 
 
+class SourceImportBody(BaseModel):
+    source_id: str
+    state: ReportedImportState = Field(description="never_imported before any import of it")
+    last_verified_at: str | None
+    last_error_kind: str | None = Field(
+        description="Why it was last not verified; kept after a later import verifies it"
+    )
+    unparseable_count: int
+
+
 class MonitoringReportBody(BaseModel):
     task_id: str
     as_of: str
@@ -346,6 +357,21 @@ class MonitoringReportBody(BaseModel):
     platform_days_without_win: int
     track_record: TrackRecordBody | None = Field(
         description="The serving model's core metric on the forecasts it issued; null for tasks that issue none"
+    )
+    import_outcome: AttemptOutcome | None = Field(
+        default=None,
+        description=(
+            "How the import the monitoring ran first ended; unless completed, states in "
+            "import_status may be what earlier imports left. null when the monitoring ran none: importing is off, or "
+            "its training run had imported already"
+        ),
+    )
+    import_status: list[SourceImportBody] | None = Field(
+        default=None,
+        description=(
+            "Each raw-response source's import state when the report was made; it never affects "
+            "status. null where importing is off and in reports made before it was recorded"
+        ),
     )
 
 

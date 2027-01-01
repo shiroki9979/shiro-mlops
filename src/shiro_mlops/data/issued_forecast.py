@@ -5,6 +5,8 @@ and the forecast's ``as_of``; the load anchor is the latest actual load hour the
 recursion started from. Steps are every hour the model produced, unfiltered.
 ``status`` is the forecast mode (預報運行狀態, GLOSSARY) and only ever holds a
 ``ForecastMode`` member, whether built by the issuing asset or read from the database.
+``import_state`` keeps how far each raw-response source had been imported at the issue, since
+nothing can rebuild that afterwards (ADR-0021 §2.5).
 """
 
 from __future__ import annotations
@@ -25,11 +27,39 @@ class IssuedForecastStep:
 
 
 @dataclass(frozen=True)
+class SourceAtIssue:
+    """One source's import state (匯入狀態) and watermark (匯入水位) when a forecast was issued.
+
+    ``state`` is a ``shiro_mlops.raw_import.status.ReportedImportState`` value; ``watermark`` is
+    ``None`` when none of the source's objects was imported.
+    """
+
+    source_id: str
+    state: str
+    watermark: datetime | None
+
+
+@dataclass(frozen=True)
+class ImportAtIssue:
+    """How the issue's own import ended, and every source as it stood by then.
+
+    ``outcome`` is a ``shiro_mlops.raw_import.status.AttemptOutcome`` value. Unless it is
+    ``completed`` that import did not judge every source, and a state in ``sources`` may be what
+    an earlier import left.
+    """
+
+    outcome: str
+    sources: tuple[SourceAtIssue, ...]
+
+
+@dataclass(frozen=True)
 class IssuedForecast:
     """One issue time's forecast and the model version that produced it.
 
     ``model_sha256`` identifies the loaded model without MLflow;
-    ``mlflow_model_version`` is only a note and may be ``None``.
+    ``mlflow_model_version`` is only a note and may be ``None``. ``import_state`` covers every
+    source of the source list; ``None`` where importing was not enabled, and on forecasts
+    issued before it was recorded.
     """
 
     issued_at: datetime
@@ -38,6 +68,7 @@ class IssuedForecast:
     model_sha256: str
     mlflow_model_version: str | None
     steps: tuple[IssuedForecastStep, ...]
+    import_state: ImportAtIssue | None = None
 
     def __post_init__(self) -> None:
         try:

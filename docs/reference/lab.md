@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -11,9 +11,13 @@
 
 依 [ADR-0018 §2.2–§2.3](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#22-凍結資料)。凍結資料是同一凍結時刻、與正式 schema 相同的唯讀 SQLite 檔，經平台的 repository 與 runner 讀取，研究與 serving 共用同一套查詢。
 
-**凍結指令**：`uv run python -m shiro_mlops.freeze`，不接受參數。
+**凍結指令**：`uv run python -m shiro_mlops.freeze [--allow-unverified]`。
 
-- **凍結時刻**：執行當下的台灣時間，取到秒；讀取交易開始前取得。PostgreSQL 上在一個 `REPEATABLE READ READ ONLY` 交易內讀完所有表，只取 `created_at <= 凍結時刻` 的列（`schema_migration` 全取）。
+- **開頭先匯入**：已啟用匯入的 stack（[資料契約 §9.6](data-contracts.md#96-設定與進入點)）先匯入原始回應，再凍結。它經由排程操作共用的 run 開頭匯入（`shiro_mlops.raw_import.run_start`），同一把鎖，連不到時同樣短暫重試；沒有期限，等匯入做完。全量比對依[每日全量比對](dagster-schedules.md#run-開頭的匯入)的規則，日期取開始匯入時的台灣日期，讀的來源是下一項的 `FROZEN_SOURCES`。鏡像寫在主 checkout 的 `DATA_DIR/raw-responses`。匯入只更新擷取資料，不推算逐時負載：剛補進來的區域供需快照，要等下一次 `hourly_actual_load_job` 才反映到 `raw_taipower_load`。
+- **未驗證時拒絕**：只看凍結讀的來源（`FROZEN_SOURCES`）：台電區域供需、氣象署觀測與兩種氣象署預報。任一未驗證時以結束碼 1 結束，不寫任何檔案，訊息列出未驗證的來源、各自的狀態與強制用的旗標。全台供需快照與機組發電的狀態不影響凍結。
+- **強制凍結**：帶 `--allow-unverified` 時以已提交的資料凍結，清單以 `unverified_sources` 標明，並在 stderr 印出一行警告。以它訓練的模型交付包不得交付（[ML 任務設定 §10.1](ml-tasks.md#101-指令python--m-shiro_mlopshandoff)）。來源都已驗證時，帶不帶旗標結果相同。
+- **未啟用匯入**：不匯入、不拒絕，清單不標未驗證。資料庫卻有匯入狀態的列時，表示這個 stack 會匯入，只是執行的目錄沒有它的設定，所以在 stderr 印出一行警告，仍照常凍結。設定取自執行目錄的 `.env`：在連結工作樹執行時，要有和主 checkout 相同的設定。
+- **凍結時刻**：執行當下的台灣時間，取到秒；匯入結束之後、讀取交易開始前取得。PostgreSQL 上在一個 `REPEATABLE READ READ ONLY` 交易內讀完所有表，只取 `created_at <= 凍結時刻` 的列（`schema_migration` 全取）。
 - **存放**：一律寫進主機主 checkout 的 `DATA_DIR/lab/freezes/`（主 checkout 由 `git rev-parse --git-common-dir` 求得），在連結工作樹執行也一樣：連結工作樹在 PR 合併後會被移除。檔名為 `<凍結時刻>.sqlite`（例：`2026-12-02T10:15:30.sqlite`），清單為同名的 `.json`。
 - **不可覆寫**：同一凍結時刻的檔案已存在時拋 `FileExistsError`，原檔與清單不變。先寫同目錄的暫存檔，再以 hard link 放到定位，中斷不會在目標路徑留下殘缺檔。
 - **schema**：凍結檔取執行程式的 schema（基線 DDL 加全部遷移）。資料庫記錄的遷移與程式不同時拋 `FreezeSchemaError`，不寫任何檔案；請在與部署版本一致的工作樹執行。
@@ -24,10 +28,10 @@
 | 資料表 | `raw_payload` |
 | :--- | :--- |
 | `raw_taipower_load`、`raw_cwa_station_observation`、`raw_cwa_township_forecast`、`issued_forecast`、`issued_forecast_step`、`schema_migration` | 無此欄 |
-| `raw_cwa_forecast_release` | 以 NULL 表示，凍結檔在此欄放寬 NOT NULL |
+| `raw_cwa_forecast_release` | 以 NULL 表示 |
 | `raw_taipower_regional_supply_demand_snapshot` | 保留 |
 
-其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、`legacy_cwa_weather`、`worktree_update`）在凍結檔中存在但為空。
+其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、匯入帳本、匯入狀態與推算記號、`legacy_cwa_weather`、`worktree_update` 等平台紀錄表）在凍結檔中存在但為空。
 
 **清單**（`FreezeManifest`，`read_freeze_manifest(path)` 讀取）：
 
@@ -40,6 +44,9 @@
 | `sha256` | 凍結檔的 SHA-256，凍結資料的身分 |
 | `excluded_tables` | 不凍結的資料表 |
 | `excluded_columns` | 凍結資料表中以 NULL 表示的欄位，`{表: [欄位]}` |
+| `unverified_sources` | 選填，只有未驗證的凍結才有：`{來源識別碼: 狀態}`。狀態為 `unreachable`、`inconsistent`，或 `import_failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。沒有這個鍵的清單視為已驗證，包括加入它之前的清單 |
+
+`open_freeze`、回測與其他讀法不看 `unverified_sources`，未驗證的凍結照常可讀。
 
 **讀取**：`open_freeze(path) -> TaskRuntime` 先依清單驗證檔案的 SHA-256，不符時拋 `FreezeChecksumError`；再以 SQLite `mode=ro` 開啟，回傳包著同一個 `TimeSeriesRepository` 的 `TaskRuntime`，寫入時拋錯。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
 

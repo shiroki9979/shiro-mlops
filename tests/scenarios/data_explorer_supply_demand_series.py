@@ -11,7 +11,12 @@ from sqlalchemy import text
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.data_explorer.db import ExplorerDb
 from shiro_mlops.service.data_explorer.query import TimeWindow
-from tests.helpers import regional_supply_demand_snapshots, rfc3339, supply_demand_snapshot
+from tests.helpers import (
+    FIXTURE_FETCHED_AT,
+    regional_supply_demand_snapshots,
+    rfc3339,
+    supply_demand_snapshot,
+)
 from tests.scenarios.data_explorer_series import series_client
 
 NATIONAL_SERIES_PATH = "/data/power/supply-demand/series"
@@ -41,7 +46,7 @@ def _seeded_national(
             snapshot = replace(
                 supply_demand_snapshot(observed_at), curr_load_wan_kw=load_wan_kw, **columns
             )
-            repo.supply_demand_store.upsert(snapshot)
+            repo.supply_demand_store.upsert(snapshot, fetched_at=FIXTURE_FETCHED_AT)
 
     return _seeded_rows(repo, "raw_taipower_supply_demand_snapshot", window, seed)
 
@@ -121,7 +126,7 @@ def _seeded_regional(
         repo,
         "raw_taipower_regional_supply_demand_snapshot",
         window,
-        lambda: repo.regional_supply_demand_store.upsert(rows),
+        lambda: repo.regional_supply_demand_store.upsert(rows, fetched_at=FIXTURE_FETCHED_AT),
     )
 
 

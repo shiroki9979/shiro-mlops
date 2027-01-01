@@ -2,13 +2,12 @@
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol, get_args
 from urllib.parse import urlparse
 from xml.etree.ElementTree import Element
-from zoneinfo import ZoneInfo
 
 import httpx
 import pandas as pd
@@ -17,7 +16,7 @@ import pandas as pd
 # entity expansion（billion laughs）等 XML 攻擊，故以 defusedxml 解析。
 from defusedxml import ElementTree
 
-from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
+from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime, taiwan_now
 
 
 @dataclass(frozen=True)
@@ -94,12 +93,13 @@ class CWAObservationBatch:
     """One source response and its canonical observations.
 
     `status` is not a constructor argument: it is derived from `missing_station_ids`.
+    `raw_payload` is `None` on a batch imported from its object (ADR-0021).
     """
 
     fetched_at: datetime
     status: CWAIngestionStatus = field(init=False)
     missing_station_ids: tuple[str, ...]
-    raw_payload: Any
+    raw_payload: Any | None
     observations: tuple[CWAStationObservation, ...]
 
     def __post_init__(self) -> None:
@@ -128,6 +128,7 @@ class CWAForecastRelease:
     """One versioned CWA forecast response and its typed township rows.
 
     `status` is not a constructor argument: it is derived from `missing_geocodes`.
+    `raw_payload` is `None` on a release imported from its object (ADR-0021).
     """
 
     dataset_id: str
@@ -136,7 +137,7 @@ class CWAForecastRelease:
     fetched_at: datetime
     status: CWAIngestionStatus = field(init=False)
     missing_geocodes: tuple[str, ...]
-    raw_payload: Any
+    raw_payload: Any | None
     forecasts: tuple[CWATownshipForecast, ...]
 
     def __post_init__(self) -> None:
@@ -215,9 +216,10 @@ def _taiwan_timestamp(value: Any) -> pd.Timestamp | None:
     if value is None:
         return None
     try:
-        return pd.Timestamp(standardize_taiwan_datetime(pd.Series([value])).iloc[0])
+        timestamp = pd.Timestamp(standardize_taiwan_datetime(pd.Series([value])).iloc[0])
     except (TypeError, ValueError):
         return None
+    return None if pd.isna(timestamp) else timestamp
 
 
 def _station_records(payload: Any) -> list[dict[str, Any]]:
@@ -237,10 +239,10 @@ def _station_records(payload: Any) -> list[dict[str, Any]]:
 def parse_observation_batch(
     payload: Any,
     *,
-    fetched_at: datetime | None = None,
+    fetched_at: datetime,
     locations: dict[str, CWALocation] | None = None,
 ) -> CWAObservationBatch:
-    """Parse one CWA observation response into a canonical batch."""
+    """Parse one CWA observation response, received at ``fetched_at``, into a canonical batch."""
     catalog = locations or DEFAULT_CWA_LOCATIONS
     stations_by_id = {location.station_id: location for location in catalog.values()}
     observations: list[CWAStationObservation] = []
@@ -299,7 +301,7 @@ def parse_observation_batch(
 
     missing = tuple(sorted(set(stations_by_id) - seen_station_ids))
     return CWAObservationBatch(
-        fetched_at=fetched_at or datetime.now(ZoneInfo("Asia/Taipei")),
+        fetched_at=fetched_at,
         missing_station_ids=missing,
         raw_payload=payload,
         observations=tuple(observations),
@@ -458,12 +460,11 @@ def parse_forecast_release(
     payload: Any,
     *,
     dataset_id: str,
-    fetched_at: datetime | None = None,
+    fetched_at: datetime,
     locations: dict[str, CWALocation] | None = None,
     raw_payload: Any | None = None,
 ) -> CWAForecastRelease:
-    """Parse a versioned CWA township forecast response."""
-    fetch_time = fetched_at or datetime.now(ZoneInfo("Asia/Taipei"))
+    """Parse a versioned CWA township forecast response received at ``fetched_at``."""
     issued_at, source_updated_at = _forecast_release_timestamps(payload)
 
     catalog = locations or DEFAULT_CWA_LOCATIONS
@@ -517,7 +518,7 @@ def parse_forecast_release(
         dataset_id=dataset_id,
         issued_at=issued_at,
         source_updated_at=source_updated_at,
-        fetched_at=fetch_time,
+        fetched_at=fetched_at,
         missing_geocodes=missing_geocodes,
         raw_payload=payload if raw_payload is None else raw_payload,
         forecasts=tuple(forecasts),
@@ -549,9 +550,9 @@ def _xml_value(element: Element) -> Any:
     return value
 
 
-def _parse_forecast_file_payload(payload: str) -> dict[str, Any]:
-    """Adapt CWA's versioned XML file into the canonical forecast parser input."""
-    root = ElementTree.fromstring(payload)
+def forecast_file_payload(document_xml: str | bytes) -> dict[str, Any]:
+    """Adapt CWA's versioned XML file into ``parse_forecast_release``'s input."""
+    root = ElementTree.fromstring(document_xml)
     document = _xml_value(root)
     dataset = document.get("Dataset") if isinstance(document, dict) else None
     if not isinstance(dataset, dict):
@@ -580,9 +581,17 @@ class CWASource(Protocol):
 class CWAClient:
     """HTTP adapter for the Central Weather Administration (CWA) OpenData API."""
 
-    def __init__(self, api_key: str = "", *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str = "",
+        *,
+        transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], datetime] = taiwan_now,
+    ) -> None:
+        """``clock`` is read once each response has been received, as its fetch time (抓取時刻)."""
         self.api_key = api_key
         self._transport = transport
+        self._clock = clock
         self.obs_url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0001-001"
         self.forecast_urls = {
             "F-D0047-089": f"{_CWA_FORECAST_FILE_API}/F-D0047-089",
@@ -594,7 +603,7 @@ class CWAClient:
     ) -> CWAObservationBatch:
         """Fetch and parse all configured station observations as one batch."""
         payload = self._fetch_json(self.obs_url)
-        return parse_observation_batch(payload, locations=locations)
+        return parse_observation_batch(payload, fetched_at=self._clock(), locations=locations)
 
     def fetch_forecast_release(
         self,
@@ -605,10 +614,12 @@ class CWAClient:
         if dataset_id not in self.forecast_urls:
             raise ValueError(f"Unsupported CWA forecast dataset: {dataset_id}")
         raw_payload = self._fetch_forecast_file(self.forecast_urls[dataset_id])
-        payload = _parse_forecast_file_payload(raw_payload)
+        fetched_at = self._clock()
+        payload = forecast_file_payload(raw_payload)
         return parse_forecast_release(
             payload,
             dataset_id=dataset_id,
+            fetched_at=fetched_at,
             locations=locations,
             raw_payload=raw_payload,
         )

@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 import pandas as pd
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.storage_time import (
@@ -14,12 +14,40 @@ from shiro_mlops.core.storage_time import (
     to_storage_time,
     to_storage_time_or_none,
 )
-from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
+from shiro_mlops.data.fetched_table import FetchedTable
+from shiro_mlops.data.repository_utils import (
+    deserialize_raw_payload,
+    serialize_optional_raw_payload,
+)
 from shiro_mlops.data.taipower_supply_demand import TaipowerSupplyDemandSnapshot
 
 logger = logging.getLogger(__name__)
 
 _TABLE = "raw_taipower_supply_demand_snapshot"
+_SNAPSHOT = FetchedTable(
+    name=_TABLE,
+    key=("observed_at",),
+    values=(
+        "source_publish_time",
+        "curr_load_wan_kw",
+        "curr_util_rate_pct",
+        "fore_maxi_sply_capacity_wan_kw",
+        "fore_peak_dema_load_wan_kw",
+        "fore_peak_resv_capacity_wan_kw",
+        "fore_peak_resv_rate_pct",
+        "fore_peak_resv_indicator",
+        "fore_peak_hour_range",
+        "yday_date",
+        "yday_maxi_sply_capacity_wan_kw",
+        "yday_peak_dema_load_wan_kw",
+        "yday_peak_resv_capacity_wan_kw",
+        "yday_peak_resv_rate_pct",
+        "yday_peak_resv_indicator",
+        "real_hr_maxi_sply_capacity_wan_kw",
+        "real_hr_peak_time",
+        "raw_payload",
+    ),
+)
 
 
 class TaipowerSupplyDemandRepository:
@@ -43,8 +71,25 @@ class TaipowerSupplyDemandRepository:
         if auto_init:
             ensure_timescale_hypertables(self.engine)
 
-    def upsert(self, snapshot: TaipowerSupplyDemandSnapshot) -> int:
-        """Upsert a Taipower supply-demand snapshot keyed by observed_at."""
+    def upsert(self, snapshot: TaipowerSupplyDemandSnapshot, *, fetched_at: datetime) -> int:
+        """Upsert a Taipower supply-demand snapshot keyed by observed_at.
+
+        ``fetched_at`` is when its response was received, in Taiwan-local time; a snapshot of
+        the same slot fetched later stays.
+        """
+        with self.engine.begin() as conn:
+            self.upsert_in(conn, snapshot, fetched_at=fetched_at)
+        logger.info(
+            "Upserted supply-demand snapshot for observed_at=%s",
+            snapshot.observed_at.isoformat(),
+        )
+        return 1
+
+    @staticmethod
+    def upsert_in(
+        conn: Connection, snapshot: TaipowerSupplyDemandSnapshot, *, fetched_at: datetime
+    ) -> None:
+        """``upsert`` inside the caller's transaction."""
         record = {
             "observed_at": to_storage_time(snapshot.observed_at),
             "source_publish_time": to_storage_time_or_none(snapshot.source_publish_time),
@@ -64,82 +109,9 @@ class TaipowerSupplyDemandRepository:
             "yday_peak_resv_indicator": snapshot.yday_peak_resv_indicator,
             "real_hr_maxi_sply_capacity_wan_kw": snapshot.real_hr_maxi_sply_capacity_wan_kw,
             "real_hr_peak_time": to_storage_time_or_none(snapshot.real_hr_peak_time),
-            "raw_payload": serialize_raw_payload(snapshot.raw_payload),
+            "raw_payload": serialize_optional_raw_payload(snapshot.raw_payload),
         }
-
-        upsert_stmt = text(
-            """
-            INSERT INTO raw_taipower_supply_demand_snapshot (
-                observed_at,
-                source_publish_time,
-                curr_load_wan_kw,
-                curr_util_rate_pct,
-                fore_maxi_sply_capacity_wan_kw,
-                fore_peak_dema_load_wan_kw,
-                fore_peak_resv_capacity_wan_kw,
-                fore_peak_resv_rate_pct,
-                fore_peak_resv_indicator,
-                fore_peak_hour_range,
-                yday_date,
-                yday_maxi_sply_capacity_wan_kw,
-                yday_peak_dema_load_wan_kw,
-                yday_peak_resv_capacity_wan_kw,
-                yday_peak_resv_rate_pct,
-                yday_peak_resv_indicator,
-                real_hr_maxi_sply_capacity_wan_kw,
-                real_hr_peak_time,
-                raw_payload
-            ) VALUES (
-                :observed_at,
-                :source_publish_time,
-                :curr_load_wan_kw,
-                :curr_util_rate_pct,
-                :fore_maxi_sply_capacity_wan_kw,
-                :fore_peak_dema_load_wan_kw,
-                :fore_peak_resv_capacity_wan_kw,
-                :fore_peak_resv_rate_pct,
-                :fore_peak_resv_indicator,
-                :fore_peak_hour_range,
-                :yday_date,
-                :yday_maxi_sply_capacity_wan_kw,
-                :yday_peak_dema_load_wan_kw,
-                :yday_peak_resv_capacity_wan_kw,
-                :yday_peak_resv_rate_pct,
-                :yday_peak_resv_indicator,
-                :real_hr_maxi_sply_capacity_wan_kw,
-                :real_hr_peak_time,
-                :raw_payload
-            )
-            ON CONFLICT (observed_at) DO UPDATE SET
-                source_publish_time = EXCLUDED.source_publish_time,
-                curr_load_wan_kw = EXCLUDED.curr_load_wan_kw,
-                curr_util_rate_pct = EXCLUDED.curr_util_rate_pct,
-                fore_maxi_sply_capacity_wan_kw = EXCLUDED.fore_maxi_sply_capacity_wan_kw,
-                fore_peak_dema_load_wan_kw = EXCLUDED.fore_peak_dema_load_wan_kw,
-                fore_peak_resv_capacity_wan_kw = EXCLUDED.fore_peak_resv_capacity_wan_kw,
-                fore_peak_resv_rate_pct = EXCLUDED.fore_peak_resv_rate_pct,
-                fore_peak_resv_indicator = EXCLUDED.fore_peak_resv_indicator,
-                fore_peak_hour_range = EXCLUDED.fore_peak_hour_range,
-                yday_date = EXCLUDED.yday_date,
-                yday_maxi_sply_capacity_wan_kw = EXCLUDED.yday_maxi_sply_capacity_wan_kw,
-                yday_peak_dema_load_wan_kw = EXCLUDED.yday_peak_dema_load_wan_kw,
-                yday_peak_resv_capacity_wan_kw = EXCLUDED.yday_peak_resv_capacity_wan_kw,
-                yday_peak_resv_rate_pct = EXCLUDED.yday_peak_resv_rate_pct,
-                yday_peak_resv_indicator = EXCLUDED.yday_peak_resv_indicator,
-                real_hr_maxi_sply_capacity_wan_kw = EXCLUDED.real_hr_maxi_sply_capacity_wan_kw,
-                real_hr_peak_time = EXCLUDED.real_hr_peak_time,
-                raw_payload = EXCLUDED.raw_payload
-            """
-        )
-
-        with self.engine.begin() as conn:
-            conn.execute(upsert_stmt, record)
-
-        logger.info(
-            "Upserted supply-demand snapshot for observed_at=%s",
-            snapshot.observed_at.isoformat(),
-        )
-        return 1
+        _SNAPSHOT.upsert(conn, [record], fetched_at=fetched_at)
 
     def fetch(self, observed_at: datetime) -> TaipowerSupplyDemandSnapshot | None:
         """Fetch a supply-demand snapshot by Taiwan-local observation slot.

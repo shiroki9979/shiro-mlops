@@ -13,6 +13,7 @@ import httpx
 import pytest
 from dagster import AssetsDefinition, RetryPolicy, graph, materialize
 
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import RegionalSupplyDemandParseError
 from shiro_mlops.data.taipower_supply_demand import SupplyDemandParseError
@@ -27,6 +28,7 @@ from shiro_mlops.pipelines.assets import (
 )
 from shiro_mlops.pipelines.schedules import taipower_supply_demand_snapshot_schedule
 from tests.helpers import FIXTURES_DIR, FixtureSource, scheduled_run_tags, unit_snapshots
+from tests.scenarios.fetch_time import stored_rows
 
 # daemon 晚了幾秒才評估 tick 時，asset 仍須落在 tick 所在的觀測 slot。
 TICK = datetime(2026, 9, 5, 17, 30, 42, tzinfo=ZoneInfo("Asia/Taipei"))
@@ -161,6 +163,46 @@ def test_rerunning_a_slot_updates_its_snapshots_in_place(
     rows = source.rows(test_repo, OBSERVED_SLOT)
     assert len(rows) == source.row_count
     assert source.revised_value(rows) == pytest.approx(revised_value)
+
+
+@pytest.mark.parametrize("source", SOURCES, ids=lambda source: source.source_key)
+def test_a_snapshot_is_known_from_when_its_response_was_received(
+    source: SnapshotSource, test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    """The knowledge time is the receipt of the response, not the tick, the slot or the write."""
+    received: list[datetime] = []
+
+    class TimedSource(FixtureSource):
+        def fetch_payload(self) -> Any:
+            payload = super().fetch_payload()
+            received.append(taiwan_now())
+            return payload
+
+    _materialize(source, TimedSource(source.payload()), test_repo, dagster_instance)
+
+    rows = stored_rows(test_repo.engine, source.asset.key.path[-1])
+    assert len(rows) == source.row_count
+    [known_at] = {row["created_at"] for row in rows}
+    assert {row["fetched_at"] for row in rows} == {known_at}
+    assert received[0] <= known_at <= taiwan_now()
+
+
+@pytest.mark.parametrize(
+    ("source", "table"),
+    [
+        (SOURCES[0], "raw_taipower_supply_demand_snapshot"),
+        (SOURCES[2], "raw_taipower_unit_generation_batch"),
+    ],
+    ids=["supply_demand", "unit_generation"],
+)
+def test_direct_ingestion_keeps_the_whole_response(
+    source: SnapshotSource, table: str, test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    """Only rows the import writes leave ``raw_payload`` empty (ADR-0021 §2.4)."""
+    _materialize(source, FixtureSource(source.payload()), test_repo, dagster_instance)
+
+    [row] = stored_rows(test_repo.engine, table)
+    assert json.loads(row["raw_payload"]) == source.payload()
 
 
 @pytest.mark.parametrize("source", SOURCES, ids=lambda source: source.source_key)

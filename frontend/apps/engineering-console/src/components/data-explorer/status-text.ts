@@ -13,6 +13,17 @@ export function translateCompleteness(value: string, m: Messages): string {
   return labels[value] ?? value
 }
 
+// A source or an error kind the API adds later has no text yet; its raw value is shown instead.
+export function importSourceLabel(sourceId: string, m: Messages): string {
+  const labels: Record<string, string> = m.importStatus.sources
+  return labels[sourceId] ?? sourceId
+}
+
+export function importErrorKindLabel(kind: string, m: Messages): string {
+  const labels: Record<string, string> = m.importStatus.errorKinds
+  return labels[kind] ?? kind
+}
+
 // Enum value sets whose display text comes from the dictionary; other values are shown verbatim.
 export type ExplorerValueLabels = 'completeness'
 export const EXPLORER_VALUE_LABELS: Record<ExplorerValueLabels, (value: string, m: Messages) => string> = {

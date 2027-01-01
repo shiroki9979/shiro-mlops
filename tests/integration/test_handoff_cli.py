@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.handoff_store import HandoffStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.deployment.git_checkout import GitCheckout
+from shiro_mlops.freeze import FreezeManifest
 from shiro_mlops.handoff import HandoffHost, HandoffRefusedError, main
 from shiro_mlops.tasks.declaration import DECLARATION_FILE
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
@@ -83,13 +85,28 @@ class Host:
     def freezes(self) -> Path:
         return self.data / "lab" / "freezes"
 
-    def freeze(self, frozen_at: str = FROZEN_AT, content: bytes = b"frozen rows") -> str:
+    def freeze(
+        self,
+        frozen_at: str = FROZEN_AT,
+        content: bytes = b"frozen rows",
+        unverified: Mapping[str, str] | None = None,
+    ) -> str:
         """Write a freeze file and its manifest; return the file's SHA-256."""
         self.freezes.mkdir(parents=True, exist_ok=True)
         path = self.freezes / f"{frozen_at}.sqlite"
         path.write_bytes(content)
         sha256 = hashlib.sha256(content).hexdigest()
-        path.with_suffix(".json").write_text(json.dumps({"sha256": sha256}), encoding="utf-8")
+        manifest = FreezeManifest(
+            frozen_at=datetime.fromisoformat(frozen_at),
+            git_revision="0" * 40,
+            schema_migrations=(),
+            row_counts={},
+            sha256=sha256,
+            excluded_tables=(),
+            excluded_columns={},
+            unverified_sources=dict(unverified or {}),
+        )
+        path.with_suffix(".json").write_text(manifest.to_json(), encoding="utf-8")
         return sha256
 
     def package(
@@ -183,6 +200,64 @@ def test_a_missing_or_altered_freeze_is_refused_without_copying_or_recording(
     package = host.package(host.merged_revision(), sha256)
 
     with pytest.raises(HandoffRefusedError, match="freeze"):
+        host.desk().submit(package)
+
+    assert not (host.data / "handoffs").exists()
+    assert HandoffStore(host.engine).history() == ()
+
+
+def test_a_package_trained_on_an_unverified_freeze_is_refused_without_copying_or_recording(
+    host: Host,
+) -> None:
+    unverified = {"cwa_observation": "unreachable", "cwa_forecast_f_d0047_091": "inconsistent"}
+    package = host.package(host.merged_revision(), host.freeze(unverified=unverified))
+
+    with pytest.raises(HandoffRefusedError) as refused:
+        host.desk().submit(package)
+
+    message = str(refused.value)
+    assert f"{FROZEN_AT}.sqlite" in message
+    for source_id, state in unverified.items():
+        assert f"{source_id}: {state}" in message
+    assert "freeze again" in message
+    assert "train again" in message
+    assert not (host.data / "handoffs").exists()
+    assert HandoffStore(host.engine).history() == ()
+
+
+def test_a_freeze_whose_manifest_predates_unverified_freezes_can_be_submitted(host: Host) -> None:
+    package = host.package(host.merged_revision(), host.freeze())
+    manifest = json.loads((host.freezes / f"{FROZEN_AT}.json").read_text(encoding="utf-8"))
+    assert "unverified_sources" not in manifest
+
+    host.desk().submit(package)
+
+    assert len(HandoffStore(host.engine).history()) == 1
+
+
+def _with_null_sources(manifest: Path) -> None:
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    manifest.write_text(json.dumps(document | {"unverified_sources": None}), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        Path.unlink,
+        lambda manifest: manifest.write_text("not json", encoding="utf-8"),
+        lambda manifest: manifest.write_text("[]", encoding="utf-8"),
+        lambda manifest: manifest.write_text("{}", encoding="utf-8"),
+        _with_null_sources,
+    ],
+    ids=["missing", "not JSON", "a list", "no fields", "null sources"],
+)
+def test_a_freeze_without_a_readable_manifest_is_refused_because_it_may_be_unverified(
+    host: Host, spoil: Callable[[Path], object]
+) -> None:
+    package = host.package(host.merged_revision(), host.freeze())
+    spoil(host.freezes / f"{FROZEN_AT}.json")
+
+    with pytest.raises(HandoffRefusedError, match=r"manifest .*whether .* verified"):
         host.desk().submit(package)
 
     assert not (host.data / "handoffs").exists()

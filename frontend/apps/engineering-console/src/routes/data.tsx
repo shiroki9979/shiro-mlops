@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createRoute } from '@tanstack/react-router'
 import { rootRoute } from './__root'
+import { ImportStatus } from '@/components/data-explorer/import-status'
 import { DatasetStatusCard } from '@/components/data-explorer/status-card'
 import { toQueryView } from '@shiro-mlops/shared/query-view'
 import { useDatasetStatus } from '@/hooks/use-data-explorer'
@@ -43,6 +44,7 @@ function DataExplorerOverview() {
               <DatasetStatusCard key={status.id} status={status} now={now} />
             ))}
           </div>
+          <ImportStatus imports={view.content.imports} />
         </>
       )}
     </div>

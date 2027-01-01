@@ -152,6 +152,7 @@ def test_scheduled_tick_issues_the_168_hour_forecast_from_the_loaded_model(
     assert issued.status == "degraded"  # 沒有 CWA 預報，天氣降級
     assert issued.model_sha256 == trained.sha256
     assert issued.mlflow_model_version == MLFLOW_VERSION
+    assert issued.import_state is None
     assert len(issued.steps) == 168
     assert issued.steps[0].target_hour == LOAD_ANCHOR + timedelta(hours=1)
     assert issued.steps[-1].target_hour == LOAD_ANCHOR + timedelta(hours=168)

@@ -5,15 +5,18 @@ Each task definition with a ``[training]`` table yields ``{task_id}__features`` 
 job, and their schedules in Asia/Taipei time. A task without ``[training]`` serves
 only pinned models and yields the monitoring asset, job and schedule alone: monitoring
 replays the serving model and reads the platform records, never the training result.
-Ingestion assets stay source-centric and shared,
-so no task ever triggers an external API or reads snapshot tables. The model asset
-trains through the runner and leaves judging, storing and replacing models to
-``CandidateEvaluator``; task types never see Dagster
-(tests/unit/test_task_type_import_boundary.py).
+Ingestion assets stay source-centric and shared: a task's jobs never run them, and its
+assets neither call an external data source nor read the Taipower snapshot tables. Where
+this stack imports raw responses, the features asset, or the monitoring asset in a run
+without it, first imports every source from S3, which writes the ingestion tables
+(``shiro_mlops.pipelines.run_start_import``). The model asset trains through the runner
+and leaves judging, storing and replacing models to ``CandidateEvaluator``; task types
+never see Dagster (tests/unit/test_task_type_import_boundary.py).
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, TypedDict
@@ -51,9 +54,20 @@ from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.pipelines.cold_start import read_training_decision
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
+from shiro_mlops.pipelines.run_start_import import (
+    import_before_reading,
+    import_metadata,
+    import_state_metadata,
+)
 from shiro_mlops.pipelines.schedules import CWA_OBSERVATION_ASSET, HOURLY_ACTUAL_LOAD_ASSET
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.tracking import log_training_run
+from shiro_mlops.raw_import.run_start import RunStartImport
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    SourceImportRecord,
+    read_import_records,
+)
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.artifact import platform_artifact
 from shiro_mlops.tasks.candidate_evaluation import (
@@ -63,6 +77,7 @@ from shiro_mlops.tasks.candidate_evaluation import (
 )
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.tasks.ingested_sources import sources_of_task
 from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.runner import (
@@ -152,20 +167,26 @@ def _features_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDef
     )
     def features(context: AssetExecutionContext) -> Output[pd.DataFrame]:
         """Read and gate training data once; the model asset trains from this table."""
+        as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+        imported = import_before_reading(
+            context,
+            getattr(context.resources, TIME_SERIES_REPO),
+            reads=sources_of_task(task),
+            full_comparison_as_of=as_of,
+        )
+        if imported is not None and imported.unverified():
+            raise _unverified_failure(task, imported)
         try:
-            data = load_training_data(
-                task,
-                _runtime(context),
-                as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
-            )
+            data = load_training_data(task, _runtime(context), as_of=as_of)
         except TaskNotReady as error:
-            raise _not_ready_failure(error.readiness) from error
+            raise _not_ready_failure(error.readiness, imported) from error
         table = training_table(data)
         return Output(
             table,
             metadata={
                 "rows": MetadataValue.int(len(table)),
                 "validation_start": MetadataValue.text(data.validation_start.isoformat()),
+                **import_metadata(imported),
             },
         )
 
@@ -383,13 +404,17 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
     )
     def monitoring(context: AssetExecutionContext) -> dict[str, Any]:
         engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+        import_records, import_outcome = _imported_for_report(context, names, task, as_of)
         records = _platform_records(engine, task)
         report = monitor_serving(
             task,
             _runtime(context),
             records.models.desired_state(task.task_id),
             records,
-            as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
+            as_of=as_of,
+            import_records=import_records,
+            import_outcome=import_outcome,
         )
         for warning in report.warnings:
             context.log.warning("%s %s: %s", names.task_id, warning.source, warning.detail)
@@ -398,6 +423,35 @@ def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsD
         return payload
 
     return monitoring
+
+
+def _imported_for_report(
+    context: AssetExecutionContext, names: TaskPipelineNames, task: TaskDefinition, as_of: datetime
+) -> tuple[Mapping[str, SourceImportRecord] | None, AttemptOutcome | None]:
+    """Every source's import state for the report, and how the import made here for it ended.
+
+    A training run imports once, before its features, so its monitoring makes none and lists the
+    states as they stand. Both are ``None`` where this stack does not import.
+    """
+    repository = getattr(context.resources, TIME_SERIES_REPO)
+    if settings.raw_import_enabled and _runs_in_this_run(context, names.features):
+        records = read_import_records(repository.engine)
+        context.add_output_metadata(import_state_metadata(records))
+        return records, None
+    imported = import_before_reading(
+        context, repository, reads=sources_of_task(task), full_comparison_as_of=as_of
+    )
+    if imported is None:
+        return None, None
+    context.add_output_metadata(import_metadata(imported))
+    return imported.records, imported.outcome
+
+
+def _runs_in_this_run(context: AssetExecutionContext, asset_name: str) -> bool:
+    """Whether the run executes the asset, not merely its job: a run may select or resume a part."""
+    selected = context.job_def.asset_layer.executable_asset_keys
+    steps = context.run.step_keys_to_execute
+    return AssetKey(asset_name) in selected and (steps is None or asset_name in steps)
 
 
 def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
@@ -503,7 +557,21 @@ def _runtime(context: AssetExecutionContext | ScheduleEvaluationContext) -> Task
     return TaskRuntime.from_composition_root(getattr(context.resources, TIME_SERIES_REPO))
 
 
-def _not_ready_failure(readiness: TrainingLoadReadiness) -> Failure:
+def _unverified_failure(task: TaskDefinition, imported: RunStartImport) -> Failure:
+    """Training never runs on data that may be missing; the next schedule tick tries again."""
+    sources = "; ".join(str(source) for source in imported.unverified())
+    return Failure(
+        description=(
+            f"{task.task_id} is not trained: the raw-response import did not verify every "
+            f"source it reads. {sources}"
+        ),
+        metadata=import_metadata(imported),
+    )
+
+
+def _not_ready_failure(
+    readiness: TrainingLoadReadiness, imported: RunStartImport | None
+) -> Failure:
     """Translate the runner's domain error into a Dagster Failure carrying the gap."""
     return Failure(
         description=readiness.reason,
@@ -511,5 +579,6 @@ def _not_ready_failure(readiness: TrainingLoadReadiness) -> Failure:
             "valid_hours": MetadataValue.int(readiness.valid_hours),
             "required_hours": MetadataValue.int(readiness.required_hours),
             "legacy_rows": MetadataValue.int(readiness.legacy_rows),
+            **import_metadata(imported),
         },
     )

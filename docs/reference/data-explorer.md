@@ -1,7 +1,7 @@
 # 營運資料檢視器 (Data Explorer)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-29
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -53,7 +53,10 @@
 
 ## 6. 交互與診斷行為
 
-- **Freshness 維度**：分別顯示 ingestion age 與 source age。前者表示距上次成功入庫所經時間，後者表示最新來源事件或發布時間距今時間；不得以其中一者取代另一者。
+- **Freshness 維度**：分別顯示 ingestion age 與 source age。前者表示最新一筆資料的入庫時間距今時間，後者表示最新來源事件或發布時間距今時間；不得以其中一者取代另一者。入庫時間（`ingested_at`、`latest_ingested_at`）取知悉時間或抓取時刻（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），不是寫入資料庫的時刻：
+  - **擷取資料**：該列最早的抓取時刻。鄉鎮預報與預報版本審計的 `latest_ingested_at` 例外，取最新版本的最晚抓取時刻，重抓同一版本也會更新；兩者列表的 `ingested_at` 仍是最早的抓取時刻。
+  - **逐時負載**：推算出的知悉時間，通常等於該小時結束，有晚到的樣本時才更晚。
+  - **停機後補匯入或補推的資料**：依上述時刻顯示，不會顯示為剛入庫。匯入是否跟上，看各來源的匯入狀態（§7「匯入狀態的顯示」）。
 - **資料表與明細**：列表只顯示核心營運欄位；點擊資料列後以 drawer 顯示該筆所有 typed fields。Data Explorer 表格採緊湊列距（列高約為共用表格預設的 60%），表格區塊高度受限並於內部捲動，表頭固定在上方；緊湊列距與固定表頭只套用於 Data Explorer，共用表格元件預設值與 Forecast View 表格外觀不變。數值欄靠右對齊並使用 tabular-nums；等寬字體只用於數值與識別碼（測站編號、geocode、鄉鎮代碼），時間與文字欄位使用一般字體；單位只寫在欄標題。`slot_complete` 與 audit `status` 以沿用資料集狀態配色的徽章呈現（完整為綠、不完整為琥珀），`region`、`unit_type`、`dataset_id` 以中性 chip 呈現；徽章與 chip 內文與明細 drawer 相同。相鄰兩列首欄時間的台北日期不同時，中間插入日期分隔列（標示下方資料列的日期）；分隔列不可點選，不影響明細 drawer 與 CSV 匯出內容。
 - **缺口清單**：有缺口時，列表上方顯示缺口時段數，展開後列出缺口區間。連續缺口依資料集節奏合併：逐時負載與測站觀測為 1 小時，全台與區域供需為 10 分鐘。每個區間標示起訖時段與長度（缺口時段數 × 節奏，如「11/20 03:00–05:00（3 小時）」）；測站觀測依測站編號分組。清單只供閱讀，點擊不改變窗口。
 - **篩選條件**：所有 datasets 皆提供時間區間篩選；逐時負載另提供預測對象（`subject`，如 `nationwide`），區域供需提供 region 與完整度，機組發電提供 unit type 與 unit name，測站觀測提供 station，鄉鎮預報提供有效時間、dataset、geocode 與發布／更新版本，audits 提供 audit type、status 與 missing identifier。
@@ -67,14 +70,25 @@
 - **排序**：v1 固定以最新資料優先，不提供任意欄位的 server-side 排序。
 - **更新**：Data Explorer 僅提供手動 Refresh 與最後取得時間；不自動改動正在檢視的歷史頁面或已展開明細。資料集狀態同樣不自動更新；監控頁與 Data Explorer 首頁沒有自己的 Refresh，由頁首的 Refresh 重新讀取正在顯示的資料集狀態（與 API 健康狀態一起）。起訖時間輸入框一律以台北時間顯示：URL 的 `start`／`end` 帶其他 offset（例如 `Z`）時換算成台北時間，不直接顯示字面上的時分。
 - **CSV 匯出**：前端可將當前已載入頁面匯出為 CSV；不提供跨頁或無上限的 server-side export。
-- **Monitoring 調整**：Monitoring 以 Data Source Status 摘要顯示每個資料集的 `overall`，有資料時另顯示 freshness 與 completeness、無資料時顯示「無資料」，並連結至 Data Explorer 對應資料集；不再提供 Feature Store Snapshot。讀取失敗與離線比照 Data Explorer 首頁的資料集狀態：已有資料時重新讀取失敗保留摘要並加一行更新失敗提示（字典鍵 `monitoring.sources.refreshFailed`），尚無資料或離線時顯示讀取失敗訊息。
+- **Monitoring 調整**：Monitoring 以 Data Source Status 摘要顯示每個資料集的 `overall`，有資料時另顯示 freshness 與 completeness、無資料時顯示「無資料」，並連結至 Data Explorer 對應資料集；不再提供 Feature Store Snapshot。讀取失敗與離線比照 Data Explorer 首頁的資料集狀態：已有資料時重新讀取失敗保留摘要並加一行更新失敗提示（字典鍵 `monitoring.sources.refreshFailed`），尚無資料或離線時顯示讀取失敗訊息。資料集之後列出各來源的匯入狀態，內容與首頁相同（見 §7「匯入狀態的顯示」）。
 
 ## 7. 狀態、存取與失敗契約
 
 - **Data Explorer 首頁**：`/data` 顯示全部 datasets 的最新來源時間、最新入庫時間、freshness、completeness 與明細連結。每張狀態卡另有一張 24 小時小圖，窗口以進入頁面當下為準、重新渲染不滑動，讓工程師不必點進資料集就能看出哪個資料集斷了或不正常。六個領域資料集畫 sparkline（無軸、無 tooltip，橫軸固定為整個窗口，資料停止時尾端留白）：逐時負載 `load_mw`、全台供需 `curr_load_mw`、區域供需 `load_mw` 四區各一條細線、機組發電 `net_generation_mw` 不分組總和（`group_by=none`）、測站觀測每站一條 `temperature_c`、鄉鎮預報未來 24 小時（`start` 為當下）最新版本每個 `geocode` 一條 `temperature_c`。sparkline 沿用圖表卡片的 series endpoint、集中配色與缺口規則：補值的 `null` 處線段斷開，鄉鎮預報不補值，線段連接相鄰的點。兩個 audit 卡片以 `bucket=1h` 讀取狀態計數，畫成 24 格每小時狀態格線，最後一格為當下所在小時：有任何非 `complete` 批次或版本為不完整，只有 `complete` 為完整，沒有紀錄的小時留空。首頁共發出 8 個 series 請求，粒度皆為 `auto`（audit 為 `1h`），只為 `GET /data/status` 列出的 dataset 發出；Monitoring 頁不顯示小圖。
 - **首頁的讀取失敗與離線**：資料集狀態與小圖採資料優先，與資料頁的列表、圖表卡一致。已有資料時重新讀取失敗，保留狀態卡或小圖，並加一行更新失敗提示（字典鍵 `explorer.statusRefreshFailed`、`explorer.sparkline.refreshFailed`）；尚無資料時讀取失敗，資料集狀態顯示讀取失敗訊息，小圖顯示「失敗」。瀏覽器判定離線而暫停讀取時，比照讀取失敗呈現；恢復連線後自動重新讀取。小圖在 24 小時內沒有任何值時顯示「空」，audit 狀態格線沒有「空」，沒有紀錄的小時留空。
+- **匯入狀態的顯示**：首頁的狀態卡之後與 Monitoring 的 Data Source Status 都顯示各來源的匯入狀態，兩處用同一個元件。每個來源一列：來源名稱、狀態、最後驗證時間、最後錯誤的種類與發生時間，以及無法解析的物件數。已驗證用正常色，連不到、不一致與尚未匯入用警示色。最後錯誤在之後驗證通過時仍保留，所以連同發生時間一起顯示。未啟用匯入時只顯示一行說明，不用警示色。匯入狀態與資料集狀態來自同一次讀取，讀取失敗與離線時的規則相同：尚無資料時不顯示匯入狀態，也不顯示成未啟用。
 - **狀態 API**：`GET /data/status` 是 Monitoring、Data Explorer 首頁與各資料頁的共用狀態來源。Typed list endpoints 不重複計算狀態，並共用含 `items`、`next_cursor` 與 `has_more` 的 pagination envelope。
 - **狀態模型**：每個 dataset 的狀態是以 `kind` 判別的兩種形狀之一，兩者都帶 `id`、`label`、`href` 與衍生的 `overall`。`kind: "empty"` 表示尚未有任何入庫資料，不判定新鮮度與完整度，沒有其他欄位，`overall` 恆為 `warning`。`kind: "populated"` 另帶 `freshness` (`fresh | warning`)、`completeness` (`complete | incomplete`)、`latest_source_at`、`latest_ingested_at`、`ingestion_age_seconds`、`source_age_seconds` 與 `missing_identifiers`，皆必填；`latest_release_stale` 為 `true | false | null`，`null` 表示該 dataset 不標示發布過期（語意見 [data-contracts.md](data-contracts.md)）。`overall` 為 `healthy | warning`：`warning` freshness 或 `incomplete` 對應 `warning`，否則為 `healthy`。前端在無資料時只顯示 `overall` 與「無資料」，不顯示新鮮度、完整度、時間與經過秒數，資料頁也不顯示最新審計。讀取失敗不是一種狀態，以 HTTP 503 回報（見 HTTP 語意）。
+- **匯入狀態模型**：`GET /data/status` 的 `imports` 列出來源清單上每個來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)），順序同來源清單。這個 stack 未啟用匯入時 `imports` 為 `null`，即使資料庫留有狀態列；已啟用而全部尚未匯入時仍是完整的清單。只讀已持久化的狀態：請求不觸發匯入，也不連 S3。`datasets` 的欄位、新鮮度、完整度與 `overall` 都不受它影響。每個來源的欄位皆必填：
+
+  | 欄位 | 內容 |
+  | :--- | :--- |
+  | `source_id` | 來源識別碼 |
+  | `state` | `verified`（已驗證）、`unreachable`（連不到）、`inconsistent`（不一致），或 `never_imported`（尚未匯入：已啟用，但該來源還沒有狀態紀錄） |
+  | `last_verified_at` | 最後驗證時刻，RFC 3339、`+08:00`；從未驗證過時為 `null` |
+  | `last_error_kind`、`last_error_at` | 最近一次未驗證的種類（值見資料契約 §3.12）與時刻；沒有時皆為 `null`。之後驗證通過時保留 |
+  | `unparseable_count` | 無法解析的物件數；尚未匯入時為 0 |
+
 - **Cursor 契約**：八個列表只接受 v2 cursor。cursor 為 opaque、stateless 且與當前窗口及 filters 綁定的 keyset cursor，含最後一筆完整原始排序鍵與契約版本，不設時間期限。綁定的 filters 即該資料集宣告的篩選，與列表、series 接受的篩選出自同一份資料集定義；列表只接受 `start`、`end`、`limit`、`cursor` 與這些篩選，其他參數回 HTTP 422（見 HTTP 語意）。更改 filters、v1 或格式無效時回傳 HTTP 400。帶 cursor 的請求收到 400 時，前端顯示返回第一頁的恢復操作（字典鍵 `explorer.results.backToFirstPage`，顯示文字隨介面語系）；使用者點擊後清除 cursor，保留窗口與篩選。明確預報版本保留，隱含最新版本重新解析；422／503 不提供此恢復操作。
 - **資料頁的讀取失敗**：列表與圖表卡已有資料時，Refresh 重新讀取失敗會保留已顯示的列或圖，並在上方加一行更新失敗提示（字典鍵 `explorer.results.refreshFailed`、`explorer.chart.refreshFailed`），提示沿用依錯誤種類決定的訊息；帶 cursor 的請求收到 400 時，不論畫面上是否仍有資料都顯示返回第一頁的恢復操作。瀏覽器判定離線時請求暫停，列表與圖表卡比照讀取失敗顯示一般的查詢失敗訊息，不顯示空結果；恢復連線後自動重新讀取。超過明細上限與鄉鎮預報圖缺 `geocode` 時查詢停用，只顯示各自的提示。
 - **開啟條件**：v1 不建立應用層登入與 RBAC。Data Explorer 路由與 API 僅在 local environment 或明確啟用功能旗標時可用；非本機存取必須由內網或 reverse proxy 限制，並使用 same-origin CORS，不得依賴現有 `CORS *` 對外暴露。

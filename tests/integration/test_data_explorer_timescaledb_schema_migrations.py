@@ -29,6 +29,11 @@ from shiro_mlops.data.taipower_unit_generation_repository import (
     TaipowerUnitGenerationRepository,
 )
 from tests.helpers import MIGRATIONS_BEFORE_UNIT_BATCH
+from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
+from tests.scenarios.issued_import_state import (
+    earlier_issues_have_no_import_state_and_new_ones_read_back_as_written,
+)
+from tests.scenarios.nullable_payload import rows_survive_the_migration_and_accept_null_payloads
 
 ACCEPTANCE_MIGRATION_ID = "9001_acceptance_only"
 ACCEPTANCE_TABLE = "schema_migration_acceptance"
@@ -39,7 +44,6 @@ CONCURRENT_STARTUPS = 3
 # 未修正前，同時啟動的三個 process 每輪幾乎都有兩個失敗；跑幾輪讓偶然全數成功不足以通過。
 CONCURRENT_STARTUP_ROUNDS = 3
 LOCATION_NAME_MIGRATION_ID = "0005_add_cwa_township_forecast_location_name"
-ISOLATED_SCHEMA = "schema_migration_isolated_acceptance"
 UNIT_GENERATION_SNAPSHOT_TABLE = "raw_taipower_unit_generation_snapshot"
 
 
@@ -242,30 +246,37 @@ def test_township_forecast_without_location_name_gains_it_by_migration(
 
 
 @pytest.fixture
-def isolated_schema_engine(data_explorer_timescaledb_engine: Engine) -> Iterator[Engine]:
-    """An engine whose tables live in a schema of their own, so no other test's rows show."""
-    with data_explorer_timescaledb_engine.begin() as connection:
-        connection.execute(text(f"CREATE SCHEMA {ISOLATED_SCHEMA}"))
-    engine = get_timescale_engine(
-        data_explorer_timescaledb_engine.url.render_as_string(hide_password=False),
-        connect_args={"options": f"-c search_path={ISOLATED_SCHEMA},public"},
-    )
-    try:
-        yield engine
-    finally:
-        engine.dispose()
-        with data_explorer_timescaledb_engine.begin() as connection:
-            connection.execute(text(f"DROP SCHEMA {ISOLATED_SCHEMA} CASCADE"))
+def isolated_baseline_engine(isolated_schema_engine: Engine) -> Engine:
+    """A schema of its own holding the baseline DDL, with no migration recorded yet."""
+    with isolated_schema_engine.begin() as connection:
+        for statement in split_sql_statements(get_timescale_init_ddl()):
+            connection.execute(text(statement))
+    return isolated_schema_engine
+
+
+def test_a_hypertable_row_older_than_its_fetch_times_keeps_its_knowledge_time(
+    isolated_baseline_engine: Engine,
+) -> None:
+    a_row_older_than_the_migration_keeps_its_knowledge_time(isolated_baseline_engine)
+
+
+def test_whole_response_columns_become_nullable_and_keep_their_rows(
+    isolated_baseline_engine: Engine,
+) -> None:
+    rows_survive_the_migration_and_accept_null_payloads(isolated_baseline_engine)
+
+
+def test_the_import_state_is_added_to_issued_forecasts_without_touching_earlier_ones(
+    isolated_baseline_engine: Engine,
+) -> None:
+    earlier_issues_have_no_import_state_and_new_ones_read_back_as_written(isolated_baseline_engine)
 
 
 def test_unit_rows_carrying_the_payload_move_it_to_the_batch_by_migration(
-    isolated_schema_engine: Engine,
+    isolated_baseline_engine: Engine,
 ) -> None:
     """On the hypertable, 0006 keeps one response per slot in the header and drops the column."""
-    engine = isolated_schema_engine
-    with engine.begin() as connection:
-        for statement in split_sql_statements(get_timescale_init_ddl()):
-            connection.execute(text(statement))
+    engine = isolated_baseline_engine
     apply_schema_migrations(engine, migrations=MIGRATIONS_BEFORE_UNIT_BATCH)
     slot = datetime(2026, 9, 5, 17, 30)
     payload = {"DateTime": "2026-09-05T17:30:00", "aaData": [{"機組名稱": "遷移驗收"}]}

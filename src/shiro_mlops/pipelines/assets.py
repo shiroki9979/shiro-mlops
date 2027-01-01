@@ -13,12 +13,14 @@ from dagster import (
     AssetKey,
     AssetOut,
     Backoff,
+    Failure,
+    MetadataValue,
     RetryPolicy,
     asset,
     multi_asset,
 )
 
-from shiro_mlops.core.config import settings
+from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.data.cwa_client import (
     CWA_INGESTION_COMPLETE,
     CWAForecastRelease,
@@ -26,9 +28,11 @@ from shiro_mlops.data.cwa_client import (
     CWASource,
 )
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
+from shiro_mlops.data.fetch_time import fetch_with_receipt_time
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.data.hourly_actual_load_store import (
     HourlyActualLoadStore,
+    ScheduledDerivation,
     ScheduledDerivationPolicy,
 )
 from shiro_mlops.data.taipower_regional_supply_demand import (
@@ -49,9 +53,14 @@ from shiro_mlops.data.taipower_unit_generation import (
 )
 from shiro_mlops.features.feast_export import build_feast_feature_frames
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of
+from shiro_mlops.pipelines.run_start_import import import_before_reading, import_metadata
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
+from shiro_mlops.raw_import.derivation_backlog import DerivationBacklog
+from shiro_mlops.raw_import.run_start import RunStartImport
+from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.ingested_sources import SERIES_SOURCES
 from shiro_mlops.tasks.runner import training_data_from_table
 
 FEAST_TASK_NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
@@ -73,6 +82,23 @@ TAIPOWER_REGIONAL_SNAPSHOT_RETRY_POLICY = RetryPolicy(
 )
 
 
+def _refuse_unless_direct_ingestion() -> None:
+    """Fail the run, without retries, unless this stack's ingestion mode is direct ingestion.
+
+    Every asset that fetches from an external source calls this first. S3 import mode registers no
+    schedule for them, but a manual materialization or a re-execution still reaches the asset.
+    """
+    if settings.ingestion_mode is not IngestionMode.DIRECT:
+        raise Failure(
+            description=(
+                "This stack does not fetch from the external sources: RAW_RESPONSES_S3_BUCKET is "
+                "set, so only the import writes ingested data. To go back to direct ingestion, "
+                "unset RAW_RESPONSES_S3_BUCKET first."
+            ),
+            allow_retries=False,
+        )
+
+
 @asset(
     name="raw_cwa_station_observation",
     group_name="ingestion",
@@ -81,6 +107,7 @@ TAIPOWER_REGIONAL_SNAPSHOT_RETRY_POLICY = RetryPolicy(
 )
 def raw_cwa_station_observation(context: AssetExecutionContext) -> CWAObservationBatch:
     """Asset: canonical CWA station observation batch."""
+    _refuse_unless_direct_ingestion()
     source: CWASource = getattr(context.resources, CWA_SOURCE)
     batch = source.fetch_observation_batch(locations=settings.cwa_locations)
     store: CWAWeatherStore = getattr(context.resources, TIME_SERIES_REPO).cwa_weather_store
@@ -106,6 +133,7 @@ def raw_cwa_station_observation(context: AssetExecutionContext) -> CWAObservatio
 )
 def raw_cwa_township_forecast(context: AssetExecutionContext) -> list[CWAForecastRelease]:
     """Asset: canonical CWA township forecast releases for three-day and weekly products."""
+    _refuse_unless_direct_ingestion()
     source: CWASource = getattr(context.resources, CWA_SOURCE)
     store: CWAWeatherStore = getattr(context.resources, TIME_SERIES_REPO).cwa_weather_store
     releases: list[CWAForecastRelease] = []
@@ -145,15 +173,19 @@ def raw_taipower_supply_demand_snapshot(
     context: AssetExecutionContext,
 ) -> TaipowerSupplyDemandSnapshot:
     """Asset: Taipower supply-demand snapshot upserted by observation slot."""
+    _refuse_unless_direct_ingestion()
     observed_at = _observation_slot(context)
     source: SupplyDemandSource = getattr(context.resources, TAIPOWER_SUPPLY_DEMAND_SOURCE)
-    snapshot = parse_supply_demand_payload(source.fetch_payload(), observed_at=observed_at)
+    payload, fetched_at = fetch_with_receipt_time(source)
+    snapshot = parse_supply_demand_payload(payload, observed_at=observed_at)
     context.log.info(
         "Fetched supply-demand snapshot for observed_at=%s curr_load=%s",
         snapshot.observed_at.isoformat(),
         snapshot.curr_load_wan_kw,
     )
-    getattr(context.resources, TIME_SERIES_REPO).supply_demand_store.upsert(snapshot)
+    getattr(context.resources, TIME_SERIES_REPO).supply_demand_store.upsert(
+        snapshot, fetched_at=fetched_at
+    )
     return snapshot
 
 
@@ -167,17 +199,21 @@ def raw_taipower_regional_supply_demand_snapshot(
     context: AssetExecutionContext,
 ) -> list[TaipowerRegionalSupplyDemandSnapshot]:
     """Asset: regional supply-demand snapshots upserted by observation slot and region."""
+    _refuse_unless_direct_ingestion()
     observed_at = _observation_slot(context)
     source: RegionalSupplyDemandSource = getattr(
         context.resources, TAIPOWER_REGIONAL_SUPPLY_DEMAND_SOURCE
     )
-    snapshots = parse_regional_supply_demand_csv(source.fetch_payload(), observed_at=observed_at)
+    csv_text, fetched_at = fetch_with_receipt_time(source)
+    snapshots = parse_regional_supply_demand_csv(csv_text, observed_at=observed_at)
     context.log.info(
         "Fetched %s regional supply-demand snapshots for observed_at=%s",
         len(snapshots),
         snapshots[0].observed_at.isoformat(),
     )
-    getattr(context.resources, TIME_SERIES_REPO).regional_supply_demand_store.upsert(snapshots)
+    getattr(context.resources, TIME_SERIES_REPO).regional_supply_demand_store.upsert(
+        snapshots, fetched_at=fetched_at
+    )
     return snapshots
 
 
@@ -190,21 +226,36 @@ def raw_taipower_regional_supply_demand_snapshot(
 def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
     """Asset: recompute recent hours and any after the latest derived hour, then upsert them.
 
+    Where this stack imports raw responses, it imports first and also recomputes the hours of
+    every regional object imported since the last derivation, whichever run imported it.
+
     The run's as_of is the evaluation time: the tick for a run a schedule tick
     launched, otherwise the run's creation time, so a retry in the same run
     derives the same window.
     """
-    store: HourlyActualLoadStore = getattr(
-        context.resources, TIME_SERIES_REPO
-    ).hourly_actual_load_store
-    derivation = store.derive_scheduled(
-        run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
-        ScheduledDerivationPolicy(
-            recompute_hours=settings.HOURLY_LOAD_RECOMPUTE_HOURS,
-            max_catchup_hours=settings.HOURLY_LOAD_CATCHUP_MAX_HOURS,
-            min_samples=settings.HOURLY_LOAD_MIN_SAMPLES,
-        ),
+    repository = getattr(context.resources, TIME_SERIES_REPO)
+    evaluated_at = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+    sources = SERIES_SOURCES[HOURLY_ACTUAL_LOAD_TARGET]
+    imported = import_before_reading(
+        context,
+        repository,
+        reads=sources,
+        full_comparison_as_of=evaluated_at,
     )
+    store: HourlyActualLoadStore = repository.hourly_actual_load_store
+    policy = ScheduledDerivationPolicy(
+        recompute_hours=settings.HOURLY_LOAD_RECOMPUTE_HOURS,
+        max_catchup_hours=settings.HOURLY_LOAD_CATCHUP_MAX_HOURS,
+        min_samples=settings.HOURLY_LOAD_MIN_SAMPLES,
+    )
+    if imported is None:
+        derivation = store.derive_scheduled(evaluated_at, policy)
+    else:
+        backlog = DerivationBacklog(repository.engine, source_ids=sources)
+        pending = backlog.pending(evaluated_at)
+        derivation = store.derive_scheduled(evaluated_at, policy, imported_hours=pending.hours)
+        backlog.settle(pending)
+        _report_import(context, imported, derivation)
     gap = derivation.uncovered_gap
     if gap is not None:
         context.log.warning(
@@ -214,16 +265,28 @@ def raw_taipower_load(context: AssetExecutionContext) -> pd.DataFrame:
             gap.end.isoformat(),
             settings.HOURLY_LOAD_CATCHUP_MAX_HOURS,
         )
-    window = derivation.window
+    windows = (*derivation.imported_windows, derivation.window)
     context.log.info(
-        "Derived %s of %s hours in [%s, %s) from %s regional snapshots",
+        "Derived %s of %s hours in %s from %s regional snapshots",
         derivation.written_hours,
-        (window.end - window.start) // ONE_HOUR,
-        window.start.isoformat(),
-        window.end.isoformat(),
+        sum((window.end - window.start) // ONE_HOUR for window in windows),
+        ", ".join(f"[{window.start.isoformat()}, {window.end.isoformat()})" for window in windows),
         derivation.snapshot_count,
     )
     return derivation.hourly_load
+
+
+def _report_import(
+    context: AssetExecutionContext, imported: RunStartImport, derivation: ScheduledDerivation
+) -> None:
+    """Record what was imported, and the older hours derived again because of it."""
+    windows = [
+        {"start": window.start.isoformat(), "end": window.end.isoformat()}
+        for window in derivation.imported_windows
+    ]
+    context.add_output_metadata(
+        {**import_metadata(imported), "imported_windows": MetadataValue.json(windows)}
+    )
 
 
 @asset(
@@ -238,15 +301,19 @@ def raw_taipower_unit_generation_snapshot(
 
     The output holds the snapshots only; the source response stays in the batch header.
     """
+    _refuse_unless_direct_ingestion()
     observed_at = _observation_slot(context)
     source: UnitGenerationSource = getattr(context.resources, TAIPOWER_UNIT_GENERATION_SOURCE)
-    batch = parse_unit_generation_payload(source.fetch_payload(), observed_at=observed_at)
+    payload, fetched_at = fetch_with_receipt_time(source)
+    batch = parse_unit_generation_payload(payload, observed_at=observed_at)
     context.log.info(
         "Fetched %s unit-generation snapshots for observed_at=%s",
         len(batch.snapshots),
         batch.observed_at.isoformat(),
     )
-    getattr(context.resources, TIME_SERIES_REPO).unit_generation_store.upsert(batch)
+    getattr(context.resources, TIME_SERIES_REPO).unit_generation_store.upsert(
+        batch, fetched_at=fetched_at
+    )
     return list(batch.snapshots)
 
 

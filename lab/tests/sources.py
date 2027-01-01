@@ -16,7 +16,6 @@ from lab.backtest import recursive_regression_params
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
-from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
@@ -24,11 +23,11 @@ from shiro_mlops.tasks.runner import TaskRuntime
 from sqlalchemy import create_engine
 from tests.helpers import (
     canonical_observation_batch,
-    fixture_clock,
     forecast_release,
     hourly_load_with_weather,
     task_runtime,
     township_forecast,
+    write_derived_load,
 )
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
@@ -81,10 +80,10 @@ def build_source(
         known_at = hour + LOAD_KNOWN_AFTER
         if changed_after is not None and known_at > changed_after:
             load_mw *= 3
-        HourlyActualLoadStore(engine, clock=_at(known_at)).write(
-            pd.DataFrame({"datetime": [hour], "load_mw": [load_mw]})
+        write_derived_load(
+            engine, pd.DataFrame({"datetime": [hour], "load_mw": [load_mw]}), known_at=known_at
         )
-    CWAWeatherStore(engine, clock=fixture_clock).upsert_cwa_observation_batch(
+    CWAWeatherStore(engine).upsert_cwa_observation_batch(
         canonical_observation_batch(weather.assign(location="Taipei"))
     )
     truth = weather.set_index("datetime")
@@ -105,7 +104,7 @@ def build_source(
             )
             for moment in valid
         )
-        CWAWeatherStore(engine, clock=_at(known_at)).upsert_cwa_forecast_releases(
-            [forecast_release(issued_at, rows)]
+        CWAWeatherStore(engine).upsert_cwa_forecast_releases(
+            [forecast_release(issued_at, rows, fetched_at=known_at)]
         )
     return runtime_over(path)

@@ -29,7 +29,6 @@ from shiro_mlops.tasks.types.base import TaskModel, TrainingData
 from tests.helpers import (
     ModelHost,
     create_legacy_load_table,
-    fixture_clock,
     model_host_on,
     override_task_policies,
     write_derived_load,
@@ -110,8 +109,11 @@ def mock_mlflow_offline_backend(
 
 @pytest.fixture(autouse=True)
 def isolate_forecast_view_upload_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A host bucket, AWS key or region must never turn a test's export into a real upload."""
+    """A host bucket, AWS key or region must never turn a test's export or import into a real one."""
     for name in (
+        "RAW_RESPONSES_S3_BUCKET",
+        "DATA_AWS_ACCESS_KEY_ID",
+        "DATA_AWS_SECRET_ACCESS_KEY",
         "FORECAST_VIEW_S3_BUCKET",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
@@ -119,6 +121,12 @@ def isolate_forecast_view_upload_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "AWS_DEFAULT_REGION",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def s3_import_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stack that imports raw responses: the bucket is set, and nothing but its name."""
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "raw-responses-bucket")
 
 
 @pytest.fixture
@@ -176,7 +184,7 @@ def legacy_upgraded_engine(tmp_path: Path) -> Generator[Engine, None, None]:
 @pytest.fixture
 def test_repo(sqlite_engine: Engine) -> TimeSeriesRepository:
     """Create an empty TimeSeriesRepository backed by the test engine."""
-    return TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
+    return TimeSeriesRepository(engine=sqlite_engine)
 
 
 @pytest.fixture
@@ -186,7 +194,7 @@ def populated_repo(
     cwa_observation_batch: CWAObservationBatch,
 ) -> TimeSeriesRepository:
     """Create and populate TimeSeriesRepository with fixture data."""
-    repo = TimeSeriesRepository(engine=sqlite_engine, clock=fixture_clock)
+    repo = TimeSeriesRepository(engine=sqlite_engine)
     write_derived_load(repo.engine, taipower_raw_df)
     repo.cwa_weather_store.upsert_cwa_observation_batch(cwa_observation_batch)
     return repo

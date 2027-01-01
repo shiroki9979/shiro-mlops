@@ -18,7 +18,8 @@ read as the serving model's:
 - **Track record**: where forecasts are issued, the serving model's core metric on
   the forecasts it issued (``issued_forecast.model_sha256``).
 
-``WARNING`` comes from exactly four sources (``WarningSource``); a pin alone never warns.
+``WARNING`` comes from exactly four sources (``WarningSource``); a pin alone never warns,
+nor does an unverified raw-response import, which the report only lists (ADR-0021 §2.5).
 """
 
 from __future__ import annotations
@@ -43,6 +44,11 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    SourceImportRecord,
+    import_status_payload,
+)
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.gate import (
     GATE_WINDOW,
@@ -198,6 +204,13 @@ class TrackRecordScore:
 
 @dataclass(frozen=True)
 class MonitoringReport:
+    """What one monitoring run found.
+
+    ``import_records`` are every source's import state as the run read the data, ``None`` where
+    this stack does not import. ``import_outcome`` is how the monitoring's own import ended,
+    ``None`` when it made none: unless it completed, states may be what earlier imports left.
+    """
+
     task_id: str
     as_of: datetime
     status: HealthStatus
@@ -209,6 +222,8 @@ class MonitoringReport:
     platform_days_without_win: int
     track_record: TrackRecordScore | None = None
     unevaluated: tuple[UnevaluatedModel, ...] = ()
+    import_records: Mapping[str, SourceImportRecord] | None = None
+    import_outcome: AttemptOutcome | None = None
 
     def to_payload(self) -> dict[str, Any]:
         """The JSON object the monitoring asset publishes; times are Taiwan-local ISO strings."""
@@ -265,6 +280,10 @@ class MonitoringReport:
                 "window_start": self.track_record.window_start.isoformat(),
                 "window_end": self.track_record.window_end.isoformat(),
             },
+            "import_outcome": None if self.import_outcome is None else self.import_outcome.value,
+            "import_status": None
+            if self.import_records is None
+            else import_status_payload(self.import_records),
         }
 
 
@@ -275,15 +294,21 @@ def monitor_serving(
     records: PlatformRecords,
     *,
     as_of: datetime,
+    import_records: Mapping[str, SourceImportRecord] | None = None,
+    import_outcome: AttemptOutcome | None = None,
 ) -> MonitoringReport:
     """Report on the serving model, the platform model while pinned, and the four warning sources.
 
-    Writes nothing. A serving model that does not load raises (``ModelVersions``); a
-    standby platform model that does not is listed as not evaluated. One gate-level
-    evaluation replays the serving model; a pin whose platform model is another one adds
-    a second.
+    Writes nothing. ``import_records`` and ``import_outcome`` go into the report as they are and
+    decide nothing. A serving model that does not load raises (``ModelVersions``); a standby
+    platform model that does not is listed as not evaluated. One gate-level evaluation replays
+    the serving model; a pin whose platform model is another one adds a second.
     """
-    report = _record_report(task, desired, records, as_of)
+    report = dataclasses.replace(
+        _record_report(task, desired, records, as_of),
+        import_records=import_records,
+        import_outcome=import_outcome,
+    )
     versions = records.models.snapshot(task.task_id)
     if versions.serving is None:
         return report

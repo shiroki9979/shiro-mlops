@@ -53,6 +53,7 @@ from shiro_mlops.data.activation_store import (
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
 from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
+from shiro_mlops.tasks.declaration import Declaration
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.model_store import LoadedModel, ModelStore, SavedModel
 from shiro_mlops.tasks.model_store import ModelLoadError as ModelLoadError
@@ -65,7 +66,11 @@ from shiro_mlops.tasks.retention import (
     expired_platform_models,
     goes_when_replaced,
 )
-from shiro_mlops.tasks.servability import ServabilityReport, check_servability
+from shiro_mlops.tasks.servability import (
+    ServabilityReport,
+    check_servability,
+    read_declaration,
+)
 from shiro_mlops.tasks.serving_state import ServingState, load_serving_state
 from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
@@ -222,6 +227,10 @@ class ModelVersions:
             expected_sha256=sha256,
             source_revision_on_dev=lambda _: source_revision_on_dev,
         )
+
+    def handoff_declaration(self, task_id: str, sha256: str) -> Declaration | None:
+        """What a stored package declares, before any check of it; ``None`` when it cannot be read."""
+        return read_declaration(self._store.directory(task_id, sha256, Provenance.HANDOFF))[0]
 
     def handoff_is_stored(self, task_id: str, sha256: str) -> bool:
         """Whether a hand-off package is stored; reads no record and compares no hash."""

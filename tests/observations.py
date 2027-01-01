@@ -4,6 +4,8 @@
 imports must need little of the package; ``tests/helpers.py`` needs most of it.
 """
 
+from datetime import datetime
+
 import pandas as pd
 
 from shiro_mlops.data.cwa_client import (
@@ -12,8 +14,13 @@ from shiro_mlops.data.cwa_client import (
     CWAStationObservation,
 )
 
+# 測試資料視為在每個測試的 as_of 之前就已抓到；要模擬晚到的列，傳入較晚的抓取時刻。
+FIXTURE_FETCHED_AT = datetime(2000, 1, 1)
 
-def canonical_observation_batch(frame: pd.DataFrame) -> CWAObservationBatch:
+
+def canonical_observation_batch(
+    frame: pd.DataFrame, *, fetched_at: datetime = FIXTURE_FETCHED_AT
+) -> CWAObservationBatch:
     """Build canonical observations from fixture rows with an explicit allowed location."""
     locations = {location.alias: location for location in DEFAULT_CWA_LOCATIONS.values()}
     observations = []
@@ -36,7 +43,7 @@ def canonical_observation_batch(frame: pd.DataFrame) -> CWAObservationBatch:
             )
         )
     return CWAObservationBatch(
-        fetched_at=pd.Timestamp(frame.datetime.max()).to_pydatetime(),
+        fetched_at=fetched_at,
         missing_station_ids=(),
         raw_payload={"fixture": "canonical_observation_batch"},
         observations=tuple(observations),

@@ -20,6 +20,7 @@ from shiro_mlops.service.data_explorer.datasets import CWA_FORECASTS, DATASETS, 
 from shiro_mlops.service.data_explorer.query import ExplorerQuery
 from shiro_mlops.service.data_explorer.status import MISSED_CYCLE_WARNING
 from tests.helpers import (
+    FIXTURE_FETCHED_AT,
     TAIWAN,
     create_legacy_load_table,
     forecast_release,
@@ -512,8 +513,8 @@ def test_national_supply_demand_uses_mw_and_preserves_nullable_fields(explorer_c
     observed = _now().replace(minute=30, second=0, microsecond=0)
     snapshot = supply_demand_snapshot(observed)
     earlier_snapshot = supply_demand_snapshot(observed - timedelta(minutes=20))
-    repo.supply_demand_store.upsert(earlier_snapshot)
-    repo.supply_demand_store.upsert(snapshot)
+    repo.supply_demand_store.upsert(earlier_snapshot, fetched_at=FIXTURE_FETCHED_AT)
+    repo.supply_demand_store.upsert(snapshot, fetched_at=FIXTURE_FETCHED_AT)
 
     body = client.get(
         "/data/power/supply-demand",
@@ -564,7 +565,7 @@ def test_regional_supply_demand_marks_incomplete_slots(explorer_client) -> None:
             raw_payload={"區域": "北部"},
         )
     )
-    repo.regional_supply_demand_store.upsert(rows)
+    repo.regional_supply_demand_store.upsert(rows, fetched_at=FIXTURE_FETCHED_AT)
 
     params = {"start": rfc3339(complete_slot), "end": rfc3339(observed), "limit": 50}
     page = client.get("/data/power/regional", params=params).json()
@@ -627,7 +628,9 @@ def test_unit_generation_preserves_zero_and_nullable_fields(explorer_client) -> 
     """機組零發電必須保留，契約允許空值不得被當成缺失，且不以固定數量判定不完整。"""
     client, repo = explorer_client
     observed = _now().replace(minute=10, second=0, microsecond=0)
-    repo.unit_generation_store.upsert(unit_generation_batch(observed))
+    repo.unit_generation_store.upsert(
+        unit_generation_batch(observed), fetched_at=FIXTURE_FETCHED_AT
+    )
 
     page = client.get(
         "/data/power/units",
@@ -699,12 +702,16 @@ def test_power_endpoints_paginate_newest_first(explorer_client) -> None:
     newer_at = rfc3339(newer)
     older_at = rfc3339(older)
 
-    repo.supply_demand_store.upsert(supply_demand_snapshot(older))
-    repo.supply_demand_store.upsert(supply_demand_snapshot(newer))
-    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(older))
-    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(newer))
-    repo.unit_generation_store.upsert(unit_generation_batch(older))
-    repo.unit_generation_store.upsert(unit_generation_batch(newer))
+    repo.supply_demand_store.upsert(supply_demand_snapshot(older), fetched_at=FIXTURE_FETCHED_AT)
+    repo.supply_demand_store.upsert(supply_demand_snapshot(newer), fetched_at=FIXTURE_FETCHED_AT)
+    repo.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(older), fetched_at=FIXTURE_FETCHED_AT
+    )
+    repo.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(newer), fetched_at=FIXTURE_FETCHED_AT
+    )
+    repo.unit_generation_store.upsert(unit_generation_batch(older), fetched_at=FIXTURE_FETCHED_AT)
+    repo.unit_generation_store.upsert(unit_generation_batch(newer), fetched_at=FIXTURE_FETCHED_AT)
 
     pages = (
         ("/data/power/supply-demand", 1),
@@ -735,9 +742,15 @@ def test_regional_completeness_filter_reaches_older_matching_slots(explorer_clie
     newest = _now().replace(minute=30, second=0, microsecond=0)
     middle = newest - timedelta(minutes=10)
     oldest = newest - timedelta(minutes=20)
-    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(newest))
-    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(middle))
-    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(oldest)[:1])
+    repo.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(newest), fetched_at=FIXTURE_FETCHED_AT
+    )
+    repo.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(middle), fetched_at=FIXTURE_FETCHED_AT
+    )
+    repo.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(oldest)[:1], fetched_at=FIXTURE_FETCHED_AT
+    )
 
     response = client.get(
         "/data/power/regional",
@@ -1220,7 +1233,7 @@ def test_a_regional_page_reads_its_window_present_regions_once(explorer_client) 
 
     end = _now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
     repo.regional_supply_demand_store.upsert(
-        regional_supply_demand_snapshots(end - timedelta(minutes=30))
+        regional_supply_demand_snapshots(end - timedelta(minutes=30)), fetched_at=FIXTURE_FETCHED_AT
     )
     event.listen(repo.engine, "before_cursor_execute", count)
     try:

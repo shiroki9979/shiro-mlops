@@ -1,5 +1,6 @@
 """Repository for issued forecasts: insert once per issue time, never update (ADR-0013)."""
 
+import json
 import logging
 from datetime import datetime
 
@@ -7,8 +8,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
-from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
-from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
+from shiro_mlops.core.storage_time import TAIWAN, from_storage_time, to_storage_time
+from shiro_mlops.data.issued_forecast import (
+    ImportAtIssue,
+    IssuedForecast,
+    IssuedForecastStep,
+    SourceAtIssue,
+)
 from shiro_mlops.data.weather_resolution import ForecastMode
 
 logger = logging.getLogger(__name__)
@@ -16,9 +22,9 @@ logger = logging.getLogger(__name__)
 _INSERT_HEADER = text(
     """
     INSERT INTO issued_forecast (
-        issued_at, load_anchor, status, model_sha256, mlflow_model_version
+        issued_at, load_anchor, status, model_sha256, mlflow_model_version, import_state
     ) VALUES (
-        :issued_at, :load_anchor, :status, :model_sha256, :mlflow_model_version
+        :issued_at, :load_anchor, :status, :model_sha256, :mlflow_model_version, :import_state
     )
     ON CONFLICT (issued_at) DO NOTHING
     """
@@ -29,13 +35,9 @@ _INSERT_STEP = text(
     VALUES (:issued_at, :target_hour, :predicted_load_mw)
     """
 )
-_SELECT_HEADER = text(
-    """
-    SELECT issued_at, load_anchor, status, model_sha256, mlflow_model_version
-    FROM issued_forecast
-    WHERE issued_at = :issued_at
-    """
-)
+# WHY-NOT(_SELECT_HEADER): selects every column, not named ones. A data freeze made before
+# migration 0015 has no import_state column and must stay readable (ADR-0018).
+_SELECT_HEADER = text("SELECT * FROM issued_forecast WHERE issued_at = :issued_at")
 _ISSUE_TIME_EXISTS = text("SELECT 1 FROM issued_forecast WHERE issued_at = :issued_at")
 _SELECT_LATEST_ISSUED_AT = text(
     """
@@ -79,6 +81,7 @@ class IssuedForecastRepository:
             "status": forecast.status.value,
             "model_sha256": forecast.model_sha256,
             "mlflow_model_version": forecast.mlflow_model_version,
+            "import_state": _import_state_text(forecast.import_state),
         }
         steps = [
             {
@@ -126,6 +129,7 @@ class IssuedForecastRepository:
                 )
                 for step in steps
             ),
+            import_state=_import_state(header.get("import_state")),
         )
 
     def fetch_latest(self) -> IssuedForecast | None:
@@ -135,3 +139,42 @@ class IssuedForecastRepository:
         if latest is None:
             return None
         return self.fetch(from_storage_time(latest, column="issued_at"))
+
+
+def _import_state_text(at_issue: ImportAtIssue | None) -> str | None:
+    """The column's JSON object; watermarks carry a +08:00 offset."""
+    if at_issue is None:
+        return None
+    return json.dumps(
+        {
+            "outcome": at_issue.outcome,
+            "sources": {
+                source.source_id: {
+                    "state": source.state,
+                    "watermark": None
+                    if source.watermark is None
+                    else source.watermark.replace(tzinfo=TAIWAN).isoformat(),
+                }
+                for source in at_issue.sources
+            },
+        }
+    )
+
+
+def _import_state(stored: str | None) -> ImportAtIssue | None:
+    if stored is None:
+        return None
+    document = json.loads(stored)
+    return ImportAtIssue(
+        outcome=document["outcome"],
+        sources=tuple(
+            SourceAtIssue(
+                source_id=source_id,
+                state=source["state"],
+                watermark=None
+                if source["watermark"] is None
+                else datetime.fromisoformat(source["watermark"]).replace(tzinfo=None),
+            )
+            for source_id, source in document["sources"].items()
+        ),
+    )
