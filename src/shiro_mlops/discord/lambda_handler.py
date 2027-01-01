@@ -18,7 +18,7 @@ from shiro_mlops.discord.alarm_message import discord_text
 from shiro_mlops.discord.webhook import Transport, UrllibTransport, send_message
 
 # SYNC(infra/terraform/data/notifications.tf): the Lambda's handler path, this environment variable
-# name and a timeout that covers the time limits here and in webhook.py;
+# name and a timeout that covers the time limits here and in src/shiro_mlops/discord/webhook.py;
 # tests/unit/test_terraform_data_layer.py checks they agree.
 WEBHOOK_PARAMETER_ENV = "DISCORD_WEBHOOK_URL_PARAMETER"
 SSM_CONNECT_TIMEOUT_SECONDS = 3

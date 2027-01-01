@@ -1,5 +1,6 @@
-# Plans the data layer's notifications (notifications.tf, onprem_notifications.tf) against a mocked
-# AWS provider, as data.tftest.hcl does for the rest of the layer. That the metric names, the
+# Plans the data layer's notifications (infra/terraform/data/notifications.tf,
+# infra/terraform/data/onprem_notifications.tf) against a mocked AWS provider, as
+# infra/terraform/data/tests/data.tftest.hcl does for the rest of the layer. That the metric names, the
 # environment variable and the timeout agree with the Python code, that the how-to sections the
 # alarms link to exist, and that nothing subscribes an email or takes a secret variable is checked
 # by tests/unit/test_terraform_data_layer.py.
@@ -368,8 +369,8 @@ run "outputs_name_the_topic_and_the_forwarders_log_group" {
   }
 }
 
-# The defaults of variables.tf. The PR that turns an alarm on changes its default there and the
-# expectation here (docs/how-to/deploy-aws-infrastructure.md §9).
+# The defaults of infra/terraform/data/variables.tf. The PR that turns an alarm on changes its
+# default there and the expectation here (docs/how-to/deploy-aws-infrastructure.md §9).
 run "neither_on_prem_alarm_exists_by_default" {
   command = plan
 

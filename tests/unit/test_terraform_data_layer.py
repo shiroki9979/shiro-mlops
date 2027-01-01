@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import timedelta
 from pathlib import Path
 from types import ModuleType
 from urllib.parse import quote
@@ -22,6 +23,7 @@ from shiro_mlops.core.success_signals import SuccessSignal
 from shiro_mlops.discord import lambda_handler as notify_handler
 from shiro_mlops.discord import webhook
 from shiro_mlops.discord.alarm_message import discord_text
+from shiro_mlops.pipelines.smoke_check import BACKUP_MAX_AGE
 from shiro_mlops.raw_responses import lambda_handler, metrics
 from shiro_mlops.raw_responses.sources import NOTIFY_STEP_MINUTES
 from tests.discord_alarm_fixtures import ACCOUNT_ID, alarm_message
@@ -198,6 +200,18 @@ def test_the_on_prem_alarms_watch_the_metrics_the_host_sends() -> None:
     assert _local("onprem_backup_metric_name") == SuccessSignal.BACKUP.value
 
 
+def test_the_backup_alarm_waits_as_long_as_the_smoke_check() -> None:
+    """Else the notification could lead to a smoke check that still passes."""
+    backup = re.search(
+        r"^    backup = \{\n(?P<body>.*?)^    \}", _layer_source(), re.MULTILINE | re.DOTALL
+    )
+    assert backup
+    silent_hours = re.search(r"^\s*silent_hours\s*=\s*(\d+)$", backup["body"], re.MULTILINE)
+
+    assert silent_hours
+    assert timedelta(hours=int(silent_hours[1])) == BACKUP_MAX_AGE
+
+
 def test_the_host_and_the_cloud_fetch_send_to_different_namespaces() -> None:
     """Each key may write its own namespace only, so neither can fake the other's signals."""
     assert _local("onprem_metric_namespace") != _local("fetch_metric_namespace")
@@ -249,7 +263,7 @@ def test_the_forwarder_has_time_for_every_retry_and_reading_the_parameter() -> N
     urllib waits for each of Discord's addresses in turn, so a request can take its time limit
     once per address. 30 seconds are for the cold start and what no time limit bounds.
     """
-    addresses = 5
+    addresses = 7
     body = _resource_body("aws_lambda_function", "notify_discord")
     timeout = re.search(r"^\s*timeout\s*=\s*(\d+)$", body, re.MULTILINE)
     worst_case = (

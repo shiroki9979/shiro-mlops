@@ -42,8 +42,10 @@ class PutMetricDataClient(Protocol):
 def cloudwatch_client() -> Any:
     """A CloudWatch client that makes one attempt per call, its timeouts adding up to 8 seconds.
 
-    They cover neither resolving the name nor more than one address, each of which may wait again;
-    the margin in the Lambda's timeout allows for those (infra/terraform/data/fetch.tf).
+    They do not bound the whole call: resolving the name is not covered, each further address waits
+    again, and the read timeout restarts whenever part of a slow response arrives. The margin in the
+    Lambda's timeout (infra/terraform/data/fetch.tf) is for those. A call that outlasts it ends the
+    run after the response was saved, and Lambda fetches the source once more.
 
     One attempt: a retry's backoff can follow a server-sent wait of several seconds, and one lost
     data point matters little when an alarm needs every period of its window to be empty.

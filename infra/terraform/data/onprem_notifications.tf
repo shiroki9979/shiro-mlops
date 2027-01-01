@@ -1,6 +1,7 @@
 # Notifications about the on-prem host (ADR-0021 §2.9): the host sends one data point per
 # successful import and per successful backup, and an alarm here fires when they stop, whatever
-# the reason, including a host that is down. Topic, forwarding and guide are in notifications.tf.
+# the reason, including a host that is down. Topic, forwarding and guide are in
+# infra/terraform/data/notifications.tf.
 locals {
   # SYNC(src/shiro_mlops/core/success_signals.py): what the host sends. A mismatch would leave the
   # alarms firing for good; checked against the Python constants by
@@ -22,6 +23,9 @@ locals {
       silent_hours      = 24
       alarm_description = "地端匯入\n處理方式：${local.notifications_guide_url}#${urlencode("地端匯入停擺")}"
     }
+    # SYNC(src/shiro_mlops/pipelines/smoke_check.py): silent_hours is the smoke check's
+    # BACKUP_MAX_AGE, so that whoever follows this notification to the smoke check finds it failing;
+    # tests/unit/test_terraform_data_layer.py checks they agree.
     backup = {
       enabled           = var.onprem_backup_alarm_enabled
       metric_name       = local.onprem_backup_metric_name
@@ -76,8 +80,9 @@ resource "aws_cloudwatch_metric_alarm" "onprem" {
   evaluation_periods  = each.value.silent_hours * 3600 / local.onprem_alarm_period_seconds
   datapoints_to_alarm = each.value.silent_hours * 3600 / local.onprem_alarm_period_seconds
 
-  # As for the fetch alarms (notifications.tf): a sliding window would read older hours too and
-  # notify later still; the timezone is AWS's default, stated so that a plan shows no difference.
+  # As for the fetch alarms (infra/terraform/data/notifications.tf): a sliding window would read
+  # older hours too and notify later still; the timezone is AWS's default, stated so that a plan
+  # shows no difference.
   evaluation_window {
     wall_clock_window {
       timezone = "UTC"

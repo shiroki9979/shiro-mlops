@@ -117,7 +117,7 @@ resource "aws_cloudwatch_metric_alarm" "fetch" {
   ]
 }
 
-# Reproducible the same way as the fetcher's zip (fetch.tf).
+# Reproducible the same way as the fetcher's zip (infra/terraform/data/fetch.tf).
 data "archive_file" "notify_discord" {
   type             = "zip"
   source_dir       = local.src_dir

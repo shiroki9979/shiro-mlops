@@ -31,7 +31,9 @@ def report_import(
     """Signal the import's success if it verified every source, from S3, into this stack's database.
 
     An import stopped by its time limit has not verified every source, and a rehearsal into
-    another database must not pass for the host. Sending takes no longer than what is left before
+    a database given by ``--database`` must not pass for the host. One that changes ``TIMESCALE_*``
+    instead changes which database is this stack's, so it must also turn the switch off
+    (docs/reference/dagster-schedules.md). Sending takes no longer than what is left before
     ``deadline``.
     """
     from_s3 = settings.raw_import_enabled and not objects.offline

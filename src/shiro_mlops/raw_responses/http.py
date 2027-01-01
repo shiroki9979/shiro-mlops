@@ -29,6 +29,8 @@ class Transport(Protocol):
         ...
 
 
+# SYNC(src/shiro_mlops/discord/webhook.py): the same class. Each Lambda's zip holds only its own
+# package, so neither can import the other's.
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self,

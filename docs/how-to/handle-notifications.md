@@ -21,7 +21,7 @@
 | 台電（`taipower_*`，三個） | 60 分鐘 | 最後一次成功後約 65 分鐘 |
 | 氣象署（`cwa_*`，三個） | 180 分鐘 | 最後一次成功後約 185 分鐘 |
 
-預期的時間由設定推得，以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)的實測為準。
+門檻與時間的由來見[雲端抓取的資源 §8](../reference/cloud-fetch.md#8-通知)，以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)的實測為準。
 
 ### 先查什麼
 
@@ -73,7 +73,7 @@ SOURCE=cwa_observation
 
 ### 恢復時會收到什麼
 
-下一次抓取成功後 5 分鐘內，email 與 Discord 各收到一則狀態為「恢復」的通知，項目與異常時相同。已經抓取成功超過 10 分鐘仍沒有收到時，先以上面第 1 步的指令確認狀態是否已回到 `OK`；已是 `OK` 而只缺 Discord 時，見下一節。
+下一次抓取成功後約 5 至 6 分鐘，email 與 Discord 各收到一則狀態為「恢復」的通知，項目與異常時相同；時間同樣以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)的實測為準。已經抓取成功超過 10 分鐘仍沒有收到時，先以上面第 1 步的指令確認狀態是否已回到 `OK`；已是 `OK` 而只缺 Discord 時，見下一節。
 
 ---
 
@@ -142,7 +142,7 @@ SOURCE=cwa_observation
 
 ### 匯入恢復時會收到什麼
 
-下一次成功的匯入之後約一小時內，email 與 Discord 各收到一則狀態為「恢復」的通知：CloudWatch 要等該次匯入所在的整點小時結束才計入它。
+下一次成功的匯入之後約一小時內，email 與 Discord 各收到一則狀態為「恢復」的通知。
 
 ---
 
@@ -190,7 +190,7 @@ SOURCE=cwa_observation
 
 ### 備份恢復時會收到什麼
 
-下一次成功的備份之後約兩小時內，email 與 Discord 各收到一則狀態為「恢復」的通知：CloudWatch 要等該次備份所在的整點小時結束才計入它，而且每小時只評估這個 alarm 一次。
+下一次成功的備份之後約兩小時內，email 與 Discord 各收到一則狀態為「恢復」的通知。
 
 ---
 

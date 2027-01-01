@@ -143,7 +143,7 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 | 值與時間 | 1；時間取抓取時刻（[資料契約 §7.2](data-contracts.md#72-物件-key-與內容)） |
 
 - **送出條件**：只有 Lambda 進入點送。一次執行收到 HTTP 200、通過格式檢查並寫入 bucket 後，送一個資料點。格式不符而保存的回應、非 200、逾時、連線錯誤與寫入失敗都不送；本機進入點也不送。
-- **送不出去時**：只記一行警告，寫出來源與錯誤代碼，該次抓取仍算成功。呼叫只嘗試一次，連線 3 秒、讀取 5 秒逾時，相加 8 秒；這不含 DNS 解析，端點有多個位址時每個位址也各自等待。這些都由第 3 節 timeout 的 30 秒餘裕涵蓋。
+- **送不出去時**：只記一行警告，寫出來源與錯誤代碼，該次抓取仍算成功。呼叫只嘗試一次，連線 3 秒、讀取 5 秒逾時，相加 8 秒；但這不是整個呼叫的上限：不含 DNS 解析，端點有多個位址時每個位址各自等待，回應緩慢送達時讀取逾時也會重新計算。這些由第 3 節 timeout 的 30 秒餘裕吸收；超過時 Lambda 在回應已寫入後逾時，會重送並多抓一次。
 - **名稱由測試比對**：名稱寫在 `src/shiro_mlops/raw_responses/metrics.py` 與 `notifications.tf` 兩處，不一致時 alarm 會永遠異常，由 `tests/unit/test_terraform_data_layer.py` 比對。
 - **namespace 不共用**：地端的訊號要用自己的 namespace。地端的 key 外洩時，對方只能偽造地端的訊號。
 
@@ -161,7 +161,7 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 
 - **判定的意思**：整段門檻時間內每個 5 分鐘時段都沒有成功才異常，任何一個時段有成功就是正常。
 - **為什麼對齊時鐘**：預設的滑動視窗在缺資料時會多取更早的資料點，只要其中有一筆成功就維持正常，通知會晚於門檻，晚多久 AWS 沒有載明。對齊時鐘的視窗只看這段時間（[AWS 文件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)）。
-- **預期的通知時間**：最後一次成功後約 65 分鐘（台電）與 185 分鐘（氣象署）進入異常；恢復後的第一次成功起 5 分鐘內回到正常。以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)的實測為準。
+- **預期的通知時間**：最後一次成功後約 65 分鐘（台電）與 185 分鐘（氣象署）進入異常；恢復後的第一次成功起約 5 至 6 分鐘回到正常：對齊時鐘的視窗要等該次成功所在的 5 分鐘時段結束才計入它（[AWS 文件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html)），而排程都落在時段的開頭。以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)的實測為準。
 - **首次套用**：不設暖機期。alarm 建立時還沒有資料點，會先進入異常，抓取成功後恢復，各通知一次。
 - **數量**：這裡的 metric 與 alarm 各 6 個；加上[地端停擺的通知](terraform-state-and-deployment.md#地端停擺的通知)的各 2 個，總數各 8 個，在每月各 10 個的免費額度內。
 
