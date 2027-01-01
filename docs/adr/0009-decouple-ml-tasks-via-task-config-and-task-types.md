@@ -1,11 +1,11 @@
 # ADR-0009：以任務設定與任務類型解耦單一負載預報任務
 
 > - Created: 2026-09-27
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0002](0002-feast-storage-layer-strategy.md)、[ADR-0003](0003-recursive-multi-step-forecasting.md)、[ADR-0004](0004-dagster-asset-based-orchestration.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0010](0010-persist-models-in-native-non-executable-formats.md)、[GLOSSARY.md](../../GLOSSARY.md)
-> - Superseded by: [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md)
+> - Superseded by: [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md)、[ADR-0022](0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)
 > - Revisions: [Notes](#5-notes)
 
 ---
@@ -81,3 +81,4 @@
 - 2026-09-28 實作註記：用電型態異常偵測的驗證窗維持逐日交錯分組，接受校準窗與保留窗共用部分輸入小時。改以兩倍窗長的區塊交錯並捨棄跨界窗可消除重疊，但在最低累積量（672 小時、驗證期 135 小時）下只剩約 41／25 個窗，且區塊無法同時涵蓋平日、週末與其轉換，合成資料的誤報率由 0 升至 0.36；資料量加倍後兩種分組的誤報率皆低於 0.03。重疊造成的偏誤小於冷啟動期間健康判定失真的代價，待累積量足夠後可重新評估。
 - 2026-11-28：§2 的「任務設定」（位置、承載的內容）、「任務類型」承載評估指標與模型保存、Serving 的「回應 schema 依任務類型而定」與天氣欄位跟隨任務設定，以及 §3 的「設定檔隨映像檔發布，變更需重新部署」，被 [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) 取代：任務設定搬到 `src/` 之外，ML 任務改綁輸出契約，serving 的輸入需求取自現役模型的宣告，評分與健康判定歸輸出契約。ML 任務作為一級概念、共用元件、預測對象與氣象代表點分離、擷取範圍獨立於任務與資產工廠照舊有效。正文不動。
 - 2026-11-28：§2 Dagster 一項的「每個任務擁有獨立的模型目錄」被 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) 修訂：平台模型改為內容定址並保留多份，現役模型由生效紀錄決定。正文不動。
+- 2027-01-01：§2 Serving 一項的「`/predict` 保留為動態視界預報任務的別名」被 [ADR-0022](0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md) 取代：API 不再有預設的 ML 任務，只留每個 ML 任務各自的入口。§3 的 Feast 凍結為動態視界預報專屬與「前端不做任務泛化」照舊有效。正文不動。

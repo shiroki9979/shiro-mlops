@@ -1,7 +1,7 @@
 # 模型交付包的三層形狀契約
 
 > - Created: 2026-11-26
-> - Last Updated: 2026-12-02
+> - Last Updated: 2027-01-01
 > - Related: [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)、[GitHub #279](https://github.com/shiroki9979/shiro-mlops/issues/279)、[GitHub #275](https://github.com/shiroki9979/shiro-mlops/issues/275)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
 
 本文說明 M11 為模型交付包的輸入輸出形狀訂下的相容性設計：為什麼把形狀拆成三層、各層的邊界在哪裡、哪些變更需要修改 `src/`。這套設計已在 M11 實作；決策記錄在 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)，現行契約以 [ML 任務 reference](../reference/ml-tasks.md) 為準。用語依 [GLOSSARY](../../GLOSSARY.md)「6. ML 任務」。
@@ -104,6 +104,8 @@ M11 之前的程式把形狀分散在三個地方，而且彼此牽連：
 ### 6.5 下游的歸屬
 
 已發布預報、預報實績與預報檢視在 M11 仍綁定動態視界預報，M11 不改它們的 schema。規則是：下游依輸出契約定義，ML 任務在任務設定中選擇加入。等到第二個需要下游的 ML 任務出現時，才一般化，例如替 `issued_forecast` 加上 `task_id`。釘選的交付包只要產出負載曲線契約，就照常進入現有下游。預報檢視是公開介面，要呈現哪個 ML 任務屬於產品決定。
+
+[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md) 後來決定不等第二個 ML 任務：已發布預報與預報實績在負載曲線契約內改為每個 ML 任務各存一份，由任務設定選擇加入，預報檢視呈現哪個 ML 任務也由任務設定指名。一般化到其他輸出契約仍然延後。這項決定尚未實作，實作前的現況如上一段所述。
 
 ## 7. 宣告格式版本的支援期
 
