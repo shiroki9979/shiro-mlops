@@ -28,7 +28,10 @@ from shiro_mlops.raw_import.object_sources import ObjectSource
 from shiro_mlops.raw_import.status import (
     AttemptOutcome,
     ImportState,
+    LastImport,
     SourceImportRecord,
+    failure_reason,
+    keep_last_import,
     read_import_records,
 )
 
@@ -190,7 +193,7 @@ def import_at_run_start(
             )
         except (_NoObjectSourceError, SQLAlchemyError) as error:
             logger.warning("The import could not run: %s", type(error).__name__)
-            return ImportAttempt(AttemptOutcome.FAILED, error=_described(error))
+            return ImportAttempt(AttemptOutcome.FAILED, error=failure_reason(error))
         return _completed(report)
 
     attempts = [attempt()]
@@ -200,6 +203,9 @@ def import_at_run_start(
         logger.info("A source is unreachable; importing again in %g seconds", wait)
         sleep(wait)
         attempts.append(attempt())
+    last = attempts[-1]
+    if last.outcome is not AttemptOutcome.LOCK_NOT_ACQUIRED:
+        keep_last_import(engine, LastImport(last.outcome, clock(), last.error))
     return RunStartImport(tuple(reads), tuple(attempts), read_import_records(engine))
 
 
@@ -251,8 +257,3 @@ def _completed(report: ImportReport) -> ImportAttempt:
 
 def _is_unreachable(attempt: ImportAttempt, reads: Iterable[str]) -> bool:
     return any(attempt.unverified.get(source) is ImportState.UNREACHABLE for source in reads)
-
-
-def _described(error: Exception) -> str:
-    """The error in words; a database error by its kind alone, since it can quote the values."""
-    return type(error).__name__ if isinstance(error, SQLAlchemyError) else str(error)

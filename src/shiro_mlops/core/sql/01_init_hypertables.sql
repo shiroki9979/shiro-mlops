@@ -282,3 +282,13 @@ CREATE TABLE IF NOT EXISTS hourly_load_import_marker (
     imported_through TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (subject)
 );
+
+-- 10. 最近一次匯入的結局（ADR-0021 §2.4）：至多一列，逐來源的狀態看不出整次匯入無法執行。
+--     重建不清空它：它記的是匯入本身，由原始回應重建不出來。
+CREATE TABLE IF NOT EXISTS raw_import_last_outcome (
+    id SMALLINT NOT NULL CHECK (id = 1),
+    outcome VARCHAR(16) NOT NULL CHECK (outcome IN ('completed', 'failed')),
+    ended_at TIMESTAMPTZ NOT NULL,
+    error TEXT CHECK ((outcome = 'completed') = (error IS NULL)),
+    PRIMARY KEY (id)
+);

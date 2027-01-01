@@ -35,11 +35,20 @@ export const ImportSourceStatusSchema = z.object({
 
 export type ImportSourceStatus = z.infer<typeof ImportSourceStatusSchema>
 
+export const LastImportSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('completed'), ended_at: z.string(), error: z.null() }),
+  z.object({ outcome: z.literal('failed'), ended_at: z.string(), error: z.string() }),
+])
+
+export type LastImport = z.infer<typeof LastImportSchema>
+
 export const StatusResponseSchema = z.object({
   timezone: z.literal('Asia/Taipei'),
   datasets: z.array(DatasetStatusSchema),
   // `null` means this stack does not import raw responses.
   imports: z.array(ImportSourceStatusSchema).nullable(),
+  // `null` while `imports` is a list means no import was recorded yet.
+  last_import: LastImportSchema.nullable(),
 })
 
 export type StatusResponse = z.infer<typeof StatusResponseSchema>
