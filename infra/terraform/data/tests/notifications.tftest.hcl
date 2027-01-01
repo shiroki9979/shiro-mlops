@@ -1,8 +1,8 @@
-# Plans the data layer's notifications (notifications.tf) against a mocked AWS provider, as
-# data.tftest.hcl does for the rest of the layer. That the metric names, the environment variable
-# and the timeout agree with the Python code, that the how-to section the alarms link to exists,
-# and that nothing subscribes an email or takes a secret variable is checked by
-# tests/unit/test_terraform_data_layer.py.
+# Plans the data layer's notifications (notifications.tf, onprem_notifications.tf) against a mocked
+# AWS provider, as data.tftest.hcl does for the rest of the layer. That the metric names, the
+# environment variable and the timeout agree with the Python code, that the how-to sections the
+# alarms link to exist, and that nothing subscribes an email or takes a secret variable is checked
+# by tests/unit/test_terraform_data_layer.py.
 mock_provider "aws" {
   override_during = plan
 

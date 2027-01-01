@@ -69,13 +69,13 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 | 回到正常 | 下一次成功後約 1 小時內 | 下一次成功後約 2 小時內 |
 
 - **共同的設定**：統計取 Sum，小於 1 為異常，沒有資料視為異常；評估視窗對齊時鐘，時區 `UTC`。進入異常與回到正常都發布到 topic，資料不足的狀態沒有動作。說明欄第一行是項目名稱，第二行是如何處理通知對應章節的網址，不含帳號 ID 與 ARN。
-- **為什麼是 1 小時的 period**：AWS 規定 period 短於 1 小時的 alarm 最多看一天（[PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)），48 小時無法以一個 alarm 表達；對齊時鐘的視窗在 1 小時之上只支援 1 天，會晚到將近一天。
+- **為什麼是 1 小時的 period**：AWS 規定 period 短於 1 小時的 alarm 最多看一天（[PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)），48 小時無法以一個 alarm 表達；對齊時鐘的視窗在 1 小時之上只支援 1 天與 1 週，用 1 天會多晚將近一天才通知。
 - **為什麼對齊時鐘**：與雲端抓取的 alarm 相同，滑動視窗在缺資料時會多取更早的資料點，晚多久 AWS 沒有載明。
 - **時間的由來**：對齊時鐘的視窗只計入已結束的整點小時，所以異常與恢復都要等到整點，最多晚 1 小時。評估範圍超過一天的 alarm 每小時只評估一次（[AWS 文件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation.html)），備份的 alarm 因此再多最多 1 小時；匯入的範圍剛好一天，每分鐘評估。以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/624)的實測為準。
 - **不設 warm-up**：metric 有資料點之後才啟用，不需要暖機期。
 - **啟用**：在 PR 修改 `infra/terraform/data/variables.tf` 的預設值，再由人套用。變數的值只放在 repo 裡；本機的變數檔會讓 release PR 的 plan 一直顯示差異。
 - **資料層使用者的權限**：`shiro-mlops-data-onprem-send-success-signals` 只能 `cloudwatch:PutMetricData`，以 `cloudwatch:namespace` 條件限定 `ShiroMlops/OnPrem`。這個 namespace 與雲端抓取的不同，主機的 key 外洩時只能偽造地端的訊號。
-- **數量**：整個帳號的 metric 與 alarm 各 8 個（雲端抓取各 6 個，這裡各 2 個），在每月各 10 個的免費額度內。
+- **數量**：兩個 alarm 都啟用後，資料層的 metric 與 alarm 總數各 8 個（雲端抓取各 6 個，這裡各 2 個），在每月各 10 個的免費額度內。
 
 ## 2. State 與鎖定
 

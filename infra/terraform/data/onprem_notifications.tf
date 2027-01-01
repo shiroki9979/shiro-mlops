@@ -10,7 +10,7 @@ locals {
   onprem_import_metric_name = "ImportSucceeded"
   onprem_backup_metric_name = "BackupSucceeded"
 
-  # A wall clock window supports 1 hour and then 1 day. AWS takes periods shorter than 1 hour only
+  # Above 5 minutes a wall clock window supports 1 hour, then 1 day. AWS takes periods shorter than 1 hour only
   # up to one day in all, too little for the backup, and whole days would notify up to a day late.
   onprem_alarm_period_seconds = 3600
 

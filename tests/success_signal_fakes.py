@@ -32,7 +32,9 @@ class FakeCloudWatch:
         return [data["MetricName"] for request in self.requests for data in request["MetricData"]]
 
 
-def replace_cloudwatch(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None) -> Any:
+def replace_cloudwatch(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None = None
+) -> FakeCloudWatch:
     """Every signal goes to the returned fake; the switch keeps its value."""
     cloudwatch = FakeCloudWatch(error)
     monkeypatch.setattr(success_signals, "cloudwatch_client", cloudwatch.build)
