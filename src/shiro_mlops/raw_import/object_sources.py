@@ -184,13 +184,13 @@ class LocalDirectory:
     def _give_to_the_owner_of_its_folder(self, added: Path) -> None:
         if os.geteuid() != 0:
             return
-        folder = added.parent.stat()
+        owner = added.parent.stat()
         try:
-            os.chown(added, folder.st_uid, folder.st_gid)
+            os.chown(added, owner.st_uid, owner.st_gid)
         except OSError as error:
             if not self._ownership_warned:
                 logger.warning(
-                    "What is added to the mirror %s stays root's, so only root can add to it: %s",
+                    "Folders root adds to the mirror %s stay root's, and only root can add to those: %s",
                     self.directory,
                     error,
                 )

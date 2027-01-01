@@ -236,19 +236,28 @@ def test_an_offline_import_that_records_nothing_leaves_the_last_full_comparison_
 
 
 def _as_root(
-    monkeypatch: pytest.MonkeyPatch, *, refuse: bool = False
-) -> dict[int, tuple[int, int]]:
-    """Look like root wherever the tests run; collect the owner each inode is given."""
-    owners: dict[int, tuple[int, int]] = {}
+    monkeypatch: pytest.MonkeyPatch, owned: dict[Path, tuple[int, int]], *, refuse: bool = False
+) -> None:
+    """Look like root wherever the tests run: all is root's but ``owned`` and what is given away."""
+    owners = {path.stat().st_ino: owner for path, owner in owned.items()}
+    stat = Path.stat
+
+    def stat_with_owner(path: Path, **options: bool) -> os.stat_result:
+        found = stat(path, **options)
+        return os.stat_result((*found[:4], *owners.get(found.st_ino, (0, 0)), *found[6:]))
 
     def chown(path: Path, uid: int, gid: int) -> None:
         if refuse:
             raise PermissionError(1, "Operation not permitted", str(path))
-        owners[path.stat().st_ino] = (uid, gid)
+        owners[stat(path).st_ino] = (uid, gid)
 
+    monkeypatch.setattr(Path, "stat", stat_with_owner)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(os, "chown", chown)
-    return owners
+
+
+def _owners(mirror: Path) -> list[tuple[int, int]]:
+    return [(path.stat().st_uid, path.stat().st_gid) for path in [mirror, *mirror.rglob("*")]]
 
 
 def test_what_root_adds_to_the_mirror_goes_to_the_owner_of_the_folder_it_is_in(
@@ -257,14 +266,11 @@ def test_what_root_adds_to_the_mirror_goes_to_the_owner_of_the_folder_it_is_in(
     built = supply_demand(T0)
     _, mirrored = _mirrored(tmp_path, built)
     [listed] = mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)
-    owners = _as_root(monkeypatch)
+    _as_root(monkeypatch, {tmp_path: (12345, 54321)})
 
     mirrored.read(listed)
 
-    added = [tmp_path / "mirror", *(tmp_path / "mirror").rglob("*")]
-    data = tmp_path.stat()
-    assert len(added) == 5
-    assert [owners.get(path.stat().st_ino) for path in added] == [(data.st_uid, data.st_gid)] * 5
+    assert _owners(tmp_path / "mirror") == [(12345, 54321)] * 5
 
 
 def test_a_mirror_whose_owner_cannot_be_set_is_kept_with_one_warning(
@@ -275,7 +281,7 @@ def test_a_mirror_whose_owner_cannot_be_set_is_kept_with_one_warning(
 ) -> None:
     objects = one_object_of_every_source()
     _, mirrored = _mirrored(tmp_path, *objects)
-    _as_root(monkeypatch, refuse=True)
+    _as_root(monkeypatch, {tmp_path: (12345, 54321)}, refuse=True)
 
     report = import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS)
 
@@ -292,13 +298,13 @@ def test_an_import_not_run_by_root_sets_no_owner(
     built = supply_demand(T0)
     _, mirrored = _mirrored(tmp_path, built)
     [listed] = mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)
-    owners = _as_root(monkeypatch)
+    _as_root(monkeypatch, {tmp_path: (12345, 54321)})
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
 
     mirrored.read(listed)
 
     assert (tmp_path / "mirror" / built.key).is_file()
-    assert owners == {}
+    assert _owners(tmp_path / "mirror") == [(0, 0)] * 5
 
 
 @contextmanager
@@ -339,10 +345,7 @@ def test_the_hosts_user_adds_to_and_repairs_the_mirror_root_writes() -> None:
 
         for built in (first, same_day, next_day, last):
             assert (data / "mirror" / built.key).read_bytes() == built.body
-        added = [data / "mirror", *(data / "mirror").rglob("*")]
-        assert {(path.stat().st_uid, path.stat().st_gid) for path in added} == {
-            (host_user, host_user)
-        }
+        assert set(_owners(data / "mirror")) == {(host_user, host_user)}
 
 
 def _unreadable(monkeypatch: pytest.MonkeyPatch, sidecar: Path) -> None:
