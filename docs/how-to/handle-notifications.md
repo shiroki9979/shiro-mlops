@@ -2,9 +2,9 @@
 
 > - Created: 2027-01-01
 > - Last Updated: 2027-01-01
-> - Related: [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)、[GitHub #599](https://github.com/shiroki9979/shiro-mlops/issues/599)
+> - Related: [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)、[GitHub #599](https://github.com/shiroki9979/shiro-mlops/issues/599)、[GitHub #600](https://github.com/shiroki9979/shiro-mlops/issues/600)
 
-收到資料層的通知時，維護者可依本指南判斷它代表什麼、先查什麼、恢復時會收到什麼。同一則通知會同時送到 email 與 Discord；異常與恢復各通知一次，異常持續期間不會重複提醒。通知的設定與判定方式見[雲端抓取的資源 §8](../reference/cloud-fetch.md#8-通知)，決策與理由見 [ADR-0021 §2.9](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#29-失敗時主動通知)，webhook 網址與 email 訂閱的設定見[部署指南 §9](deploy-aws-infrastructure.md#9-套用資料層)。
+收到資料層的通知時，維護者可依本指南判斷它代表什麼、先查什麼、恢復時會收到什麼。同一則通知會同時送到 email 與 Discord；異常與恢復各通知一次，異常持續期間不會重複提醒。雲端抓取的通知設定與判定方式見[雲端抓取的資源 §8](../reference/cloud-fetch.md#8-通知)，地端匯入與備份的見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md#地端停擺的通知)，決策與理由見 [ADR-0021 §2.9](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#29-失敗時主動通知)，webhook 網址與 email 訂閱的設定見[部署指南 §9](deploy-aws-infrastructure.md#9-套用資料層)。
 
 以下指令以[部署指南 §2](deploy-aws-infrastructure.md#2-以-iam-identity-center-取得管理員短期憑證)的管理員短期憑證，在 `infra/terraform/data/` 執行，標明「從 repository 根目錄」的除外。新的 clone 要先依部署指南 §9 以 S3 backend 初始化這個目錄。
 
@@ -74,6 +74,110 @@ SOURCE=cwa_observation
 ### 恢復時會收到什麼
 
 下一次抓取成功後 5 分鐘內，email 與 Discord 各收到一則狀態為「恢復」的通知，項目與異常時相同。已經抓取成功超過 10 分鐘仍沒有收到時，先以上面第 1 步的指令確認狀態是否已回到 `OK`；已是 `OK` 而只缺 Discord 時，見下一節。
+
+---
+
+## 地端匯入停擺
+
+### 匯入停擺代表什麼
+
+項目是「地端匯入」。狀態為「異常」時，主機連續 24 小時沒有任何一次匯入同時做到從 S3 讀取、寫進正式的資料庫、六個來源都已驗證。雲端的抓取不受影響，原始回應仍存在 S3，恢復匯入後會補齊；在那之前，訓練會失敗，已發布預報可能降級或缺漏。
+
+- **預期收到通知的時間**：最後一次成功的匯入之後 24 至 25 小時。實際觸發可能晚於門檻，量到的值由[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/624)補在這裡。
+- **計畫中的停機**超過 24 小時也會收到，不需要處理；主機恢復並匯入成功後會收到恢復的通知。
+- **只通知一次**：異常與恢復各發一次，中間不重複提醒。主機仍停著時，超過 48 小時另會收到「地端備份」的通知，它是同一次停擺的第二次提醒。
+
+### 匯入停擺時先查什麼
+
+第一步都是查看主機。在主機的專案根目錄執行：
+
+1. **主機是否開機、Dagster 是否在執行**。主機連不上就先開機；`dagster-webserver` 應為 `running`，不是的話以 `make compose-up` 啟動：
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml ps
+   ```
+
+   容器在執行而 Dagster UI 沒有新的 run 時，是排程的 daemon 停了，重新啟動容器：
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml restart dagster-webserver
+   ```
+
+2. **smoke check 與匯入狀態**：
+
+   ```bash
+   make smoke-check
+   ```
+
+   | `import <來源識別碼>` 的內容 | 代表 | 處理 |
+   | :--- | :--- | :--- |
+   | `unreachable` | 連不到 S3，或 key 被拒絕 | 檢查主機的網路，並確認 `.env` 的 `DATA_AWS_*` 仍有效（[輪替 key](deploy-aws-infrastructure.md#7-輪替地端-access-key)） |
+   | `inconsistent` | 有物件寫不進資料庫或鏡像，或與帳本不同 | 依最後錯誤的種類處理（[資料契約 §9](../reference/data-contracts.md#9-原始回應的匯入shiro_mlopsraw_import)），再做第 3 步 |
+   | 全部 `verified`，但最後驗證時刻早於 24 小時 | 沒有匯入在執行，或匯入無法執行 | 在 Dagster UI 看最近的 run 的錯誤與 `raw_import_result` |
+   | 全部 `verified`，最後驗證時刻也在 24 小時內 | 匯入正常，只是訊號沒有送出 | 做第 4 步 |
+
+   只有一個來源未驗證也會觸發這則通知，即使沒有任何操作讀它。
+
+3. **手動匯入一次**，印出每個來源的狀態；全部是 `verified` 時結束碼為 0，也會送出訊號：
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver \
+     python -m shiro_mlops.raw_import --full-comparison
+   ```
+
+4. **確認訊號有送出**。第 3 步的輸出若有 `ImportSucceeded was not sent to CloudWatch`，後面就是原因：`AccessDenied` 是資料層使用者缺少權限，重新 plan 並套用資料層；指出變數名稱是 `.env` 缺 key；其餘是主機連不到 CloudWatch。沒有這行警告而仍然異常時，確認 `.env` 的 `SUCCESS_SIGNALS_ENABLED` 為 `true`，且容器在修改之後重建過。
+
+### 匯入恢復時會收到什麼
+
+下一次成功的匯入之後約一小時內，email 與 Discord 各收到一則狀態為「恢復」的通知：CloudWatch 要等該次匯入所在的整點小時結束才計入它。
+
+---
+
+## 地端備份停擺
+
+### 備份停擺代表什麼
+
+項目是「地端備份」。狀態為「異常」時，主機連續 48 小時沒有任何一次成功的備份。地端自產的資料（已發布預報、平台紀錄、模型）在主機以外只有備份這一份，主機若在此時損壞，最後一次備份之後的資料無法復原。
+
+- **先看有沒有「地端匯入」的通知**：主機停擺超過 48 小時時，兩者都會收到，這則是第二次提醒，恢復主機即可。只收到這一則，問題在備份本身。
+- **預期收到通知的時間**：最後一次成功的備份之後 48 至 50 小時。備份在每日 04:45 開始，通常是兩天後的 05:00 至 06:00（台灣時間）。實際觸發可能晚於門檻，量到的值由[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/624)補在這裡。
+- **計畫中的停機**超過 48 小時也會收到，不需要處理。
+- **只通知一次**：異常與恢復各發一次，中間不重複提醒。
+- **很快就恢復的一對通知**：前一天的備份失敗，當天的備份又拖過 05:00 才完成時，會先收到異常，一兩個小時後恢復。查前一天失敗的原因即可。
+
+### 備份停擺時先查什麼
+
+第一步都是查看主機。在主機的專案根目錄執行：
+
+1. **主機是否開機、Dagster 是否在執行**：同[地端匯入停擺](#地端匯入停擺)的第 1 步。
+
+2. **smoke check**：看 `on-prem backup` 這一行，以及 `on_prem_backup_schedule` 是否已開啟：
+
+   ```bash
+   make smoke-check
+   ```
+
+3. **備份 job 最近的 run**：在 Dagster UI 開啟 `on_prem_backup_job` 的 **Runs**：
+
+   | 情形 | 代表 | 處理 |
+   | :--- | :--- | :--- |
+   | 沒有新的 run | 排程未開啟，或 Dagster 曾停止 | 開啟 `on_prem_backup_schedule`，再做第 4 步 |
+   | run 失敗，訊息為 `pg_dump exited with …` | 資料庫匯不出來 | 依訊息檢查資料庫與磁碟空間 |
+   | run 失敗，訊息提到 `AccessDenied` 或 `DATA_AWS_*` | key 失效或沒有設定 | [輪替 key](deploy-aws-infrastructure.md#7-輪替地端-access-key)，或[補上 key](deploy-aws-infrastructure.md#建立資料層使用者的-access-key) |
+   | run 成功，但沒有 `stored dumps/daily/…` | `BACKUP_S3_BUCKET` 是空的 | [填入 bucket 名稱](deploy-aws-infrastructure.md#建立資料層使用者的-access-key) |
+   | run 成功，也有 `stored dumps/daily/…` | 備份正常，只是訊號沒有送出 | 做第 4 步，查看警告 |
+
+4. **手動備份一次**，成功時印出 `stored dumps/daily/…`，也會送出訊號：
+
+   ```bash
+   make backup
+   ```
+
+   輸出若有 `BackupSucceeded was not sent to CloudWatch`，原因的判讀同[地端匯入停擺](#地端匯入停擺)的第 4 步。
+
+### 備份恢復時會收到什麼
+
+下一次成功的備份之後約兩小時內，email 與 Discord 各收到一則狀態為「恢復」的通知：CloudWatch 要等該次備份所在的整點小時結束才計入它，而且每小時只評估這個 alarm 一次。
 
 ---
 

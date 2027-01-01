@@ -367,3 +367,179 @@ run "outputs_name_the_topic_and_the_forwarders_log_group" {
     error_message = "The layer must output the topic's ARN for the email subscription command and the forwarder's log group name."
   }
 }
+
+# The defaults of variables.tf. The PR that turns an alarm on changes its default there and the
+# expectation here (docs/how-to/deploy-aws-infrastructure.md §9).
+run "neither_on_prem_alarm_exists_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      var.onprem_import_alarm_enabled == false
+      && var.onprem_backup_alarm_enabled == false
+      && length(aws_cloudwatch_metric_alarm.onprem) == 0
+    )
+    error_message = "With both variables at their defaults the layer must create no on-prem alarm."
+  }
+}
+
+run "the_import_alarm_is_enabled_on_its_own_and_looks_at_24_hours" {
+  command = plan
+
+  variables {
+    onprem_import_alarm_enabled = true
+    onprem_backup_alarm_enabled = false
+  }
+
+  assert {
+    condition     = keys(aws_cloudwatch_metric_alarm.onprem) == ["import"]
+    error_message = "Enabling the import's alarm must create that alarm alone."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.onprem["import"].alarm_name == "shiro-mlops-data-onprem-import"
+      && aws_cloudwatch_metric_alarm.onprem["import"].namespace == "ShiroMlops/OnPrem"
+      && aws_cloudwatch_metric_alarm.onprem["import"].metric_name == "ImportSucceeded"
+      && length(coalesce(aws_cloudwatch_metric_alarm.onprem["import"].dimensions, {})) == 0
+    )
+    error_message = "The import's alarm must be shiro-mlops-data-onprem-import and watch ImportSucceeded, which has no dimension."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.onprem["import"].period == 3600
+      && aws_cloudwatch_metric_alarm.onprem["import"].evaluation_periods == 24
+      && aws_cloudwatch_metric_alarm.onprem["import"].datapoints_to_alarm == 24
+    )
+    error_message = "The import's alarm must fire when all of the last 24 one-hour periods are breaching."
+  }
+
+  assert {
+    condition = aws_cloudwatch_metric_alarm.onprem["import"].alarm_description == join("\n", [
+      "地端匯入",
+      "處理方式：https://github.com/shiroki9979/shiro-mlops/blob/main/docs/how-to/handle-notifications.md#%E5%9C%B0%E7%AB%AF%E5%8C%AF%E5%85%A5%E5%81%9C%E6%93%BA",
+    ])
+    error_message = "The description must be the item's name and the link to the how-to section for a stalled import."
+  }
+}
+
+run "the_backup_alarm_is_enabled_on_its_own_and_looks_at_48_hours" {
+  command = plan
+
+  variables {
+    onprem_import_alarm_enabled = false
+    onprem_backup_alarm_enabled = true
+  }
+
+  assert {
+    condition     = keys(aws_cloudwatch_metric_alarm.onprem) == ["backup"]
+    error_message = "Enabling the backup's alarm must create that alarm alone."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.onprem["backup"].alarm_name == "shiro-mlops-data-onprem-backup"
+      && aws_cloudwatch_metric_alarm.onprem["backup"].namespace == "ShiroMlops/OnPrem"
+      && aws_cloudwatch_metric_alarm.onprem["backup"].metric_name == "BackupSucceeded"
+      && length(coalesce(aws_cloudwatch_metric_alarm.onprem["backup"].dimensions, {})) == 0
+    )
+    error_message = "The backup's alarm must be shiro-mlops-data-onprem-backup and watch BackupSucceeded, which has no dimension."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.onprem["backup"].period == 3600
+      && aws_cloudwatch_metric_alarm.onprem["backup"].evaluation_periods == 48
+      && aws_cloudwatch_metric_alarm.onprem["backup"].datapoints_to_alarm == 48
+    )
+    error_message = "The backup's alarm must fire when all of the last 48 one-hour periods are breaching."
+  }
+
+  assert {
+    condition = aws_cloudwatch_metric_alarm.onprem["backup"].alarm_description == join("\n", [
+      "地端備份",
+      "處理方式：https://github.com/shiroki9979/shiro-mlops/blob/main/docs/how-to/handle-notifications.md#%E5%9C%B0%E7%AB%AF%E5%82%99%E4%BB%BD%E5%81%9C%E6%93%BA",
+    ])
+    error_message = "The description must be the item's name and the link to the how-to section for a stalled backup."
+  }
+}
+
+run "the_on_prem_alarms_treat_silence_as_breaching_and_publish_to_the_topic" {
+  command = plan
+
+  variables {
+    onprem_import_alarm_enabled = true
+    onprem_backup_alarm_enabled = true
+  }
+
+  assert {
+    condition = (
+      length(aws_cloudwatch_metric_alarm.onprem) == 2
+      && alltrue([
+        for alarm in values(aws_cloudwatch_metric_alarm.onprem) :
+        alarm.statistic == "Sum"
+        && alarm.comparison_operator == "LessThanThreshold"
+        && alarm.threshold == 1
+        && alarm.treat_missing_data == "breaching"
+        && alarm.evaluation_window[0].wall_clock_window[0].timezone == "UTC"
+      ])
+    )
+    error_message = "An hour with a sum below 1, or with no data, must count as breaching, in clock-aligned hours."
+  }
+
+  assert {
+    condition = alltrue([
+      for alarm in values(aws_cloudwatch_metric_alarm.onprem) :
+      alarm.alarm_actions == toset(["arn:aws:sns:ap-northeast-1:111122223333:shiro-mlops-data-notifications"])
+      && alarm.ok_actions == toset(["arn:aws:sns:ap-northeast-1:111122223333:shiro-mlops-data-notifications"])
+      && length(coalesce(alarm.insufficient_data_actions, [])) == 0
+      && coalesce(alarm.actions_enabled, true)
+    ])
+    error_message = "Entering ALARM and returning to OK must both publish to the topic, and INSUFFICIENT_DATA must do nothing."
+  }
+
+  assert {
+    condition = alltrue([
+      for alarm in values(aws_cloudwatch_metric_alarm.onprem) :
+      !can(regex("arn:|[0-9]{12}", alarm.alarm_description))
+    ])
+    error_message = "A description is shown outside the account and must hold no account ID or ARN."
+  }
+
+  # The free tier covers 10 custom metrics and 10 alarms a month.
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.fetch) + length(aws_cloudwatch_metric_alarm.onprem) == 8
+    error_message = "With both on-prem alarms enabled the layer must have 8 alarms, each on its own metric."
+  }
+}
+
+run "the_on_prem_user_may_only_send_metrics_to_its_own_namespace" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_iam_user_policy.onprem_send_success_signals.name == "shiro-mlops-data-onprem-send-success-signals"
+      && aws_iam_user_policy.onprem_send_success_signals.user == "shiro-mlops-data-onprem"
+      && jsondecode(aws_iam_user_policy.onprem_send_success_signals.policy).Statement == [
+        {
+          Sid      = "SendSuccessSignals"
+          Effect   = "Allow"
+          Action   = "cloudwatch:PutMetricData"
+          Resource = "*"
+          Condition = {
+            StringEquals = {
+              "cloudwatch:namespace" = "ShiroMlops/OnPrem"
+            }
+          }
+        },
+      ]
+    )
+    error_message = "The on-prem user's policy for signals may only put metric data, and only in the on-prem namespace."
+  }
+
+  assert {
+    condition     = alltrue([for alarm in values(aws_cloudwatch_metric_alarm.fetch) : alarm.namespace != "ShiroMlops/OnPrem"])
+    error_message = "The on-prem namespace must not be the cloud fetch's, or a leaked host key could fake its signals."
+  }
+}

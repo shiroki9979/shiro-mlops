@@ -26,7 +26,7 @@
 | 轉送 Lambda 的 log group | `/aws/lambda/shiro-mlops-data-notify-discord`（輸出 `notify_discord_log_group_name`） | 第 8 節 |
 | Discord webhook 網址 | SSM 參數 `/shiro-mlops/data/discord-webhook-url` | 不由 Terraform 建立，第 8 節 |
 
-帳號 ID 由目前憑證的身分（`aws_caller_identity`）推得，不寫進 repo。所有名稱都符合[名稱的契約](terraform-state-and-deployment.md#名稱的契約)，bootstrap 層的 Deny 依此保護它們。資料層沒有變數，output 都不是機密。
+帳號 ID 由目前憑證的身分（`aws_caller_identity`）推得，不寫進 repo。所有名稱都符合[名稱的契約](terraform-state-and-deployment.md#名稱的契約)，bootstrap 層的 Deny 依此保護它們。這些資源都不受變數影響（資料層只有[地端停擺的通知](terraform-state-and-deployment.md#地端停擺的通知)用到變數），output 都不是機密。
 
 ## 2. 原始回應 bucket
 
@@ -122,7 +122,7 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 
   不能列出、讀取或刪除物件。沒有 KMS 的 statement：AWS 文件載明 `aws/ssm` 這類 AWS 託管金鑰不能另設存取政策，解密是否成功由營運驗收確認。
 - **排程的角色** `shiro-mlops-data-fetch-scheduler`：只信任 `scheduler.amazonaws.com`，且以 `aws:SourceAccount` 限定本帳號的排程；inline policy 只能對這一個 function `lambda:InvokeFunction`。Scheduler 以角色呼叫，function 不需要另加 resource-based permission。
-- **資料層使用者** `shiro-mlops-data-onprem`：讀取原始回應的 inline policy 只能 `s3:ListBucket` 原始回應 bucket 與 `s3:GetObject` 它的物件，沒有寫入權限。其他用途各自加上自己的 policy。
+- **資料層使用者** `shiro-mlops-data-onprem`：讀取原始回應的 inline policy 只能 `s3:ListBucket` 原始回應 bucket 與 `s3:GetObject` 它的物件，沒有寫入權限。其他用途各自加上自己的 policy（[Terraform state 與部署權責](terraform-state-and-deployment.md#1-三層結構)）。
 
 ## 8. 通知
 
@@ -163,7 +163,7 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 - **為什麼對齊時鐘**：預設的滑動視窗在缺資料時會多取更早的資料點，只要其中有一筆成功就維持正常，通知會晚於門檻，晚多久 AWS 沒有載明。對齊時鐘的視窗只看這段時間（[AWS 文件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)）。
 - **預期的通知時間**：最後一次成功後約 65 分鐘（台電）與 185 分鐘（氣象署）進入異常；恢復後的第一次成功起 5 分鐘內回到正常。以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)的實測為準。
 - **首次套用**：不設暖機期。alarm 建立時還沒有資料點，會先進入異常，抓取成功後恢復，各通知一次。
-- **數量**：metric 與 alarm 目前各 6 個；加上之後地端匯入與備份的各 2 個，共 8 個，在每月各 10 個的免費額度內。
+- **數量**：這裡的 metric 與 alarm 各 6 個；加上[地端停擺的通知](terraform-state-and-deployment.md#地端停擺的通知)的各 2 個，總數各 8 個，在每月各 10 個的免費額度內。
 
 ### topic 與訂閱
 

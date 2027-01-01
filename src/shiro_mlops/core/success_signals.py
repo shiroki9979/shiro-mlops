@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 def send_success_signal(
     settings: "Settings", signal: SuccessSignal, *, time_limit_seconds: float = TIME_LIMIT_SECONDS
 ) -> None:
-    """Send one data point, or do nothing where the switch is off.
+    """Send one data point, dated by CloudWatch on receipt; do nothing where the switch is off.
 
     Never raises: what succeeded stays a success, so a signal that cannot be sent is one warning.
     It returns within ``time_limit_seconds``; a call still running then is left behind and may
@@ -47,7 +47,6 @@ def send_success_signal(
 
     def send() -> None:
         try:
-            # No Timestamp: CloudWatch uses the time of receipt, whatever the host's clock says.
             cloudwatch_client(settings).put_metric_data(
                 Namespace=NAMESPACE, MetricData=[{"MetricName": signal.value, "Value": 1.0}]
             )
