@@ -73,9 +73,10 @@ resource "aws_sns_topic_policy" "notifications" {
   })
 }
 
-# One alarm per listed source: adding or removing a source in sources.json adds or removes its
-# alarm with no HCL change. It fires when every 5-minute period of the source's
-# notify_after_minutes had no success, and clears once a period has one.
+# One alarm per listed source: adding or removing a source in
+# src/shiro_mlops/raw_responses/sources.json adds or removes its alarm with no HCL change. It fires
+# when every 5-minute period of the source's notify_after_minutes had no success, and clears once a
+# period has one.
 resource "aws_cloudwatch_metric_alarm" "fetch" {
   for_each = local.raw_sources
 

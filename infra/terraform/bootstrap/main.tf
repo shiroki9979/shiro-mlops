@@ -98,7 +98,7 @@ locals {
   # The key in this layer's own backend block above.
   bootstrap_state_key = "bootstrap/terraform.tfstate"
 
-  # SYNC(infra/terraform/data/main.tf, infra/terraform/data/raw_responses.tf, infra/terraform/data/fetch.tf, infra/terraform/data/backups.tf, infra/terraform/data/notifications.tf):
+  # SYNC(infra/terraform/data/main.tf, infra/terraform/data/raw_responses.tf, infra/terraform/data/fetch.tf, infra/terraform/data/backups.tf, infra/terraform/data/notifications.tf, infra/terraform/data/onprem_notifications.tf):
   # the data layer (infra/terraform/data) is applied only by a person, and the CI roles are
   # denied its resources by name: these prefixes are a contract that the data layer's bucket,
   # parameter, IAM and Lambda names must keep (docs/reference/terraform-state-and-deployment.md).

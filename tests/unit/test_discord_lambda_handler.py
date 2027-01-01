@@ -120,7 +120,8 @@ def test_an_unreadable_parameter_ends_the_run_with_an_error() -> None:
 def test_the_parameter_is_read_once_with_timeouts_of_ten_seconds_at_most_in_all(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The function's timeout counts them once, for one address (test_terraform_data_layer.py)."""
+    """The function's timeout counts them once, for one address
+    (tests/unit/test_terraform_data_layer.py)."""
     monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
     config = ssm_client().meta.config
 

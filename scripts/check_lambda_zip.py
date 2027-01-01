@@ -1,11 +1,12 @@
 """Check the entries of a data-layer Lambda's zip, as `terraform test` built it from src/.
 
 The zip must hold exactly src/shiro_mlops/__init__.py and the *.py and *.json files directly in the
-Lambda's own package (`raw_responses` for the fetcher, `discord` for the notification forwarder)
-under src/shiro_mlops/, each a regular file of mode 0644 with the same bytes as in src/:
-no bytecode, tests, other subpackages or directory entries (docs/reference/cloud-fetch.md
-§3). The data layer's Terraform test checks the file set it hands the archive provider; this checks
-what the provider wrote. Standard library only, so `make infra-check` runs it with python3.
+Lambda's own package under src/shiro_mlops/, each a regular file of mode 0644 with the same bytes as
+in src/: no bytecode, tests, other subpackages or directory entries. `raw_responses`, the fetcher,
+has both kinds (docs/reference/cloud-fetch.md §3); `discord`, the notification forwarder, has no
+JSON, so its zip ships only *.py (§8 there). The data layer's Terraform test checks the file set it
+hands the archive provider; this checks what the provider wrote. Standard library only, so
+`make infra-check` runs it with python3.
 Exit code: 0 when the zip passes, 1 when it does not, 2 when it cannot be read.
 """
 

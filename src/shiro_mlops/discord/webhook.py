@@ -21,6 +21,10 @@ from shiro_mlops import __version__
 PROJECT_URL = "https://github.com/shiroki9979/shiro-mlops"
 USER_AGENT = f"DiscordBot ({PROJECT_URL}, {__version__})"
 CONTENT_LIMIT = 2000
+# SYNC(infra/terraform/data/notifications.tf, docs/reference/cloud-fetch.md): the forwarding
+# Lambda's timeout must cover these three. Both files (§8 of the document) write out their values
+# and the totals they add up to with the time to read the parameter, 68 and 248 seconds;
+# tests/unit/test_terraform_data_layer.py checks the timeout, not those figures.
 MAX_ATTEMPTS = 3
 MAX_TOTAL_WAIT_SECONDS = 30.0
 REQUEST_TIMEOUT_SECONDS = 10.0
@@ -50,8 +54,9 @@ class Transport(Protocol):
         ...
 
 
-# SYNC(src/shiro_mlops/raw_responses/http.py): the same class. Each Lambda's zip holds only its own
-# package, so neither can import the other's.
+# SYNC(src/shiro_mlops/raw_responses/http.py): the same class and the same _lowercase, and
+# UrllibTransport there also returns a 3xx, 4xx or 5xx instead of raising. Each Lambda's zip holds
+# only its own package, so neither can import the other's.
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self,

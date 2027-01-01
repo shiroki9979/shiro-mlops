@@ -38,6 +38,8 @@ locals {
 # The on-prem host reports its successes (ADR-0021 §2.8). Only this; each other use of the user
 # gets its own policy.
 resource "aws_iam_user_policy" "onprem_send_success_signals" {
+  # SYNC(infra/terraform/bootstrap/main.tf): data-layer IAM names start with shiro-mlops-data-. This
+  # policy is inline, so what the bootstrap layer's Deny matches is the ARN of the user it is on.
   name = "shiro-mlops-data-onprem-send-success-signals"
   user = aws_iam_user.onprem.name
 

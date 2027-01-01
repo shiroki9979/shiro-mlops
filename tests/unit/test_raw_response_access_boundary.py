@@ -1,7 +1,8 @@
 """ADR-0021 §4: only the import reads S3; operations and requests read what it put in the database.
 
 The scan covers every package but the two that define and import raw responses. It sees direct
-imports, so an exception is a module that talks to S3 itself, with what it does there.
+imports of the AWS SDK, whichever service they are for, and of those packages' S3 modules, so an
+exception is a module with such an import of its own, listed with what it uses it for.
 """
 
 import subprocess

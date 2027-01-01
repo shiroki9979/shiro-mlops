@@ -64,5 +64,5 @@ def test_account_details_and_the_reason_stay_out_of_the_text(state: str) -> None
     ],
 )
 def test_anything_but_a_complete_alarm_change_has_no_text(message: str) -> None:
-    """The handler then posts its fixed text (test_discord_lambda_handler.py)."""
+    """The handler then posts its fixed text (tests/unit/test_discord_lambda_handler.py)."""
     assert discord_text(message) is None
