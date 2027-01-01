@@ -1,4 +1,4 @@
-.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check backup frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test timescaledb-test lint format clean compose-up compose-down host-update smoke-check backup frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
@@ -29,6 +29,7 @@ help:
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
 	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core; the summary lists failures, errors and skip reasons"
+	@echo "  make timescaledb-test Run the TimescaleDB tests make test skips, in a throwaway container (needs Docker; ARGS=\"-k <expression>\")"
 	@echo "  make lint          Check code style and lint with ruff"
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
@@ -91,6 +92,9 @@ mlflow:
 test:
 	uv run --no-project python scripts/run_exclusive.py "$(TEST_LOCK)" -- \
 		uv run pytest tests/ -q -o verbosity_assertions=1 -n auto --dist worksteal
+
+timescaledb-test:
+	scripts/run_timescaledb_tests.sh $(ARGS)
 
 lint:
 	uv run ruff check .

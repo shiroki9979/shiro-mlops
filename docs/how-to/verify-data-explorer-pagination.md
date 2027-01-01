@@ -22,9 +22,9 @@ pnpm lint
 在可執行 Docker 的本機環境，另於專案根目錄執行真實資料庫驗收：
 
 ```bash
-scripts/run-data-explorer-timescaledb-acceptance.sh
+make timescaledb-test
 ```
 
-腳本建立獨立 TimescaleDB 容器與 `pagination_acceptance` 資料庫，設定 `DATA_EXPLORER_TIMESCALE_URI`，執行 `tests/integration/test_data_explorer_timescaledb*.py` 全部案例。所有案例共用連線 fixture，預設使用 UTC，精確窗口案例改以非 UTC 的 `Asia/Taipei` session 執行；fixture 在連線前檢查 URI，僅接受 `localhost` 或 `127.0.0.1` 的 `pagination_acceptance` 資料庫，並統一初始化 schema 與釋放連線。腳本的 `EXIT` trap 僅移除本次建立的容器及其測試資料；若程序異常中止，可用 `docker ps -a --filter name=pagination-acceptance-` 查詢殘留資源。
+這個 target 執行 `scripts/run_timescaledb_tests.sh`：建立獨立 TimescaleDB 容器與 `pagination_acceptance` 資料庫，設定測試讀取的兩個環境變數 `DATA_EXPLORER_TIMESCALE_URI` 與 `TIMESCALE_INTEGRATION_URI`，執行 `tests/integration/` 下所有 `test_data_explorer_timescaledb*.py` 與 `test_timescaledb_*.py`。只驗收 Data Explorer 時，用 `make timescaledb-test ARGS="-k data_explorer"`。任何案例被略過時腳本以失敗結束。Data Explorer 的案例共用連線 fixture，預設使用 UTC，精確窗口案例改以非 UTC 的 `Asia/Taipei` session 執行；fixture 在連線前檢查 URI，僅接受 `localhost` 或 `127.0.0.1` 的 `pagination_acceptance` 資料庫，並統一初始化 schema 與釋放連線。腳本的 `EXIT` trap 僅移除本次建立的容器及其測試資料；若程序異常中止，可用 `docker ps -a --filter name=shiro-timescaledb-tests-` 查詢殘留資源。
 
-未設定上述環境變數時，opt-in 測試自動略過，日常 CI 不需資料庫或外部 API。
+未設定上述環境變數時，這些測試自動略過，所以 `make test` 不需資料庫或外部 API。CI 由 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 的 `timescaledb` job 執行同一個 target。

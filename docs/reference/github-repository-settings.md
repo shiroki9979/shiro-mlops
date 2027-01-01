@@ -1,7 +1,7 @@
 # GitHub 儲存庫設定
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -78,7 +78,7 @@ Dependabot PR 觸發的 workflow 拿不到 Actions secrets，只有唯讀的 `GI
 | 項目 | 位置 | 防止副本不一致的機制 |
 | :--- | :--- | :--- |
 | uv | `ci.yml` 的 `UV_VERSION`，以及 `docker/Dockerfile.api`、`Dockerfile.dagster`、`Dockerfile.mlflow` 的 `COPY --from=ghcr.io/astral-sh/uv:…`（Dependabot 只讀 `FROM`） | `pin-sync` |
-| TimescaleDB 驗收映像 | `scripts/run-data-explorer-timescaledb-acceptance.sh` | `pin-sync`：必須與 `docker-compose.yml` 的 postgres 映像相同，Dependabot 只更新 compose 那一份 |
+| TimescaleDB 測試映像 | `scripts/run_timescaledb_tests.sh` | `pin-sync`：必須與 `docker-compose.yml` 的 postgres 映像相同，Dependabot 只更新 compose 那一份 |
 | Nginx smoke 的 stub 映像 | `scripts/ci_nginx_smoke.sh` 的 `STUB_IMAGE` | 無，只有這一份 |
 | Node | `frontend/package.json` 的 `engines.node` | `frontend/Dockerfile` 建置時比對 `engines.node`，Dependabot 更新 `node` 映像後，要在同一個 PR 調高 `engines.node`，否則 CI 的映像建置會失敗 |
 | Terraform CLI | `ci.yml` 的 `TERRAFORM_VERSION` | 無；須滿足三層 `main.tf` 的 `required_version` |
