@@ -11,6 +11,8 @@ the hourly actual load for lineage only and runs neither; its job is separate
 from ``issued_forecast_job``, so compiling goes on when an issue fails or skips.
 """
 
+from typing import Any
+
 from dagster import (
     AssetExecutionContext,
     AssetKey,
@@ -27,7 +29,6 @@ from dagster import (
 
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.data.forecast_track_record import (
-    ForecastTrackRecord,
     compile_forecast_track_record,
     count_headline_pairs,
     track_record_cutoff,
@@ -54,7 +55,7 @@ FORECAST_TRACK_RECORD_RETRY_POLICY = RetryPolicy(max_retries=2, delay=60)
     required_resource_keys={TIME_SERIES_REPO},
     deps=[AssetKey(ISSUED_FORECAST_ASSET), AssetKey(HOURLY_ACTUAL_LOAD_ASSET)],
 )
-def forecast_track_record(context: AssetExecutionContext) -> Output[ForecastTrackRecord]:
+def forecast_track_record(context: AssetExecutionContext) -> Output[Any]:
     """Recompile from scratch; with no issued forecast yet, the record has 0 accumulated days."""
     cutoff = track_record_cutoff(run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW))
     store = getattr(context.resources, TIME_SERIES_REPO).forecast_track_record_store

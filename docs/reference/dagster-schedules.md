@@ -176,8 +176,8 @@
    - **重試政策**：`forecast_track_record_job` 失敗時在同一 run 內最多重試兩次，每次間隔六十秒，用盡後仍遠早於下一個 tick。彙整只讀資料庫、從頭重算且不保存歷次結果，可吸收短暫的資料庫中斷。重試在同一 run 內、沿用同一 as_of，排程觸發與手動執行的 run 都得到同一統計窗。`issued_forecast` 刻意不重試、也拒絕延遲啟動的 run（第 6 項），是因為重試或晚啟動都會沿用原 tick 為預報的 `as_of` 卻讀到其後入庫的負載；彙整的統計截至時刻只界定統計窗，讀到其後入庫的資料不違反 point-in-time，不受此限。
    - **統計截至時刻 E**：run 的 as_of 取整點。資產宣告沒有 tick 時退回現在（[執行來源與 as_of](#執行來源與-as_of)）：排程 tick 發起的 run 為該 tick，手動執行與重新執行的 run 為 run 建立時刻。重新執行排程 run 時不沿用原 tick，否則會以較早的截至時刻覆蓋最新一次 materialization，讓下一次預報檢視匯出退回舊的統計截至時刻。
    - **統計窗**：目標小時 ∈ [E − 720h, E)，以目標小時判斷，與發布時刻無關；窗開始前發布、目標小時落在窗內的步數也計入。
-   - **配對與計入**：提前時數 = ⌈(目標小時 − 發布時刻) / 1h⌉，不大於 0 的步數不計入，例如 10:15 發布時 10:00 不計入、11:00 為提前 1、隔天 10:00 為提前 24。只配對有有效逐時觀測的目標小時，即 `raw_taipower_load` 中 `subject = 'nationwide'`、`source = 'regional_snapshot_sum'` 的列。降級預報照常計入。
-   - **有界查詢**：資產經 `time_series_repo` 的 `forecast_track_record_store` 取得配對讀取。`data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs` 以一條 SQL join，依目標小時把已發布預報步數對上窗內的有效逐時觀測，只回傳配對成功的列（發布時刻、目標小時、預測值、實際值）。只讀目標小時在窗內、發布時刻晚於窗起點前 168 小時的步數（步數最遠落在負載起點後 168 小時，而負載起點早於發布時刻），不讀整段歷史；提前時數與 MAPE／MAE 等彙總在 Python 計算。
+   - **配對與計入**：提前時數由 `data/issued_forecast.py` 的 `lead_time_hours` 計算：⌈(目標小時 − 發布時刻) / 1h⌉，目標小時不晚於發布時刻則不算預報。例如 10:15 發布時 10:00 不計入、11:00 為提前 1、隔天 10:00 為提前 24。只配對有有效逐時觀測的目標小時，即 `raw_taipower_load` 中 `subject = 'nationwide'`、`source = 'regional_snapshot_sum'` 的列。降級預報照常計入。
+   - **有界查詢**：資產經 `time_series_repo` 的 `forecast_track_record_store` 取得配對讀取。`data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs` 以一條 SQL join，依目標小時把已發布預報步數對上窗內的有效逐時觀測，只回傳配對成功的列（發布時刻、目標小時、預測值、實際值）。SQL 的 `target_hour > issued_at` 只是把已發布預報的篩選下推；Python 仍以同一條 `lead_time_hours` 規則過濾。只讀目標小時在窗內、發布時刻晚於窗起點前 168 小時的步數（步數最遠落在負載起點後 168 小時，而負載起點早於發布時刻），不讀整段歷史；提前時數與 MAPE／MAE 等彙總在 Python 計算。
    - **累積天數**：窗內有配對的目標小時，取台灣日期去重後的天數，最多 31。
    - **重算**：每次都從頭重算、不保存歷次結果，因此允許手動執行、重試與重新執行，事後推算補上的小時在下次彙整自然計入。尚無已發布預報時照常成功，累積天數為 0。
    - **輸出與 metadata**：輸出格式見 [資料契約 §5.1](data-contracts.md#51-預報實績-forecast_track_record)。materialization metadata 記 `cutoff`（統計截至時刻）、`accumulated_days`、`window_pairs`（窗內總配對數）與 `lead_24_pairs`（窗內提前 24 的配對數，未滿 7 天也記），只在 Dagster UI 可見，不匯出。

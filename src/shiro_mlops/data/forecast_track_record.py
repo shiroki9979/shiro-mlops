@@ -4,18 +4,20 @@ All times are Taiwan-local naive datetimes. The window covers target hours in
 ``[cutoff - 720h, cutoff)`` whatever their issue time, so a step issued before
 the window still counts when its target hour falls inside.
 
-``ForecastTrackRecordStore`` reads the database and decides which issued steps
-count and which hourly load row each pairs with; compiling the pairs into the
-published record is pure.
+``ForecastTrackRecordStore`` reads the database and pairs issued steps with
+hourly load. Which steps count is ``lead_time_hours`` on the issued forecast;
+the SQL ``target_hour > issued_at`` clause is only a push-down of that rule.
+Compiling the pairs into the published record is pure. The artifact JSON is
+owned here: ``track_record_to_artifact`` / ``track_record_from_artifact``.
 """
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -24,12 +26,12 @@ from shiro_mlops.core.constants import MAX_HORIZON_HOURS, NATIONWIDE_SUBJECT
 from shiro_mlops.core.storage_time import from_storage_time, half_open_window, to_storage_time
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.hourly_actual_load_store import REGIONAL_SNAPSHOT_SUM_SOURCE
+from shiro_mlops.data.issued_forecast import lead_time_hours
 
 TRACK_RECORD_WINDOW = timedelta(hours=720)
 TRACK_RECORD_MIN_DAYS = 7
 CURVE_LEAD_TIMES = range(1, MAX_HORIZON_HOURS + 1)
 HEADLINE_LEAD_TIME_HOURS = 24
-_ONE_HOUR = timedelta(hours=1)
 _MAX_HORIZON = timedelta(hours=MAX_HORIZON_HOURS)
 
 
@@ -53,7 +55,13 @@ class TrackRecordPair:
     @property
     def lead_time_hours(self) -> int:
         """Hours from the issue time to the target hour, a partial hour counting as one."""
-        return math.ceil((self.target_hour - self.issued_at) / _ONE_HOUR)
+        lead = lead_time_hours(self.issued_at, self.target_hour)
+        if lead is None:
+            raise ValueError(
+                f"target hour {self.target_hour.isoformat()} is not after issue time "
+                f"{self.issued_at.isoformat()}"
+            )
+        return lead
 
 
 @dataclass(frozen=True)
@@ -95,17 +103,51 @@ class TrackRecordMetrics:
 
 
 @dataclass(frozen=True)
-class ForecastTrackRecord:
-    """What one compilation publishes; never run status, weather source, model version or gaps.
+class InsufficientTrackRecord:
+    """累積不足: fewer than ``TRACK_RECORD_MIN_DAYS``, so the record carries no metrics.
 
-    ``accumulated_days`` counts the distinct Taiwan dates of target hours with
-    at least one pair in the window, so it never exceeds 31. Below
-    ``TRACK_RECORD_MIN_DAYS`` the record carries no ``metrics`` at all.
+    Zero days is the same state, whether compilation found no pairs or the
+    track record has never materialized.
     """
 
     cutoff: datetime
     accumulated_days: int
-    metrics: TrackRecordMetrics | None
+    metrics: None = None
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.accumulated_days < TRACK_RECORD_MIN_DAYS:
+            raise ValueError(
+                f"accumulated_days must be under {TRACK_RECORD_MIN_DAYS} when insufficient, "
+                f"got {self.accumulated_days}"
+            )
+        if self.metrics is not None:
+            raise ValueError("metrics must be None when accumulated_days is under 7")
+
+
+@dataclass(frozen=True)
+class ForecastTrackRecord:
+    """What one compilation publishes once the window has accumulated enough days.
+
+    Never run status, weather source, model version or gaps. ``accumulated_days``
+    counts the distinct Taiwan dates of target hours with at least one pair in
+    the window, so it never exceeds 31.
+    """
+
+    cutoff: datetime
+    accumulated_days: int
+    metrics: TrackRecordMetrics
+
+    def __post_init__(self) -> None:
+        if self.accumulated_days < TRACK_RECORD_MIN_DAYS:
+            raise ValueError(
+                f"accumulated_days must be at least {TRACK_RECORD_MIN_DAYS} with metrics, "
+                f"got {self.accumulated_days}"
+            )
+        if self.metrics is None:
+            raise ValueError("metrics are required once accumulated_days reach 7")
+
+
+CompiledTrackRecord = InsufficientTrackRecord | ForecastTrackRecord
 
 
 class ForecastTrackRecordStore:
@@ -166,7 +208,7 @@ class ForecastTrackRecordStore:
         )
         with self._engine.connect() as conn:
             rows = conn.execute(query, params).mappings().all()
-        return tuple(
+        pairs = tuple(
             TrackRecordPair(
                 issued_at=from_storage_time(row["issued_at"], column="issued_at"),
                 target_hour=from_storage_time(row["target_hour"], column="target_hour"),
@@ -174,6 +216,10 @@ class ForecastTrackRecordStore:
                 actual_load_mw=float(row["load_mw"]),
             )
             for row in rows
+        )
+        # SQL drops hours not after the issue time; this keeps the same rule if that clause is gone.
+        return tuple(
+            pair for pair in pairs if lead_time_hours(pair.issued_at, pair.target_hour) is not None
         )
 
 
@@ -189,12 +235,50 @@ def track_record_window(cutoff: datetime) -> TrackRecordWindow:
 
 def compile_forecast_track_record(
     cutoff: datetime, pairs: Iterable[TrackRecordPair]
-) -> ForecastTrackRecord:
+) -> CompiledTrackRecord:
     """Summarize the pairs fetched for ``track_record_window(cutoff)``."""
     pairs = tuple(pairs)
     accumulated_days = len({pair.target_hour.date() for pair in pairs})
-    metrics = _metrics(pairs) if accumulated_days >= TRACK_RECORD_MIN_DAYS else None
-    return ForecastTrackRecord(cutoff=cutoff, accumulated_days=accumulated_days, metrics=metrics)
+    if accumulated_days < TRACK_RECORD_MIN_DAYS:
+        return InsufficientTrackRecord(cutoff=cutoff, accumulated_days=accumulated_days)
+    return ForecastTrackRecord(
+        cutoff=cutoff, accumulated_days=accumulated_days, metrics=_metrics(pairs)
+    )
+
+
+def uncompiled_track_record(moment: datetime) -> InsufficientTrackRecord:
+    """累積不足, 0 days, cut off at ``moment`` floored to the hour."""
+    compiled = compile_forecast_track_record(track_record_cutoff(moment), ())
+    if not isinstance(compiled, InsufficientTrackRecord):
+        raise TypeError("an empty compilation must be insufficient")
+    return compiled
+
+
+def track_record_to_artifact(record: CompiledTrackRecord) -> dict[str, Any]:
+    """The SHIRO-JSON-V1 object: naive ISO times, ``metrics`` null when insufficient."""
+    return {
+        "cutoff": record.cutoff.isoformat(),
+        "accumulated_days": record.accumulated_days,
+        "metrics": None if record.metrics is None else _metrics_artifact(record.metrics),
+    }
+
+
+def track_record_from_artifact(artifact: Mapping[str, Any]) -> CompiledTrackRecord:
+    """Rebuild the named state from a stored artifact; illegal day/metrics pairs fail."""
+    cutoff = datetime.fromisoformat(str(artifact["cutoff"]))
+    accumulated_days = int(artifact["accumulated_days"])
+    metrics = artifact["metrics"]
+    if accumulated_days < TRACK_RECORD_MIN_DAYS:
+        if metrics is not None:
+            raise ValueError("metrics must be None when accumulated_days is under 7")
+        return InsufficientTrackRecord(cutoff=cutoff, accumulated_days=accumulated_days)
+    if metrics is None:
+        raise ValueError("metrics are required once accumulated_days reach 7")
+    return ForecastTrackRecord(
+        cutoff=cutoff,
+        accumulated_days=accumulated_days,
+        metrics=_metrics_from_artifact(metrics),
+    )
 
 
 def count_headline_pairs(pairs: Iterable[TrackRecordPair]) -> int:
@@ -243,4 +327,53 @@ def _accuracy(lead_time_hours: int, pairs: Sequence[TrackRecordPair]) -> LeadTim
         lead_time_hours=lead_time_hours,
         mape=sum(percentages) / len(percentages) * 100 if percentages else None,
         mae=sum(errors) / len(pairs),
+    )
+
+
+def _metrics_artifact(metrics: TrackRecordMetrics) -> dict[str, Any]:
+    return {
+        "lead_time_curve": [_accuracy_artifact(cell) for cell in metrics.lead_time_curve],
+        "lead_24": _accuracy_artifact(metrics.lead_24),
+        "lead_24_series": [
+            {
+                "target_hour": point.target_hour.isoformat(),
+                "actual_load_mw": point.actual_load_mw,
+                "predicted_load_mw": point.predicted_load_mw,
+            }
+            for point in metrics.lead_24_series
+        ],
+    }
+
+
+def _accuracy_artifact(cell: LeadTimeAccuracy) -> dict[str, Any]:
+    return {
+        "lead_time_hours": cell.lead_time_hours,
+        "mape": cell.mape,
+        "mae": cell.mae,
+    }
+
+
+def _metrics_from_artifact(metrics: Mapping[str, Any]) -> TrackRecordMetrics:
+    curve = tuple(_accuracy_from_artifact(cell) for cell in metrics["lead_time_curve"])
+    return TrackRecordMetrics(
+        lead_time_curve=curve,
+        lead_24=_accuracy_from_artifact(metrics["lead_24"]),
+        lead_24_series=tuple(
+            SeriesPoint(
+                target_hour=datetime.fromisoformat(str(point["target_hour"])),
+                actual_load_mw=float(point["actual_load_mw"]),
+                predicted_load_mw=float(point["predicted_load_mw"]),
+            )
+            for point in metrics["lead_24_series"]
+        ),
+    )
+
+
+def _accuracy_from_artifact(cell: Mapping[str, Any]) -> LeadTimeAccuracy:
+    mape = cell["mape"]
+    mae = cell["mae"]
+    return LeadTimeAccuracy(
+        lead_time_hours=int(cell["lead_time_hours"]),
+        mape=None if mape is None else float(mape),
+        mae=None if mae is None else float(mae),
     )

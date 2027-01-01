@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from shiro_mlops.data.forecast_track_record import track_record_from_artifact
 from shiro_mlops.data.forecast_view import (
     FORECAST_TRACK_RECORD_FILE,
     LATEST_ISSUED_FORECAST_FILE,
@@ -45,7 +46,7 @@ def test_latest_issued_forecast_fixture_is_what_the_export_writes() -> None:
 def test_track_record_fixture_is_what_the_export_writes_below_seven_days() -> None:
     artifact = {"cutoff": "2026-11-20T10:00:00", "accumulated_days": 3, "metrics": None}
 
-    document = forecast_track_record_document(artifact)
+    document = forecast_track_record_document(track_record_from_artifact(artifact))
 
     assert json.loads(encode_document(document)) == _fixture(FORECAST_TRACK_RECORD_FILE)
 
