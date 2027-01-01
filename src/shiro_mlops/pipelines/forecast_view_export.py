@@ -17,7 +17,6 @@ first issue. The export schedule carries no tick, so that as_of always falls
 back to now, the run's creation time.
 """
 
-from dataclasses import asdict
 from typing import Any
 
 from dagster import (
@@ -39,8 +38,8 @@ from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
 from shiro_mlops.core.io_managers import NONE_BEFORE_FIRST_MATERIALIZATION
 from shiro_mlops.data.forecast_track_record import (
-    compile_forecast_track_record,
-    track_record_cutoff,
+    track_record_from_artifact,
+    uncompiled_track_record,
 )
 from shiro_mlops.data.forecast_view import (
     FORECAST_TRACK_RECORD_FILE,
@@ -84,9 +83,12 @@ def forecast_view_export(
     store = getattr(context.resources, TIME_SERIES_REPO).issued_forecast_store
     publisher: ForecastViewPublisher = getattr(context.resources, FORECAST_VIEW_PUBLISHER)
     forecast = latest_issued_forecast_document(store.fetch_latest())
-    record = forecast_track_record_document(
-        _uncompiled_track_record(context) if track_record is None else track_record
+    compiled = (
+        uncompiled_track_record(run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW))
+        if track_record is None
+        else track_record_from_artifact(track_record)
     )
+    record = forecast_track_record_document(compiled)
     publisher.publish(
         {
             LATEST_ISSUED_FORECAST_FILE: encode_document(forecast),
@@ -103,12 +105,6 @@ def forecast_view_export(
             "uploaded_to_s3": MetadataValue.bool(publisher.uploads_to_s3),
         }
     )
-
-
-def _uncompiled_track_record(context: AssetExecutionContext) -> dict[str, Any]:
-    """Zero accumulated days, cut off at the export run's hour, as before the first issue."""
-    cutoff = track_record_cutoff(run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW))
-    return asdict(compile_forecast_track_record(cutoff, ()))
 
 
 forecast_view_export_job = define_asset_job(

@@ -23,13 +23,12 @@ from datetime import datetime
 
 from dagster import DagsterInstance
 
-from shiro_mlops.contracts.output_contracts import PREDICTION_COL
-from shiro_mlops.core.constants import DATETIME_COL, MAX_HORIZON_HOURS
+from shiro_mlops.core.constants import MAX_HORIZON_HOURS
 from shiro_mlops.data.issued_forecast import (
     ImportAtIssue,
     IssuedForecast,
-    IssuedForecastStep,
     SourceAtIssue,
+    issued_forecast_from_prediction,
 )
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
@@ -37,7 +36,6 @@ from shiro_mlops.ml_tasks.model_store import LoadedModel
 from shiro_mlops.ml_tasks.model_versions import ModelLoadError, ModelNotStoredError, ModelVersions
 from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
 from shiro_mlops.ml_tasks.runner import (
-    PredictionOutcome,
     TaskRuntime,
     predict_task,
 )
@@ -151,11 +149,13 @@ def _forecast_and_keep(
         )
     except TaskUnavailableError as error:
         return ForecastUnavailable(str(error))
-    forecast = _issued_forecast(
+    forecast = issued_forecast_from_prediction(
         issued_at,
-        prediction,
-        loaded,
+        load_anchor=prediction.load_anchor.to_pydatetime(),
+        status=prediction.mode,
+        model_sha256=loaded.sha256,
         mlflow_model_version=_mlflow_model_version_note(instance, loaded.sha256),
+        predictions=prediction.predictions,
         import_state=import_state,
     )
     if not store.insert(forecast):
@@ -202,32 +202,3 @@ def _mlflow_model_version_note(instance: DagsterInstance, loaded_sha256: str) ->
     if recorded is None or recorded.sha256 != loaded_sha256:
         return None
     return recorded.mlflow_model_version
-
-
-def _issued_forecast(
-    issued_at: datetime,
-    prediction: PredictionOutcome,
-    loaded: LoadedModel,
-    *,
-    mlflow_model_version: str | None,
-    import_state: ImportAtIssue | None,
-) -> IssuedForecast:
-    """Keep every step the model produced, unfiltered and without weather."""
-    return IssuedForecast(
-        issued_at=issued_at,
-        load_anchor=prediction.load_anchor.to_pydatetime(),
-        status=prediction.mode,
-        model_sha256=loaded.sha256,
-        mlflow_model_version=mlflow_model_version,
-        steps=tuple(
-            IssuedForecastStep(
-                target_hour=target_hour.to_pydatetime(), predicted_load_mw=float(load_mw)
-            )
-            for target_hour, load_mw in zip(
-                prediction.predictions[DATETIME_COL],
-                prediction.predictions[PREDICTION_COL],
-                strict=True,
-            )
-        ),
-        import_state=import_state,
-    )

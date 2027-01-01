@@ -478,7 +478,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ### 5.1 預報實績 `forecast_track_record`
 
-資產 `forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)）回傳 frozen dataclass `ForecastTrackRecord`（`data/forecast_track_record.py`），由 `io_manager` 以 `SHIRO-JSON-V1` 保存為 JSON 物件，下游的 `forecast_view_export` 以 input 讀取並投影為公開的預報實績 JSON（第 6 節）。累積天數未滿 7 時：
+資產 `forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)）回傳 `data/forecast_track_record.py` 的具名狀態：累積天數未滿 7 為 `InsufficientTrackRecord`（累積不足，`metrics` 為 `null`），滿 7 為帶誤差指標的 `ForecastTrackRecord`。滿 7 天卻無指標、未滿 7 天卻有指標，這兩種組合都建構不出來。`io_manager` 以 `SHIRO-JSON-V1` 保存為 JSON 物件；讀回與從未 materialize 時的空狀態（累積不足、0 天）由同一 module 的 `track_record_from_artifact` 與 `uncompiled_track_record` 負責。下游的 `forecast_view_export` 以 input 讀取並投影為公開的預報實績 JSON（第 6 節）。累積天數未滿 7 時：
 
 ```json
 {"cutoff": "2026-11-20T10:00:00", "accumulated_days": 3, "metrics": null}
@@ -542,7 +542,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 ```
 
 - `issued_at`（字串或 `null`）：預報時刻，即發布時刻。
-- `steps`（陣列）：只含目標小時晚於 `issued_at` 的步，依目標小時排序；每步 `target_hour`（字串）與 `predicted_load_mw`（MW）。負載起點落後 $k$ 小時時，目標小時不晚於發布時刻的前 $k$ 步不輸出，因此步數為 $168 - k$。
+- `steps`（陣列）：只含目標小時晚於 `issued_at` 的步，依目標小時排序；每步 `target_hour`（字串）與 `predicted_load_mw`（MW）。篩選由 `data/issued_forecast.py` 的 `IssuedForecast.forecast_steps` 負責。負載起點落後 $k$ 小時時，目標小時不晚於發布時刻的前 $k$ 步不輸出，因此步數為 $168 - k$。
 - 還沒有任何已發布預報時為 `{"issued_at": null, "steps": []}`。`issued_at` 為 `null` 時 `steps` 必為空，前端把 `issued_at` 為 `null` 卻帶有步的文件視為讀取失敗；反之不然，`issued_at` 有值時 `steps` 仍可為空，契約不保證步數下限。
 
 ### 6.2 預報實績 `forecast_track_record.json`

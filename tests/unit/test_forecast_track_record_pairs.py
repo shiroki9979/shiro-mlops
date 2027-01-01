@@ -57,6 +57,33 @@ def _pairs(repo: TimeSeriesRepository) -> list[tuple[datetime, datetime, int]]:
     ]
 
 
+def test_load_origin_behind_the_issue_time_pairs_only_hours_after_it(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """Load origin 08:00, issued 10:15: 09:00 and 10:00 are stored steps but not forecasts."""
+    issued_at = datetime(2026, 11, 19, 10, 15)
+    targets = [
+        datetime(2026, 11, 19, 9, 0),
+        datetime(2026, 11, 19, 10, 0),
+        datetime(2026, 11, 19, 11, 0),
+    ]
+    test_repo.issued_forecast_store.insert(
+        IssuedForecast(
+            issued_at=issued_at,
+            load_anchor=datetime(2026, 11, 19, 8, 0),
+            status="normal",
+            model_sha256="a" * 64,
+            mlflow_model_version=None,
+            steps=tuple(
+                IssuedForecastStep(target_hour=hour, predicted_load_mw=30000.0) for hour in targets
+            ),
+        )
+    )
+    _observe(test_repo, targets)
+
+    assert _pairs(test_repo) == [(issued_at, datetime(2026, 11, 19, 11, 0), 1)]
+
+
 def test_lead_time_rounds_up_from_the_issue_time_and_skips_hours_not_after_it(
     test_repo: TimeSeriesRepository,
 ) -> None:
