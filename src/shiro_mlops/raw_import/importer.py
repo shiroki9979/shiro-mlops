@@ -3,8 +3,10 @@
 One path serves the ordinary import, the rebuild and the second parse of unparseable objects.
 For each source it lists objects, reads and parses the ones the ledger lacks in fetch-time order,
 and commits their rows and ledger rows together, a few objects at a time. Whatever stops it, the
-committed objects stay usable and the next import goes on from them. The rules a source's state
-follows are in docs/reference/data-contracts.md.
+committed objects stay usable and the next import goes on from them. An object whose rows cannot
+be written, or that cannot be kept in the mirror, stops its own source there and no other; only a
+lost connection, which takes the import lock with it, ends the whole import. The rules a source's
+state follows are in docs/reference/data-contracts.md.
 """
 
 import logging
@@ -14,13 +16,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DBAPIError
 
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
 from shiro_mlops.raw_import.declarations import Locations
-from shiro_mlops.raw_import.examination import ExaminedObject, examine
-from shiro_mlops.raw_import.ingestion_tables import clear_ingestion_tables
+from shiro_mlops.raw_import.examination import ExaminedObject, examine, storable_text
+from shiro_mlops.raw_import.ingestion_tables import clear_ingestion_tables, holds_rows_of
 from shiro_mlops.raw_import.ledger import (
     ImportOutcome,
     RecordedObject,
@@ -33,6 +36,7 @@ from shiro_mlops.raw_import.lock import Deadline, import_lock
 from shiro_mlops.raw_import.object_sources import (
     ListedObject,
     ListingFailedError,
+    MirrorWriteError,
     ObjectSource,
     SourceUnreachableError,
     UnverifiedObjectError,
@@ -167,8 +171,8 @@ def import_raw_responses(
     ValueError
         ``priority`` names an unknown source; nothing was read or changed.
     RebuildRefusedError
-        ``rebuild`` was asked for and the objects cannot be listed, or there are none; nothing
-        was emptied.
+        ``rebuild`` was asked for and the objects cannot be listed, there are none, or a source
+        whose rows the database holds has none; nothing was emptied.
     """
     sources = _in_order(priority)
     deadline = Deadline.starting_now(time_limit, monotonic)
@@ -211,15 +215,26 @@ def _in_order(priority: Sequence[str]) -> list[Source]:
 
 
 def _empty_before_rebuild(
-    conn: Connection, objects: ObjectSource, sources: Iterable[Source], deadline: Deadline
+    conn: Connection, objects: ObjectSource, sources: Sequence[Source], deadline: Deadline
 ) -> None:
-    """Empty the ingestion tables once it is known that there is something to fill them from."""
+    """Empty the ingestion tables once it is known that every source's rows can be filled again."""
     try:
-        any_object = any([next(iter(objects.list_objects(s, None)), None) for s in sources])
+        without_objects = [
+            source.id
+            for source in sources
+            if next(iter(objects.list_objects(source, None)), None) is None
+        ]
     except SourceUnreachableError as error:
         raise RebuildRefusedError(f"nothing was emptied: {error}") from error
-    if not any_object:
+    if len(without_objects) == len(sources):
         raise RebuildRefusedError("nothing was emptied: there is no object to rebuild from")
+    with conn.begin():
+        lost = [source_id for source_id in without_objects if holds_rows_of(conn, source_id)]
+    if lost:
+        raise RebuildRefusedError(
+            "nothing was emptied: the database holds rows of sources that have no object to "
+            f"rebuild them from: {', '.join(lost)}"
+        )
     if deadline.passed():
         raise RebuildRefusedError("nothing was emptied: the time limit had already passed")
     with conn.begin():
@@ -245,6 +260,10 @@ class _TimeLimitReachedError(Exception):
     """The deadline passed; what was committed stays."""
 
 
+class _RowsNotWrittenError(Exception):
+    """One object's rows could not be written; the message holds no value and no SQL."""
+
+
 @dataclass
 class _Progress:
     """What one source's import has done so far.
@@ -260,6 +279,11 @@ class _Progress:
     unverified: int = 0
     coverage: Coverage | None = None
     failure: tuple[ImportErrorKind, str] | None = None
+
+    @property
+    def recorded(self) -> int:
+        """How many objects this import wrote to the ledger."""
+        return self.newly_imported + self.unparseable
 
     def count(self, committed: Iterable[ExaminedObject]) -> None:
         for item in committed:
@@ -330,6 +354,9 @@ class _Import:
                 else ImportErrorKind.READ_FAILED
             )
             progress.failure = (kind, str(error))
+        except (_RowsNotWrittenError, MirrorWriteError) as error:
+            progress.failure = (ImportErrorKind.WRITE_FAILED, storable_text(str(error)))
+            logger.warning("%s stopped: %s", source.id, progress.failure[1])
         return self._conclude(source, record, progress)
 
     def _listing_start(self, source: Source, watermark: datetime | None) -> str | None:
@@ -376,22 +403,51 @@ class _Import:
                 if len(examined) >= self.objects_per_transaction:
                     self._commit(examined, progress)
                     examined = []
-        except (_TimeLimitReachedError, SourceUnreachableError):
+        except (_TimeLimitReachedError, SourceUnreachableError, MirrorWriteError):
             self._commit(examined, progress)
             raise
         self._commit(examined, progress)
 
     def _commit(self, examined: list[ExaminedObject], progress: _Progress) -> None:
-        """Write the objects' rows and their ledger rows in one transaction."""
+        """Write the objects in one transaction or, if it fails, one by one up to the failing one."""
         if not examined:
             return
+        try:
+            self._write(examined)
+        # WHY-NOT(Exception): not SQLAlchemyError alone. What the driver cannot send, such as a NUL
+        # in a string, it rejects with a ValueError of its own.
+        except Exception as error:
+            if self._connection_lost(error):
+                raise
+            if len(examined) == 1:
+                raise _RowsNotWrittenError(
+                    f"cannot write the rows of {examined[0].listed.key}: {_described(error)}"
+                ) from error
+            for item in examined:
+                self._commit([item], progress)
+            return
+        progress.count(examined)
+
+    def _write(self, examined: list[ExaminedObject]) -> None:
+        """Write the objects' rows and their ledger rows in one transaction."""
         with self.conn.begin():
             for item in examined:
                 if item.write_rows is not None:
                     item.write_rows(self.conn)
             imported_at = self.ledger_clock.next()
             record_objects(self.conn, [item.ledger_entry(imported_at) for item in examined])
-        progress.count(examined)
+
+    def _connection_lost(self, error: Exception) -> bool:
+        """Whether the session holding the import lock is gone.
+
+        SQLAlchemy would reconnect at the next statement, and the import would go on writing
+        without the lock.
+        """
+        return (
+            self.conn.invalidated
+            or self.conn.closed
+            or (isinstance(error, DBAPIError) and error.connection_invalidated)
+        )
 
     def _stop_at_deadline(self) -> None:
         if self.deadline.passed():
@@ -456,9 +512,10 @@ class _Import:
                 last_full_comparison_at=now,
                 last_full_comparison_passed=comparison.passed,
             )
-        # WHY-NOT(progress.unverified): a damaged mirror copy left out offline ends up behind
-        # the watermark once a later object is imported, where no incremental listing looks again.
-        if progress.unverified:
+        # WHY-NOT(offline): the mirror cannot tell which objects it lacks, and a damaged copy is
+        # left out. Once a later object is recorded, either kind is behind the watermark, where
+        # no incremental listing looks again.
+        if self.objects.offline and (progress.recorded or progress.unverified):
             status = replace(status, last_full_comparison_passed=False)
         problem = self._problem(progress, comparison, status)
         if problem is None:
@@ -496,6 +553,13 @@ class _Import:
                 "incomplete; import with a full comparison"
             )
         return None
+
+
+def _described(error: Exception) -> str:
+    """The error's type and SQLSTATE; its text can quote the values it was given."""
+    state = getattr(error.orig, "pgcode", None) if isinstance(error, DBAPIError) else None
+    name = type(error).__name__
+    return name if state is None else f"{name}, SQLSTATE {state}"
 
 
 def _differs(recorded: RecordedObject, listed: ListedObject) -> bool:

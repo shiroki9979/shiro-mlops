@@ -7,6 +7,7 @@ from the raw responses alone.
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from shiro_mlops.raw_import.declarations import SOURCE_IMPORTS
 from shiro_mlops.raw_import.ledger import LEDGER_TABLE
 from shiro_mlops.raw_import.status import STATUS_TABLE
 
@@ -25,6 +26,18 @@ INGESTION_TABLES = (
 
 RAW_TABLES_A_REBUILD_KEEPS = frozenset({"raw_taipower_load"})
 """``raw_*`` tables that are not ingested: the hourly actual load is derived here (ADR-0008)."""
+
+
+def holds_rows_of(conn: Connection, source_id: str) -> bool:
+    """Whether any table the source is imported into holds a row of it."""
+    declared = SOURCE_IMPORTS[source_id]
+    of_source, params = "", {}
+    if declared.dataset_id is not None:
+        of_source, params = "WHERE dataset_id = :dataset_id", {"dataset_id": declared.dataset_id}
+    return any(
+        conn.execute(text(f"SELECT 1 FROM {table} {of_source} LIMIT 1"), params).first() is not None
+        for table in declared.tables
+    )
 
 
 def clear_ingestion_tables(conn: Connection) -> None:

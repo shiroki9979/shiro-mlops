@@ -13,22 +13,26 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.pipelines.run_start_import import import_before_reading
+from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.raw_import.lock import Deadline, import_lock
-from shiro_mlops.raw_import.object_sources import MirrorWriteError
 from shiro_mlops.raw_import.run_start import (
     ImportFailure,
     RunStartImport,
     import_at_run_start,
 )
 from shiro_mlops.raw_import.status import AttemptOutcome, ImportState, read_import_records
+from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.raw_import_objects import (
     FORECAST_089,
     OBSERVATIONS,
     REGIONS,
+    T0,
     UNITS,
     FakeObjects,
+    connection_lost_at_an_error,
     objects_holding,
     one_object_of_every_source,
+    refuse_rows,
 )
 from tests.run_start_imports import Waiting
 
@@ -180,16 +184,37 @@ def test_the_first_import_of_a_day_compares_everything_and_later_ones_only_the_r
     assert _listed_everything(objects)
 
 
-def test_a_full_comparison_that_did_not_pass_is_repeated_the_same_day(
-    sqlite_engine: Engine, objects: FakeObjects
+@pytest.mark.parametrize("unreadable", [False, True], ids=["changed", "unreadable"])
+@pytest.mark.parametrize(
+    ("source_id", "repeated"), [(OBSERVATIONS, True), (UNITS, False)], ids=["read", "not read"]
+)
+def test_a_full_comparison_that_did_not_pass_is_repeated_the_same_day_for_the_reads_alone(
+    sqlite_engine: Engine,
+    objects: FakeObjects,
+    source_id: str,
+    repeated: bool,
+    unreadable: bool,
 ) -> None:
-    [first, *_] = one_object_of_every_source()
-    objects.failing_reads.add(first.key)
+    """A source the operation does not read waits for the next day's comparison."""
+    if unreadable:
+        [failing] = [key for key in objects.objects if key.startswith(f"source={source_id}/")]
+        objects.failing_reads.add(failing)
+    else:
+        import_raw_responses(
+            sqlite_engine,
+            objects,
+            locations=settings.cwa_locations,
+            clock=lambda: NOW - timedelta(days=1),
+        )
+        objects.overwrite(source_id)
     _import(sqlite_engine, objects)
-    objects.failing_reads.clear()
+    assert _listed_everything(objects)
 
     _import(sqlite_engine, objects, now=NOW + timedelta(hours=1))
+    assert _listed_everything(objects) is repeated
 
+    tomorrow = NOW + timedelta(days=1)
+    _import(sqlite_engine, objects, day=tomorrow.date(), now=tomorrow)
     assert _listed_everything(objects)
 
 
@@ -249,18 +274,78 @@ def test_a_missing_key_fails_the_import_without_failing_the_caller(
     assert "DATA_AWS_ACCESS_KEY_ID" in imported.unverified()[0].detail
 
 
-def test_an_import_that_cannot_keep_its_objects_is_a_failure_not_an_exception(
-    sqlite_engine: Engine, objects: FakeObjects
+def _another(objects: FakeObjects, source_id: str) -> RawResponseObject:
+    """One more object of the source, an hour after the first."""
+    added = next(
+        obj
+        for obj in one_object_of_every_source(T0 + timedelta(hours=1))
+        if obj.metadata.source == source_id
+    )
+    objects.add(added)
+    return added
+
+
+def _refuse(
+    patch: pytest.MonkeyPatch, objects: FakeObjects, refused: RawResponseObject, how: str
 ) -> None:
-    def disk_full(listed: object) -> None:
-        raise MirrorWriteError("cannot keep the object in the mirror")
+    """Let the object be read but not written: by the database, its driver or the mirror."""
+    if how == "mirror":
+        objects.unkeepable.add(refused.key)
+        return
+    nul = ValueError("A string literal cannot contain NUL (0x00) characters.")
+    refuse_rows(patch, refused, nul if how == "driver" else None)
 
-    objects.before_read = disk_full
 
-    imported = _import(sqlite_engine, objects)
+@pytest.mark.parametrize("how", ["database", "driver", "mirror"])
+def test_a_write_failure_in_a_source_read_is_inconsistent_and_not_tried_again(
+    sqlite_engine: Engine, objects: FakeObjects, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    refused = _another(objects, OBSERVATIONS)
+    _refuse(monkeypatch, objects, refused, how)
+    waiting = Waiting()
+
+    imported = _import(sqlite_engine, objects, waiting)
+
+    assert [a.outcome for a in imported.attempts] == [AttemptOutcome.COMPLETED]
+    assert waiting.waits == []
+    [unverified] = imported.unverified()
+    assert (unverified.source_id, unverified.failure) == (OBSERVATIONS, ImportFailure.INCONSISTENT)
+    assert "write_failed" in unverified.detail and refused.key in unverified.detail
+
+
+def test_a_database_lost_while_writing_fails_the_import_without_failing_the_caller(
+    sqlite_engine: Engine, objects: FakeObjects, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _import(sqlite_engine, objects)
+    before = read_import_records(sqlite_engine)
+    refuse_rows(monkeypatch, _another(objects, REGIONS))
+    _another(objects, OBSERVATIONS)
+
+    with connection_lost_at_an_error(sqlite_engine):
+        imported = _import(sqlite_engine, objects)
 
     assert [a.outcome for a in imported.attempts] == [AttemptOutcome.FAILED]
     assert {u.failure for u in imported.unverified()} == {ImportFailure.IMPORT_FAILED}
+    assert imported.records == before
+
+
+@pytest.mark.parametrize("how", ["database", "driver", "mirror"])
+def test_a_write_failure_in_a_source_not_read_leaves_the_reads_verified(
+    sqlite_engine: Engine, objects: FakeObjects, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    _import(sqlite_engine, objects)
+    refused = _another(objects, UNITS)
+    _refuse(monkeypatch, objects, refused, how)
+    waiting = Waiting()
+
+    imported = _import(sqlite_engine, objects, waiting)
+
+    assert imported.outcome is AttemptOutcome.COMPLETED
+    assert imported.unverified() == ()
+    assert waiting.waits == []
+    [unread] = imported.unverified([UNITS])
+    assert unread.failure is ImportFailure.INCONSISTENT
+    assert "write_failed" in unread.detail and refused.key in unread.detail
 
 
 def test_the_mirror_directory_can_be_the_callers(

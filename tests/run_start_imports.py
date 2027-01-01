@@ -12,9 +12,15 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.config import settings
 from shiro_mlops.pipelines import run_start_import
 from shiro_mlops.raw_import.importer import import_raw_responses
-from shiro_mlops.raw_import.object_sources import MirrorWriteError
 from shiro_mlops.raw_import.run_start import import_at_run_start
-from tests.raw_import_objects import LOCATIONS, SOURCES, T0, FakeObjects, supply_demand
+from tests.raw_import_objects import (
+    LOCATIONS,
+    SOURCES,
+    T0,
+    FakeObjects,
+    one_object_of_every_source,
+    refuse_rows,
+)
 
 NOT_VERIFIED = ("unreachable", "inconsistent")
 """The two ways a source fails; an operation reacts to both alike and names them apart."""
@@ -44,25 +50,31 @@ class ImportingStack:
     objects: FakeObjects = field(default_factory=FakeObjects)
     waiting: Waiting = field(default_factory=Waiting)
     calls: list[dict[str, Any]] = field(default_factory=list)
+    runnable: bool = True
 
     def __call__(self, engine: Engine, **options: Any) -> Any:
         self.calls.append(options)
         return import_at_run_start(
             engine,
-            objects=self.objects,
+            objects=self.objects if self.runnable else None,
             sleep=self.waiting.sleep,
             monotonic=self.waiting.monotonic,
             **options,
         )
 
     def break_down(self) -> None:
-        """Make the next imports unable to run, as with a full disk under the mirror."""
+        """Make the next imports unable to run: they look for S3, whose key no test sets."""
+        self.runnable = False
 
-        def disk_full(listed: object) -> None:
-            raise MirrorWriteError("cannot keep the object in the mirror")
-
-        self.objects.add(supply_demand(T0 + timedelta(days=1)))
-        self.objects.before_read = disk_full
+    def refuse(self, patch: pytest.MonkeyPatch, source_id: str) -> None:
+        """Give the source one more object, whose rows the database refuses."""
+        [refused] = [
+            obj
+            for obj in one_object_of_every_source(T0 + timedelta(minutes=30))
+            if obj.metadata.source == source_id
+        ]
+        self.objects.add(refused)
+        refuse_rows(patch, refused)
 
     def fail(self, engine: Engine, source_id: str, how: str) -> None:
         """Make the next imports leave ``source_id`` in the state ``how`` names."""

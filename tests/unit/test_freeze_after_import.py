@@ -168,13 +168,47 @@ def test_an_import_that_cannot_run_is_refused_and_marked_as_such_by_the_flag(
     stack.break_down()
 
     assert main([]) == 1
-    assert "import_failed (cannot keep the object in the mirror)" in capsys.readouterr().err
+    assert "import_failed (" in (printed := capsys.readouterr().err)
+    assert "DATA_AWS_ACCESS_KEY_ID" in printed
     assert _files(checkout) == []
 
     assert main(["--allow-unverified"]) == 0
     assert read_freeze_manifest(_frozen(checkout)).unverified_sources == dict.fromkeys(
         FROZEN_SOURCES, "import_failed"
     )
+
+
+@pytest.mark.parametrize("how", ["database", "mirror"])
+def test_a_source_read_that_cannot_be_written_is_refused_and_marked_inconsistent_by_the_flag(
+    checkout: Path,
+    stack: ImportingStack,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if how == "database":
+        stack.refuse(monkeypatch, REGIONS)
+    else:
+        stack.objects.unkeepable = {key for key in stack.objects.objects if REGIONS in key}
+
+    assert main([]) == 1
+    [unverified] = [line for line in capsys.readouterr().err.splitlines() if line.startswith("- ")]
+    assert unverified.startswith(f"- {REGIONS}: inconsistent (write_failed: ")
+    assert _files(checkout) == []
+
+    assert main(["--allow-unverified"]) == 0
+    assert read_freeze_manifest(_frozen(checkout)).unverified_sources == {REGIONS: "inconsistent"}
+
+
+@pytest.mark.parametrize("source_id", [SUPPLY_DEMAND, UNITS])
+def test_a_source_not_read_that_cannot_be_written_never_blocks_or_marks_the_freeze(
+    checkout: Path, stack: ImportingStack, monkeypatch: pytest.MonkeyPatch, source_id: str
+) -> None:
+    stack.refuse(monkeypatch, source_id)
+
+    assert main([]) == 0
+
+    assert read_freeze_manifest(_frozen(checkout)).unverified_sources == {}
 
 
 def test_the_mirror_is_the_main_checkouts_even_from_a_linked_worktree(

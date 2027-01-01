@@ -1,7 +1,7 @@
 # 研究空間（`lab/`）介面與報告契約
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -13,7 +13,7 @@
 
 **凍結指令**：`uv run python -m shiro_mlops.freeze [--allow-unverified]`。
 
-- **開頭先匯入**：已啟用匯入的 stack（[資料契約 §9.6](data-contracts.md#96-設定與進入點)）先匯入原始回應，再凍結。它經由排程操作共用的 run 開頭匯入（`shiro_mlops.raw_import.run_start`），同一把鎖，連不到時同樣短暫重試；沒有期限，等匯入做完。當天還沒有通過全量比對時做一次全量比對，日期取開始匯入時的台灣日期。鏡像寫在主 checkout 的 `DATA_DIR/raw-responses`。匯入只更新擷取資料，不推算逐時負載：剛補進來的區域供需快照，要等下一次 `hourly_actual_load_job` 才反映到 `raw_taipower_load`。
+- **開頭先匯入**：已啟用匯入的 stack（[資料契約 §9.6](data-contracts.md#96-設定與進入點)）先匯入原始回應，再凍結。它經由排程操作共用的 run 開頭匯入（`shiro_mlops.raw_import.run_start`），同一把鎖，連不到時同樣短暫重試；沒有期限，等匯入做完。全量比對依[每日全量比對](dagster-schedules.md#run-開頭的匯入)的規則，日期取開始匯入時的台灣日期，讀的來源是下一項的 `FROZEN_SOURCES`。鏡像寫在主 checkout 的 `DATA_DIR/raw-responses`。匯入只更新擷取資料，不推算逐時負載：剛補進來的區域供需快照，要等下一次 `hourly_actual_load_job` 才反映到 `raw_taipower_load`。
 - **未驗證時拒絕**：只看凍結讀的來源（`FROZEN_SOURCES`）：台電區域供需、氣象署觀測與兩種氣象署預報。任一未驗證時以結束碼 1 結束，不寫任何檔案，訊息列出未驗證的來源、各自的狀態與強制用的旗標。全台供需快照與機組發電的狀態不影響凍結。
 - **強制凍結**：帶 `--allow-unverified` 時以已提交的資料凍結，清單以 `unverified_sources` 標明，並在 stderr 印出一行警告。以它訓練的模型交付包不得交付（[ML 任務設定 §10.1](ml-tasks.md#101-指令python--m-shiro_mlopshandoff)）。來源都已驗證時，帶不帶旗標結果相同。
 - **未啟用匯入**：不匯入、不拒絕，清單不標未驗證。資料庫卻有匯入狀態的列時，表示這個 stack 會匯入，只是執行的目錄沒有它的設定，所以在 stderr 印出一行警告，仍照常凍結。設定取自執行目錄的 `.env`：在連結工作樹執行時，要有和主 checkout 相同的設定。
@@ -44,7 +44,7 @@
 | `sha256` | 凍結檔的 SHA-256，凍結資料的身分 |
 | `excluded_tables` | 不凍結的資料表 |
 | `excluded_columns` | 凍結資料表中以 NULL 表示的欄位，`{表: [欄位]}` |
-| `unverified_sources` | 選填，只有未驗證的凍結才有：`{來源識別碼: 狀態}`。狀態為 `unreachable`、`inconsistent`，或 `import_failed`（匯入無法執行，例如缺 key 或鏡像寫不進去）。沒有這個鍵的清單視為已驗證，包括加入它之前的清單 |
+| `unverified_sources` | 選填，只有未驗證的凍結才有：`{來源識別碼: 狀態}`。狀態為 `unreachable`、`inconsistent`，或 `import_failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。沒有這個鍵的清單視為已驗證，包括加入它之前的清單 |
 
 `open_freeze`、回測與其他讀法不看 `unverified_sources`，未驗證的凍結照常可讀。
 

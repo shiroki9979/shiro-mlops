@@ -21,6 +21,7 @@ from shiro_mlops.raw_responses.objects import ObjectMetadata, object_key
 from shiro_mlops.raw_responses.sources import Source
 
 # SYNC(src/shiro_mlops/raw_responses/objects.py): _KEY_TIME_FORMAT, the fetch time a key states.
+# Restated, not shared: it is private there, and making it public would change the fetch Lambda's zip.
 _KEY_TIME_FORMAT = "%Y%m%dT%H%M%S.%fZ"
 _LONGEST_TEXT = 500
 
@@ -116,7 +117,7 @@ def _parsed(
     declaration = SOURCE_IMPORTS[source.id]
     try:
         rows = declaration.parse(raw, times, locations)
-        warnings = tuple(_storable(warning) for warning in declaration.warnings(rows))
+        warnings = tuple(storable_text(warning) for warning in declaration.warnings(rows))
     # WHY-NOT(Exception): not the parsers' own types. The response is outside data, and one no
     # parser foresaw must be recorded and passed over, or it would stop every later import at the
     # same object. Writing the rows is not covered.
@@ -141,10 +142,10 @@ def _unparseable(
     slot: datetime | None,
     reason: str,
 ) -> ExaminedObject:
-    return ExaminedObject(listed, source.id, fetched_at, slot, None, _storable(reason), ())
+    return ExaminedObject(listed, source.id, fetched_at, slot, None, storable_text(reason), ())
 
 
-def _storable(text: str) -> str:
+def storable_text(text: str) -> str:
     """Bound text quoted from a response, and drop the NUL PostgreSQL cannot store."""
     printable = text.replace("\0", "\\0")
     return printable if len(printable) <= _LONGEST_TEXT else f"{printable[:_LONGEST_TEXT]}…"

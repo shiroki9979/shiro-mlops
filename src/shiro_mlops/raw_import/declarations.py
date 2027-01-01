@@ -1,8 +1,9 @@
 """What differs between the sources of one import: parsing, storing and what counts as a warning.
 
 Every source goes through the same import (``shiro_mlops.raw_import.importer``). Its declaration
-turns an object's bytes into rows, writes them through the store's conditional upsert, and names
-what a partly complete response lacked. The slot and fetch time come from the object's metadata.
+turns an object's bytes into rows, writes them through the store's conditional upsert, names the
+tables they go into, and names what a partly complete response lacked. The slot and fetch time
+come from the object's metadata.
 Whole responses are not stored again: ``raw_payload`` is left empty except on regional rows,
 which hold only their own source fields.
 """
@@ -74,12 +75,15 @@ class SourceImport(Generic[Rows]):
     """One source's part of the import.
 
     ``parse`` raises when the response gives no row at all. ``write`` stores what it returned,
-    inside the caller's transaction, as fetched at the given time.
+    inside the caller's transaction, as fetched at the given time, into ``tables`` and no other.
+    ``dataset_id`` tells its rows apart where sources share their tables.
     """
 
     parse: Callable[[bytes, ResponseTimes, Locations], Rows]
     write: Callable[[Connection, Rows, datetime], object]
     warnings: Callable[[Rows], tuple[str, ...]]
+    tables: tuple[str, ...]
+    dataset_id: str | None = None
 
 
 def _parse_supply_demand(
@@ -151,6 +155,8 @@ def _forecast_import(dataset_id: str) -> SourceImport[CWAForecastRelease]:
         warnings=lambda release: tuple(
             f"missing township {geocode}" for geocode in release.missing_geocodes
         ),
+        tables=("raw_cwa_forecast_release", "raw_cwa_township_forecast"),
+        dataset_id=dataset_id,
     )
 
 
@@ -160,13 +166,22 @@ def _skipped(rows: RegionalSupplyDemandRows | TaipowerUnitGenerationBatch) -> tu
 
 SOURCE_IMPORTS: dict[str, SourceImport[Any]] = {
     "taipower_supply_demand": SourceImport(
-        parse=_parse_supply_demand, write=_write_supply_demand, warnings=lambda _: ()
+        parse=_parse_supply_demand,
+        write=_write_supply_demand,
+        warnings=lambda _: (),
+        tables=("raw_taipower_supply_demand_snapshot",),
     ),
     "taipower_regional_supply_demand": SourceImport(
-        parse=_parse_regions, write=_write_regions, warnings=_skipped
+        parse=_parse_regions,
+        write=_write_regions,
+        warnings=_skipped,
+        tables=("raw_taipower_regional_supply_demand_snapshot",),
     ),
     "taipower_unit_generation": SourceImport(
-        parse=_parse_units, write=_write_units, warnings=_skipped
+        parse=_parse_units,
+        write=_write_units,
+        warnings=_skipped,
+        tables=("raw_taipower_unit_generation_batch", "raw_taipower_unit_generation_snapshot"),
     ),
     "cwa_observation": SourceImport(
         parse=_parse_observations,
@@ -174,6 +189,7 @@ SOURCE_IMPORTS: dict[str, SourceImport[Any]] = {
         warnings=lambda batch: tuple(
             f"missing station {station_id}" for station_id in batch.missing_station_ids
         ),
+        tables=("raw_cwa_observation_batch", "raw_cwa_station_observation"),
     ),
     "cwa_forecast_f_d0047_089": _forecast_import("F-D0047-089"),
     "cwa_forecast_f_d0047_091": _forecast_import("F-D0047-091"),

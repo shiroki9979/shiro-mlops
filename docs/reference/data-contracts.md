@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -399,7 +399,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
   - `source_id` (VARCHAR(64), NOT NULL)：來源識別碼。
   - `state` (VARCHAR(16), NOT NULL)：`verified`、`unreachable` 或 `inconsistent`，定義見下表；資料庫以 CHECK 約束。
   - `last_verified_at` (TIMESTAMPTZ)：最近一次判為已驗證的時刻；之後未驗證時保留。
-  - `last_full_comparison_at` (TIMESTAMPTZ)、`last_full_comparison_passed` (BOOLEAN)：最近一次列完整個前綴的全量比對的時刻與結果。清單沒有列完或離線時不更新；只有離線匯入略過損壞的鏡像檔案時，結果改記為未通過（§9.1）。
+  - `last_full_comparison_at` (TIMESTAMPTZ)、`last_full_comparison_passed` (BOOLEAN)：最近一次列完整個前綴的全量比對的時刻與結果。清單沒有列完或離線時不更新；只有離線匯入記進了任何物件，或略過損壞的鏡像檔案時，結果改記為未通過（§9.1）。
   - `last_error_at` (TIMESTAMPTZ)、`last_error_kind` (VARCHAR(32))、`last_error_message` (TEXT)：最近一次未驗證的時刻、種類與訊息；之後驗證通過時保留，所以要連同時刻一起看。訊息不含金鑰、帳號資訊與資料庫密碼。
   - `unparseable_count` (BIGINT, NOT NULL)：帳本裡該來源無法解析的物件總數。
   - **Constraint**: `PRIMARY KEY (source_id)`。
@@ -408,10 +408,10 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | :--- | :--- | :--- |
 | 已驗證 `verified` | 這次列出的每個 key 都在帳本裡、ETag 與大小相同，而且最近一次全量比對通過 | 不更新 |
 | 連不到 `unreachable` | 列不出清單、下載不到物件，或以離線模式執行 | `listing_failed`、`read_failed`、`offline` |
-| 不一致 `inconsistent` | 因期限中止而沒有處理完、同一個 key 的 ETag 或大小與帳本不同，或最近一次全量比對沒有通過或不曾完成 | `time_limit`、`object_changed`、`full_comparison_not_passed` |
+| 不一致 `inconsistent` | 因期限中止而沒有處理完（包括還沒輪到、連清單都沒列的來源）、有物件寫不進資料庫或鏡像（§9.2）、同一個 key 的 ETag 或大小與帳本不同，或最近一次全量比對沒有通過或不曾完成 | `time_limit`、`write_failed`、`object_changed`、`full_comparison_not_passed` |
 
 - **還沒有紀錄**：來源沒有列時代表從未完成過一次匯入。`read_import_records` 對來源清單上的每個來源各回傳一筆 `SourceImportRecord`，沒有列時 `status` 為 `None`，不代填任何狀態。對外輸出的狀態一律取自 `SourceImportRecord.state`，沒有列時為 `never_imported`：監控報告、`GET /data/status`、run metadata 與 `issued_forecast.import_state` 用同一種寫法。
-- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、鏡像寫不進去或資料庫出錯）。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`issued_forecast.import_state` 與監控報告另記它。
+- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。單一來源的物件寫不進去不算 `failed`：它是該來源的 `inconsistent`，其餘來源照常處理。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`issued_forecast.import_state` 與監控報告另記它。
 - **匯入水位**：`SourceImportRecord.watermark` 是帳本裡該來源最晚的抓取時刻，讀取時由帳本算出，不另存；帳本沒有該來源時為 `None`。
 - **不影響狀態的情形**：無法解析的物件在帳本裡有著落，不擋驗證。全量比對發現帳本有、清單沒有的 key 時，只列在回報裡。
 
@@ -565,7 +565,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ## 7. 外部資料原始回應（`shiro_mlops.raw_responses`）
 
-[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫、boto3／botocore 與頂層的 `shiro_mlops`（只取 `__version__`），不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式只負責抓取與寫入，在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行。讀取這些物件並匯入資料庫的程式在另一個子套件，見 §8。
+[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫、boto3／botocore 與頂層的 `shiro_mlops`（只取 `__version__`），不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式只負責抓取與寫入，在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行。讀取這些物件並匯入資料庫的程式在另一個子套件，見 [§9](#9-原始回應的匯入shiro_mlopsraw_import)。
 
 ### 7.1 來源清單 `src/shiro_mlops/raw_responses/sources.json`
 
@@ -686,8 +686,8 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 只列出來源清單上六個來源的前綴。離線要明確指定，連不到 S3 時不會自動退回。
 
 - **本機目錄**：`Settings.raw_responses_dir`，即 `DATA_DIR/raw-responses`，格式同 §7.5。目錄不存在時視為連不到；目錄在而來源的前綴不在時，視為該來源沒有物件。
-- **鏡像**：從 S3 下載的物件連同中繼資料存進同一個目錄。讀物件時先讀鏡像，解壓後的 SHA-256 等於中繼資料所記，且檔案的 MD5 等於清單的 ETag，才採用；任一不符或缺少時從 S3 下載並覆寫鏡像。內容相同時不重寫。鏡像寫不進去時匯入中止，已提交的部分保留。
-- **離線時的鏡像**：沒有清單可比對，只驗 SHA-256。不符的檔案不匯入也不記帳，數量寫進錯誤訊息；它在 S3 上可能是好的，所以該來源的最近一次全量比對改記為未通過，之後以全量比對補上才回到已驗證。
+- **鏡像**：從 S3 下載的物件連同中繼資料存進同一個目錄。讀物件時先讀鏡像，解壓後的 SHA-256 等於中繼資料所記，且檔案的 MD5 等於清單的 ETag，才採用；任一不符或缺少時從 S3 下載並覆寫鏡像。內容相同時不重寫。鏡像寫不進去時，該來源停在這個物件，記為不一致（`write_failed`，§9.2），其餘來源照常匯入。
+- **離線時的鏡像**：沒有清單可比對，只驗 SHA-256。不符的檔案不匯入也不記帳，數量寫進錯誤訊息；它在 S3 上可能是好的。鏡像缺了哪些檔案則無從得知。兩者都可能比匯入水位往前回看的範圍還早，增量列出不會再看到，所以離線匯入記進了任何物件（匯入水位可能因此前進）或略過損壞檔案的來源，最近一次全量比對改記為未通過，之後以全量比對補上才回到已驗證。
 
 ### 9.2 匯入一個物件
 
@@ -697,7 +697,10 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 - **格式檢查結果不影響匯入**：`format-check` 為 `mismatch` 的物件照樣解析，以解析結果為準。
 - **無法解析**：key 不是該來源會寫出的格式（不下載）；中繼資料缺漏、不合法，或與 key 的來源、抓取時刻不一致；解壓失敗；內容的 SHA-256 不符；解析拋出任何例外；沒有任何設定中的測站或鄉鎮。原因記進帳本。
 - **已入庫但有警告**：氣象署缺測站（`missing station <編號>`）或鄉鎮（`missing township <代碼>`），區域供需或機組的個別列被略過（`skipped row <列號>: <原因>`）。
-- **寫入資料庫失敗**不算無法解析，這次匯入直接失敗，該交易的物件都不記帳。
+- **寫入失敗**不算無法解析，也不略過：物件的資料列寫不進資料庫（例如值超過欄位長度，或含有 PostgreSQL 存不了的 NUL 字元），或下載後存不進鏡像時，該來源停在這個物件，它與之後的物件都不記帳，下一次匯入從它重試。
+  - 同一批裡排在它之前的物件照常提交：整批寫入失敗後改為逐一提交，直到失敗的那一個。
+  - 該來源記為不一致，種類為 `write_failed`。訊息指出物件 key；資料庫錯誤另附例外型別與 SQLSTATE，不含寫入的值與 SQL。其餘來源照常匯入。手動執行時結束碼為 1。
+  - 資料庫斷線例外：匯入鎖隨連線失去，所以整個匯入立刻失敗，不再寫入任何資料或狀態。
 - **測站與鄉鎮清單改變後要重建**：氣象署以匯入當下的 `settings.cwa_locations` 解析。清單改變後，已入庫的物件不會自動重新解析；要讓新的測站或鄉鎮有歷史資料，須重建（§9.4）。
 
 ### 9.3 順序、交易、鎖與期限
@@ -712,7 +715,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 清空 §3.13 的資料表，再走同一條流程從空帳本匯入。只在明確要求時清空；清空在取得鎖之後以單一交易進行。中斷後以一般的匯入接著做即可補齊資料；因為中斷的那次沒有通過全量比對，要再做一次全量比對才會回到已驗證。
 
-清空之前先確認補得回來：任一來源列不出清單、六個來源都沒有物件，或期限已過時，拒絕重建（`RebuildRefusedError`），不清空任何表。
+清空之前先確認補得回來。下列任一情形拒絕重建（`RebuildRefusedError`），不清空任何表：任一來源列不出清單；六個來源都沒有物件；有來源沒有物件，資料庫卻還有它的列（訊息指出是哪些來源，例如回填漏掉的）；期限已過。兩個鄉鎮預報來源共用資料表，以 `dataset_id` 分辨。沒有物件也沒有列的來源不妨礙重建。
 
 重建後，匯入寫入的列沒有完整回應（§3 Payload 契約），歷史回填須先完成。
 

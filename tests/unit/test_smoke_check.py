@@ -4,7 +4,7 @@ import gc
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -43,6 +43,7 @@ from shiro_mlops.pipelines.smoke_check import (
     running_schedule_names,
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
+from shiro_mlops.raw_import.run_start import import_at_run_start
 from shiro_mlops.raw_import.status import ImportState, ImportStatus
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from tests.conftest import TEST_MIN_LOAD_HOURS
@@ -57,7 +58,15 @@ from tests.helpers import (
     write_derived_load,
 )
 from tests.import_states import EVERY_STATE, import_status, record_states
-from tests.raw_import_objects import OBSERVATIONS, SOURCES
+from tests.raw_import_objects import (
+    OBSERVATIONS,
+    SOURCES,
+    T0,
+    UNITS,
+    objects_holding,
+    one_object_of_every_source,
+    refuse_rows,
+)
 
 # 監控與發布排程的 tick 讀 DATA_DIR 下的模型目錄；隔離後主機上的 data/models 不會影響判定。
 pytestmark = pytest.mark.usefixtures("isolated_models_dir")
@@ -448,6 +457,35 @@ def test_an_unverified_source_waits_so_only_require_ready_fails(
 
     assert exit_code(results, require_ready=False) == 0
     assert exit_code(results, require_ready=True) == 1
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+def test_a_source_whose_rows_cannot_be_written_waits(
+    test_repo: TimeSeriesRepository, dagster_instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An import that keeps failing must not leave every source looking verified."""
+    objects = one_object_of_every_source()
+    import_at_run_start(
+        test_repo.engine,
+        reads=[OBSERVATIONS],
+        full_comparison_day=None,
+        objects=objects_holding(objects),
+    )
+    later = one_object_of_every_source(T0 + timedelta(minutes=10))
+    [refused] = [obj for obj in later if obj.metadata.source == UNITS]
+    refuse_rows(monkeypatch, refused)
+    import_at_run_start(
+        test_repo.engine,
+        reads=[OBSERVATIONS],
+        full_comparison_day=None,
+        objects=objects_holding([*objects, *later]),
+    )
+
+    results = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
+
+    [waiting] = [result for result in results if result.status is not CheckStatus.PASS]
+    assert (waiting.name, waiting.status) == (f"import {UNITS}", CheckStatus.WAIT)
+    assert "inconsistent" in waiting.detail and "last error write_failed" in waiting.detail
 
 
 def test_a_stack_that_does_not_import_passes_with_one_line(

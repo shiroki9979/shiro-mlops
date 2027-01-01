@@ -1,7 +1,7 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -41,7 +41,7 @@
 
 ## run 開頭的匯入
 
-匯入啟用時（S3 匯入模式，`Settings.raw_import_enabled`），直接讀擷取資料的五種操作在讀任何擷取資料之前先匯入一次（[ADR-0021 §2.4–§2.5](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)），不分排程、手動或重新執行。沒有獨立的匯入排程。**未啟用時不匯入、不建立 S3 client，行為、run metadata 與輸出都不變。**
+匯入啟用時（S3 匯入模式，`Settings.raw_import_enabled`），直接讀擷取資料的五種操作在讀任何擷取資料之前先匯入一次（[ADR-0021 §2.4–§2.5](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#24-匯入與驗證)），不分排程、手動或重新執行。唯一的例外是單獨重新執行 `{task_id}__model`，它不另外匯入（見下方「不匯入的 run」）。沒有獨立的匯入排程。**未啟用時不匯入、不建立 S3 client，行為、run metadata 與輸出都不變。**
 
 | 操作 | 讀的來源（識別碼見[資料契約 §7.1](data-contracts.md#71-來源清單-srcshiro_mlopsraw_responsessourcesjson)） | 每日全量比對 | 期限 | 讀的來源未驗證時 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -55,15 +55,15 @@
 - **匯入涵蓋全部六個來源**，操作讀的來源先處理；操作只看自己讀的來源決定反應。
 - **共用入口**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start`；Dagster 這一側的包裝是 `pipelines/run_start_import.py` 的 `import_before_reading`。各操作不直接呼叫匯入函式。凍結資料的指令不在 Dagster 裡執行，直接呼叫 `import_at_run_start`（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy)）。
 - **重試**：讀的來源有任何一個連不到時，依序等待 10、20、40 秒再匯入，第一次之後最多三次；重試中恢復即視為已驗證。交付包評估在重試與 metadata 裡，除了任務讀的來源也計入交付包宣告的輸入；能不能進閘門只看候選與對手宣告的輸入。讀不出宣告的交付包以任務讀的來源計，由可服務檢查記錄原因。不一致、拿不到鎖與匯入無法執行都不重試。剩下的期限不夠下一次等待時不再等。
-- **每日全量比對**：任一來源沒有全量比對的紀錄、最近一次早於 run 的 as_of 所在的台灣日期，或最近一次沒有通過時，這次匯入列出全部物件。因此每天第一個非發布的匯入會做，不綁定某一種操作；沒有通過時下一次匯入再做，不等到隔天。判斷在取得匯入鎖之後才做，同時啟動的 run 只有第一個會做。發布有期限，從不要求。
-- **未驗證的四種原因**：各操作對它們的反應相同，在 metadata、log 與訊息裡分開標示。前兩種就是該來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)）；後兩種表示這次匯入沒有判定完每個來源，還沒判定的來源持久化的狀態不變，操作讀的來源一律視為未驗證。只看狀態分不出這種情形，所以已發布預報的 `import_state` 與監控報告另以結局（`outcome`、`import_outcome`）標明這次匯入有沒有做完（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)）。
+- **每日全量比對**：任一來源沒有全量比對的紀錄，或最近一次早於 run 的 as_of 所在的台灣日期時，這次匯入列出全部物件。因此每天第一個非發布的匯入會做，不綁定某一種操作。當天已做過而沒有通過時，只有操作讀的來源會讓下一次匯入再做，因為它在通過之前都擋著這個操作；操作不讀的來源等到隔天。判斷在取得匯入鎖之後才做，同時啟動的 run 只有第一個會做。發布有期限，從不要求。
+- **未驗證的四種原因**：各操作對它們的反應相同，在 metadata、log 與訊息裡分開標示。前兩種就是該來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)），只影響讀它的操作；後兩種表示這次匯入沒有判定完每個來源，還沒判定的來源持久化的狀態不變，操作讀的來源一律視為未驗證。只看狀態分不出這種情形，所以已發布預報的 `import_state` 與監控報告另以結局（`outcome`、`import_outcome`）標明這次匯入有沒有做完（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)）。
 
   | 標示 | 情形 |
   | :--- | :--- |
   | `unreachable`（連不到） | 列不出清單或讀不到物件 |
-  | `inconsistent`（不一致） | 期限到了還沒處理完、物件與帳本不同，或全量比對沒有通過 |
+  | `inconsistent`（不一致） | 期限到了還沒處理完（包括還沒輪到的來源）、有物件寫不進資料庫或鏡像（`write_failed`）、物件與帳本不同，或全量比對沒有通過 |
   | `lock_not_acquired` | 期限內拿不到匯入鎖；只有設期限的發布會遇到 |
-  | `import_failed` | 匯入無法執行：缺資料層的 key、鏡像寫不進去，或匯入時資料庫出錯。資料庫隨後仍可用時，操作照上表反應；仍不可用時 run 以錯誤結束 |
+  | `import_failed` | 匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯。資料庫隨後仍可用時，操作照上表反應；仍不可用時 run 以錯誤結束 |
 
 - **run metadata**：`raw_import_result`（`verified`，或讀的來源中未驗證者與原因）、`raw_import_attempt_count`、`raw_import_attempts`（逐次的結局、是否列出全部物件、未驗證的來源與狀態）、`raw_import_sources`（六個來源各自的狀態、最後驗證時刻、最後錯誤的種類與無法解析的數量）。run 以 `Failure` 結束時也帶。
 - **不匯入的 run**：預報實績彙整（第 7 項）、預報檢視匯出（第 8 項）、reconciler、平台模型清理與所有 REST 請求（`/predict`、`/ready` 等）。`{task_id}__model` 沿用同一個 run 開頭的匯入，單獨重新執行它時不另外匯入。
@@ -111,14 +111,14 @@
 
      「依最低累積」指達標時執行，未達標時以最低累積的原因略過。現役的平台模型不在存放區時訓練排程照常觸發，但 run 會失敗：對手正是不見的那一份（[ML 任務設定 §4.2](ml-tasks.md#42-模型版本tasksmodel_versionspy) 的載入）。
 
-   - **監控報告（`tasks/monitoring.py`）**：`monitor_serving(task, runtime, desired, records, *, as_of, import_records=None)` 以 run 的 as_of 報告下列各項，評估的對象一律標明（`target` 為 `serving` 或 `platform`），平台模型的健康不當成現役模型的（[ADR-0020 §2.9](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)）：
+   - **監控報告（`tasks/monitoring.py`）**：`monitor_serving(task, runtime, desired, records, *, as_of, import_records=None, import_outcome=None)` 以 run 的 as_of 報告下列各項，評估的對象一律標明（`target` 為 `serving` 或 `platform`），平台模型的健康不當成現役模型的（[ADR-0020 §2.9](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)）：
      - **現役模型本身的健康**：最新一筆生效紀錄指到的模型，以 `evaluate_gate` 對 naive 基準在閘門的評估窗上重播（與閘門相同的 `known_by` 規則與評估窗，[ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)），再以輸出契約的 `assess_health` 套用任務設定的 `[health]`（[ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)）。評估窗撐不起核心指標時（例如訓練截止之後還沒有起點）`health_status` 為空值，不判 `WARNING`。現役模型載入不了時（不在存放區、雜湊不符或未通過可服務檢查，[ML 任務設定 §4.2](ml-tasks.md#42-模型版本tasksmodel_versionspy)）run 失敗，不發布新的報告。
      - **釘選期間的平台模型**：期望狀態有 `pinned_model`、而平台模型（[ML 任務設定 §8.4](ml-tasks.md#84-平台模型與平台訓練)）不是現役模型時，另以平台訓練的勝出規則（`[gate] tolerance`）把平台模型和現役模型比一次；`beats_serving` 為 `true` 表示平台模型以這條規則（容忍幅度內不劣於，不是嚴格優於）和釘選的模型比會通過閘門，也就是 ADR-0020 §2.3 平台訓練意義上的勝出，解除釘選後由它服務；`null` 表示待定。它的健康只列出，不影響報告的 `status`。平台模型已被清理（`platform_model_cleanup_job`）、雜湊不符或未通過可服務檢查而載入不了時，不評估它，改列在 `unevaluated` 並附原因。
      - **新舊**：一律列出現役模型宣告的訓練截止與距 as_of 的時數，不分出處種類；`pinned` 表示期望狀態釘選的就是現役模型。釘選的是平台出處的模型時，`pinned_platform` 為 `true`，`standby_platform_sha256` 為目前的平台模型，`standby_platform_changed` 表示它是否已換了一份。
      - **預報實績**：動態視界預報另讀已發布預報（`issued_forecast.model_sha256` 等於現役模型的那些），以目標小時落在 as_of 之前 14 天（整點，半開區間）的配對，用輸出契約的評分器算現役模型的核心指標（`track_record`；其他任務為空值）。
      - **期望狀態**：`ModelVersions.plan` 的結果（不寫入）。
      - **載入**：最新一筆生效紀錄有沒有 `outcome = loaded` 的載入紀錄（[資料契約 §3.9](data-contracts.md#39-載入紀錄-model_load)），逾時期限 `deadline` 為生效時刻加 `API_LOAD_TIMEOUT`（10 分鐘：API 每 `MODEL_POLL_INTERVAL_SECONDS` 輪詢一次（[REST API §2](rest-api.md#2-就緒狀態檢查)），餘裕涵蓋 API 重啟與大型模型的載入）。
-     - **匯入狀態**：報告的 `import_status` 列出六個來源的匯入狀態（[REST API §6](rest-api.md#6-監控報告)），未啟用匯入時為 `null`。它不影響 `status` 與 `warnings`。
+     - **匯入狀態**：報告的 `import_status` 列出六個來源的匯入狀態（[REST API §6](rest-api.md#6-監控報告)），`import_outcome` 是這次監控自己的匯入怎麼結束（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)的匯入結局）；不是 `completed` 時，`import_status` 可能是先前的匯入留下的。兩者在未啟用匯入時為 `null`；訓練 run 裡的監控不另外匯入，只有 `import_outcome` 為 `null`。它們都不影響 `status` 與 `warnings`。
      - **`WARNING` 只有四種來源**（`warnings[].source`），其餘一律 `HEALTHY`，釘選本身不判 `WARNING`：`health`（現役模型的健康判定未通過）、`no_platform_win`（`platform_days_without_win` 達 3：以 as_of 為終點，平台訓練最近一次勝出的隔天起，每個台灣日期都算沒有勝出，不論當天有沒有訓練結果，因此訓練失敗而沒有留下結果的那天也算；只看 as_of 以前的紀錄。從沒勝出過時自第一筆平台訓練結果的日期起算，沒有任何結果時為 0。結果指平台訓練的判定，以及沒通過可服務性檢查而沒有判定的平台紀錄（`servability_report`）。as_of 當天只在當天已有結果時才算：訓練排程只給開始時刻，run 可能排隊或跑很久，無法從排程可靠判斷當天的訓練該完成了沒，因此當天還沒有結果時不算，訓練 job 裡的監控（as_of 為訓練的 tick，早於訓練的判定）也不算當天。例：最近一次勝出在 3 天前、之後每天都沒勝出，as_of 當天已有結果時為 3、判 `WARNING`；勝出在 as_of 前一天時至多為 1）、`desired_not_in_effect`（reconciler 拒絕期望狀態，附拒絕理由的代碼與說明）、`not_loaded`（逾時期限已過而載入紀錄沒有成功的一筆，附最近一筆失敗的原因）。
      - **成本**：每次監控多一次閘門等級的評估（重播現役模型）；釘選而平台模型是另一份時再多一次。重播讀取完整的實際負載序列與評估窗內每個起點的輸入。
    - **排程 run_key 與 as_of**：兩個排程以 `tick_run_request` 把 tick 的台灣本地時間 ISO 字串同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），同一 tick 重複評估不重跑；無 tick 的手動評估兩者都不帶。`{task_id}__features` 與 `{task_id}__monitoring` 以 run 的 as_of 讀資料，沒有 tick 時退回現在：排程 tick 發起的 run 為該 tick（例如動態視界預報每日 00:00 的訓練固定以 00:00 為 as_of，不因排隊或執行延遲而後移），手動執行與重新執行的 run 為 run 建立時刻；資產沒有 tick 設定欄位。訓練 job 內所有資產共用同一 run 的 as_of，因此訓練 job 裡的 monitoring 與 features 用同一時刻。兩個 job 目前沒有重試政策。

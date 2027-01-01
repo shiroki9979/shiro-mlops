@@ -173,6 +173,23 @@ def test_training_ignores_sources_its_task_does_not_read(
     assert states(_metadata(result, TaskPipelineNames(task_id).features))[source_ids[0]] == how
 
 
+def test_training_goes_on_when_a_source_it_does_not_read_cannot_be_written(
+    repo: TimeSeriesRepository,
+    dagster_instance: Any,
+    tmp_path: Path,
+    importing: ImportingStack,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    importing.refuse(monkeypatch, UNITS)
+
+    result = _features(repo, dagster_instance, tmp_path, DYNAMIC_HORIZON_FORECAST)
+
+    assert result.success
+    metadata = _metadata(result, NAMES.features)
+    assert metadata["raw_import_result"] == "verified"
+    assert states(metadata) == {**dict.fromkeys(SOURCES, "verified"), UNITS: "inconsistent"}
+
+
 def test_training_asks_for_the_full_comparison_of_its_day(
     repo: TimeSeriesRepository, dagster_instance: Any, tmp_path: Path, importing: ImportingStack
 ) -> None:

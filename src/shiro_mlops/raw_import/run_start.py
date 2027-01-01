@@ -10,7 +10,7 @@ modules never take the time themselves.
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -24,7 +24,7 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.raw_import.importer import ImportReport, import_raw_responses
 from shiro_mlops.raw_import.lock import Deadline
-from shiro_mlops.raw_import.object_sources import MirrorWriteError, ObjectSource
+from shiro_mlops.raw_import.object_sources import ObjectSource
 from shiro_mlops.raw_import.status import (
     AttemptOutcome,
     ImportState,
@@ -143,9 +143,10 @@ def import_at_run_start(
     """Import every source, trying again while one of ``reads`` is unreachable.
 
     Only for a stack that imports: the caller asks ``Settings.raw_import_enabled`` before it
-    touches anything. An import that cannot run, for want of a key, room for the mirror or the
-    database, is reported as ``AttemptOutcome.FAILED`` instead of raised, so each operation
-    applies its own rule to it. Only an unreachable source is worth waiting for.
+    touches anything. An import that cannot run, for want of a key or because the database failed
+    it, is reported as ``AttemptOutcome.FAILED`` instead of raised, so each operation applies its
+    own rule to it. What keeps one source from being stored is that source's state alone. Only an
+    unreachable source is worth waiting for.
 
     Parameters
     ----------
@@ -153,14 +154,20 @@ def import_at_run_start(
         The source ids the operation reads; they are imported first.
     full_comparison_day : date | None
         The Taiwan date the operation runs for: the import compares everything unless every
-        source already passed a full comparison on that day or later. ``None`` never asks for
-        one, for an operation that is short of time.
+        source was already compared in full on that day or later and the ones in ``reads``
+        passed. ``None`` never asks for it, for an operation that is short of time.
     time_limit : timedelta | None
         Stop this long after the call, counting the lock, the attempts and the waits.
     mirror_directory : Path | None
         Where to keep the local copies (default: ``Settings.raw_responses_dir``).
     objects, clock, monotonic, sleep
         Replace S3, the clocks and the waits in tests.
+
+    Raises
+    ------
+    SQLAlchemyError
+        The sources' states cannot be read back after the last attempt: the database is still
+        unavailable, and the operation could not read its data either.
     """
     deadline = Deadline.starting_now(time_limit, monotonic)
 
@@ -171,7 +178,7 @@ def import_at_run_start(
                 _s3_through_the_mirror(mirror_directory) if objects is None else objects,
                 locations=settings.cwa_locations,
                 priority=reads,
-                full_comparison=partial(_full_comparison_due, full_comparison_day),
+                full_comparison=partial(_full_comparison_due, full_comparison_day, reads),
                 time_limit=(
                     None
                     if time_limit is None
@@ -181,7 +188,7 @@ def import_at_run_start(
                 monotonic=monotonic,
                 sleep=sleep,
             )
-        except (_NoObjectSourceError, MirrorWriteError, SQLAlchemyError) as error:
+        except (_NoObjectSourceError, SQLAlchemyError) as error:
             logger.warning("The import could not run: %s", type(error).__name__)
             return ImportAttempt(AttemptOutcome.FAILED, error=_described(error))
         return _completed(report)
@@ -208,11 +215,14 @@ def _s3_through_the_mirror(mirror_directory: Path | None) -> ObjectSource:
         raise _NoObjectSourceError(str(error)) from error
 
 
-def _full_comparison_due(day: date | None, records: Mapping[str, SourceImportRecord]) -> bool:
-    """Whether some source has not passed a full comparison on ``day`` or later.
+def _full_comparison_due(
+    day: date | None, reads: Collection[str], records: Mapping[str, SourceImportRecord]
+) -> bool:
+    """Whether some source has had no full comparison on ``day`` or later, or one read failed it.
 
-    Decided once the lock is held, so runs that started together do not all list everything. One
-    that did not pass is repeated: the source stays unverified until one does.
+    Decided once the lock is held, so runs that started together do not all list everything. A
+    source in ``reads`` blocks the operation until one passes, so it is repeated the same day;
+    any other source waits for the next day's.
     """
     if day is None:
         return False
@@ -220,8 +230,8 @@ def _full_comparison_due(day: date | None, records: Mapping[str, SourceImportRec
         record.status is None
         or record.status.last_full_comparison_at is None
         or record.status.last_full_comparison_at.date() < day
-        or not record.status.last_full_comparison_passed
-        for record in records.values()
+        or (source_id in reads and not record.status.last_full_comparison_passed)
+        for source_id, record in records.items()
     )
 
 

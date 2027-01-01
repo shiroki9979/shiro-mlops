@@ -5,14 +5,21 @@ import hashlib
 import io
 import json
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+from sqlalchemy import event, text
+from sqlalchemy.engine import Connection, Engine, ExceptionContext
+
 from shiro_mlops.data.cwa_client import CWALocation
+from shiro_mlops.raw_import.declarations import SOURCE_IMPORTS
 from shiro_mlops.raw_import.object_sources import (
     ListedObject,
     ListingFailedError,
+    MirrorWriteError,
     ReadFailedError,
     StoredObject,
 )
@@ -69,11 +76,19 @@ def regions(
     return raw_object(REGIONS, fetched_at, b"\xef\xbb\xbf" + text.getvalue().encode())
 
 
-def units(fetched_at: datetime, generation_mw: Mapping[str, str]) -> RawResponseObject:
+def units(
+    fetched_at: datetime, generation_mw: Mapping[str, str], *, remark: str = ""
+) -> RawResponseObject:
     document = {
         "DateTime": f"{fetched_at + timedelta(hours=8):%Y-%m-%dT%H:%M}:00",
         "aaData": [
-            {"機組類型": "燃氣", "機組名稱": name, "裝置容量(MW)": "500", "淨發電量(MW)": value}
+            {
+                "機組類型": "燃氣",
+                "機組名稱": name,
+                "裝置容量(MW)": "500",
+                "淨發電量(MW)": value,
+                "備註": remark,
+            }
             for name, value in generation_mw.items()
         ],
     }
@@ -160,14 +175,64 @@ def overlapping_objects() -> list[RawResponseObject]:
     ]
 
 
+def refuse_rows(
+    patch: pytest.MonkeyPatch, refused: RawResponseObject, error: Exception | None = None
+) -> None:
+    """Make the database refuse the rows of ``refused`` once it has taken them.
+
+    The statement that fails is a real one, against a CHECK constraint both dialects hold, so the
+    transaction fails as it does for a value too long for its column. ``error`` is raised
+    instead, for what a driver rejects before sending it.
+    """
+    source_id = refused.metadata.source
+    declared = SOURCE_IMPORTS[source_id]
+    refused_at = refused.metadata.fetched_at.replace(tzinfo=None) + timedelta(hours=8)
+
+    def write(conn: Connection, rows: Any, fetched_at: datetime) -> None:
+        declared.write(conn, rows, fetched_at)
+        if fetched_at != refused_at:
+            return
+        if error is not None:
+            raise error
+        conn.execute(
+            text(
+                "INSERT INTO raw_import_status (source_id, state, unparseable_count) "
+                "VALUES ('refused', :state, 0)"
+            ),
+            {"state": "s3cr3t value"},
+        )
+
+    patch.setitem(SOURCE_IMPORTS, source_id, replace(declared, write=write))
+
+
+@contextmanager
+def connection_lost_at_an_error(engine: Engine) -> Iterator[None]:
+    """A failing statement takes its session along: rolled back, and its connection invalidated."""
+
+    def lost(context: ExceptionContext) -> None:
+        context.is_disconnect = True
+        if context.connection is not None:
+            context.connection.connection.rollback()
+
+    event.listen(engine, "handle_error", lost)
+    try:
+        yield
+    finally:
+        event.remove(engine, "handle_error", lost)
+
+
 @dataclass
 class FakeObjects:
-    """An object source in memory that can fail, and that records every listing and read."""
+    """An object source in memory that can fail, and that records every listing and read.
+
+    ``unkeepable`` are the keys a full disk under the mirror keeps from being stored.
+    """
 
     objects: dict[str, StoredObject] = field(default_factory=dict)
     offline: bool = False
     failing_listings: set[str] = field(default_factory=set)
     failing_reads: set[str] = field(default_factory=set)
+    unkeepable: set[str] = field(default_factory=set)
     before_read: Any = None
     listings: list[tuple[str, str | None]] = field(default_factory=list)
     reads: list[str] = field(default_factory=list)
@@ -199,6 +264,8 @@ class FakeObjects:
             self.before_read(listed)
         if listed.key in self.failing_reads or listed.key not in self.objects:
             raise ReadFailedError(f"GetObject {listed.key} failed: ReadTimeoutError")
+        if listed.key in self.unkeepable:
+            raise MirrorWriteError(f"cannot keep {listed.key} in the mirror: disk full")
         self.reads.append(listed.key)
         return self.objects[listed.key]
 

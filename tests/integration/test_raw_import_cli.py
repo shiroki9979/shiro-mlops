@@ -19,6 +19,7 @@ from tests.raw_import_objects import (
     T0,
     one_object_of_every_source,
     raw_object,
+    refuse_rows,
 )
 
 
@@ -50,6 +51,20 @@ def test_an_import_prints_each_source_and_exits_zero_when_all_are_verified(
     assert "imported 1, unparseable 0" in printed
     assert "slots 2026-12-20 09:00:00+08:00 to 2026-12-20 09:00:00+08:00" in printed
     assert "with warnings 1" in printed
+
+
+def test_rows_the_database_refuses_exit_non_zero_naming_their_object(
+    command: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused = one_object_of_every_source()[0]
+    refuse_rows(monkeypatch, refused)
+
+    assert cli.main(command) == 1
+
+    printed = capsys.readouterr().out
+    assert f"{SUPPLY_DEMAND}: inconsistent" in printed
+    assert f"write_failed: cannot write the rows of {refused.key}" in printed
+    assert printed.count(": verified") == 5
 
 
 def test_the_default_directory_is_under_data_dir(
@@ -126,14 +141,21 @@ def test_the_database_password_is_never_printed(capsys: pytest.CaptureFixture[st
     [
         "postgresql//operator:s3cr3t@db/shiro",
         "postgresql+psycopg2://operator:pa@ss:s3cr3t@127.0.0.1/shiro",
+        "postgresql+psycopg2://operator:pa@s3cr3t@127.0.0.1/shiro",
+        "postgresql+psycopg2://operator:pa@ss/s3cr3t@127.0.0.1/shiro",
     ],
-    ids=["no scheme", "unescaped @ and : in the password"],
+    ids=[
+        "no scheme",
+        "unescaped @ and : in the password",
+        "unescaped @ in the password",
+        "unescaped @ and / in the password",
+    ],
 )
 def test_a_malformed_database_uri_is_a_usage_error_that_does_not_quote_it(
     uri: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit) as exit_info:
-        cli.main(["--database", uri])
+        cli.main(["--database", uri, "--rebuild"])
 
     printed = capsys.readouterr()
     assert exit_info.value.code == 2

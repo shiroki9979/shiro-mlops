@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.core.storage_time import from_storage_time
@@ -53,12 +54,14 @@ from tests.raw_import_objects import (
     T0,
     UNITS,
     FakeObjects,
+    connection_lost_at_an_error,
     forecasts,
     objects_holding,
     observations,
     one_object_of_every_source,
     overlapping_objects,
     raw_object,
+    refuse_rows,
     regions,
     supply_demand,
     units,
@@ -530,6 +533,39 @@ def a_rebuild_that_cannot_list_its_objects_empties_nothing(engine: Engine) -> No
     assert database.everything() == before
 
 
+def a_rebuild_that_would_lose_a_sources_rows_empties_nothing(engine: Engine) -> None:
+    """Each source in turn has rows and no object; the forecast datasets share their tables."""
+    database = _empty(engine)
+    objects = one_object_of_every_source()
+    database.run(objects_holding(objects))
+    before = database.everything()
+
+    for missing in SOURCES:
+        others = objects_holding([obj for obj in objects if obj.metadata.source != missing])
+        with pytest.raises(RebuildRefusedError, match="nothing was emptied") as refused:
+            database.run(others, rebuild=True)
+        assert [source for source in SOURCES if source in str(refused.value)] == [missing]
+        assert database.everything() == before, missing
+
+
+def a_source_with_neither_objects_nor_rows_does_not_block_a_rebuild(engine: Engine) -> None:
+    database = _empty(engine)
+    objects = [obj for obj in one_object_of_every_source() if obj.metadata.source != FORECAST_091]
+    database.run(objects_holding(objects))
+
+    assert database.run(objects_holding(objects), rebuild=True).all_verified
+
+
+def every_source_names_the_tables_it_writes(engine: Engine) -> None:
+    for source_id, declared in SOURCE_IMPORTS.items():
+        database = _empty(engine)
+        [only] = [obj for obj in one_object_of_every_source() if obj.metadata.source == source_id]
+        database.run(objects_holding([only]))
+
+        written = {table for table in SOURCE_TABLES if stored_rows(engine, table)}
+        assert written == set(declared.tables), source_id
+
+
 def an_interrupted_rebuild_is_finished_by_an_ordinary_import(engine: Engine) -> None:
     database = _empty(engine)
     objects = overlapping_objects()
@@ -701,6 +737,70 @@ def an_unreachable_source_leaves_the_others_verified(engine: Engine) -> None:
     source.failing_listings, source.failing_reads = set(), set()
     assert database.run(source).all_verified
     assert read_import_records(engine)[REGIONS].status.last_error == regional.last_error
+
+
+def _objects_around_a_bad_one() -> tuple[FakeObjects, list[RawResponseObject]]:
+    """Every source, and in the nationwide one four objects of which the third is to fail."""
+    added = [supply_demand(T0 + timedelta(minutes=10 * step)) for step in range(1, 5)]
+    return objects_holding([*one_object_of_every_source(), *added]), added
+
+
+def rows_the_database_refuses_stop_their_source_alone(engine: Engine) -> None:
+    """The objects before the bad one are kept, in whatever batch they were read with it."""
+    database = _empty(engine)
+    source, [*before, bad, after] = _objects_around_a_bad_one()
+
+    with pytest.MonkeyPatch.context() as patch:
+        refuse_rows(patch, bad)
+        report = database.run(source)
+
+    ledger = database.ledger()
+    assert set(source.objects) - set(ledger) == {bad.key, after.key}
+    assert len(stored_rows(engine, "raw_taipower_supply_demand_snapshot")) == 1 + len(before)
+    assert _report_of(report, SUPPLY_DEMAND).newly_imported == 1 + len(before)
+    assert not report.all_verified
+    assert database.states() == {
+        **dict.fromkeys(SOURCES, ImportState.VERIFIED),
+        SUPPLY_DEMAND: ImportState.INCONSISTENT,
+    }
+    error = read_import_records(engine)[SUPPLY_DEMAND].status.last_error
+    assert error.kind is ImportErrorKind.WRITE_FAILED
+    assert bad.key in error.message and "IntegrityError" in error.message
+    assert "s3cr3t" not in error.message and "INSERT" not in error.message
+
+    assert database.run(source, full_comparison=True).all_verified
+    assert set(database.ledger()) == set(source.objects)
+
+
+def an_object_the_mirror_cannot_keep_stops_its_source_alone(engine: Engine) -> None:
+    database = _empty(engine)
+    source, [*_, bad, after] = _objects_around_a_bad_one()
+    source.unkeepable = {bad.key}
+
+    database.run(source)
+
+    assert set(source.objects) - set(database.ledger()) == {bad.key, after.key}
+    assert database.states() == {
+        **dict.fromkeys(SOURCES, ImportState.VERIFIED),
+        SUPPLY_DEMAND: ImportState.INCONSISTENT,
+    }
+    error = read_import_records(engine)[SUPPLY_DEMAND].status.last_error
+    assert error.kind is ImportErrorKind.WRITE_FAILED
+    assert bad.key in error.message
+
+
+def a_lost_connection_ends_the_import_with_nothing_more_written(engine: Engine) -> None:
+    """The lock went with it; on a new connection the import would write without one."""
+    database = _empty(engine)
+    source, [*_, bad, _] = _objects_around_a_bad_one()
+
+    with pytest.MonkeyPatch.context() as patch, connection_lost_at_an_error(engine):
+        refuse_rows(patch, bad)
+        with pytest.raises(IntegrityError):
+            database.run(source)
+
+    assert all(not rows for rows in database.everything().values())
+    assert database.run(source).all_verified
 
 
 def an_object_that_differs_from_the_ledger_is_inconsistent(engine: Engine) -> None:
@@ -918,12 +1018,18 @@ SCENARIOS: dict[str, Callable[[Engine], None]] = {
         a_rebuild_empties_only_the_ingestion_tables,
         without_the_rebuild_option_nothing_is_emptied,
         a_rebuild_that_cannot_list_its_objects_empties_nothing,
+        a_rebuild_that_would_lose_a_sources_rows_empties_nothing,
+        a_source_with_neither_objects_nor_rows_does_not_block_a_rebuild,
+        every_source_names_the_tables_it_writes,
         an_interrupted_rebuild_is_finished_by_an_ordinary_import,
         an_unparseable_object_is_recorded_and_parsed_again_only_on_request,
         an_object_still_unparseable_stays_recorded,
         objects_that_give_no_row_say_why,
         a_partly_complete_object_is_imported_with_warnings,
         an_unreachable_source_leaves_the_others_verified,
+        rows_the_database_refuses_stop_their_source_alone,
+        an_object_the_mirror_cannot_keep_stops_its_source_alone,
+        a_lost_connection_ends_the_import_with_nothing_more_written,
         an_object_that_differs_from_the_ledger_is_inconsistent,
         a_failed_full_comparison_stays_failed_until_one_passes,
         a_key_missing_from_the_listing_is_reported_without_changing_the_state,

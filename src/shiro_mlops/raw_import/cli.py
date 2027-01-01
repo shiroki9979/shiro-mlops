@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import ArgumentError
 
 from shiro_mlops.core.config import settings
@@ -20,7 +20,6 @@ from shiro_mlops.raw_import.importer import (
     import_raw_responses,
 )
 from shiro_mlops.raw_import.ingestion_tables import INGESTION_TABLES
-from shiro_mlops.raw_import.object_sources import MirrorWriteError
 from shiro_mlops.raw_import.s3 import object_source_from_settings
 from shiro_mlops.raw_responses.sources import load_sources
 
@@ -43,6 +42,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # for the port. Neither error's message is printed; both may quote the password.
     except (ArgumentError, ValueError):
         parser.error("--database is not a database URI")
+    if _holds_part_of_the_password(engine.url):
+        parser.error('--database is not a database URI: write an "@" in the password as %40')
     if options.rebuild:
         _print_rebuild_target(engine)
         if not options.confirm_rebuild:
@@ -66,13 +67,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else timedelta(seconds=options.time_limit_seconds)
             ),
         )
-    except (MissingDataLayerKeyError, MirrorWriteError, RebuildRefusedError) as error:
+    except (MissingDataLayerKeyError, RebuildRefusedError) as error:
         print(error, file=sys.stderr)
         return 1
     finally:
         engine.dispose()
     _print_report(report)
     return 0 if report.all_verified else 1
+
+
+def _holds_part_of_the_password(url: URL) -> bool:
+    """Whether an unescaped "@" in the password put the rest of it into the host or the database."""
+    return url.password is not None and "@" in f"{url.host}{url.database}"
 
 
 def _parser() -> argparse.ArgumentParser:

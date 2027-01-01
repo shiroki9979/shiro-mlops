@@ -19,6 +19,8 @@ from typing import Protocol
 from shiro_mlops.raw_responses.destinations import METADATA_SUFFIX
 from shiro_mlops.raw_responses.sources import Source
 
+# SYNC(src/shiro_mlops/raw_responses/objects.py): CONTENT_SHA256_FIELD, the metadata field of the
+# content's SHA-256. Restated, not shared: naming it there would change the fetch Lambda's zip.
 CONTENT_SHA256_FIELD = "content-sha256"
 _UNFINISHED_PREFIX = ".partial-"
 
@@ -61,7 +63,7 @@ class DamagedContentError(Exception):
 
 
 class MirrorWriteError(RuntimeError):
-    """A downloaded object could not be kept in the mirror, so the import stops."""
+    """A downloaded object could not be kept in the mirror, so its source stops there."""
 
 
 class ObjectSource(Protocol):
@@ -81,6 +83,8 @@ class ObjectSource(Protocol):
         ...
 
 
+# SYNC(src/shiro_mlops/raw_responses/objects.py): object_prefix, how object_key starts. Restated,
+# not shared: splitting it out there would change the fetch Lambda's zip.
 def object_prefix(source: Source) -> str:
     """The prefix holding exactly the objects of ``source``."""
     return f"source={source.id}/"
@@ -116,13 +120,12 @@ class LocalDirectory:
         return stored
 
     def stored(self, key: str) -> StoredObject | None:
-        """The object at ``key``, or ``None`` when its file is absent or unreadable."""
+        """The object at ``key``, or ``None`` when its file is absent or either file unreadable."""
         path = self._path(key)
         try:
-            body = path.read_bytes()
+            return StoredObject(path.read_bytes(), _sidecar(path))
         except OSError:
             return None
-        return StoredObject(body, _sidecar(path))
 
     def keep(self, key: str, stored: StoredObject) -> None:
         """Store the object at ``key``, replacing a different copy and leaving an equal one alone.
@@ -228,9 +231,10 @@ def _md5(body: bytes) -> str:
 
 
 def _sidecar(path: Path) -> dict[str, str]:
+    """The metadata beside ``path``, empty when absent or malformed; failing to read it raises."""
     try:
         document = json.loads(Path(f"{path}{METADATA_SUFFIX}").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
     if not isinstance(document, dict):
         return {}

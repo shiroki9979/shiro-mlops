@@ -25,7 +25,9 @@ class ImportState(StrEnum):
 
     ``VERIFIED``: every key it listed is in the ledger and the last full comparison passed.
     ``UNREACHABLE``: the objects could not be listed or read, or it ran offline.
-    ``INCONSISTENT``: a listed key is not in the ledger, or differs from it.
+    ``INCONSISTENT``: a listed key is not in the ledger, or differs from it. That covers an object
+    that could not be stored, and a source whose turn the time limit cut short, even before it
+    was listed.
     """
 
     VERIFIED = "verified"
@@ -50,12 +52,18 @@ class AttemptOutcome(StrEnum):
 
 
 class ImportErrorKind(StrEnum):
-    """Why a source was not verified. The first three leave it unreachable, the rest inconsistent."""
+    """Why a source was not verified. The first three leave it unreachable, the rest inconsistent.
+
+    ``TIME_LIMIT``: the limit passed before the source was done, or before it was even listed.
+    ``WRITE_FAILED``: an object's rows could not be written to the database, or the object could
+    not be kept in the mirror; the source stopped there and the message names the object.
+    """
 
     LISTING_FAILED = "listing_failed"
     READ_FAILED = "read_failed"
     OFFLINE = "offline"
     TIME_LIMIT = "time_limit"
+    WRITE_FAILED = "write_failed"
     OBJECT_CHANGED = "object_changed"
     FULL_COMPARISON_NOT_PASSED = "full_comparison_not_passed"
 
@@ -75,7 +83,8 @@ class ImportStatus:
 
     ``last_error`` stays after a later import verifies the source, as ``last_verified_at`` stays
     after a later one does not. ``last_full_comparison_passed`` is ``None`` until a full listing
-    has completed, and ``False`` again once an offline import left out a damaged copy.
+    has completed, and ``False`` again once an offline import recorded an object, or left out a
+    damaged copy: the mirror may lack others, which only a full comparison finds.
     ``unparseable_count`` counts every unparseable object in the ledger.
     """
 

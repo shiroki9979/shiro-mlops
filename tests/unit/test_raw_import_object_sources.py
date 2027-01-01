@@ -141,7 +141,7 @@ def test_a_mirror_copy_that_fails_either_check_is_replaced_from_the_original(
     assert json.loads(sidecar.read_text(encoding="utf-8")) == built.metadata.to_mapping()
 
 
-def test_a_mirror_that_cannot_be_written_stops_the_import_and_says_where(tmp_path: Path) -> None:
+def test_a_mirror_that_cannot_be_written_says_where(tmp_path: Path) -> None:
     built = supply_demand(T0)
     _, mirrored = _mirrored(tmp_path, built)
     (tmp_path / "mirror").write_text("a file where the directory should be", encoding="utf-8")
@@ -198,6 +198,82 @@ def test_a_damaged_copy_an_offline_import_left_out_keeps_the_source_unverified(
     assert status.last_error.kind is ImportErrorKind.FULL_COMPARISON_NOT_PASSED
     full = import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS, full_comparison=True)
     assert full.all_verified and full.sources[0].newly_imported == 1
+
+
+def test_an_object_the_mirror_lacked_offline_keeps_the_source_unverified_until_it_is_imported(
+    tmp_path: Path, sqlite_engine: Engine
+) -> None:
+    """The offline import cannot tell it is missing, and moved the watermark past it."""
+    day = timedelta(days=1)
+    missing, later = supply_demand(T0 + day), supply_demand(T0 + 3 * day)
+    original, mirrored = _mirrored(tmp_path, supply_demand(T0))
+    assert import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS).all_verified
+    original.add(missing, later)
+    _written(tmp_path / "mirror", later)
+    import_raw_responses(sqlite_engine, OfflineMirror(tmp_path / "mirror"), locations=LOCATIONS)
+
+    import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS)
+
+    status = read_import_records(sqlite_engine)[SUPPLY_DEMAND].status
+    assert status.state is ImportState.INCONSISTENT
+    assert status.last_error.kind is ImportErrorKind.FULL_COMPARISON_NOT_PASSED
+    full = import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS, full_comparison=True)
+    assert full.all_verified and full.sources[0].newly_imported == 1
+
+
+def test_an_offline_import_that_records_nothing_leaves_the_last_full_comparison_passed(
+    tmp_path: Path, sqlite_engine: Engine
+) -> None:
+    _, mirrored = _mirrored(tmp_path, *one_object_of_every_source())
+    import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS)
+    import_raw_responses(sqlite_engine, OfflineMirror(tmp_path / "mirror"), locations=LOCATIONS)
+
+    assert import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS).all_verified
+
+
+def _unreadable(monkeypatch: pytest.MonkeyPatch, sidecar: Path) -> None:
+    """Deny reading the file, which its mode cannot do to root."""
+    read_text = Path.read_text
+
+    def denied(path: Path, *args: object, **options: object) -> str:
+        if path == sidecar:
+            raise PermissionError(13, "Permission denied", str(path))
+        return read_text(path, *args, **options)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+
+
+def test_a_sidecar_that_cannot_be_read_is_a_failed_read_not_damaged_content(
+    tmp_path: Path, sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = supply_demand(T0)
+    directory = LocalDirectory(_written(tmp_path / "raw", built))
+    with monkeypatch.context() as patch:
+        _unreadable(patch, tmp_path / "raw" / f"{built.key}{METADATA_SUFFIX}")
+        import_raw_responses(sqlite_engine, directory, locations=LOCATIONS)
+
+    status = read_import_records(sqlite_engine)[SUPPLY_DEMAND].status
+    assert status.state is ImportState.UNREACHABLE
+    assert status.last_error.kind is ImportErrorKind.READ_FAILED
+    assert status.unparseable_count == 0
+    again = import_raw_responses(
+        sqlite_engine, directory, locations=LOCATIONS, full_comparison=True
+    )
+    assert again.all_verified and again.sources[0].newly_imported == 1
+
+
+def test_a_mirror_copy_whose_sidecar_cannot_be_read_is_downloaded_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = supply_demand(T0)
+    original, mirrored = _mirrored(tmp_path, built)
+    [listed] = mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)
+    _written(tmp_path / "mirror", built)
+    _unreadable(monkeypatch, tmp_path / "mirror" / f"{built.key}{METADATA_SUFFIX}")
+
+    assert mirrored.read(listed).body == built.body
+
+    assert original.reads == [built.key]
 
 
 def _client():
