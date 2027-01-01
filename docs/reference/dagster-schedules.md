@@ -83,8 +83,8 @@
 
 - **開關**：`SUCCESS_SIGNALS_ENABLED`，預設 `false`，只有主機開啟；另一個 stack 的訊號會蓋掉主機停擺的事實。關閉時不建立 CloudWatch client，不送，也不記警告。Compose 只把它傳給 Dagster 容器。
 - **不分由誰發起**：排程、手動執行、匯入的指令與凍結資料觸發的匯入，以及 `make backup`，條件相同。
-- **不送的匯入**：任何一個來源連不到或不一致、因期限中止、未取得鎖、以本機目錄為正本、`--offline`，以及以 `--database` 指定其他資料庫。資料庫以主機、port、名稱與連線參數比對，不看帳號與 driver；同一個資料庫寫成另一個位址時視為不同，不送。判斷只在 `shiro_mlops.raw_import.success_report`，各操作不各自判斷。
-- **送不出去只記一則警告**：連不到、被拒絕、逾時、缺 `DATA_AWS_*` 的 key 都一樣，匯入與備份的結果與 run 的狀態不變。警告只含缺少的變數名稱、AWS 的錯誤代碼或例外的型別。
+- **不送的匯入**：任何一個來源連不到或不一致、因期限中止、未取得鎖、以本機目錄為正本、`--offline`，以及以 `--database` 指定其他資料庫。資料庫以主機、port、名稱與連線參數比對，不看帳號與 driver；同一個資料庫寫成另一個位址時視為不同，不送。以環境變數（例如 `-e TIMESCALE_DB=…`）改用其他資料庫時，它就成了這個 stack 設定的資料庫，匯入會照送；演練要同時帶 `-e SUCCESS_SIGNALS_ENABLED=false`。判斷只在 `shiro_mlops.raw_import.success_report`，各操作不各自判斷。
+- **送不出去只記一則警告**：連不到、被拒絕、逾時、缺 `DATA_AWS_*` 的 key、無法建立執行緒都一樣，匯入與備份的結果與 run 的狀態不變。警告只含缺少的變數名稱、AWS 的錯誤代碼或例外的型別。
 - **時間上限**：一次送出最多等 10 秒，只嘗試一次；匯入設有期限時，也不超過剩下的期限，所以不會拖過發布的 5 分鐘。時限到了仍未完成的請求留在背景，之後仍可能送達。
 - **憑證與區域**：資料層使用者的 `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` 與 `AWS_DEFAULT_REGION`，不使用上傳預報檢視的 key，也不退回 boto3 的預設憑證鏈。
 

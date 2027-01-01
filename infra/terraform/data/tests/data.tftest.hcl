@@ -4,7 +4,8 @@
 # fetcher's zip from src/. What the layer may contain beyond these assertions (its resource
 # inventory, prevent_destroy, no data source reading the key parameter) is checked by
 # tests/unit/test_terraform_data_layer.py, since a Terraform test cannot list a configuration's
-# resources or read lifecycle settings. notifications.tftest.hcl covers notifications.tf.
+# resources or read lifecycle settings. notifications.tftest.hcl covers notifications.tf and
+# onprem_notifications.tf.
 mock_provider "aws" {
   override_during = plan
 

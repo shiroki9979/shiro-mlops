@@ -109,12 +109,25 @@ SOURCE=cwa_observation
    make smoke-check
    ```
 
+   先看 `last import`，它回報最近一次匯入怎麼結束：
+
+   | `last import` 的內容 | 代表 | 處理 |
+   | :--- | :--- | :--- |
+   | `failed` | 匯入無法執行；後面是結束時刻與原因，這時各來源的狀態可能是先前的匯入留下的 | 依原因處理：指出變數名稱是 `.env` 缺 key，例外型別是資料庫連不上或出錯。再做第 3 步 |
+   | `no import recorded` | 這個資料庫還沒有記過任何匯入 | 做第 3 步，並確認讀擷取資料的排程已開啟 |
+   | `completed`，但結束時刻早於 24 小時 | 沒有匯入在執行，或匯入沒有留下結局 | 在 Dagster UI 看排程是否開啟，以及最近的 run 的錯誤與 `raw_import_result` |
+   | `completed`，結束時刻在 24 小時內 | 匯入有做完 | 看下面各來源的狀態 |
+
+   再看每個來源的 `import <來源識別碼>`：
+
    | `import <來源識別碼>` 的內容 | 代表 | 處理 |
    | :--- | :--- | :--- |
+   | `never imported` | 這個來源還沒有匯入過 | 做第 3 步 |
    | `unreachable` | 連不到 S3，或 key 被拒絕 | 檢查主機的網路，並確認 `.env` 的 `DATA_AWS_*` 仍有效（[輪替 key](deploy-aws-infrastructure.md#7-輪替地端-access-key)） |
    | `inconsistent` | 有物件寫不進資料庫或鏡像，或與帳本不同 | 依最後錯誤的種類處理（[資料契約 §9](../reference/data-contracts.md#9-原始回應的匯入shiro_mlopsraw_import)），再做第 3 步 |
-   | 全部 `verified`，但最後驗證時刻早於 24 小時 | 沒有匯入在執行，或匯入無法執行 | 在 Dagster UI 看最近的 run 的錯誤與 `raw_import_result` |
    | 全部 `verified`，最後驗證時刻也在 24 小時內 | 匯入正常，只是訊號沒有送出 | 做第 4 步 |
+
+   只有一行 `import states` 時：`not enabled` 是 `.env` 沒有設定 `RAW_RESPONSES_S3_BUCKET`，主機不從 S3 匯入；`FAIL` 是讀不到資料庫裡的匯入狀態，依後面的原因檢查資料庫。
 
    只有一個來源未驗證也會觸發這則通知，即使沒有任何操作讀它。
 
