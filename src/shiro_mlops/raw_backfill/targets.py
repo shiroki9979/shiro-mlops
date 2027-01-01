@@ -20,7 +20,7 @@ from shiro_mlops.raw_import.object_sources import (
     ObjectSource,
     SourceUnreachableError,
 )
-from shiro_mlops.raw_import.s3 import S3Objects
+from shiro_mlops.raw_import.s3 import S3Objects, error_kind
 from shiro_mlops.raw_responses.destinations import Destination, LocalDirectoryDestination
 from shiro_mlops.raw_responses.s3 import S3Destination
 from shiro_mlops.raw_responses.sources import load_sources
@@ -65,14 +65,14 @@ class Target:
         try:
             return self.metadata_of(key).get(CONTENT_SHA256_FIELD)
         except (BotoCoreError, ClientError, OSError) as error:
-            raise TargetError(f"cannot read the metadata of {key}: {_kind(error)}") from error
+            raise TargetError(f"cannot read the metadata of {key}: {error_kind(error)}") from error
 
     def put(self, obj: RawResponseObject) -> None:
         """Write the object; a key already taken raises ``ObjectExistsError``."""
         try:
             self.destination.put(obj)
         except (BotoCoreError, ClientError, OSError) as error:
-            raise TargetError(f"cannot write {obj.key}: {_kind(error)}") from error
+            raise TargetError(f"cannot write {obj.key}: {error_kind(error)}") from error
 
 
 def directory_target(directory: Path) -> Target:
@@ -105,10 +105,3 @@ def s3_target(client: S3Client, bucket: str) -> Target:
 def operator_s3_client() -> S3Client:
     """A client with the credentials and region boto3 finds for the person running this."""
     return boto3.client("s3")
-
-
-def _kind(error: BotoCoreError | ClientError | OSError) -> str:
-    """The error's code or type alone: AWS's own text can name the account and the user."""
-    if isinstance(error, ClientError):
-        return error.response.get("Error", {}).get("Code", "unknown error")
-    return type(error).__name__

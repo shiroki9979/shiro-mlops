@@ -231,10 +231,10 @@ class ListedKeys:
         self.count += 1
         if len(self.keys) < self.kept:
             written = " ".join(
-                f"{name}={written_value(value)}" for name, value in zip(names, key, strict=True)
+                f"{name}={_written(value)}" for name, value in zip(names, key, strict=True)
             )
             self.keys.append(f"{written} ({', '.join(differing)})" if differing else written)
 
 
-def written_value(value: Any) -> str:
+def _written(value: Any) -> str:
     return written_instant(value) if isinstance(value, datetime) else str(value)
