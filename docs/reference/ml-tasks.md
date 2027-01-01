@@ -51,6 +51,7 @@
 | 欄位 | 型別 | 規則 |
 | :--- | :--- | :--- |
 | `downstream.issued_forecast` | 布林，選填 | 這個 ML 任務加入已發布預報，預設 `false`。只有 `output_contract` 為 `load_curve` 的任務可以設為 `true`；其他契約設為 `true` 時驗證失敗，並指出契約不符。加入的任務由任務資產工廠產生 `{task_id}__issued_forecast`、`{task_id}__issued_forecast_job`、`{task_id}__issued_forecast_schedule`，以及 `{task_id}__forecast_track_record`、`{task_id}__forecast_track_record_job` 與 `{task_id}__forecast_track_record_schedule`（[Dagster 排程](dagster-schedules.md)） |
+| `downstream.forecast_view` | 布林，選填 | 預報檢視呈現這個 ML 任務，預設 `false`。設為 `true` 時必須同時 `issued_forecast = true`，否則驗證失敗。所有任務設定中最多一個可為 `true`；兩份以上時載入失敗並列出衝突的任務，API 與 Dagster 都啟動失敗。離線測試檢查 repo 內的設定檔符合這條規則。沒有任何任務指名時，預報檢視的匯出不註冊、不執行（[Dagster 排程](dagster-schedules.md)第 8 項） |
 
 `[training]`：
 
@@ -73,7 +74,7 @@
 
 `unsupervised_reconstruction` 的 `[training.params]`：`window_hours`（整數 ≥ 6，時間窗長度）、`threshold_quantile`（0 < x < 1，判定門檻取驗證期校準日重建誤差的分位數；平台訓練時寫入宣告的 `task_type_params`）、`[training.params.model]` 的 `hidden_layer_sizes`（一至三個正整數，淺層）、`alpha`（≥ 0）、`learning_rate_init`（正數）、`max_iter`（正整數）；激活函數（隱藏層 `relu`、輸出層 `identity`）、solver `adam` 與 random seed 由任務類型固定。
 
-動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`、`[downstream]` `issued_forecast = true`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
+動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`、`[downstream]` `issued_forecast = true`、`forecast_view = true`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
 
 高負載預警任務設定 `tasks/high_load_alert.toml`：`output_contract = "high_load_alert"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "5 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`；`[training]` `task_type = "direct_classification"`、`schedule = "30 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`alert_probability = 0.5`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
 

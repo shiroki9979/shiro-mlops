@@ -44,11 +44,13 @@ def _install_two_load_curve_tasks(
         encoding="utf-8"
     )
     (tasks / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(shipped, encoding="utf-8")
-    second = shipped.replace(
-        f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_TASK}"'
-    ).replace(
-        "stale_anchor_max_lag_hours = 3",
-        f"stale_anchor_max_lag_hours = {second_stale_lag_hours}",
+    second = (
+        shipped.replace(f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_TASK}"')
+        .replace(
+            "stale_anchor_max_lag_hours = 3",
+            f"stale_anchor_max_lag_hours = {second_stale_lag_hours}",
+        )
+        .replace("forecast_view = true", "forecast_view = false")
     )
     (tasks / f"{SECOND_TASK}.toml").write_text(second, encoding="utf-8")
     monkeypatch.setattr(settings, "REPO_ROOT", root)

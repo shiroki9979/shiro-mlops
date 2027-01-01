@@ -28,9 +28,11 @@ def tasks_with_extra(tmp_path: Path) -> dict[str, TaskDefinition]:
     """The shipped definitions plus one more, differing only in id and schedule."""
     shipped = (settings.tasks_dir / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text("utf-8")
     (tmp_path / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(shipped, encoding="utf-8")
-    extra = shipped.replace(
-        f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{EXTRA_TASK}"'
-    ).replace('schedule = "0 0 * * *"', 'schedule = "30 18 * * *"')
+    extra = (
+        shipped.replace(f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{EXTRA_TASK}"')
+        .replace('schedule = "0 0 * * *"', 'schedule = "30 18 * * *"')
+        .replace("forecast_view = true", "forecast_view = false")
+    )
     (tmp_path / f"{EXTRA_TASK}.toml").write_text(extra, encoding="utf-8")
     return load_task_definitions(tmp_path, DEFAULT_CWA_LOCATIONS)
 

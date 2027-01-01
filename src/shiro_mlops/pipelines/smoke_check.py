@@ -195,16 +195,28 @@ def forecast_track_record_schedules(
 
 # SYNC(src/shiro_mlops/pipelines/forecast_view_export.py, docs/reference/dagster-schedules.md): 排程名稱、
 # job 與 cron 三處一起修改（文件第 8 項）
+FORECAST_VIEW_EXPORT_SCHEDULE = ExpectedSchedule(
+    "forecast_view_export_job",
+    "35 * * * *",
+    TAIWAN_TZ,
+    # WHY-NOT(status_when_stopped): 匯出不依賴模型，尚無已發布預報時照常寫出空狀態，
+    # 冷啟動時就與預報實績排程一起開啟，所以停用是部署錯誤，不比照發布排程回報 WAIT。
+    status_when_stopped=CheckStatus.FAIL,
+)
+
+
 FORECAST_VIEW_EXPORT_SCHEDULES: dict[str, ExpectedSchedule] = {
-    "forecast_view_export_schedule": ExpectedSchedule(
-        "forecast_view_export_job",
-        "35 * * * *",
-        TAIWAN_TZ,
-        # WHY-NOT(status_when_stopped): 匯出不依賴模型，尚無已發布預報時照常寫出空狀態，
-        # 冷啟動時就與預報實績排程一起開啟，所以停用是部署錯誤，不比照發布排程回報 WAIT。
-        status_when_stopped=CheckStatus.FAIL,
-    ),
+    "forecast_view_export_schedule": FORECAST_VIEW_EXPORT_SCHEDULE,
 }
+
+
+def forecast_view_export_schedules(
+    tasks: Tasks | None = None,
+) -> dict[str, ExpectedSchedule]:
+    """The export schedule, only when a task names the Forecast View."""
+    if not any(task.downstream.forecast_view for task in (tasks or deployed_tasks()).values()):
+        return {}
+    return FORECAST_VIEW_EXPORT_SCHEDULES
 
 
 # SYNC(src/shiro_mlops/pipelines/platform_model_cleanup.py, docs/reference/dagster-schedules.md): 排程名稱、
@@ -369,7 +381,7 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
         **EXPECTED_SCHEDULES,
         **issued_forecast_schedules(),
         **forecast_track_record_schedules(),
-        **FORECAST_VIEW_EXPORT_SCHEDULES,
+        **forecast_view_export_schedules(),
         **PLATFORM_MODEL_CLEANUP_SCHEDULES,
         **ON_PREM_BACKUP_SCHEDULES,
     }

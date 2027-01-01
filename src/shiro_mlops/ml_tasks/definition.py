@@ -4,9 +4,10 @@ Stage one validates the fields every task shares, the optional ``[training]``
 table and the optional ``[downstream]`` table; stage two validates ``[health]``
 against the named output contract and ``[training.params]`` against the task type
 ``[training]`` names, which must be able to produce that contract. Only a
-``load_curve`` task may set ``downstream.issued_forecast``. Every failure raises
-``TaskDefinitionError`` naming the file and the offending field, so a bad
-definition stops the process at startup (ADR-0009).
+``load_curve`` task may set ``downstream.issued_forecast``. ``forecast_view``
+requires ``issued_forecast``, and at most one task in the set may name the
+Forecast View. Every failure raises ``TaskDefinitionError`` naming the file and
+the offending field, so a bad definition stops the process at startup (ADR-0009).
 """
 
 from __future__ import annotations
@@ -180,6 +181,7 @@ class DownstreamSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     issued_forecast: bool = False
+    forecast_view: bool = False
 
 
 class _TaskFile(BaseModel):
@@ -203,6 +205,10 @@ class _TaskFile(BaseModel):
             raise ValueError(
                 "downstream.issued_forecast: only a load_curve task may issue forecasts; "
                 f"this task's output_contract is {self.output_contract!r}"
+            )
+        if self.downstream.forecast_view and not self.downstream.issued_forecast:
+            raise ValueError(
+                "downstream.forecast_view: naming the forecast view requires issued_forecast = true"
             )
         return self
 
@@ -280,7 +286,22 @@ def load_task_definitions(
     One invalid file fails the whole set: the task set is never reloaded piecemeal.
     """
     definitions = [load_task_definition(path, catalog) for path in sorted(directory.glob("*.toml"))]
+    named = sorted(
+        definition.task_id for definition in definitions if definition.downstream.forecast_view
+    )
+    if len(named) > 1:
+        raise TaskDefinitionError(
+            directory,
+            "downstream.forecast_view: at most one task may name the forecast view; "
+            f"conflicting tasks: {', '.join(named)}",
+        )
     return {definition.task_id: definition for definition in definitions}
+
+
+def forecast_view_task(tasks: Mapping[str, TaskDefinition]) -> TaskDefinition | None:
+    """The one task that names the Forecast View, or ``None`` when none does."""
+    named = [task for task in tasks.values() if task.downstream.forecast_view]
+    return named[0] if named else None
 
 
 def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> TaskDefinition:

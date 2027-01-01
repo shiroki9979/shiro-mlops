@@ -49,7 +49,7 @@ def _install_two_load_curve_tasks(
     (tasks / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(shipped, encoding="utf-8")
     second = shipped.replace(
         f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_TASK}"'
-    )
+    ).replace("forecast_view = true", "forecast_view = false")
     if not second_opts_in:
         second = second.replace("issued_forecast = true", "issued_forecast = false")
     (tasks / f"{SECOND_TASK}.toml").write_text(second, encoding="utf-8")
