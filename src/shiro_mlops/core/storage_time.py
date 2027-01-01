@@ -65,6 +65,11 @@ def from_storage_time_series(stored: pd.Series) -> pd.Series:
     return utc.dt.tz_convert(TAIWAN).dt.tz_localize(None)
 
 
+def written_instant(instant: datetime) -> str:
+    """An aware instant as commands print it: Taiwan-local ISO 8601 with its offset, no space."""
+    return instant.astimezone(TAIWAN).isoformat()
+
+
 @dataclass(frozen=True)
 class WindowCondition:
     """A SQL condition fragment and the storage-form parameters it binds."""

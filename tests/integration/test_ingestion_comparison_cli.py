@@ -108,7 +108,7 @@ def test_the_range_is_taiwan_time_unless_it_states_an_offset(
 
     assert cli.main(["tables", *sides, "--before", before]) == 0
 
-    assert "Range: before 2026-12-20 09:10:00+08:00" in capsys.readouterr().out
+    assert "Range: before 2026-12-20T09:10:00+08:00" in capsys.readouterr().out
 
 
 def test_the_parallel_check_exits_zero_when_the_cloud_has_everything(
@@ -117,7 +117,7 @@ def test_the_parallel_check_exits_zero_when_the_cloud_has_everything(
     assert cli.main(["parallel", *sides, *PERIOD]) == 0
 
     printed = capsys.readouterr().out
-    assert "Period: 2026-12-20 09:00:00+08:00 until 2026-12-20 09:10:00+08:00" in printed
+    assert "Period: 2026-12-20T09:00:00+08:00 until 2026-12-20T09:10:00+08:00" in printed
     assert "cwa_observation: 2 checked, 0 missing, 0 only in the candidate" in printed
     assert "raw_cwa_township_forecast: 4 compared, 0 different" in printed
     assert printed.endswith("PASSED\n")
@@ -134,7 +134,7 @@ def test_the_parallel_check_exits_non_zero_listing_what_the_cloud_lacks(
     printed = capsys.readouterr().out
     assert (
         "taipower_supply_demand: 1 checked, 1 missing, 0 only in the candidate\n"
-        "  observed_at=2026-12-20 09:00:00+08:00\n" in printed
+        "  observed_at=2026-12-20T09:00:00+08:00\n" in printed
     )
     assert "raw_cwa_station_observation: 2 compared, 2 different\n  observed_at=" in printed
     assert printed.endswith("FAILED\n")

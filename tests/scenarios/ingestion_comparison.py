@@ -120,10 +120,10 @@ def a_missing_and_an_extra_row_fail(databases: Databases) -> None:
     assert not report.passed
     assert _problems(report) == {
         (REGIONS_TABLE, Problem.ONLY_IN_BASELINE): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=北部"
+            "observed_at=2026-12-20T09:00:00+08:00 region=北部"
         ],
         ("raw_taipower_unit_generation_snapshot", Problem.ONLY_IN_CANDIDATE): [
-            "observed_at=2026-12-20 09:00:00+08:00 unit_type=燃氣 unit_name=A"
+            "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=A"
         ],
     }
     regions = _table(report, REGIONS_TABLE)
@@ -144,7 +144,7 @@ def text_keys_are_aligned_in_byte_order(databases: Databases) -> None:
 
     assert _problems(report) == {
         ("raw_taipower_unit_generation_snapshot", Problem.ONLY_IN_BASELINE): [
-            "observed_at=2026-12-20 09:10:00+08:00 unit_type=燃氣 unit_name=a 2"
+            "observed_at=2026-12-20T09:10:00+08:00 unit_type=燃氣 unit_name=a 2"
         ]
     }
 
@@ -162,7 +162,7 @@ def a_differing_value_fails_naming_its_columns(databases: Databases) -> None:
     assert not report.passed
     assert _problems(report) == {
         (REGIONS_TABLE, Problem.VALUES): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=中部 (generation_wan_kw, load_wan_kw)"
+            "observed_at=2026-12-20T09:00:00+08:00 region=中部 (generation_wan_kw, load_wan_kw)"
         ]
     }
 
@@ -179,7 +179,7 @@ def a_differing_knowledge_time_fails_apart_from_the_values(databases: Databases)
 
     assert not report.passed
     assert _problems(report) == {
-        (REGIONS_TABLE, Problem.CREATED_AT): ["observed_at=2026-12-20 09:00:00+08:00 region=中部"]
+        (REGIONS_TABLE, Problem.CREATED_AT): ["observed_at=2026-12-20T09:00:00+08:00 region=中部"]
     }
 
 
@@ -278,10 +278,10 @@ def a_row_in_range_on_one_side_only_is_missing_from_the_other(databases: Databas
 
     assert _problems(report) == {
         (REGIONS_TABLE, Problem.ONLY_IN_BASELINE): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=北部"
+            "observed_at=2026-12-20T09:00:00+08:00 region=北部"
         ],
         (REGIONS_TABLE, Problem.ONLY_IN_CANDIDATE): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=中部"
+            "observed_at=2026-12-20T09:00:00+08:00 region=中部"
         ],
     }
 
@@ -509,7 +509,7 @@ def a_rebuilt_unit_header_off_its_units_earliest_time_fails(databases: Databases
         _change(engine, f"UPDATE {UNIT_BATCHES} SET created_at = :at", at=MIGRATED_AT)
 
     assert _cutover_problems(databases) == {
-        (UNIT_BATCHES, Problem.CREATED_AT): ["observed_at=2026-12-20 09:00:00+08:00"]
+        (UNIT_BATCHES, Problem.CREATED_AT): ["observed_at=2026-12-20T09:00:00+08:00"]
     }
 
 
@@ -530,7 +530,7 @@ def other_differences_still_fail_in_cutover_mode(databases: Databases) -> None:
         (OBSERVATION_BATCHES, Problem.ONLY_IN_BASELINE),
     }
     assert problems[REGIONS_TABLE, Problem.VALUES] == [
-        "observed_at=2026-12-20 09:00:00+08:00 region=北部 (raw_payload)"
+        "observed_at=2026-12-20T09:00:00+08:00 region=北部 (raw_payload)"
     ]
 
 
@@ -641,15 +641,15 @@ def what_the_cloud_lacks_is_listed_by_source(databases: Databases) -> None:
     report = check_parallel_period(databases.baseline, databases.candidate, T0, NEXT_SLOT)
 
     assert not report.passed
-    slot = ["observed_at=2026-12-20 09:00:00+08:00"]
+    slot = ["observed_at=2026-12-20T09:00:00+08:00"]
     assert {source.source_id: source.missing.keys for source in report.coverage} == {
         "taipower_supply_demand": slot,
         "taipower_regional_supply_demand": slot,
         "taipower_unit_generation": slot,
-        "cwa_observation": ["observed_at=2026-12-20 09:00:00+08:00 station_id=467490"],
+        "cwa_observation": ["observed_at=2026-12-20T09:00:00+08:00 station_id=467490"],
         "cwa_forecast_f_d0047_089": [
-            "dataset_id=F-D0047-089 issued_at=2026-12-20 05:00:00+08:00 "
-            "source_updated_at=2026-12-20 05:00:00+08:00"
+            "dataset_id=F-D0047-089 issued_at=2026-12-20T05:00:00+08:00 "
+            "source_updated_at=2026-12-20T05:00:00+08:00"
         ],
         "cwa_forecast_f_d0047_091": [],
     }
@@ -675,20 +675,20 @@ def other_values_at_the_same_source_time_fail(databases: Databases) -> None:
         _change(databases.candidate, statement)
 
     version = (
-        "dataset_id=F-D0047-089 issued_at=2026-12-20 05:00:00+08:00 "
-        "source_updated_at=2026-12-20 05:00:00+08:00"
+        "dataset_id=F-D0047-089 issued_at=2026-12-20T05:00:00+08:00 "
+        "source_updated_at=2026-12-20T05:00:00+08:00"
     )
     assert _different(databases) == {
-        REGIONS_TABLE: ["source_time=2026-12-20 09:00:00+08:00 region=北部 (load_wan_kw)"],
+        REGIONS_TABLE: ["source_time=2026-12-20T09:00:00+08:00 region=北部 (load_wan_kw)"],
         "raw_taipower_unit_generation_snapshot": [
-            "source_time=2026-12-20 09:00:00+08:00 unit_type=燃氣 unit_name=A (remark)"
+            "source_time=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=A (remark)"
         ],
         "raw_cwa_station_observation": [
-            "observed_at=2026-12-20 09:00:00+08:00 station_id=466920 (temperature_c)"
+            "observed_at=2026-12-20T09:00:00+08:00 station_id=466920 (temperature_c)"
         ],
         "raw_cwa_township_forecast": [
-            f"{version} valid_from=2026-12-20 12:00:00+08:00 "
-            "valid_to=2026-12-20 12:00:00+08:00 geocode=63000000 (temperature_c)"
+            f"{version} valid_from=2026-12-20T12:00:00+08:00 "
+            "valid_to=2026-12-20T12:00:00+08:00 geocode=63000000 (temperature_c)"
         ],
     }
 
@@ -708,7 +708,7 @@ def regional_values_are_matched_by_source_time_not_by_slot(databases: Databases)
         [regions(other_slot, {"北部": "1101.0"}, measured=T0)],
     )
     assert _different(databases) == {
-        REGIONS_TABLE: ["source_time=2026-12-20 09:00:00+08:00 region=北部 (load_wan_kw)"]
+        REGIONS_TABLE: ["source_time=2026-12-20T09:00:00+08:00 region=北部 (load_wan_kw)"]
     }
 
 

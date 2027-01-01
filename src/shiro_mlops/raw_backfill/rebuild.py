@@ -22,6 +22,7 @@ from shiro_mlops.core.storage_time import (
     from_storage_time_or_none,
     to_storage_time,
     to_storage_time_or_none,
+    written_instant,
 )
 from shiro_mlops.raw_backfill.content import (
     UnusablePayloadError,
@@ -366,7 +367,7 @@ def _instant_or_none(stored: StoredInstant) -> datetime | None:
 
 
 def _at(name: str, instant: datetime) -> str:
-    return f"{name}={from_storage_time(instant, column=name).isoformat()}+08:00"
+    return f"{name}={written_instant(instant)}"
 
 
 def _version(row: RowMapping) -> str:

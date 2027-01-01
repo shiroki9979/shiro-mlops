@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from shiro_mlops.core.database_argument import existing_database_of_argument, shown_database
 from shiro_mlops.core.read_only import read_only
-from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.core.storage_time import to_storage_time, written_instant
 from shiro_mlops.ingestion_comparison.parallel_period import (
     ParallelReport,
     SourceCoverage,
@@ -22,7 +22,6 @@ from shiro_mlops.ingestion_comparison.reading import (
     DEFAULT_KEYS_KEPT,
     ListedKeys,
     SchemaMigrationMismatchError,
-    written_value,
 )
 from shiro_mlops.ingestion_comparison.tables import (
     ComparisonMode,
@@ -89,7 +88,7 @@ def _location(engine: Engine) -> tuple[object, ...]:
 def _compare_tables(baseline: Engine, candidate: Engine, options: argparse.Namespace) -> bool:
     print(f"Mode: {options.mode.value}")
     if options.before is not None:
-        print(f"Range: before {written_value(options.before)}")
+        print(f"Range: before {written_instant(options.before)}")
     report = compare_ingestion_tables(
         baseline,
         candidate,
@@ -108,7 +107,7 @@ def _compare_tables(baseline: Engine, candidate: Engine, options: argparse.Names
 
 
 def _check_parallel(baseline: Engine, candidate: Engine, options: argparse.Namespace) -> bool:
-    print(f"Period: {written_value(options.start)} until {written_value(options.end)}")
+    print(f"Period: {written_instant(options.start)} until {written_instant(options.end)}")
     report = check_parallel_period(
         baseline, candidate, options.start, options.end, keys_kept=options.keys_shown
     )

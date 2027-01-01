@@ -15,7 +15,7 @@ from sqlalchemy import inspect, text, types
 from sqlalchemy.engine import Connection
 
 from shiro_mlops.core.schema_migrations import SCHEMA_MIGRATION_TABLE
-from shiro_mlops.core.storage_time import TAIWAN
+from shiro_mlops.core.storage_time import written_instant
 
 ROWS_PER_FETCH = 2000
 DEFAULT_KEYS_KEPT = 20
@@ -237,7 +237,4 @@ class ListedKeys:
 
 
 def written_value(value: Any) -> str:
-    """Instants are written in Taiwan-local time with their offset."""
-    return (
-        value.astimezone(TAIWAN).isoformat(sep=" ") if isinstance(value, datetime) else str(value)
-    )
+    return written_instant(value) if isinstance(value, datetime) else str(value)
