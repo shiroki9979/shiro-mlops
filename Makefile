@@ -48,7 +48,7 @@ help:
 	@echo "  make clean         Clean temporary files and caches"
 
 install:
-	uv sync --all-extras
+	uv sync --all-packages --all-extras
 
 dev:
 	uv run uvicorn shiro_mlops.service.api:app --reload --host 0.0.0.0 --port 8000

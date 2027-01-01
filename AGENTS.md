@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform for dynamic horizon power load forecasting.
 
@@ -47,7 +47,7 @@ Always use `uv` for Python virtual environment and dependency management:
 
 ```bash
 # Sync dependencies
-uv sync --all-extras
+uv sync --all-packages --all-extras
 
 # While working, run the affected test files; the whole suite takes minutes
 uv run pytest tests/unit/test_task_definition.py -v
@@ -60,8 +60,7 @@ make test
 # output into the PR
 make compare-reports BASE=<commit>
 
-# Sync and test the lab research workspace
-uv sync --package lab
+# Test the lab research workspace
 uv run --package lab pytest lab/tests -v
 
 # Freeze the stored data for lab research into the main checkout's data/lab/freezes/ (read it with open_freeze)
@@ -74,8 +73,8 @@ uv run --package lab python -m lab.origins dynamic_horizon_forecast --freeze <fr
 uv run ruff check .
 uv run ruff format --check .
 
-# Type check src/, lab/ and scripts/ (settings in pyproject.toml [tool.mypy]; needs lab's dependencies,
-# so sync with `uv sync --all-packages --all-extras`). Lab studies are checked one at a time.
+# Type check src/, lab/ and scripts/ (settings in pyproject.toml [tool.mypy]).
+# Lab studies are checked one at a time.
 uv run mypy
 for study in lab/*/study.py; do [ -e "$study" ] || continue; uv run mypy "$study"; done
 

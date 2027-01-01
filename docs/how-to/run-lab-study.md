@@ -10,10 +10,10 @@
 ## 1. 前置需求與環境安裝
 
 - 主機上的 TimescaleDB 已在運行（例如透過 [如何在全地端運行完整 MLOps 容器化環境](run-full-local-stack.md)），且目標 ML 任務已累積達最低訓練門檻（`min_training_hours`）。
-- 在專案根目錄安裝 `lab` workspace 成員套件（與根目錄共用同一份 `uv.lock`）：
+- 在專案根目錄安裝開發依賴，包含 `lab` workspace 成員的套件（與根目錄共用同一份 `uv.lock`）：
 
 ```bash
-uv sync --package lab
+uv sync --all-packages --all-extras
 ```
 
 執行 `lab` 共用工具的離線單元測試：
