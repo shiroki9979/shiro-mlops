@@ -24,8 +24,8 @@ locals {
 
   # The slowest source's worst case: the waits before each retry, plus every attempt at its time
   # limit, a forecast's attempt being the file API request and then the download. The 30-second
-  # margin covers what the per-socket-operation timeouts do not bound, the S3 write and the cold
-  # start.
+  # margin covers what the per-socket-operation timeouts do not bound, the S3 write, sending the
+  # success metric and the cold start.
   fetch_worst_case_seconds = max([
     for s in values(local.raw_sources) :
     sum(concat([0], s.retry_wait_seconds))
@@ -68,9 +68,9 @@ resource "aws_iam_role" "fetch" {
 }
 
 # Only what one run does: put new objects (never list, read or delete them), read the CWA key
-# parameter, and write to the log group Terraform created. No KMS statement: the parameter uses
-# the AWS managed aws/ssm key, whose policy cannot be changed; the first apply's acceptance
-# confirms the decrypting read works.
+# parameter, report a success to the cloud fetch's own metric namespace, and write to the log
+# group Terraform created. No KMS statement: the parameter uses the AWS managed aws/ssm key, whose
+# policy cannot be changed; the first apply's acceptance confirms the decrypting read works.
 resource "aws_iam_role_policy" "fetch" {
   name = local.fetch_name
   role = aws_iam_role.fetch.name
@@ -89,6 +89,18 @@ resource "aws_iam_role_policy" "fetch" {
         Effect   = "Allow"
         Action   = "ssm:GetParameter"
         Resource = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${local.cwa_api_key_parameter}"
+      },
+      {
+        Sid    = "ReportFetchSuccess"
+        Effect = "Allow"
+        Action = "cloudwatch:PutMetricData"
+        # PutMetricData takes no resource; the namespace condition is what limits it.
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "cloudwatch:namespace" = local.fetch_metric_namespace
+          }
+        }
       },
       {
         Sid      = "WriteOwnLogs"

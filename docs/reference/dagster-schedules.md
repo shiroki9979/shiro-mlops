@@ -67,8 +67,28 @@
   | `import_failed` | 匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯。資料庫隨後仍可用時，操作照上表反應；仍不可用時 run 以錯誤結束 |
 
 - **run metadata**：`raw_import_result`（`verified`，或讀的來源中未驗證者與原因）、`raw_import_attempt_count`、`raw_import_attempts`（逐次的結局、是否列出全部物件、未驗證的來源與狀態）、`raw_import_sources`（六個來源各自的狀態、最後驗證時刻、最後錯誤的種類與無法解析的數量）。run 以 `Failure` 結束時也帶。
+- **成功訊號**：六個來源都已驗證的每一次匯入向 CloudWatch 送一個訊號，條件見[成功訊號](#成功訊號)。
 - **不匯入的 run**：預報實績彙整（第 7 項）、預報檢視匯出（第 8 項）、reconciler、平台模型清理與所有 REST 請求（`/predict`、`/ready` 等）。
 - **不繞過資料庫**：操作與服務請求都不直接讀 S3，由 `tests/unit/test_raw_response_access_boundary.py` 檢查。
+
+## 成功訊號
+
+主機在匯入與備份成功時各送一個 CloudWatch 資料點，訊號中斷太久時由雲端的 alarm 通知（[Terraform state 與部署權責](terraform-state-and-deployment.md#地端停擺的通知)）。唯一的入口是 `shiro_mlops.core.success_signals` 的 `send_success_signal`。
+
+| | 匯入 | 備份 |
+| :--- | :--- | :--- |
+| metric（namespace `ShiroMlops/OnPrem`，值 1，沒有 dimension） | `ImportSucceeded` | `BackupSucceeded` |
+| 送出的時機 | 符合下列全部條件的每一次匯入，在放開匯入鎖之後 | `on_prem_backup_job` 的每一次成功 run，在備份完成之後 |
+| 條件 | 物件來源是 S3；目標是這個 stack 設定的資料庫；匯入結束時六個來源都已驗證 | 設定了 `BACKUP_S3_BUCKET`，每一步都成功 |
+
+- **開關**：`SUCCESS_SIGNALS_ENABLED`，預設 `false`，只有主機開啟；另一個 stack 的訊號會蓋掉主機停擺的事實。關閉時不建立 CloudWatch client，不送，也不記警告。Compose 只把它傳給 Dagster 容器。
+- **不分由誰發起**：排程、手動執行、匯入的指令與凍結資料觸發的匯入，以及 `make backup`，條件相同。
+- **不送的匯入**：任何一個來源連不到或不一致、因期限中止、未取得鎖、以本機目錄為正本、`--offline`，以及以 `--database` 指定其他資料庫。資料庫以主機、port、名稱與連線參數比對，不看帳號與 driver；同一個資料庫寫成另一個位址時視為不同，不送。以環境變數（例如 `-e TIMESCALE_DB=…`）改用其他資料庫時，它就成了這個 stack 設定的資料庫，匯入會照送；演練要同時帶 `-e SUCCESS_SIGNALS_ENABLED=false`。判斷只在 `shiro_mlops.raw_import.success_report`，各操作不各自判斷。
+- **送不出去只記一則警告**：連不到、被拒絕、逾時、缺 `DATA_AWS_*` 的 key、無法建立執行緒都一樣，匯入與備份的結果與 run 的狀態不變。警告只含缺少的變數名稱、AWS 的錯誤代碼或例外的型別。
+- **時間上限**：一次送出最多等 10 秒，只嘗試一次；匯入設有期限時，也不超過剩下的期限，所以不會拖過發布的 5 分鐘。時限到了仍未完成的請求留在背景，之後仍可能送達。
+- **憑證與區域**：資料層使用者的 `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` 與 `AWS_DEFAULT_REGION`，不使用上傳預報檢視的 key，也不退回 boto3 的預設憑證鏈。
+
+---
 
 ## 資產、job 與排程
 
@@ -235,5 +255,6 @@
       2. 上傳每日的 dump；當月（台灣時間）還沒有每月的 dump 時，把同一份再上傳一次。
       3. 上傳 bucket 還沒有的模型、交付包與凍結資料。
     - **成功與失敗**：這個 job 的一次成功 run 就是一次成功的備份。任何一步失敗，run 就失敗；dump 沒有存好時不上傳檔案。沒有自動重試，下一次執行會重新匯出，並補上缺少的檔案。
+    - **成功訊號**：每一次成功的備份送一個訊號（[成功訊號](#成功訊號)），送不出去不影響 run。
     - **沒有設定或缺 key**：`BACKUP_S3_BUCKET` 為空時手動執行的 run 成功但不備份，也不帶標籤 `shiro_mlops/backup_bucket`；有備份的 run 以這個標籤記下 bucket 名稱。設定了 bucket 卻缺 `DATA_AWS_ACCESS_KEY_ID` 或 `DATA_AWS_SECRET_ACCESS_KEY` 時 run 失敗並指出缺哪一個，不改用上傳預報檢視的 key 或 boto3 的預設憑證鏈。
     - **smoke check 的 `on-prem backup`**：依 Dagster 的執行紀錄判定，不連 AWS。沒有設定 bucket 為 `PASS`，訊息為 `not configured`；最近一次成功備份（標籤為目前的 bucket）的 run 在 48 小時內開始為 `PASS`；超過 48 小時或從未成功為 `FAIL`。

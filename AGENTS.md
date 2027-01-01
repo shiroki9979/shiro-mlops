@@ -11,14 +11,14 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
 - **System & Data Specifications**: `docs/reference/` holds the current contracts, one file per area; edit them in the same PR as the code they describe.
   - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, Feast FeatureViews, artifact serialization, the raw-response source list, object keys and metadata, their import (ledger, states, mirror and command), the backup's object keys.
   - [rest-api.md](docs/reference/rest-api.md): REST contracts.
-  - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation.
+  - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation, the host's success signals.
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
   - [ml-tasks.md](docs/reference/ml-tasks.md): task config schema, task types, runner, model store.
   - [frontend-locale.md](docs/reference/frontend-locale.md): frontend locale and formatting.
   - [lab.md](docs/reference/lab.md): `lab/` data freeze, backtest, hand-off and report contracts.
   - [forecast-view-hosting.md](docs/reference/forecast-view-hosting.md): S3 + CloudFront hosting of the Forecast View.
-  - [cloud-fetch.md](docs/reference/cloud-fetch.md): the data layer's cloud fetch: write-once raw-responses bucket, fetch Lambda and its zip, schedules and retries, CWA key parameter, roles.
-  - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the three Terraform layers (bootstrap, main configuration, data), S3 remote state and locking, the data layer's name contract, the backup bucket, and the GitHub OIDC roles' trust, permissions and explicit denies.
+  - [cloud-fetch.md](docs/reference/cloud-fetch.md): the data layer's cloud fetch: write-once raw-responses bucket, fetch Lambda and its zip, schedules and retries, CWA key parameter, roles, and the notifications (success metric, alarms, SNS topic, Discord forwarder).
+  - [terraform-state-and-deployment.md](docs/reference/terraform-state-and-deployment.md): the three Terraform layers (bootstrap, main configuration, data), S3 remote state and locking, the data layer's name contract, the backup bucket, the alarms for a stalled on-prem import or backup, and the GitHub OIDC roles' trust, permissions and explicit denies.
   - [github-rulesets.md](docs/reference/github-rulesets.md): GitHub Rulesets for branches and release tags, required status checks, bypass actors; the exported JSON lives in `.github/rulesets/`.
   - [github-repository-settings.md](docs/reference/github-repository-settings.md): GitHub settings outside the rulesets: visibility, fork PR approval for Actions, security features, maintainer email privacy.
   - [markdown-metadata.md](docs/reference/markdown-metadata.md): the Markdown header contract every doc follows: H1 on line 1, the `> - Key: value` metadata block, allowed keys, `Status` values and the `doc-metadata` rule codes. Read it before creating a doc or editing a header.
@@ -40,6 +40,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - Lab Research Study: [docs/how-to/run-lab-study.md](docs/how-to/run-lab-study.md)
   - AWS Deployment: [docs/how-to/deploy-aws-infrastructure.md](docs/how-to/deploy-aws-infrastructure.md)
   - Backup Restore: [docs/how-to/restore-on-prem-backup.md](docs/how-to/restore-on-prem-backup.md)
+  - Notifications: [docs/how-to/handle-notifications.md](docs/how-to/handle-notifications.md)
   - Host Update: [docs/how-to/update-host-deployment.md](docs/how-to/update-host-deployment.md)
 
 ## Development Loop & Commands

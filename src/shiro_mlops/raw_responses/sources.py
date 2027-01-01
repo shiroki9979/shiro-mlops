@@ -15,6 +15,10 @@ from urllib.parse import SplitResult, urlsplit
 SOURCE_LIST_PATH = Path(__file__).with_name("sources.json")
 CWA_API_HOST = "opendata.cwa.gov.tw"
 MAX_RETRIES = 3
+# SYNC(infra/terraform/data/notifications.tf): the fetch alarms' period, fetch_alarm_period_seconds;
+# tests/unit/test_terraform_data_layer.py checks they agree.
+NOTIFY_STEP_MINUTES = 5
+MAX_NOTIFY_AFTER_MINUTES = 24 * 60
 
 _FIELDS = frozenset(
     {
@@ -28,6 +32,7 @@ _FIELDS = frozenset(
         "has_slot",
         "requires_cwa_api_key",
         "redirect_host",
+        "notify_after_minutes",
     }
 )
 _ID_PATTERN = re.compile(r"[a-z0-9_]+")
@@ -54,6 +59,9 @@ class Source:
     ``cron_minute`` is the minute field of a cron expression that fires every hour (``*/10`` or
     ``10``); every other field is ``*``. Taiwan has a whole-hour UTC offset and no daylight
     saving, so the same minute field means the same instants in UTC and in Asia/Taipei.
+
+    ``notify_after_minutes`` is how long the cloud may go without a response that passes the
+    format check before a notification; Terraform turns it into the source's CloudWatch alarm.
     """
 
     id: str
@@ -66,6 +74,7 @@ class Source:
     has_slot: bool
     requires_cwa_api_key: bool
     redirect_host: str | None
+    notify_after_minutes: int
 
     @property
     def max_attempts(self) -> int:
@@ -120,6 +129,7 @@ def _parse_source(entry: Any, index: int) -> Source:
             entry["requires_cwa_api_key"], "requires_cwa_api_key", source_id
         ),
         redirect_host=_redirect_host(entry["redirect_host"], source_id),
+        notify_after_minutes=_notify_after(entry["notify_after_minutes"], source_id),
     )
     _check_credential_scope(source)
     return source
@@ -212,6 +222,21 @@ def _redirect_host(value: Any, source_id: str) -> str | None:
     if value is None or (isinstance(value, str) and value):
         return value
     raise SourceListError(f"{source_id}: 'redirect_host' must be a host name or null")
+
+
+def _notify_after(value: Any, source_id: str) -> int:
+    """Whole 5-minute alarm periods, at most a day: CloudWatch's limit for periods under an hour."""
+    if (
+        not _is_positive_int(value)
+        or value % NOTIFY_STEP_MINUTES
+        or value > MAX_NOTIFY_AFTER_MINUTES
+    ):
+        raise SourceListError(
+            f"{source_id}: 'notify_after_minutes' must be a multiple of {NOTIFY_STEP_MINUTES}, "
+            f"at most {MAX_NOTIFY_AFTER_MINUTES}"
+        )
+    result: int = value
+    return result
 
 
 def _check_credential_scope(source: Source) -> None:

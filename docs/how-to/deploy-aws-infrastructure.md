@@ -3,7 +3,7 @@
 > - Created: 2026-08-23
 > - Last Updated: 2027-01-01
 
-負責雲端基礎設施部署的 MLOps / DevOps 工程師可依本指南，以 IAM Identity Center 的短期憑證建立 Terraform 的 bootstrap 層與 S3 遠端 state、首次 apply 預報檢視的靜態託管資源（S3 與 CloudFront）、建立與輪替地端上傳用 access key、設定 CI 使用的 GitHub variables 與 secrets、取得預報檢視的網址並執行雲端 smoke check、套用資料層並寫入氣象署金鑰，最後依序拆除三層。本指南假設讀者已熟悉 AWS 基本概念，也不涵蓋 AWS Organizations 與 IAM Identity Center 的開通、本機快速預測操作與 CD 管線設定。
+負責雲端基礎設施部署的 MLOps / DevOps 工程師可依本指南，以 IAM Identity Center 的短期憑證建立 Terraform 的 bootstrap 層與 S3 遠端 state、首次 apply 預報檢視的靜態託管資源（S3 與 CloudFront）、建立與輪替地端上傳用 access key、設定 CI 使用的 GitHub variables 與 secrets、取得預報檢視的網址並執行雲端 smoke check、套用資料層、寫入氣象署金鑰與 Discord webhook 網址並訂閱 email 通知，最後依序拆除三層。本指南假設讀者已熟悉 AWS 基本概念，也不涵蓋 AWS Organizations 與 IAM Identity Center 的開通、本機快速預測操作與 CD 管線設定。
 
 依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端公開的只有預報檢視的發布產物；依 [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，外部資料的雲端抓取與地端資料的備份另成資料層。Terraform 分成三層，結構、state 與各角色的信任與權限見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)：
 
@@ -19,10 +19,12 @@
   - CloudFront distribution：經 Origin Access Control（OAC）讀取 bucket 的 `site/` 與 `published/`，含 SPA 改寫函式 `spa-rewrite` 與各 behavior 的 cache policy（配置見[預報檢視的雲端託管 §2](../reference/forecast-view-hosting.md#2-origin-與-behavior)、[§3](../reference/forecast-view-hosting.md#3-distribution-其他設定)）；bucket policy 只授權這個 distribution 讀取這兩個 prefix。
   - AWS Budgets：月實際支出達 5 美元、預測支出達 10 美元時寄 email 警示。
 - **資料層**（`infra/terraform/data/`）：只由人手動 apply。
-  - 資料層使用者（名稱見輸出 `onprem_user_name`）：地端主機在這一層的身分，只能列出與下載原始回應，以及列出與上傳備份。
+  - 資料層使用者（名稱見輸出 `onprem_user_name`）：地端主機在這一層的身分，只能列出與下載原始回應、列出與上傳備份，以及送出匯入與備份的成功訊號。
   - 原始回應 bucket（名稱見輸出 `raw_responses_bucket_name`）：只寫一次，拒絕覆寫與刪除，物件永不過期。
   - 抓取 Lambda（名稱見輸出 `fetch_function_name`）與六個 EventBridge Scheduler 排程：依來源清單定時抓取外部資料寫進 bucket；log 寫在輸出 `fetch_log_group_name` 的 log group，保留 30 天。
   - 氣象署金鑰：SSM 參數 `/shiro-mlops/data/cwa-api-key`，由人寫入，不由 Terraform 建立。
+  - 抓取中斷的通知：每個來源一個 CloudWatch alarm、SNS topic（ARN 見輸出 `notifications_topic_arn`）與轉送到 Discord 的 Lambda；webhook 網址是 SSM 參數 `/shiro-mlops/data/discord-webhook-url`，email 由人訂閱，兩者都不由 Terraform 建立。
+  - 地端停擺的通知：地端匯入與地端備份各一個 CloudWatch alarm，預設不建立，由第 9 節「啟用地端匯入與備份的通知」啟用。
   - 各資源的設定與保護見[雲端抓取的資源](../reference/cloud-fetch.md)。
   - 備份 bucket（名稱見輸出 `backups_bucket_name`）：存放地端自產資料的每日備份，拒絕覆寫，只有資料庫的 dump 會過期（設定見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md#備份-bucket)）。
 
@@ -351,9 +353,9 @@ make -C ../.. cloud-smoke ARGS="--base-url $(terraform output -raw forecast_view
 
 ### 首次與之後的套用
 
-首次與之後的套用步驟相同。首次套用前資料層的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗，這是預期的結果。首次套用前先依下方「寫入與更換氣象署金鑰」寫入金鑰：套用後排程立刻開始，金鑰不存在時氣象署來源的每次執行都會失敗。
+首次與之後的套用步驟相同。首次套用前資料層的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗，這是預期的結果。首次套用前先依下方「寫入與更換氣象署金鑰」寫入金鑰：套用後排程立刻開始，金鑰不存在時氣象署來源的每次執行都會失敗。webhook 網址也要在套用建立通知的變更之前，先依「寫入與更換 Discord webhook 網址」寫入：alarm 建立後很快就會送出第一則通知，網址不存在時這則通知到不了 Discord。
 
-Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terraform/data/build/fetch.zip`，不需要另外建置（[雲端抓取的資源 §3](../reference/cloud-fetch.md#3-lambda)）。
+Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terraform/data/build/`，不需要另外建置（[雲端抓取的資源 §3](../reference/cloud-fetch.md#3-lambda)）。
 
 1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。腳本以第 3 節的 `state.s3.tfbackend` 初始化資料層，資料層的 state 存放在 state bucket 的 `data/terraform.tfstate`，不需要搬移 state。有變更時結束碼為 1，stdout 的摘要列出待套用的資源與 output，確認正是預期的那些：
 
@@ -377,6 +379,18 @@ Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terrafo
    aws s3 ls "s3://$(terraform output -raw raw_responses_bucket_name)/" --recursive | tail
    ```
 
+5. **訂閱 email 並確認通知**：首次建立通知的套用之後，依「訂閱 email 通知」訂閱。alarm 建立時還沒有資料，會先進入異常，抓取成功後恢復，因此**每個來源各收到一則異常與一則恢復**，這是預期的結果，不需要處理：Discord 應收到全部，email 從確認訂閱之後開始收。台電在 10 分鐘內、氣象署在一小時內輪到下一次排程，抓取成功後就恢復；之後仍異常的，依[如何處理通知](handle-notifications.md)檢查。
+
+#### AWS 拒絕對齊時鐘的視窗時
+
+alarm 使用對齊時鐘的評估視窗（`evaluation_window`）。套用時 AWS 若以驗證錯誤拒絕它，其他資源已經建立，只缺 alarm。退回預設的滑動視窗：
+
+1. 在修正分支刪除 `infra/terraform/data/notifications.tf` 中 `aws_cloudwatch_metric_alarm.fetch` 的 `evaluation_window` 區塊，以及 `infra/terraform/data/tests/notifications.tftest.hcl` 檢查它的斷言，並更新[雲端抓取的資源 §8](../reference/cloud-fetch.md#8-通知)與[如何處理通知](handle-notifications.md)的預期時間。`onprem_notifications.tf` 的 `aws_cloudwatch_metric_alarm.onprem` 用同一種視窗，一併修改；它的判定方式記在 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md#地端停擺的通知)。
+2. 依「緊急修正與回退」推送、套用，再合進 `main`。
+3. 把 AWS 回傳的錯誤與結果記在[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)。
+
+退回後 alarm 在缺資料時會多看更早的時段，通知會晚於門檻，晚多久 AWS 沒有載明，以實測為準。
+
 ### 寫入與更換氣象署金鑰
 
 氣象署的 `CWA_API_KEY` 放在 SSM 參數 `/shiro-mlops/data/cwa-api-key`（SecureString，使用預設的 `aws/ssm` 金鑰），由人以第 2 節的短期憑證寫入，不經 Terraform，值不進 state。區域與 Lambda 相同。以 `read -rs` 讀入，金鑰不回顯，也不留在 shell 歷史：
@@ -399,6 +413,55 @@ unset CWA_API_KEY
   ```
 
 - **金鑰失效時**：氣象署來源每次執行都失敗，log 只記 HTTP 狀態；更換金鑰後下一次排程即恢復。台電來源不讀金鑰，不受影響。
+
+### 寫入與更換 Discord webhook 網址
+
+在 Discord 的伺服器設定 → **整合** → **Webhook** 為接收通知的頻道建立一個 webhook，複製它的網址。網址本身就是憑證，拿到的人都能在該頻道發言，不要貼進 issue、PR 或聊天。它放在 SSM 參數 `/shiro-mlops/data/discord-webhook-url`（SecureString，使用預設的 `aws/ssm` 金鑰），寫入方式與氣象署金鑰相同：
+
+```bash
+read -rs DISCORD_WEBHOOK_URL
+aws ssm put-parameter --region ap-northeast-1 \
+  --name /shiro-mlops/data/discord-webhook-url \
+  --type SecureString \
+  --value "$DISCORD_WEBHOOK_URL"
+unset DISCORD_WEBHOOK_URL
+```
+
+- **更換**：同一個指令加上 `--overwrite`。轉送 Lambda 每次執行時讀取參數，下一則通知就用新網址，不必重新部署或套用資料層。網址外洩時，先在 Discord 刪除舊的 webhook，再寫入新的。
+- **確認送得到**：套用資料層之後，在 `infra/terraform/data/` 送一則測試訊息，Discord 應收到「收到無法辨識的通知，請查看 email。」，已訂閱的 email 收到 `test`：
+
+  ```bash
+  aws sns publish --topic-arn "$(terraform output -raw notifications_topic_arn)" --message test
+  ```
+
+  Discord 沒有收到時，依[如何處理通知](handle-notifications.md#收到-email-而-discord-沒有訊息)檢查。
+
+### 訂閱 email 通知
+
+email 的訂閱由人以指令建立，不經 Terraform，位址因此不進 state，也不進 GitHub；之後的 plan 不會因此有差異。在 `infra/terraform/data/` 執行：
+
+1. **訂閱**：回傳的 `SubscriptionArn` 為 `pending confirmation`：
+
+   ```bash
+   aws sns subscribe --topic-arn "$(terraform output -raw notifications_topic_arn)" \
+     --protocol email --notification-endpoint <email>
+   ```
+
+2. **確認**：AWS 寄出確認信，在 48 小時內點選其中的 **Confirm subscription**；逾期後 AWS 會刪除這筆訂閱，要重新訂閱。沒有確認之前收不到任何通知。
+
+3. **檢查**：這個 email 的 `SubscriptionArn` 應是一個 ARN，而不是 `PendingConfirmation`：
+
+   ```bash
+   aws sns list-subscriptions-by-topic \
+     --topic-arn "$(terraform output -raw notifications_topic_arn)" \
+     --query 'Subscriptions[].[Protocol,Endpoint,SubscriptionArn]' --output table
+   ```
+
+- **取消訂閱**：以上一步查到的 ARN 執行下列指令。每封通知信的頁尾也有取消訂閱的連結，任何拿到信的人都能點，轉寄通知信前先刪掉它：
+
+  ```bash
+  aws sns unsubscribe --subscription-arn <SubscriptionArn>
+  ```
 
 ### 緊急修正與回退
 
@@ -491,6 +554,58 @@ make smoke-check
 
 `make backup` 的輸出應有一行 `stored dumps/daily/...`，列出 dump 的大小與上傳的檔案數；smoke check 的 `on-prem backup` 應為 `PASS`。
 
+### 啟用地端匯入與備份的通知
+
+主機在匯入與備份成功時各送一個訊號到 CloudWatch，訊號中斷太久時由雲端的 alarm 通知（[Terraform state 與部署權責](../reference/terraform-state-and-deployment.md#地端停擺的通知)）。開關與兩個 alarm 預設都關閉，依序啟用。
+
+#### 在主機開啟訊號
+
+先套用資料層，資料層使用者才有送出訊號的權限；也要先完成上一節，訊號用同一把 key。
+
+1. **在主機的 `.env` 開啟**。只有主機可以開啟：另一個 stack 的訊號會蓋掉主機停擺的事實。
+
+   ```dotenv
+   SUCCESS_SIGNALS_ENABLED=true
+   ```
+
+2. **重建容器並手動備份一次**，從地端專案根目錄執行。輸出應有 `stored dumps/daily/...`，而且沒有 `was not sent to CloudWatch`；有這行警告時，依[如何處理通知](handle-notifications.md#地端匯入停擺)的第 4 步處理：
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate dagster-webserver
+   make backup
+   ```
+
+3. **確認 metric 有資料點**，在 `infra/terraform/data/` 以管理員憑證執行，送出幾分鐘後應列出至少一筆。匯入的 metric 是 `ImportSucceeded`，主機切換為從 S3 匯入、且六個來源都已驗證之後才會有：
+
+   ```bash
+   aws cloudwatch get-metric-statistics --region ap-northeast-1 \
+     --namespace ShiroMlops/OnPrem --metric-name BackupSucceeded \
+     --start-time "$(date -u -d '24 hours ago' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" \
+     --period 3600 --statistics Sum
+   ```
+
+#### 啟用 alarm
+
+兩個 alarm 各自啟用；對應的 metric 有資料點之後才啟用，否則 alarm 一建立就進入異常並送出通知。匯入的 alarm 因此要等主機切換為從 S3 匯入之後。
+
+1. **開 PR 修改 repo 裡的值**：在 `infra/terraform/data/variables.tf` 把 `onprem_import_alarm_enabled` 或 `onprem_backup_alarm_enabled` 的 `default` 改為 `true`，並同步更新 `infra/terraform/data/tests/notifications.tftest.hcl` 的 `neither_on_prem_alarm_exists_by_default` 所預期的預設值與 alarm。不要用本機的 `.tfvars` 或 `-var`：release PR 的 plan 讀不到它們，會一直顯示差異而失敗。
+
+2. **套用**：PR 合進 `dev` 之後，依「首次與之後的套用」的步驟 1 至 3 套用。plan 應只新增所啟用的 `aws_cloudwatch_metric_alarm.onprem`。套用前再執行一次上面的第 3 步，確認最近 24 小時（備份為 48 小時）內有資料點，而且它所在的整點小時已經結束：alarm 只計入已結束的小時。
+
+3. **確認狀態為正常**，應為 `OK`。匯入的 alarm 幾分鐘內就有結果；備份的 alarm 每小時只評估一次，最多等一小時，在那之前是 `INSUFFICIENT_DATA`：
+
+   ```bash
+   aws cloudwatch describe-alarms --region ap-northeast-1 \
+     --alarm-name-prefix shiro-mlops-data-onprem- \
+     --query 'MetricAlarms[].[AlarmName,StateValue,StateUpdatedTimestamp]' --output table
+   ```
+
+   第一次進入 `OK` 也會送出一則「恢復」的通知，這是預期的結果。
+
+4. **確認沒有殘留差異**：立刻再執行「首次與之後的套用」的步驟 1，應印出沒有變更，結束碼為 0。
+
+要停用時，以同樣的步驟把值改回 `false`。
+
 ---
 
 ## 10. 資源銷毀 (Teardown)
@@ -550,6 +665,13 @@ make smoke-check
 
    ```bash
    terraform destroy
+   ```
+
+   排程停止後到 alarm 銷毀之前，可能收到抓取中斷的通知，不需要處理。氣象署金鑰與 Discord webhook 網址的 SSM 參數不由 Terraform 管理，要另外刪除：
+
+   ```bash
+   aws ssm delete-parameters --region ap-northeast-1 \
+     --names /shiro-mlops/data/cwa-api-key /shiro-mlops/data/discord-webhook-url
    ```
 
 ### 拆除主設定

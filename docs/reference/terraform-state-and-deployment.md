@@ -13,13 +13,13 @@
 | :--- | :--- | :--- | :--- |
 | bootstrap 層 | `infra/terraform/bootstrap/` | state bucket、GitHub OIDC provider、plan 角色、apply 角色及其 policy | 只由人以 IAM Identity Center 的管理員短期憑證在本機 apply；CI 沒有任何角色能修改它 |
 | 主設定 | `infra/terraform/` | 預報檢視的 bucket、CloudFront、網站上傳角色、地端上傳用 IAM 使用者、AWS Budgets | CI 以 apply 角色 apply；需要刪除或替換資源時由人在本機 apply |
-| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色（[雲端抓取的資源](cloud-fetch.md)）；備份 bucket（下方「備份 bucket」） | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
+| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色，以及抓取中斷的通知：alarm、SNS topic 與轉送到 Discord 的 Lambda（[雲端抓取的資源](cloud-fetch.md)）；備份 bucket（下方「備份 bucket」）；地端匯入與備份停擺的兩個 alarm，預設不建立（下方「地端停擺的通知」） | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
 
 - 主設定不建立 OIDC provider，以 data source `aws_iam_openid_connect_provider` 依 URL `https://token.actions.githubusercontent.com` 引用 bootstrap 層建立的 provider；因此必須先 apply bootstrap 層。
 - Terraform 只管理長期資源；`site/` 與 `published/` 的物件不由 Terraform 管理。
 - 只有 bootstrap 層用到帳號 ID（state bucket 名稱與 CI 角色 policy 的 ARN），由目前憑證的身分（`aws_caller_identity`）推得，沒有對應的變數；主設定不需要帳號 ID。資料層的資料 bucket 名稱含帳號 ID，同樣由目前憑證推得，不寫進 repo。
-- 變數 `github_repo` 是角色信任的 `sub` 中 `repo:` 之後、事件或分支之前的部分，只用來組出 `sub`；bootstrap 層與主設定都預設為 `shiroki9979@92085403/shiro-mlops@1343924879`，`@` 之後分別是帳號 ID 與 repo ID。值只由預設值決定，CI 不傳入這個變數；兩處預設值以 `SYNC` 註解互相指向，須一起修改。查詢方式見[如何部署 AWS 基礎設施 §1](../how-to/deploy-aws-infrastructure.md#部署其他-repository-時)。資料層沒有變數，plan 它不需要任何 secret。
-- **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy；目前有讀取原始回應的 `shiro-mlops-data-onprem-read-raw-responses`（[雲端抓取的資源 §7](cloud-fetch.md#7-角色與權限)）與上傳備份的 `shiro-mlops-data-onprem-write-backups`（下方「備份 bucket」）。
+- 變數 `github_repo` 是角色信任的 `sub` 中 `repo:` 之後、事件或分支之前的部分，只用來組出 `sub`；bootstrap 層與主設定都預設為 `shiroki9979@92085403/shiro-mlops@1343924879`，`@` 之後分別是帳號 ID 與 repo ID。值只由預設值決定，CI 不傳入這個變數；兩處預設值以 `SYNC` 註解互相指向，須一起修改。查詢方式見[如何部署 AWS 基礎設施 §1](../how-to/deploy-aws-infrastructure.md#部署其他-repository-時)。資料層只有兩個 bool 變數，各自決定一個地端 alarm 是否建立（下方「地端停擺的通知」），沒有 sensitive 變數，plan 它不需要任何 secret。
+- **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy；目前有讀取原始回應的 `shiro-mlops-data-onprem-read-raw-responses`（[雲端抓取的資源 §7](cloud-fetch.md#7-角色與權限)）、上傳備份的 `shiro-mlops-data-onprem-write-backups`（下方「備份 bucket」）與送出成功訊號的 `shiro-mlops-data-onprem-send-success-signals`（下方「地端停擺的通知」）。
 
 ### 名稱的契約
 
@@ -29,7 +29,7 @@ bootstrap 層的 Deny（第 3 節）依名稱比對資料層的資源，下列�
 | :--- | :--- |
 | 原始回應 bucket | `shiro-mlops-data-raw-responses-<帳號 ID>` |
 | 備份 bucket | `shiro-mlops-data-backups-<帳號 ID>` |
-| 機密參數 | SSM 的 `/shiro-mlops/data/` 路徑下；氣象署金鑰是 `/shiro-mlops/data/cwa-api-key` |
+| 機密參數 | SSM 的 `/shiro-mlops/data/` 路徑下；氣象署金鑰是 `/shiro-mlops/data/cwa-api-key`，Discord webhook 網址是 `/shiro-mlops/data/discord-webhook-url` |
 | IAM 的 user、role 與 policy | `shiro-mlops-data-*`，位於預設的路徑 `/` |
 | Lambda 的 log group | `/aws/lambda/shiro-mlops-data-*` |
 
@@ -53,6 +53,29 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 
   `files/` 之下的模型、交付包與凍結資料沒有過期規則：現役模型可能早於任何期限，按上傳時間過期會刪掉仍在使用的檔案。
 - **資料層使用者的權限**：只有 `s3:ListBucket` 與 `s3:PutObject`，不能讀取、刪除或變更設定。還原由管理員以短期憑證下載。
+
+### 地端停擺的通知
+
+依 [ADR-0021 §2.9](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#29-失敗時主動通知)，主機在匯入與備份成功時各送一個 CloudWatch 資料點（送出的條件見 [Dagster 排程](dagster-schedules.md#成功訊號)），訊號中斷太久時由雲端通知，主機停機時也通知得到。資源在 `infra/terraform/data/onprem_notifications.tf`；topic、轉送到 Discord 的 Lambda 與 email 的訂閱和雲端抓取共用（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)）。啟用的步驟見[部署指南 §9](../how-to/deploy-aws-infrastructure.md#啟用地端匯入與備份的通知)，收到通知時的處理見[如何處理通知](../how-to/handle-notifications.md#地端匯入停擺)。
+
+| | 地端匯入 | 地端備份 |
+| :--- | :--- | :--- |
+| alarm | `shiro-mlops-data-onprem-import` | `shiro-mlops-data-onprem-backup` |
+| 啟用的變數（預設 `false`） | `onprem_import_alarm_enabled` | `onprem_backup_alarm_enabled` |
+| metric（namespace `ShiroMlops/OnPrem`，沒有 dimension） | `ImportSucceeded` | `BackupSucceeded` |
+| 門檻 | 24 小時沒有資料點 | 48 小時沒有資料點 |
+| period、評估時段數與異常資料點數 | 3600 秒，24、24 | 3600 秒，48、48 |
+| 進入異常 | 最後一次成功後 24 至 25 小時 | 最後一次成功後 48 至 50 小時 |
+| 回到正常 | 下一次成功後約 1 小時內 | 下一次成功後約 2 小時內 |
+
+- **共同的設定**：統計取 Sum，小於 1 為異常，沒有資料視為異常；評估視窗對齊時鐘，時區 `UTC`。進入異常與回到正常都發布到 topic，資料不足的狀態沒有動作。說明欄第一行是項目名稱，第二行是如何處理通知對應章節的網址，不含帳號 ID 與 ARN。
+- **為什麼是 1 小時的 period**：AWS 規定 period 短於 1 小時的 alarm 最多看一天（[PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)），48 小時無法以一個 alarm 表達；對齊時鐘的視窗在 1 小時之上只支援 1 天與 1 週，用 1 天會多晚將近一天才通知。
+- **為什麼對齊時鐘**：與雲端抓取的 alarm 相同，滑動視窗在缺資料時會多取更早的資料點，晚多久 AWS 沒有載明。
+- **時間的由來**：對齊時鐘的視窗只計入已結束的整點小時，所以異常與恢復都要等到整點，最多晚 1 小時。評估範圍超過一天的 alarm 每小時只評估一次（[AWS 文件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation.html)），備份的 alarm 因此再多最多 1 小時；匯入的範圍剛好一天，每分鐘評估。以[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/624)的實測為準。
+- **不設 warm-up**：metric 有資料點之後才啟用，不需要暖機期。
+- **啟用**：在 PR 修改 `infra/terraform/data/variables.tf` 的預設值，再由人套用。變數的值只放在 repo 裡；本機的變數檔會讓 release PR 的 plan 一直顯示差異。
+- **資料層使用者的權限**：`shiro-mlops-data-onprem-send-success-signals` 只能 `cloudwatch:PutMetricData`，以 `cloudwatch:namespace` 條件限定 `ShiroMlops/OnPrem`。這個 namespace 與雲端抓取的不同，主機的 key 外洩時只能偽造地端的訊號。
+- **數量**：兩個 alarm 都啟用後，資料層的 metric 與 alarm 總數各 8 個（雲端抓取各 6 個，這裡各 2 個），在每月各 10 個的免費額度內。
 
 ## 2. State 與鎖定
 
@@ -146,8 +169,9 @@ job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC tok
 - 「資料層的 Deny」每一項的角色、動作與範圍；plan 角色的 Deny 不涵蓋非備份 bucket 的物件，也不涵蓋 bucket、參數與 log group 設定的讀取。
 - state bucket 開啟 versioning、SSE 與完整的 public access block。
 - 網站上傳角色只能寫 `site/*`；`budget_alert_email` 為 sensitive。
-- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取的資源的斷言見[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取金鑰參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。三層的測試之後，`make infra-check` 再以 `scripts/check_fetch_zip.py` 檢查資料層測試組出的 Lambda zip 的實際項目（[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)）。
+- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取與通知的資源的斷言見[雲端抓取的資源 §9](cloud-fetch.md#9-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取機密參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。三層的測試之後，`make infra-check` 再以 `scripts/check_lambda_zip.py` 檢查資料層測試組出的兩份 Lambda zip 的實際項目（[雲端抓取的資源 §9](cloud-fetch.md#9-驗證)）。
 - 備份 bucket 的名稱、不公開、versioning 與加密；bucket policy 拒絕不帶條件標頭的物件建立；只有 dump 的前綴有過期規則；資料層使用者對它只能列出與上傳。
+- 兩個地端 alarm 在變數為預設值時都不建立，各自啟用時只建立對應的一個；評估的時數、沒有資料視為異常、動作與說明欄；資料層使用者只能對地端專用的 namespace 送 metric（`infra/terraform/data/tests/notifications.tftest.hcl`）。Python 與 Terraform 的 namespace 與 metric 名稱是否一致，以及 Discord 訊息的內容，由 `tests/unit/test_terraform_data_layer.py` 比對。
 
 ## 5. Plan 安全檢查
 

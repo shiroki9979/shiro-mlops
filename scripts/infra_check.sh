@@ -3,7 +3,7 @@
 # three Terraform layers (the main configuration, infra/terraform/bootstrap and
 # infra/terraform/data) formatting, a committed provider lock file, configuration validation
 # against the providers only, and `terraform test` plans against a mocked AWS provider; then the
-# entries of the fetcher zip the data layer's test built. Shared by CI and `make infra-check`;
+# entries of the two Lambda zips the data layer's tests built. Shared by CI and `make infra-check`;
 # needs node, terraform and python3 on PATH, but no state backend or AWS credentials.
 #
 # Usage: scripts/infra_check.sh
@@ -66,10 +66,13 @@ main() {
     check_layer "$layer_dir"
   done
 
-  echo "==> Checking the entries of the fetcher zip"
-  # The data layer's terraform test above built it with the real archive provider; its test can
-  # only see the file set handed to the provider, not what the provider wrote.
-  python3 "${REPO_ROOT}/scripts/check_fetch_zip.py" "${TERRAFORM_DIR}/data/build/fetch.zip"
+  echo "==> Checking the entries of the Lambda zips"
+  # The data layer's terraform tests above built them with the real archive provider; the tests
+  # can only see the file set handed to the provider, not what the provider wrote.
+  python3 "${REPO_ROOT}/scripts/check_lambda_zip.py" --package raw_responses \
+    "${TERRAFORM_DIR}/data/build/fetch.zip"
+  python3 "${REPO_ROOT}/scripts/check_lambda_zip.py" --package discord \
+    "${TERRAFORM_DIR}/data/build/notify-discord.zip"
 
   echo "Infra check passed"
 }
