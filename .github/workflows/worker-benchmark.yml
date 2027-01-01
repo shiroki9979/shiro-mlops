@@ -1,0 +1,55 @@
+# Temporary: compares worker counts for `make test` on the same machine. Removed once measured.
+name: Worker benchmark
+
+on:
+  push:
+    branches: [claude/serene-bohr-h08mwp]
+    paths: [.github/workflows/worker-benchmark.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: 1, order: auto logical }
+          - { machine: 2, order: logical auto }
+          - { machine: 3, order: auto logical }
+          - { machine: 4, order: logical auto }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32"
+          enable-cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Install dependencies
+        run: uv sync --all-packages --all-extras
+
+      - name: Run the suite with each worker count
+        env:
+          ORDER: ${{ matrix.order }}
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core'
+          free -g | sed -n 2p
+          status=0
+          for workers in $ORDER; do
+            start=$SECONDS
+            make test TEST_WORKERS="$workers" > "$workers.log" 2>&1 || status=1
+            echo "RESULT workers=$workers seconds=$((SECONDS - start)) $(grep -E '[0-9]+ passed' "$workers.log" | tail -1)"
+            grep -E '^(FAILED|ERROR)' "$workers.log" || true
+          done
+          exit "$status"
