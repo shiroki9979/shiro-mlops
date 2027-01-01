@@ -39,7 +39,7 @@ run "site_deploy_role_trusts_only_main_branch_pushes" {
     condition = jsondecode(aws_iam_role.site_deploy.assume_role_policy).Statement[0].Condition == {
       StringEquals = {
         "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-        "token.actions.githubusercontent.com:sub" = "repo:shiroki9979/shiro-mlops:ref:refs/heads/main"
+        "token.actions.githubusercontent.com:sub" = "repo:shiroki9979@92085403/shiro-mlops@1343924879:ref:refs/heads/main"
       }
     }
     error_message = "The site deploy role must trust only aud sts.amazonaws.com and the main branch ref of shiroki9979/shiro-mlops, with no wildcard sub."

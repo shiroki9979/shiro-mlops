@@ -1,7 +1,7 @@
 # ADR-0016：儲存庫改為公開，不升級付費方案
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-11-27
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md)、[GitHub Rulesets](../reference/github-rulesets.md)、[GitHub 儲存庫設定](../reference/github-repository-settings.md)、[Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)
@@ -54,7 +54,7 @@
   - repository variables 的值在 log 中不會被遮蔽，必須當作公開資訊處理，包括角色 ARN、state bucket 名稱，以及其中的 AWS 帳號 ID。
 - **workflow 必須假設會有 fork PR**：
   - 不得以 `pull_request_target` 或 `workflow_run` 執行未信任的程式碼。
-  - fork PR 拿不到 secrets，也拿不到 `id-token: write`，因此 plan 角色的 `sub` 雖然是 `repo:shiroki9979/shiro-mlops:pull_request`，只有本儲存庫分支開的 PR 能 assume。
+  - fork PR 拿不到 secrets，也拿不到 `id-token: write`，因此 plan 角色的 `sub` 雖然是 `repo:shiroki9979@92085403/shiro-mlops@1343924879:pull_request`，只有本儲存庫分支開的 PR 能 assume。
 
 ### Rationale & Alternatives Considered
 
@@ -85,3 +85,4 @@
 - 決策經 2026-11-22 的設計訪談定案。公開與設定的人工步驟追蹤於 [GitHub #281](https://github.com/shiroki9979/shiro-mlops/issues/281)。
 - GitHub 方案與公開後行為的事實取自 GitHub 定價頁與 GitHub 官方文件，包括 repository visibility、fork PR 的 secrets 與 `GITHUB_TOKEN` 權限、自架 runner 的安全建議。查閱日期為 2026-11-22。
 - 2026-11-23：維護者決定暫不隱藏 commit email，§2.1 原本「之後的 commit 一律使用 noreply email」改為「email 不隱藏」。歷史裡的 email 本來就無法移除，這項修訂只影響之後的 commit；日後要改為隱藏時，更新 §2.1 與[GitHub 儲存庫設定 §4](../reference/github-repository-settings.md#4-維護者帳號)。
+- 2027-01-01：更正 §2.3 中 plan 角色的 `sub`，由只含名稱的格式改為含帳號 ID 與儲存庫 ID 的格式。依這個儲存庫的 OIDC 設定，token 的 `sub` 採用後者；AWS 比對完整字串，信任條件若維持舊格式，預期會拒絕本儲存庫自己的 PR。決策不變。
