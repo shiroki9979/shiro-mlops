@@ -8,6 +8,7 @@ on one with it. No implementation here or in ``s3`` writes to or deletes from th
 import gzip
 import hashlib
 import json
+import logging
 import os
 import uuid
 import zlib
@@ -18,6 +19,8 @@ from typing import Protocol
 
 from shiro_mlops.raw_responses.destinations import METADATA_SUFFIX
 from shiro_mlops.raw_responses.sources import Source
+
+logger = logging.getLogger(__name__)
 
 # SYNC(src/shiro_mlops/raw_responses/objects.py): CONTENT_SHA256_FIELD, the metadata field of the
 # content's SHA-256. Restated, not shared: naming it there would change the fetch Lambda's zip.
@@ -97,6 +100,7 @@ class LocalDirectory:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+        self._ownership_warned = False
 
     def list_objects(self, source: Source, after: str | None) -> Iterator[ListedObject]:
         """List the files under the source's prefix; a missing ``directory`` is unreachable."""
@@ -132,17 +136,23 @@ class LocalDirectory:
 
         The sidecar goes first: stopping in between leaves a copy that fails its checksum and is
         downloaded again, never a file that lacks its metadata.
+
+        What root adds here, folders included, goes to the owner of the folder it is added to.
+        The Dagster container imports as root, and the host's user, who owns ``DATA_DIR``, keeps
+        objects in the same mirror when freezing. Where the owner cannot be set, the object is
+        kept all the same and one warning says so.
         """
         path = self._path(key)
         sidecar = json.dumps(dict(stored.metadata), indent=2, sort_keys=True) + "\n"
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _replace_if_different(Path(f"{path}{METADATA_SUFFIX}"), sidecar.encode("utf-8"))
-            _replace_if_different(path, stored.body)
+            self._make_folder(path.parent)
+            self._replace_if_different(Path(f"{path}{METADATA_SUFFIX}"), sidecar.encode("utf-8"))
+            self._replace_if_different(path, stored.body)
         except OSError as error:
             raise MirrorWriteError(
-                f"cannot keep {key} in the mirror {self.directory}: {error}. Files the Dagster "
-                "container wrote belong to root; run the import where it can write them"
+                f"cannot keep {key} in the mirror {self.directory}: {error}. If permission "
+                "is denied, root may have made some of its folders; give them to the owner of "
+                f"{self.directory.parent}"
             ) from error
 
     def _keys(self, source: Source) -> Iterator[str]:
@@ -150,6 +160,41 @@ class LocalDirectory:
             for name in names:
                 if not name.endswith(METADATA_SUFFIX) and not name.startswith(_UNFINISHED_PREFIX):
                     yield (Path(folder) / name).relative_to(self.directory).as_posix()
+
+    def _make_folder(self, folder: Path) -> None:
+        if folder.is_dir():
+            return
+        self._make_folder(folder.parent)
+        folder.mkdir(exist_ok=True)
+        self._give_to_the_owner_of_its_folder(folder)
+
+    def _replace_if_different(self, path: Path, content: bytes) -> None:
+        if path.is_file() and path.read_bytes() == content:
+            return
+        # WHY-NOT(temporary): written with write_bytes, not tempfile, whose files only their owner
+        # can read; the host's user must read what root wrote even where it cannot be given away.
+        temporary = path.with_name(f"{_UNFINISHED_PREFIX}{uuid.uuid4().hex}")
+        try:
+            temporary.write_bytes(content)
+            self._give_to_the_owner_of_its_folder(temporary)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _give_to_the_owner_of_its_folder(self, added: Path) -> None:
+        if os.geteuid() != 0:
+            return
+        owner = added.parent.stat()
+        try:
+            os.chown(added, owner.st_uid, owner.st_gid)
+        except OSError as error:
+            if not self._ownership_warned:
+                logger.warning(
+                    "Folders root adds to the mirror %s stay root's, and only root can add to those: %s",
+                    self.directory,
+                    error,
+                )
+            self._ownership_warned = True
 
     def _path(self, key: str) -> Path:
         path = (self.directory / key).resolve()
@@ -245,16 +290,3 @@ def _reraise(error: OSError) -> None:
     """``os.walk`` skips folders it cannot list unless told otherwise; an absent prefix is empty."""
     if not isinstance(error, FileNotFoundError):
         raise error
-
-
-def _replace_if_different(path: Path, content: bytes) -> None:
-    if path.is_file() and path.read_bytes() == content:
-        return
-    # WHY-NOT(temporary): written with write_bytes, not tempfile, whose files only their owner
-    # can read; the Dagster container writes the mirror as root and the host's user reads it.
-    temporary = path.with_name(f"{_UNFINISHED_PREFIX}{uuid.uuid4().hex}")
-    try:
-        temporary.write_bytes(content)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)

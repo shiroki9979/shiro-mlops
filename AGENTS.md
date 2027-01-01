@@ -104,7 +104,7 @@ GitHub issues via `gh` CLI. Feature/fix PRs use base `dev` (`gh pr create --base
 
 ### Triage labels
 
-Canonical five-role triage vocabulary. See [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
+Canonical five-role triage vocabulary. A cloud session doesn't start an issue labelled `local-only`. See [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
 
 ### Tech debt
 

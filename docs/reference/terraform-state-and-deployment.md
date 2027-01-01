@@ -206,7 +206,7 @@ scripts/plan_terraform.sh [--layer main|bootstrap|data] [--no-changes] [--lock=f
 `.github/workflows/ci.yml` 的 `terraform-plan` job 讓 release 審查者在合併前看到雲端會怎麼變，並在只由人套用的層還有未套用的變更時擋下合併：
 
 - **觸發**：只在 base 為 `main` 的 PR（`dev` → `main` 的 release PR）執行；base 為 `dev` 的 PR 不執行。
-- **權限**：除了第 9 節的部署 job，只有這個 job 取得 `id-token: write`，以 GitHub OIDC assume plan 角色（第 3 節）；plan 角色沒有寫入權限，因此 plan 以 `-lock=false` 執行，不寫 lockfile。job 不安裝任何套件，只用第 3 節「殘餘風險」列出的四個 action。
+- **權限**：`ci.yml` 裡除了第 9 節的部署 job，只有這個 job 取得 `id-token: write`，以 GitHub OIDC assume plan 角色（第 3 節）；plan 角色沒有寫入權限，因此 plan 以 `-lock=false` 執行，不寫 lockfile。job 不安裝任何套件，只用第 3 節「殘餘風險」列出的四個 action。
 - **步驟**：依序對三層各執行一次 `scripts/plan_terraform.sh --layer <層> --lock=false --summary "$GITHUB_STEP_SUMMARY" "bucket=$TF_STATE_BUCKET"`（第 5 節），每一步各自 init、`plan -lock=false -out`、`show -json` 與檢查，已存 plan 存在各層的目錄：
 
   | 順序 | 層 | 規則 |
