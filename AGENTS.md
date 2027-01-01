@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform for dynamic horizon power load forecasting.
 
@@ -103,7 +103,7 @@ GitHub issues via `gh` CLI. Feature/fix PRs use base `dev` (`gh pr create --base
 
 ### Triage labels
 
-Canonical five-role triage vocabulary. See [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
+Canonical five-role triage vocabulary. A cloud session doesn't start an issue labelled `local-only`. See [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
 
 ### Tech debt
 
