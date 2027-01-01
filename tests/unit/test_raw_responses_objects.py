@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -129,6 +130,25 @@ def test_metadata_reads_back_equal_to_what_was_encoded(source_id: str) -> None:
     )
 
     assert ObjectMetadata.from_mapping(built.metadata.to_mapping()) == built.metadata
+
+
+def test_backfilled_metadata_keeps_its_own_slot_and_the_rows_original_fetch_time() -> None:
+    fetched_at = datetime(2026, 12, 28, 16, 0, 2, tzinfo=UTC)
+    built = build_object(
+        TAIPOWER, fetched_at, b"{}", FormatCheck.MATCH, Provenance(Origin.BACKFILL, "0.4.0")
+    )
+    backfilled = replace(
+        built.metadata,
+        slot=datetime(2026, 12, 28, 15, 50, tzinfo=UTC),
+        original_fetched_at=datetime(2026, 12, 28, 18, 40, 1, 5, tzinfo=UTC),
+    )
+
+    mapping = backfilled.to_mapping()
+
+    assert mapping["slot"] == "2026-12-28T15:50:00Z"
+    assert mapping["original-fetched-at"] == "2026-12-28T18:40:01.000005Z"
+    assert ObjectMetadata.from_mapping(mapping) == backfilled
+    assert "original-fetched-at" not in built.metadata.to_mapping()
 
 
 def test_the_three_origins_are_defined() -> None:
