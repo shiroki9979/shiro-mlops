@@ -125,7 +125,7 @@ state bucket 由 bootstrap 層自己建立，因此第一次以本機 state appl
 
 CI 沒有任何角色能修改 bootstrap 層。它有變更時，release PR 的 `terraform-plan` job 會在 bootstrap 層那一步失敗，摘要列出待套用的資源與 output；以第 2 節的短期憑證套用後重跑。
 
-變更涉及 plan 角色的信任條件時，必須在 `terraform-plan` 執行前先完成步驟 1 與 2，不能等 job 列出變更：job 以 AWS 上現有的信任條件取得 plan 角色，token 的 `sub` 不符時，取得角色就會失敗，不會執行 plan。job 已經失敗時，套用後重跑。
+變更涉及 plan 角色的信任條件時，不能等 job 列出變更，要在開 release PR 之前先從 `dev` 完成步驟 1 與 2：job 以 AWS 上現有的信任條件取得 plan 角色，token 的 `sub` 不符時，取得角色就會失敗，不會執行 plan。
 
 1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。有變更時結束碼為 1，stdout 的摘要列出它們，確認正是預期的那些：
 

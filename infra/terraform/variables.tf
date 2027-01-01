@@ -20,6 +20,9 @@ variable "github_repo" {
   type = string
   # SYNC(infra/terraform/bootstrap/variables.tf): the site deploy role here and the plan and
   # apply roles there must trust the same repository.
+  #
+  # This repository's tokens carry both IDs in sub, and the roles compare sub as a whole string:
+  # shortened to owner/repo, the value would make AWS refuse every AssumeRoleWithWebIdentity call.
   default     = "shiroki9979@92085403/shiro-mlops@1343924879"
   description = <<-EOT
     The part of the GitHub OIDC token's sub claim after "repo:" and before the event or ref, here
