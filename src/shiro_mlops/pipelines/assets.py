@@ -1,4 +1,4 @@
-"""Shared, source-centric Dagster assets: ingestion plus the frozen Feast export.
+"""Shared, source-centric Dagster assets: ingestion.
 
 Per-task features, model, and monitoring assets come from the asset factory in
 ``src/shiro_mlops/pipelines/task_pipelines.py``.
@@ -9,15 +9,11 @@ from datetime import datetime
 import pandas as pd
 from dagster import (
     AssetExecutionContext,
-    AssetIn,
-    AssetKey,
-    AssetOut,
     Backoff,
     Failure,
     MetadataValue,
     RetryPolicy,
     asset,
-    multi_asset,
 )
 
 from shiro_mlops.core.config import IngestionMode, settings
@@ -51,20 +47,13 @@ from shiro_mlops.data.taipower_unit_generation import (
     UnitGenerationSource,
     parse_unit_generation_payload,
 )
-from shiro_mlops.features.feast_export import build_feast_feature_frames
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of
 from shiro_mlops.pipelines.run_start_import import import_before_reading, import_metadata
-from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
 from shiro_mlops.raw_import.derivation_backlog import DerivationBacklog
 from shiro_mlops.raw_import.run_start import RunStartImport
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.tasks.ingested_sources import SERIES_SOURCES
-from shiro_mlops.tasks.runner import training_data_from_table
-
-FEAST_TASK_NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
-FEAST_EXPORT_ASSET = f"{DYNAMIC_HORIZON_FORECAST}_feast_export"
 
 CWA_SOURCE = "cwa_source"
 TAIPOWER_SUPPLY_DEMAND_SOURCE = "taipower_supply_demand_source"
@@ -315,38 +304,3 @@ def raw_taipower_unit_generation_snapshot(
         batch, fetched_at=fetched_at
     )
     return list(batch.snapshots)
-
-
-@multi_asset(
-    name=FEAST_EXPORT_ASSET,
-    description="Publish the Feast offline Parquet contracts from the forecast training table",
-    ins={"features": AssetIn(key=AssetKey(FEAST_TASK_NAMES.features))},
-    outs={
-        "taipower_features": AssetOut(
-            group_name="features",
-            io_manager_key="feast_io_manager",
-            description="Feast Taipower offline Parquet contract",
-        ),
-        "weather_features": AssetOut(
-            group_name="features",
-            io_manager_key="feast_io_manager",
-            description="Feast CWA weather offline Parquet contract",
-        ),
-    },
-)
-def feast_feature_export(
-    context: AssetExecutionContext, features: pd.DataFrame
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Publish the frozen Feast contracts from the dynamic horizon forecast's training table.
-
-    Feast stays exclusive to this task (ADR-0009), so the export hangs off its
-    features asset only and runs inside that task's training job.
-    """
-    data = training_data_from_table(deployed_task(DYNAMIC_HORIZON_FORECAST), features)
-    frames = build_feast_feature_frames(data.load, data.weather)
-    context.log.info(
-        "Built Feast frames: %s load rows, %s weather rows",
-        len(frames.taipower),
-        len(frames.weather),
-    )
-    return frames.taipower, frames.weather

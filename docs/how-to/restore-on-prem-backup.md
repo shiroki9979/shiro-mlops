@@ -1,7 +1,7 @@
 # 如何從 S3 備份還原地端自產的資料
 
 > - Created: 2026-12-31
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 負責地端主機的平台維護者可依本指南，在資料庫或 `data/` 損毀、主機更換，或要演練還原時，把 S3 上的一份備份還原到新的空資料庫，檢查通過後才切換過去。備份的內容與物件配置見[資料契約 §8](../reference/data-contracts.md#8-地端自產資料的備份)，排程與手動備份見 [Dagster 排程](../reference/dagster-schedules.md)第 14 項，決策與理由見 [ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)。
 
@@ -30,7 +30,7 @@
    docker compose -f docker/docker-compose.yml up -d --wait postgres
    ```
 
-   預期 `docker compose -f docker/docker-compose.yml ps` 只剩 `shiro_postgres` 在執行，`shiro_redis` 與 `shiro_frontend` 可以留著。
+   預期 `docker compose -f docker/docker-compose.yml ps` 只剩 `shiro_postgres` 在執行，`shiro_frontend` 可以留著。
 
 ---
 

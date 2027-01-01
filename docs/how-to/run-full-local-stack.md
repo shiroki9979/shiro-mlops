@@ -1,9 +1,9 @@
 # 如何在全地端運行完整 MLOps 容器化環境
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-29
+> - Last Updated: 2027-01-01
 
-具備 Docker 與 MLOps 基本概念的工程師可依本指南，在全地端執行拓撲中透過 Docker Compose 一鍵啟動並驗證完整的 MLOps Stack：Nginx 前端預覽、FastAPI、TimescaleDB、Redis (Feast Online Store)、MLflow Tracking Server 與 Dagster。首次擷取仍需連線至台電與 CWA 外部資料來源。Nginx 提供 Docker 建置後的靜態前端，不提供熱重載；雲端前端部署不在此流程內。本指南不從零教 Python，也不推導時序演算法的數學細節。
+具備 Docker 與 MLOps 基本概念的工程師可依本指南，在全地端執行拓撲中透過 Docker Compose 一鍵啟動並驗證完整的 MLOps Stack：Nginx 前端預覽、FastAPI、TimescaleDB、MLflow Tracking Server 與 Dagster。首次擷取仍需連線至台電與 CWA 外部資料來源。Nginx 提供 Docker 建置後的靜態前端，不提供熱重載；雲端前端部署不在此流程內。本指南不從零教 Python，也不推導時序演算法的數學細節。
 
 ---
 
@@ -46,7 +46,6 @@ API 與 Dagster 容器都以唯讀方式掛載整個 repo，Dagster 只能寫入
 | **Dagster Webserver** | `shiro_dagster_webserver` | `http://127.0.0.1:3000` | 瀏覽器開啟檢視資產依賴圖與排程 |
 | **MLflow Server** | `shiro_mlflow` | `http://127.0.0.1:5001` | 瀏覽器開啟檢視實驗指標與 Model Registry |
 | **FastAPI 推論服務** | `shiro_api` | `http://127.0.0.1:8000/docs` | 直接入口的 `/health` 驗證存活、`/ready` 驗證預測就緒；互動文件僅從直接入口存取，Nginx 不提供 `/api/docs` |
-| **Feast Online Redis** | `shiro_redis` | `127.0.0.1:6379` | `docker exec -it shiro_redis redis-cli ping` |
 | **TimescaleDB (時序與 MLflow)** | `shiro_postgres` | `127.0.0.1:5432` | 內部容器通訊與時序 Hypertables 存取 |
 
 所有 Compose 對主機發布的連接埠只綁定 `127.0.0.1`；容器之間仍以 Compose 服務名稱連線。前端預設 API base 為同源 `/api`，不需額外設定跨來源請求。啟動後可執行：

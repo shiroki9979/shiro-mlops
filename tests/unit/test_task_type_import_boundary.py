@@ -1,13 +1,8 @@
-"""ADR-0009: task types never touch the data layer and never see Dagster or Feast.
+"""ADR-0009: task types never touch the data layer and never see Dagster.
 
 Direct imports are scanned, because package initialisers still pull in Dagster at runtime
-and a check on loaded modules would fail for reasons outside task types. Feast is the
-exception: nothing a task type, the API or a Dagster step imports may load it, so that one
-is checked on the modules a fresh interpreter ends up with.
+and a check on loaded modules would fail for reasons outside task types.
 """
-
-import subprocess
-import sys
 
 import pytest
 
@@ -19,11 +14,10 @@ FORBIDDEN_PREFIXES = (
     "shiro_mlops.core.database",
     "sqlalchemy",
     "dagster",
-    "feast",
 )
 
 
-def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
+def test_task_types_never_import_data_layer_sqlalchemy_or_dagster() -> None:
     offenders = scan_sources(
         TASK_TYPES_DIR,
         lambda path, source: forbidden_imports(source, package_of(path), FORBIDDEN_PREFIXES),
@@ -32,7 +26,7 @@ def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> Non
     assert offenders == {}
 
 
-def test_output_contracts_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
+def test_output_contracts_never_import_data_layer_sqlalchemy_or_dagster() -> None:
     """Contracts score and judge models of every task type, so they share the boundary."""
     path = SRC_DIR / "shiro_mlops" / "tasks" / "output_contracts.py"
     source = path.read_text(encoding="utf-8")
@@ -45,8 +39,6 @@ def test_output_contracts_never_import_data_layer_sqlalchemy_dagster_or_feast() 
     [
         "import dagster",
         "from dagster import asset",
-        "import feast.types",
-        "from feast import FeatureStore",
         "from sqlalchemy.engine import Engine",
         "import shiro_mlops.data.repository",
         "from shiro_mlops.data.repository import TimescaleRepository",
@@ -78,23 +70,3 @@ def test_scan_rejects_forbidden_direct_import(source: str) -> None:
 )
 def test_scan_allows_imports_outside_the_boundary(source: str) -> None:
     assert forbidden_imports(source, "shiro_mlops.tasks.types", FORBIDDEN_PREFIXES) == []
-
-
-@pytest.mark.parametrize(
-    "module",
-    [
-        "shiro_mlops.features",
-        "shiro_mlops.tasks.types",
-        "shiro_mlops.service.api",
-        "shiro_mlops.pipelines.definitions",
-    ],
-)
-def test_importing_the_runtime_entry_points_does_not_load_feast(module: str) -> None:
-    """Feast costs over a second to import and every Dagster step process would pay it."""
-    probe = f"import sys, {module}; sys.exit('feast' in sys.modules)"
-
-    completed = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=False
-    )
-
-    assert completed.returncode == 0, completed.stderr

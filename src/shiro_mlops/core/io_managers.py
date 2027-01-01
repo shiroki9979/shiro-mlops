@@ -84,30 +84,6 @@ class ParquetIOManager(UPathIOManager):
         )
 
 
-class FeastParquetIOManager(UPathIOManager):
-    """IO Manager that publishes Feast-contract DataFrames to the local offline store."""
-
-    extension = ".parquet"
-
-    def dump_to_path(self, context: OutputContext, obj: Any, path: UPath) -> None:
-        """Serialize a Feast feature DataFrame to the offline-store path."""
-        if not isinstance(obj, pd.DataFrame):
-            raise TypeError(f"Unsupported object type {type(obj)} for FeastParquetIOManager")
-
-        with path.open("wb") as f:
-            obj.to_parquet(f, index=False)
-
-    def load_from_path(self, context: InputContext, path: UPath) -> pd.DataFrame:
-        """Load a Feast Parquet artifact into a DataFrame."""
-        with path.open("rb") as f:
-            return pd.read_parquet(f)
-
-
 def get_parquet_io_manager(data_dir: Path) -> ParquetIOManager:
     """建立以 DATA_DIR 為基底的 Dagster artifact I/O manager。"""
     return ParquetIOManager(base_path=UPath(data_dir.resolve()))
-
-
-def get_feast_parquet_io_manager(data_dir: Path) -> FeastParquetIOManager:
-    """建立 Feast offline-store 匯出專用之 I/O manager，寫入 DATA_DIR 下的特徵 Parquet。"""
-    return FeastParquetIOManager(base_path=UPath(data_dir.resolve()))

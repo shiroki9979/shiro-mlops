@@ -9,7 +9,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
 
 - **Domain Glossary & Semantics**: Read [GLOSSARY.md](GLOSSARY.md) for business context, power grid terminology, and degraded forecast definitions.
 - **System & Data Specifications**: `docs/reference/` holds the current contracts, one file per area; edit them in the same PR as the code they describe.
-  - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, Feast FeatureViews, artifact serialization, the raw-response source list, object keys and metadata, their import (ledger, states, mirror and command), the backup's object keys.
+  - [data-contracts.md](docs/reference/data-contracts.md): source schemas, TimescaleDB hypertables, time-correctness rules for training features, artifact serialization, the raw-response source list, object keys and metadata, their import (ledger, states, mirror and command), the backup's object keys.
   - [rest-api.md](docs/reference/rest-api.md): REST contracts.
   - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation.
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
@@ -25,6 +25,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
 - **Architecture Decisions**: [docs/adr/](docs/adr/) records why each hard-to-reverse choice was made; the file names state the decisions. Before changing:
   - an existing table: [ADR-0017](docs/adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md). The change is a migration, not a DDL edit.
   - task config, task types, model persistence or how a model goes live: [ADR-0018](docs/adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md), [ADR-0019](docs/adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) and [ADR-0020](docs/adr/0020-hand-off-trained-models-and-pin-the-serving-model.md); the contracts are in ml-tasks.md and data-contracts.md.
+  - where features are computed or stored: [ADR-0022](docs/adr/0022-compute-features-on-read-without-a-feature-store.md). There is no feature store; training, serving and research compute features on read with the same code.
   - what `lab/` and `src/` share: [ADR-0011](docs/adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md).
   - anything served from the cloud: [ADR-0015](docs/adr/0015-publish-forecast-view-as-static-precomputed-output.md). The static, precomputed Forecast View is the only public cloud surface.
   - how external data is fetched, stored or imported, and what is backed up to S3: [ADR-0021](docs/adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md). Fetching moves to the cloud and S3 holds the raw responses; until the M12 cutover the host still fetches, as `docs/reference/` describes.

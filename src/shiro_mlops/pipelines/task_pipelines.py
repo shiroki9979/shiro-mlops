@@ -133,7 +133,6 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
             schedules=(_monitoring_schedule(names, monitoring_job, task),),
         )
 
-    # downstream() 讓只掛在特定任務的資產（如 Feast 匯出）隨該任務訓練，不需另列。
     training_job = define_asset_job(
         name=names.training_job,
         selection=AssetSelection.assets(names.features).downstream(),

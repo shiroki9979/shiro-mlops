@@ -6,7 +6,7 @@ from shiro_mlops.backup import OnPremBackup
 from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
 from shiro_mlops.core.image_dependencies import verify_image_dependencies
-from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
+from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.cwa_client import CWAClient
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import TaipowerRegionalSupplyDemandClient
@@ -67,7 +67,6 @@ all_assets = [
 ]
 
 io_manager = get_parquet_io_manager(data_dir=settings.DATA_DIR)
-feast_io_manager = get_feast_parquet_io_manager(data_dir=settings.DATA_DIR)
 
 
 @resource
@@ -165,7 +164,6 @@ def build_definitions(mode: IngestionMode) -> Definitions:
         ],
         resources={
             "io_manager": io_manager,
-            "feast_io_manager": feast_io_manager,
             "time_series_repo": time_series_repo_resource,
             assets.CWA_SOURCE: cwa_source_resource,
             assets.TAIPOWER_SUPPLY_DEMAND_SOURCE: taipower_supply_demand_source_resource,

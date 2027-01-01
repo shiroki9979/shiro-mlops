@@ -1,7 +1,7 @@
 # 快速上手：本地隨需用電負載預測
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-29
+> - Last Updated: 2027-01-01
 
 剛接觸專案的開發者可以跟著本教學完成本地環境配置、資料入庫與模型訓練，取得第一次隨需負載預測結果。本教學不深入底層架構理論，也不說明雲端 Terraform 部署參數或 API 的完整欄位。
 
@@ -47,7 +47,7 @@ make test
 
 ## 步驟 4：啟動本地服務
 
-啟動 TimescaleDB、Redis、MLflow、Dagster 與 FastAPI：
+啟動 TimescaleDB、MLflow、Dagster 與 FastAPI：
 
 ```bash
 make compose-up

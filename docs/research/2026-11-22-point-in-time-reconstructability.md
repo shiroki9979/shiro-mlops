@@ -1,7 +1,7 @@
 # 各入庫資料表能否重建「T 時點所知」盤點
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 > - Status: Closed
 > - Related: [GitHub #273](https://github.com/shiroki9979/shiro-mlops/issues/273)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)、[GitHub #276](https://github.com/shiroki9979/shiro-mlops/issues/276)
 
@@ -199,7 +199,7 @@
 | 同上第 2 項 `raw_cwa_observation_batch` | `fetched_at` 為「實際開始擷取時間」 | 收到 HTTP 回應後才取現在時間（`data/cwa_client.py:274`、`data/cwa_client.py:656-661`） |
 | 同上第 3 項 `raw_cwa_station_observation` | 「重抓同一來源觀測時更新同一筆資料」 | 氣溫、濕度 `COALESCE` 保留舊值；其他欄位以新值（含 NULL）覆寫（`data/repository.py:468-477`） |
 | `fetch_latest_load` docstring（`data/repository.py:695-700`） | `at_or_before` 忽略決策時點之後才寫入的列 | 依小時標籤 `time` 篩選，不看寫入時間（實測） |
-| [資料契約 §4](../reference/data-contracts.md#4-feast-特徵庫視圖-feature-view-schema)「時間正確性」 | runner 以明確 `as_of` 讀取「`as_of` 以前」的目標序列 | 實作為含端點的 `time <= as_of`（`data/repository.py:97-99`），包含 `as_of` 當小時 |
+| [資料契約 §4](../reference/data-contracts.md#4-訓練特徵的時間正確性)「時間正確性」 | runner 以明確 `as_of` 讀取「`as_of` 以前」的目標序列 | 實作為含端點的 `time <= as_of`（`data/repository.py:97-99`），包含 `as_of` 當小時 |
 
 ## 6. 現有訓練表快照涵蓋的資料
 

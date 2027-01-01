@@ -26,7 +26,7 @@ from dagster import (
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.core.io_managers import get_feast_parquet_io_manager, get_parquet_io_manager
+from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.cwa_weather_store import (
@@ -47,7 +47,6 @@ from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines import task_pipelines
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
-    feast_feature_export,
     raw_cwa_station_observation,
     raw_cwa_township_forecast,
 )
@@ -361,11 +360,8 @@ def test_dagster_materialize_ingestion_and_feature_pipeline(
         raw_cwa_station_observation(context)
     features_asset = build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets[0]
     res = materialize(
-        assets=[features_asset, feast_feature_export],
-        resources={
-            "time_series_repo": test_repo,
-            "feast_io_manager": get_feast_parquet_io_manager(data_dir=settings.DATA_DIR),
-        },
+        assets=[features_asset],
+        resources={"time_series_repo": test_repo},
         instance=dagster_instance,
     )
 
@@ -431,7 +427,6 @@ def _task_job_definitions(test_repo: TimeSeriesRepository, tmp_path) -> Definiti
         resources={
             "time_series_repo": test_repo,
             "io_manager": get_parquet_io_manager(data_dir=tmp_path),
-            "feast_io_manager": get_feast_parquet_io_manager(data_dir=tmp_path),
             **unfetched_source_resources(),
         },
     )

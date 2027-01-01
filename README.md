@@ -1,14 +1,14 @@
 # shiro-mlops
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
-Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Feast, Dagster, MLflow, and LightGBM.
+Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Dagster, MLflow, and LightGBM.
 
 ## Architecture
 
 - **Orchestration**: Dagster (Software-Defined Assets for ingestion, feature materialization, training, evaluation, and model health monitoring)
-- **Feature Store**: Feast (Offline Store: local Parquet under `DATA_DIR`, Online Store: Docker Redis, Registry: local)
+- **Features**: computed on read from TimescaleDB by transformers that training, serving and research share; each model carries its feature recipe, and there is no feature store (ADR-0022)
 - **Tracking & Registry**: MLflow (Self-hosted on PostgreSQL + local artifact storage)
 - **Forecasting Model**: LightGBM (Recursive multi-step forecasting with dynamic exogenous weather forecasts from CWA)
 - **Serving & API**: FastAPI (Dynamic horizon load predictions)
@@ -77,7 +77,7 @@ shiro-mlops/
 │   ├── core/               # Config, DB, IO managers, datetime helpers
 │   ├── data/               # Taipower/CWA clients, TimescaleDB repository
 │   ├── deployment/         # Host update command and host-side smoke checks
-│   ├── features/           # Feast definitions and frozen export, storage, transformers
+│   ├── features/           # Feature vocabulary and the transformers training and serving share
 │   ├── models/             # Forecast evaluation metrics shared by task types
 │   ├── pipelines/          # Dagster assets, schedules, smoke check
 │   ├── service/            # FastAPI application
