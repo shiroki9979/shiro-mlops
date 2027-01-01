@@ -10,7 +10,7 @@ from __future__ import annotations
 from functools import cache
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.tasks.definition import TaskDefinition, load_task_definitions
+from shiro_mlops.ml_tasks.definition import TaskDefinition, load_task_definitions
 
 # /predict 為此任務的別名（ADR-0009），故服務層需以 id 指名。
 DYNAMIC_HORIZON_FORECAST = "dynamic_horizon_forecast"

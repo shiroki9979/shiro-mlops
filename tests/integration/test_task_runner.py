@@ -11,16 +11,16 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.data.cwa_client import CWAForecastRelease, CWATownshipForecast
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind, WeatherValueSource
-from shiro_mlops.tasks import runner
-from shiro_mlops.tasks.artifact import platform_artifact
-from shiro_mlops.tasks.definition import (
+from shiro_mlops.ml_tasks import runner
+from shiro_mlops.ml_tasks.artifact import platform_artifact
+from shiro_mlops.ml_tasks.definition import (
     TaskDefinition,
     WeightedReferencePoint,
     replace_training,
     require_training,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import (
     InputsUnavailable,
     InsufficientLoadHistoryError,
     MissingLoadHistoryError,

@@ -27,6 +27,12 @@ from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.ml_tasks.artifact import DeclaredModel
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskError, deployed_task
+from shiro_mlops.ml_tasks.model_store import model_directory_sha256
+from shiro_mlops.ml_tasks.runner import InputsUnavailable, Ready, TaskRuntime
+from shiro_mlops.ml_tasks.serving_state import ServingStateError
 from shiro_mlops.service.served_tasks import (
     PERSISTENCE_UNAVAILABLE_REASON,
     Failed,
@@ -40,12 +46,6 @@ from shiro_mlops.service.served_tasks import (
     StartupLoadError,
     Untrained,
 )
-from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, UnknownTaskError, deployed_task
-from shiro_mlops.tasks.model_store import model_directory_sha256
-from shiro_mlops.tasks.runner import InputsUnavailable, Ready, TaskRuntime
-from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     ModelHost,
     activate,

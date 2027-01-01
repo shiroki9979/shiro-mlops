@@ -116,7 +116,7 @@ Checks:
              `open_freeze(path)`.
   lab-artifact-writes
              Python files under lab/, outside lab/tests/, must write an artifact only through
-             src/'s writers, `write_handoff_artifact` in src/shiro_mlops/tasks/artifact.py
+             src/'s writers, `write_handoff_artifact` in src/shiro_mlops/ml_tasks/artifact.py
              (ADR-0019 §2.2): they must not import `shiro_mlops.contracts.declaration`, name
              `declaration.json` or `DECLARATION_FILE`, call `save_model` or `store_directory`,
              or call a `.save(...)` method (a model's own `save` writes its native files
@@ -1360,7 +1360,7 @@ def check_lab_artifact_writes(repo_root: Path) -> list[Violation]:
             path,
             hit.line,
             f"lab/ writes an artifact through '{hit.text}'; write it with "
-            "write_handoff_artifact from shiro_mlops.tasks.artifact instead (ADR-0019 §2.2)",
+            "write_handoff_artifact from shiro_mlops.ml_tasks.artifact instead (ADR-0019 §2.2)",
         )
         for path in tracked_files(repo_root, "lab")
         if is_lab_data_access_source(path)

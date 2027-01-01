@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from shiro_mlops.contracts.task_type import HistoryCoverage, InputRequirements, WeatherInput
-from shiro_mlops.tasks.prediction_inputs import (
+from shiro_mlops.ml_tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     WeatherUnavailableError,
     admit_prediction_inputs,

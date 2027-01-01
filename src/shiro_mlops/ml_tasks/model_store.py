@@ -4,11 +4,11 @@ Each model directory is named by the SHA-256 of its files (``model_directory_sha
 so a task keeps several models side by side and a stored directory never changes.
 Which one serves is not a property of the files: the task's newest activation
 (``shiro_mlops.data.activation_store``) names it. Platform code reaches the directories
-through ``shiro_mlops.tasks.model_versions.ModelVersions``, which knows both;
+through ``shiro_mlops.ml_tasks.model_versions.ModelVersions``, which knows both;
 ``ModelStore`` is its internal half that only handles files.
 
 Only native, non-executable formats are written or read (ADR-0010). A directory holding
-``declaration.json`` is an artifact (``src/shiro_mlops/tasks/artifact.py``) and loads as a
+``declaration.json`` is an artifact (``src/shiro_mlops/ml_tasks/artifact.py``) and loads as a
 ``DeclaredModel``. Every directory is hashed before any of its files is parsed, and a
 hash other than its name refuses it (ADR-0020 §2.7).
 
@@ -33,8 +33,8 @@ from pathlib import Path
 from shiro_mlops.contracts.declaration import DECLARATION_FILE
 from shiro_mlops.core.sha256 import is_sha256
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
-from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, read_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition
 
 
 def model_directory(root: Path, task_id: str, sha256: str) -> Path:
@@ -224,7 +224,7 @@ def _read_model(directory: Path, task: TaskDefinition) -> DeclaredModel:
 class ModelStore:
     """The stored model directories of every task: platform models under one root, hand-offs under another.
 
-    Internal to ``shiro_mlops.tasks.model_versions.ModelVersions``: no other module builds
+    Internal to ``shiro_mlops.ml_tasks.model_versions.ModelVersions``: no other module builds
     or names it, and callers get neither root. It knows files only; whether a model may be
     deleted, and which one serves, is decided from the records there.
     """

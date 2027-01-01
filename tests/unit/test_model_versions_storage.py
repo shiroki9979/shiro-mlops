@@ -15,8 +15,8 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import ActivationStore, Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
-from shiro_mlops.tasks.model_store import SavedModel, model_directory_sha256
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.model_store import SavedModel, model_directory_sha256
+from shiro_mlops.ml_tasks.model_versions import (
     ModelVersions,
     ServedHandoffError,
 )

@@ -22,7 +22,7 @@ COMPOSITION_SITES = {
     "src/shiro_mlops/pipelines/definitions.py",
     "src/shiro_mlops/pipelines/smoke_check.py",
     "src/shiro_mlops/service/api.py",
-    "src/shiro_mlops/tasks/runner.py",
+    "src/shiro_mlops/ml_tasks/runner.py",
 }
 SCANNED_DIRS = (SRC_DIR, REPO_ROOT / "scripts", REPO_ROOT / "lab", REPO_ROOT / "tests")
 

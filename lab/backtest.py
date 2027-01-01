@@ -23,31 +23,31 @@ from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.features.transformers import merge_weather_features
-from shiro_mlops.task_types.recursive_regression import TASK_TYPE_NAME as RECURSIVE_REGRESSION
-from shiro_mlops.task_types.recursive_regression import (
-    RecursiveRegressionParams,
-    training_features,
-)
-from shiro_mlops.tasks import gate
-from shiro_mlops.tasks.artifact import (
+from shiro_mlops.ml_tasks import gate
+from shiro_mlops.ml_tasks.artifact import (
     DeclaredModel,
     ServingInputs,
     platform_artifact,
     task_serving_inputs,
 )
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
-from shiro_mlops.tasks.gate import ISSUE_MINUTE
-from shiro_mlops.tasks.prediction_inputs import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition, require_training
+from shiro_mlops.ml_tasks.gate import ISSUE_MINUTE
+from shiro_mlops.ml_tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     TaskUnavailableError,
     admit_prediction_inputs,
 )
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.runner import (
     PreparedInputs,
     ServingAnchor,
     TaskRuntime,
     fit_task,
     predict_prepared,
+)
+from shiro_mlops.task_types.recursive_regression import TASK_TYPE_NAME as RECURSIVE_REGRESSION
+from shiro_mlops.task_types.recursive_regression import (
+    RecursiveRegressionParams,
+    training_features,
 )
 
 from lab.timestamps import normalize_taiwan_timestamp

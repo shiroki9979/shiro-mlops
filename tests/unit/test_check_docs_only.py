@@ -29,7 +29,7 @@ def test_a_pr_that_touches_only_markdown_is_docs_only(changes: list[tuple[str, s
 @pytest.mark.parametrize(
     "changes",
     [
-        [("M", "docs/reference/ml-tasks.md"), ("M", "src/shiro_mlops/tasks/runner.py")],
+        [("M", "docs/reference/ml-tasks.md"), ("M", "src/shiro_mlops/ml_tasks/runner.py")],
         [("A", "docs/guide.md"), ("D", "scripts/old_tool.py")],
         [("M", "README.md")],
         [("M", "docs/diagram.svg")],

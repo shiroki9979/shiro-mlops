@@ -24,14 +24,14 @@ from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.monitoring import read_published_report
+from shiro_mlops.ml_tasks.servability import check_servability
 from shiro_mlops.pipelines import task_pipelines
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import build_task_pipeline
 from shiro_mlops.pipelines.tracking import TrackedRun
 from shiro_mlops.raw_import.status import ImportState, read_import_records
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.servability import check_servability
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,

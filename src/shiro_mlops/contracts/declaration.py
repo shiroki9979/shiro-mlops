@@ -7,7 +7,7 @@ training cutoff and provenance. It holds data only. Lookback and ``history_cover
 are not declared: the task type derives them from the feature recipe.
 
 This module is only the schema of format version 1. Writing and reading an artifact
-live in ``src/shiro_mlops/tasks/artifact.py``; the names a declaration may use come
+live in ``src/shiro_mlops/ml_tasks/artifact.py``; the names a declaration may use come
 from the feature vocabulary (``src/shiro_mlops/contracts/vocabulary.py``), the input
 catalog (``src/shiro_mlops/contracts/input_catalog.py``) and the output contracts
 (``src/shiro_mlops/contracts/output_contracts.py``).

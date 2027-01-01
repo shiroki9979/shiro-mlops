@@ -12,6 +12,7 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import TaipowerRegionalSupplyDemandClient
 from shiro_mlops.data.taipower_supply_demand import TaipowerSupplyDemandClient
 from shiro_mlops.data.taipower_unit_generation import TaipowerUnitGenerationClient
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
 from shiro_mlops.pipelines import assets
 from shiro_mlops.pipelines.forecast_track_record import (
     forecast_track_record,
@@ -51,7 +52,6 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.pipelines.serving_reconciler import serving_reconciler
 from shiro_mlops.pipelines.task_pipelines import build_task_pipelines
-from shiro_mlops.tasks.deployed import deployed_tasks
 
 # WHY-NOT(verify_image_dependencies): 映像的相依與工作樹不一致、或任務設定錯誤，都須在 code location
 # 載入時失敗，而非等到第一次 run。

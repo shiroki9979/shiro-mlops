@@ -22,10 +22,10 @@ from shiro_mlops.core.database import SQLITE_DEFAULT_SCHEMA, ensure_timescale_hy
 from shiro_mlops.core.storage_time import register_sqlite_datetime_adapter
 from shiro_mlops.data.cwa_client import CWAObservationBatch, CWAStationObservation
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.artifact import platform_artifact
+from shiro_mlops.ml_tasks.definition import require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.task_types import get_task_type
-from shiro_mlops.tasks.artifact import platform_artifact
-from shiro_mlops.tasks.definition import require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from tests.helpers import (
     ModelHost,
     create_legacy_load_table,

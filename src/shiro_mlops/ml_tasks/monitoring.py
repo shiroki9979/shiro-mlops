@@ -51,28 +51,28 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.raw_import.status import (
-    AttemptOutcome,
-    SourceImportRecord,
-    import_status_payload,
-)
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.gate import (
     GATE_WINDOW,
     Contender,
     GateEvaluation,
     GateMatch,
     evaluate_gate,
 )
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.model_versions import (
     LoadedServingModel,
     ModelLoadError,
     ModelVersions,
 )
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.serving_state import ServingState
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome, ReconcileRejection
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    SourceImportRecord,
+    import_status_payload,
+)
 
 API_LOAD_TIMEOUT = timedelta(minutes=10)
 """How long after an activation the API may take to load it before monitoring warns.

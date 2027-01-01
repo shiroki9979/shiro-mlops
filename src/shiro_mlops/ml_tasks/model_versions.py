@@ -2,13 +2,13 @@
 
 ``ModelVersions.snapshot`` reads one task's stored directories, activations and gate
 verdicts once and returns a ``TaskModelVersions``
-(``shiro_mlops.tasks.task_model_versions``), whose answers all come from that read. A
+(``shiro_mlops.ml_tasks.task_model_versions``), whose answers all come from that read. A
 caller that wants newer answers takes another snapshot; one that only wants the serving
 model asks for ``serving_activation`` and reads that one record.
 
 ``ModelVersions.plan`` and ``ModelVersions.reconcile`` compare a task's desired state
-(``shiro_mlops.tasks.serving_state``) with one snapshot by the rules of
-``shiro_mlops.tasks.reconciler``. Only they and ``desired_state`` read the desired-state
+(``shiro_mlops.ml_tasks.serving_state``) with one snapshot by the rules of
+``shiro_mlops.ml_tasks.reconciler``. Only they and ``desired_state`` read the desired-state
 files, so a file that cannot be read leaves every other answer available; it always
 raises ``ServingStateError``, and a caller that tolerates it catches that itself.
 
@@ -27,9 +27,9 @@ Dagster entry points take.
 
 Every write is an operation here too: storing a platform training result or a hand-off
 package, deleting a package, removing the platform models retention no longer keeps
-(rules in ``shiro_mlops.tasks.retention``), adoption, and the activations, which only
+(rules in ``shiro_mlops.ml_tasks.retention``), adoption, and the activations, which only
 ``reconcile`` and ``adopt_existing`` write. The files are handled by
-``shiro_mlops.tasks.model_store.ModelStore``, which no caller sees; a path a person needs
+``shiro_mlops.ml_tasks.model_store.ModelStore``, which no caller sees; a path a person needs
 to read is part of an answer (``SavedModel.directory``, ``directory``).
 """
 
@@ -53,26 +53,26 @@ from shiro_mlops.data.activation_store import (
 )
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
-from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.model_store import LoadedModel, ModelStore, SavedModel
-from shiro_mlops.tasks.model_store import ModelLoadError as ModelLoadError
-from shiro_mlops.tasks.model_store import ModelNotStoredError as ModelNotStoredError
-from shiro_mlops.tasks.model_store import ModelSha256MismatchError as ModelSha256MismatchError
-from shiro_mlops.tasks.reconciler import Reconciler, Reconciliation
-from shiro_mlops.tasks.retention import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, read_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.model_store import LoadedModel, ModelStore, SavedModel
+from shiro_mlops.ml_tasks.model_store import ModelLoadError as ModelLoadError
+from shiro_mlops.ml_tasks.model_store import ModelNotStoredError as ModelNotStoredError
+from shiro_mlops.ml_tasks.model_store import ModelSha256MismatchError as ModelSha256MismatchError
+from shiro_mlops.ml_tasks.reconciler import Reconciler, Reconciliation
+from shiro_mlops.ml_tasks.retention import (
     PLATFORM_MODEL_RETENTION,
     PlatformModelCleanup,
     expired_platform_models,
     goes_when_replaced,
 )
-from shiro_mlops.tasks.servability import (
+from shiro_mlops.ml_tasks.servability import (
     ServabilityReport,
     check_servability,
     read_declaration,
 )
-from shiro_mlops.tasks.serving_state import ServingState, load_serving_state
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.ml_tasks.serving_state import ServingState, load_serving_state
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 
 
 class ModelNotServableError(ModelLoadError):

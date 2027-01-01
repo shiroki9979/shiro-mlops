@@ -32,15 +32,15 @@ from shiro_mlops.freeze import (
     open_freeze_regional_supply_demand,
     read_freeze_manifest,
 )
-from shiro_mlops.raw_import.importer import import_raw_responses
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import (
     TaskRuntime,
     check_task_ready,
     load_training_data,
     predict_task,
 )
+from shiro_mlops.raw_import.importer import import_raw_responses
 from tests.helpers import (
     FIXTURE_FETCHED_AT,
     canonical_observation_batch,

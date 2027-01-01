@@ -15,6 +15,11 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
+from shiro_mlops.ml_tasks.model_store import ModelNotStoredError, SavedModel
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.servability import ServabilityRule
 from shiro_mlops.pipelines.issuing import (
     AlreadyIssued,
     ForecastUnavailable,
@@ -29,11 +34,6 @@ from shiro_mlops.pipelines.task_pipelines import (
     MODEL_SHA256_METADATA,
     TaskPipelineNames,
 )
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.model_store import ModelNotStoredError, SavedModel
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.servability import ServabilityRule
 from tests.helpers import (
     ModelHost,
     activate,

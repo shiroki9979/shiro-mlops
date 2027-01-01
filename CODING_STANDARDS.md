@@ -29,7 +29,7 @@
 
 ## ML 任務類型
 
-- **三層與 import 規則**：契約在 `src/shiro_mlops/contracts/`（宣告、輸入目錄、輸出契約、`TaskType` 介面與資料型別、特徵詞彙），任務類型在 `src/shiro_mlops/task_types/`，其餘 ML 任務流程仍在 `src/shiro_mlops/tasks/`。`contracts` 不 import `task_types` 或 `tasks`；`task_types` 只 import `contracts`、特徵轉換、評估函式，以及 `core` 的常數與時間工具；除了 registry，`src/` 沒有模組 import 特定任務類型。例外只有 registry 與輸入目錄讀取氣象代表點目錄。規則由 `tests/unit/test_task_type_import_boundary.py` 強制，細節見 [ML 任務設定](docs/reference/ml-tasks.md)。
+- **三層與 import 規則**：契約在 `src/shiro_mlops/contracts/`（宣告、輸入目錄、輸出契約、`TaskType` 介面與資料型別、特徵詞彙），任務類型在 `src/shiro_mlops/task_types/`，其餘 ML 任務流程在 `src/shiro_mlops/ml_tasks/`。`contracts` 不 import `task_types` 或 `ml_tasks`；`task_types` 只 import `contracts`、特徵轉換、評估函式，以及 `core` 的常數與時間工具；除了 registry，`src/` 沒有模組 import 特定任務類型。例外只有 registry 與輸入目錄讀取氣象代表點目錄。規則由 `tests/unit/test_task_type_import_boundary.py` 強制，細節見 [ML 任務設定](docs/reference/ml-tasks.md)。
 - **任務類型不留會隨研究改變的常數**：預警機率門檻、判定分位數這類模型的操作點放進宣告的 `task_type_params`，特徵配方放進宣告的 `features`，時程範圍與標籤定義屬於輸出契約；任務類型的程式只保留定義演算法本身的設定（objective、激活函數、seed）。審查時看到一個研究者可能想試別的值的常數，就要求移出程式。
 - **已被引用的名稱不改語意**：特徵詞彙（`src/shiro_mlops/contracts/vocabulary.py`）、輸入目錄（`src/shiro_mlops/contracts/input_catalog.py`）與輸出契約（`src/shiro_mlops/contracts/output_contracts.py`）的名稱，一旦被平台存放的成品引用，計算方式就不再改；修正計算時新增名稱（如 `load_rolling_v2`），舊名稱繼續服務引用它的成品。
 

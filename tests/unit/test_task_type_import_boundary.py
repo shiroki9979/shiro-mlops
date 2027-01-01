@@ -1,4 +1,4 @@
-"""Package layers: contracts, task types, and the remaining ML-task flow (M13 A1).
+"""Package layers: contracts, task types, and the remaining ML-task flow (M13 A1/A2).
 
 Direct imports are scanned, because package initialisers still pull in Dagster at runtime
 and a check on loaded modules would fail for reasons outside these packages. Feast is the
@@ -36,7 +36,7 @@ OUTPUT_CONTRACTS = SRC_DIR / "shiro_mlops" / "contracts" / "output_contracts.py"
 
 FORBIDDEN_LAYER_PREFIXES = (
     "shiro_mlops.task_types",
-    "shiro_mlops.tasks",
+    "shiro_mlops.ml_tasks",
 )
 TASK_TYPE_ALLOWED_SHIRO = (
     "shiro_mlops.contracts",
@@ -59,17 +59,11 @@ SPECIFIC_TASK_TYPE_MODULES = (
     "shiro_mlops.task_types.unsupervised_reconstruction",
 )
 OLD_IMPORT_PREFIXES = (
-    "shiro_mlops.tasks.declaration",
-    "shiro_mlops.tasks.input_catalog",
-    "shiro_mlops.tasks.output_contracts",
-    "shiro_mlops.tasks.types",
+    "shiro_mlops.tasks",
     "shiro_mlops.features.vocabulary",
 )
 OLD_MODULE_FILES = (
-    "src/shiro_mlops/tasks/declaration.py",
-    "src/shiro_mlops/tasks/input_catalog.py",
-    "src/shiro_mlops/tasks/output_contracts.py",
-    "src/shiro_mlops/tasks/types",
+    "src/shiro_mlops/tasks",
     "src/shiro_mlops/features/vocabulary.py",
 )
 CUTOVER_ROOTS = (
@@ -104,7 +98,7 @@ def _old_imports(source: str, package: str) -> list[str]:
     return [name for name in direct_imports(source, package) if _under(name, OLD_IMPORT_PREFIXES)]
 
 
-def test_contracts_never_import_task_types_or_tasks() -> None:
+def test_contracts_never_import_task_types_or_ml_tasks() -> None:
     offenders = scan_sources(
         CONTRACTS_DIR,
         lambda path, source: forbidden_imports(source, package_of(path), FORBIDDEN_LAYER_PREFIXES),
@@ -190,7 +184,7 @@ def test_moved_modules_leave_no_reexport_and_no_old_import_path() -> None:
         "from ..data import repository",
         "from ..core import database",
         "def train():\n    import dagster\n",
-        "from shiro_mlops.tasks.runner import TaskRuntime",
+        "from shiro_mlops.ml_tasks.runner import TaskRuntime",
         "from shiro_mlops.features.vocabulary import CALENDAR",
         "from shiro_mlops.core.config import settings",
     ],
@@ -230,11 +224,11 @@ def test_scan_allows_task_type_imports_inside_the_allowlist(source: str) -> None
     "source",
     [
         "from shiro_mlops.task_types import get_task_type",
-        "from shiro_mlops.tasks.runner import TaskRuntime",
+        "from shiro_mlops.ml_tasks.runner import TaskRuntime",
         "import shiro_mlops.task_types.recursive_regression",
     ],
 )
-def test_scan_rejects_contracts_importing_task_types_or_tasks(source: str) -> None:
+def test_scan_rejects_contracts_importing_task_types_or_ml_tasks(source: str) -> None:
     assert forbidden_imports(source, "shiro_mlops.contracts", FORBIDDEN_LAYER_PREFIXES) != []
 
 

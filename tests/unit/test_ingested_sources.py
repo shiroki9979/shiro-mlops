@@ -5,14 +5,14 @@ from dataclasses import replace
 import pytest
 
 from shiro_mlops.contracts.input_catalog import SERIES, WeatherInput
-from shiro_mlops.raw_responses.sources import load_sources
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.ingested_sources import (
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.ingested_sources import (
     SERIES_SOURCES,
     WEATHER_SOURCES,
     sources_of_models,
     sources_of_task,
 )
+from shiro_mlops.raw_responses.sources import load_sources
 from tests.helpers import golden_model
 
 REGIONS_AND_OBSERVATIONS = ("taipower_regional_supply_demand", "cwa_observation")

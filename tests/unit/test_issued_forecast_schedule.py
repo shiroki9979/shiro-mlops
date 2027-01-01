@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from shiro_mlops.data.gate_verdict_store import Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.issued_forecast import (
@@ -24,7 +25,6 @@ from shiro_mlops.pipelines.schedules import (
     HOURLY_ACTUAL_LOAD_ASSET,
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from tests.helpers import (
     ModelHost,
     install_model_double,

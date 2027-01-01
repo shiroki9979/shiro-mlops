@@ -7,9 +7,9 @@ import pytest
 
 from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import deployed_task
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import deployed_task
+from shiro_mlops.ml_tasks.runner import (
     InputsUnavailable,
     InsufficientLoadHistoryError,
     StaleLoadAnchorError,

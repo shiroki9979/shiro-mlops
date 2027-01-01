@@ -16,7 +16,7 @@ from shiro_mlops.contracts.output_contracts import (
     AnomalyFlag,
     LoadCurve,
 )
-from shiro_mlops.tasks.gate import PairSufficiency, pair_sufficiency
+from shiro_mlops.ml_tasks.gate import PairSufficiency, pair_sufficiency
 
 WHOLE_WINDOW = range(1, 9)
 """November days with one origin each: one more than the 7 every lead hour needs."""

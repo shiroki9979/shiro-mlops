@@ -3,7 +3,7 @@
 A verdict is keyed by the candidate's SHA-256, the opponent's SHA-256 (``None`` for the
 output contract's naive baseline) and the scorer version. The rules that read these
 rows (``failed`` is final, a ``passed`` holds only for its opponent and scorer
-version) live in ``shiro_mlops.tasks.gate``. The table is append-only and the database
+version) live in ``shiro_mlops.ml_tasks.gate``. The table is append-only and the database
 rejects UPDATE and DELETE (migration ``0010_create_gate_verdict``), so this store only
 appends and reads.
 """

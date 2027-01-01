@@ -7,10 +7,10 @@ from sqlalchemy import create_engine, text
 
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.accumulation import AccumulationOutcome
-from shiro_mlops.tasks.definition import require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import check_training_readiness
+from shiro_mlops.ml_tasks.accumulation import AccumulationOutcome
+from shiro_mlops.ml_tasks.definition import require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import check_training_readiness
 from tests.helpers import (
     create_legacy_load_table,
     derived_hourly_load,

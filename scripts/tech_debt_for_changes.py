@@ -6,7 +6,7 @@ its `## Trigger` section. Whether a trigger has fired is for the reader to judge
 name a file the change touches for another reason, and a trigger can fire without any file named.
 
 An issue names a file by its path from the repository root, or, for a file under src/, by the
-last two parts of that path (`tasks/monitoring.py`). A renamed file counts under both names.
+last two parts of that path (`ml_tasks/monitoring.py`). A renamed file counts under both names.
 
 Every call goes through `gh api`, so it needs `gh` and a token.
 Exit code: 0 when the lookup worked, whether or not an issue matches; 1 when git or gh fails;

@@ -20,16 +20,16 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.task_types.recursive_regression import RecursiveRegression
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import LoadedModel, model_directory
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import LoadedModel, model_directory
+from shiro_mlops.ml_tasks.model_versions import (
     ModelNotServableError,
     ModelNotStoredError,
     ModelSha256MismatchError,
     ModelVersions,
 )
-from shiro_mlops.tasks.servability import ServabilityRule
+from shiro_mlops.ml_tasks.servability import ServabilityRule
+from shiro_mlops.task_types.recursive_regression import RecursiveRegression
 from tests.helpers import (
     model_versions_in,
     record_activation,

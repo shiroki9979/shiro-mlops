@@ -18,6 +18,7 @@ from shiro_mlops.data.cwa_client import (
     CWATownshipForecast,
 )
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
     raw_cwa_station_observation,
@@ -30,7 +31,6 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.served_tasks import Loaded, ServedTasks
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from tests.helpers import (
     FixtureCWASource,
     insert_legacy_load_row,

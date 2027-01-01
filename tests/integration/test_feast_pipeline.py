@@ -22,6 +22,8 @@ from shiro_mlops.features.definitions import (
     location_entity,
 )
 from shiro_mlops.features.feast_export import build_feast_feature_frames
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.runner import load_training_data
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
     feast_feature_export,
@@ -29,8 +31,6 @@ from shiro_mlops.pipelines.assets import (
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.pipelines.tracking import TrackedRun
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.runner import load_training_data
 from tests.helpers import (
     FixtureCWASource,
     canonical_observation_batch,

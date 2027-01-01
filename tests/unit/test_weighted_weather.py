@@ -9,7 +9,7 @@ from shiro_mlops.data.weather_resolution import (
     WeatherSourceKind,
     WeatherValueSource,
 )
-from shiro_mlops.tasks.weighted_weather import PointResolution, weighted_resolution
+from shiro_mlops.ml_tasks.weighted_weather import PointResolution, weighted_resolution
 
 HOURS = pd.date_range("2026-08-20 12:00", periods=2, freq="h")
 THREE_DAY = WeatherValueSource.forecast(

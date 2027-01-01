@@ -23,6 +23,17 @@ from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import (
+    DYNAMIC_HORIZON_FORECAST,
+    UnknownTaskError,
+    deployed_task,
+    deployed_tasks,
+)
+from shiro_mlops.ml_tasks.model_versions import open_model_versions
+from shiro_mlops.ml_tasks.monitoring import read_published_report
+from shiro_mlops.ml_tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
+from shiro_mlops.ml_tasks.weighted_weather import HourInputs, PointInput
 from shiro_mlops.raw_import.status import AttemptOutcome, ReportedImportState
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
@@ -38,17 +49,6 @@ from shiro_mlops.service.served_tasks import (
     ServingUnavailableError,
     Untrained,
 )
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import (
-    DYNAMIC_HORIZON_FORECAST,
-    UnknownTaskError,
-    deployed_task,
-    deployed_tasks,
-)
-from shiro_mlops.tasks.model_versions import open_model_versions
-from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
-from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 
 logger = logging.getLogger(__name__)
 INPUTS_FIELD = "inputs"

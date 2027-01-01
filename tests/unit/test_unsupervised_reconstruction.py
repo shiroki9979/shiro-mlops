@@ -17,6 +17,8 @@ from shiro_mlops.contracts.task_type import (
     TrainingData,
     WeatherInput,
 )
+from shiro_mlops.ml_tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.ml_tasks.deployed import deployed_task
 from shiro_mlops.task_types import get_task_type
 from shiro_mlops.task_types.unsupervised_reconstruction import (
     SYNTHETIC_ANOMALIES,
@@ -24,8 +26,6 @@ from shiro_mlops.task_types.unsupervised_reconstruction import (
     UnsupervisedReconstructionParams,
     _Scaler,
 )
-from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
-from shiro_mlops.tasks.deployed import deployed_task
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 ANCHOR = pd.Timestamp(LAST_HOUR)

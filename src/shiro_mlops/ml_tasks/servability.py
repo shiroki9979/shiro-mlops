@@ -35,11 +35,11 @@ from shiro_mlops.contracts.task_type import InputRequirements, TaskType, Weather
 from shiro_mlops.contracts.vocabulary import FEATURE_KINDS as VOCABULARY
 from shiro_mlops.contracts.vocabulary import feature_params
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL, SUBJECT_COL
+from shiro_mlops.ml_tasks.artifact import DeclaredModel
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.model_store import model_directory_sha256
+from shiro_mlops.ml_tasks.prediction_inputs import admit_prediction_inputs
 from shiro_mlops.task_types import TASK_TYPES
-from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.model_store import model_directory_sha256
-from shiro_mlops.tasks.prediction_inputs import admit_prediction_inputs
 
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 """Total size of an artifact's files; a zip-based file (``.npz``) counts uncompressed."""

@@ -44,6 +44,17 @@ from shiro_mlops.data.worktree_update_store import (
     WorktreeUpdate,
     WorktreeUpdateStore,
 )
+from shiro_mlops.ml_tasks.candidate_evaluation import open_candidate_evaluator
+from shiro_mlops.ml_tasks.definition import (
+    load_task_definitions,
+    replace_training,
+    require_training,
+)
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.ml_tasks.monitoring import read_published_report
+from shiro_mlops.ml_tasks.servability import check_servability
+from shiro_mlops.ml_tasks.serving_state import ServingStateError
 from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines import task_pipelines
 from shiro_mlops.pipelines.assets import (
@@ -66,13 +77,6 @@ from shiro_mlops.pipelines.task_pipelines import (
     platform_model_versions,
 )
 from shiro_mlops.pipelines.tracking import TrackedRun
-from shiro_mlops.tasks.candidate_evaluation import open_candidate_evaluator
-from shiro_mlops.tasks.definition import load_task_definitions, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
-from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     REEXECUTION,
     FixtureCWASource,

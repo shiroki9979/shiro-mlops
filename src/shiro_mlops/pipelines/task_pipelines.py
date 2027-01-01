@@ -52,6 +52,26 @@ from shiro_mlops.data.gate_verdict_store import (
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
+from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness
+from shiro_mlops.ml_tasks.artifact import platform_artifact
+from shiro_mlops.ml_tasks.candidate_evaluation import (
+    ReplacedModel,
+    TrainingResultEvaluation,
+    open_candidate_evaluator,
+)
+from shiro_mlops.ml_tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.ingested_sources import sources_of_task
+from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.ml_tasks.monitoring import PlatformRecords, monitor_serving, publish_report
+from shiro_mlops.ml_tasks.runner import (
+    TaskNotReady,
+    TaskRuntime,
+    fit_task,
+    load_training_data,
+    training_data_from_table,
+    training_table,
+)
 from shiro_mlops.pipelines.cold_start import read_training_decision
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.run_start_import import (
@@ -67,26 +87,6 @@ from shiro_mlops.raw_import.status import (
     AttemptOutcome,
     SourceImportRecord,
     read_import_records,
-)
-from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
-from shiro_mlops.tasks.artifact import platform_artifact
-from shiro_mlops.tasks.candidate_evaluation import (
-    ReplacedModel,
-    TrainingResultEvaluation,
-    open_candidate_evaluator,
-)
-from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.ingested_sources import sources_of_task
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
-from shiro_mlops.tasks.runner import (
-    TaskNotReady,
-    TaskRuntime,
-    fit_task,
-    load_training_data,
-    training_data_from_table,
-    training_table,
 )
 
 TIME_SERIES_REPO = "time_series_repo"

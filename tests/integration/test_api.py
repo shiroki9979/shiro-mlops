@@ -20,6 +20,16 @@ from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, HourlyLoadObservation
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.monitoring import publish_report
+from shiro_mlops.ml_tasks.runner import (
+    MissingLoadHistoryError,
+    StaleLoadAnchorError,
+    TaskRuntime,
+    WeatherUnavailableError,
+)
 from shiro_mlops.service.api import app, create_app
 from shiro_mlops.service.served_tasks import (
     MODEL_NOT_LOADED_REASON,
@@ -29,16 +39,6 @@ from shiro_mlops.service.served_tasks import (
     StartupLoadError,
 )
 from shiro_mlops.task_types import get_task_type
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.monitoring import publish_report
-from shiro_mlops.tasks.runner import (
-    MissingLoadHistoryError,
-    StaleLoadAnchorError,
-    TaskRuntime,
-    WeatherUnavailableError,
-)
 from tests.helpers import (
     ModelHost,
     activate,

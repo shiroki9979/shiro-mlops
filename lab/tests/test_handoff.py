@@ -18,10 +18,10 @@ from shiro_mlops.contracts.declaration import HandoffProvenance
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.freeze import freeze_data, read_freeze_manifest
-from shiro_mlops.tasks.artifact import UncommittedChangesError, read_artifact
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training
-from shiro_mlops.tasks.gate import Contender, GateMatch, evaluate_gate
-from shiro_mlops.tasks.model_store import (
+from shiro_mlops.ml_tasks.artifact import UncommittedChangesError, read_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training
+from shiro_mlops.ml_tasks.gate import Contender, GateMatch, evaluate_gate
+from shiro_mlops.ml_tasks.model_store import (
     ModelNotStoredError,
     model_directory_sha256,
     store_directory,

@@ -174,7 +174,7 @@ Summary: 29 pass, 17 wait, 0 fail
 
    from shiro_mlops.core.config import settings
    from shiro_mlops.pipelines.tracking import MODEL_ARTIFACT_PATH
-   from shiro_mlops.tasks.model_store import model_directory_sha256, store_directory
+   from shiro_mlops.ml_tasks.model_store import model_directory_sha256, store_directory
 
    task_id, sha256 = sys.argv[1:]
    mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)

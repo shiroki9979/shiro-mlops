@@ -113,7 +113,7 @@
 原文：*Test the infrastructure independently from the machine learning.*
 
 - **要點**：把學習的部分封裝起來，周圍的一切都要可測。具體是兩端：資料進入演算法（該有值的特徵欄有值、在隱私許可下人工檢視輸入、與他處處理的同一份資料比對統計）；模型離開訓練（訓練環境與 serving 環境中的同一模型給出相同分數）。serving 也要能載入並使用一個固定的模型。
-- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；推論端的輸入只取自成品的宣告，載入時原生檔的特徵須恰為宣告配方推出的欄位，不一致即拒絕（[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpycontractsdeclarationpy)）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
+- **對照（已落實）**：`tests/` 全部離線、以 `tests/fixtures/` 為資料（[AGENTS.md](../../AGENTS.md)）；任務類型是不接觸 repository 的純計算 adapter，有公開介面層級的單元測試（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。資料進入端：預測輸入關卡在交給任務類型前檢查負載 lookback 與目標時段天氣完整（[ML 任務設定 §2](../reference/ml-tasks.md#2-任務類型介面task_types)）。模型離開端：訓練固定 seed，相同資料得到相同模型與相同的模型目錄雜湊；推論端的輸入只取自成品的宣告，載入時原生檔的特徵須恰為宣告配方推出的欄位，不一致即拒絕（[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告ml_tasksartifactpycontractsdeclarationpy)）；[test_recursive_regression.py](../../tests/unit/test_recursive_regression.py) 檢查以實際歷史預測一小時時，推論端的特徵等於該小時的訓練列。
 
 #### Rule 6：複製管線時小心被丟掉的資料
 
@@ -321,7 +321,7 @@
 原文：*Beware that if you join data from a table at training and serving time, the data in the table may change.*
 
 - **要點**：訓練到 serving 之間，join 進來的特徵值可能已被更新，同一筆樣本的預測因此不同。最簡單的解法是在 serving 時記錄特徵（Rule 29）；表變動緩慢時，也可以每小時或每天保存一份表的副本，但無法完全解決。
-- **對照（已落實）**：[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 處理的正是這個問題：預測輸入以知悉時間（`created_at <= T`）篩選，serving 與標準回測走同一段程式，以過去的 T 回溯時看不到知悉時間晚於 T 的資料，也就是 T 之後才抓到的擷取資料，以及有樣本在 T 之後才已知的負載小時；T 之前已抓到、之後才匯入或推算的資料則看得到；研究讀凍結資料，不再讀訓練表快照。訓練與監控讀最終值（[ML 任務設定 §3](../reference/ml-tasks.md#3-runnertasksrunnerpy)）。已知的殘餘：擷取資料的值取抓取時刻最晚的回應，`created_at` 卻是最早的抓取時刻，所以回溯會讀到 T 之後才抓到的修正，包括測站觀測後來補上的空值（ADR-0018 §3）。
+- **對照（已落實）**：[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 處理的正是這個問題：預測輸入以知悉時間（`created_at <= T`）篩選，serving 與標準回測走同一段程式，以過去的 T 回溯時看不到知悉時間晚於 T 的資料，也就是 T 之後才抓到的擷取資料，以及有樣本在 T 之後才已知的負載小時；T 之前已抓到、之後才匯入或推算的資料則看得到；研究讀凍結資料，不再讀訓練表快照。訓練與監控讀最終值（[ML 任務設定 §3](../reference/ml-tasks.md#3-runnerml_tasksrunnerpy)）。已知的殘餘：擷取資料的值取抓取時刻最晚的回應，`created_at` 卻是最早的抓取時刻，所以回溯會讀到 T 之後才抓到的修正，包括測站觀測後來補上的空值（ADR-0018 §3）。
 
 #### Rule 32：盡可能在訓練與 serving 管線之間共用程式
 

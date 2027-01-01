@@ -18,9 +18,9 @@ from dagster import (
 )
 
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
-from shiro_mlops.tasks.deployed import deployed_tasks
 
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與
 # cron 由 smoke_check.PLATFORM_MODEL_CLEANUP_SCHEDULES 重述，連同文件第 13 項一起修改

@@ -223,7 +223,7 @@ def test_the_mlflow_scan_rejects_flavor_persistence(source: str) -> None:
     [
         "import mlflow\nmlflow.log_metric('rmse', 1.0)",
         "from mlflow import MlflowClient\nMlflowClient().log_artifact(run, path)",
-        "from shiro_mlops.tasks.model_store import load_model\nload_model(root, task)",
+        "from shiro_mlops.ml_tasks.model_store import load_model\nload_model(root, task)",
         "model_store.load_model(root, task)",
     ],
 )

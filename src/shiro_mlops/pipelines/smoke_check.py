@@ -59,6 +59,12 @@ from shiro_mlops.data.hourly_actual_load import is_stale_load_anchor
 from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome
+from shiro_mlops.ml_tasks.runner import TaskRuntime, check_training_readiness
 from shiro_mlops.pipelines.cold_start import ColdStartStage, read_cold_start
 from shiro_mlops.pipelines.on_prem_backup import BACKUP_BUCKET_TAG, ON_PREM_BACKUP_JOB
 from shiro_mlops.pipelines.schedules import (
@@ -76,12 +82,6 @@ from shiro_mlops.raw_import.status import (
     read_import_records,
     read_last_import,
 )
-from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from shiro_mlops.tasks.reconciler import ReconcileOutcome
-from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
     "Container smoke check: ingestion mode, last import, import states, schedule configuration, "

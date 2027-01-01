@@ -9,8 +9,8 @@ from collections.abc import Iterable, Mapping
 
 from shiro_mlops.contracts.declaration import Declaration
 from shiro_mlops.contracts.input_catalog import WeatherInput
+from shiro_mlops.ml_tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 from shiro_mlops.task_types import get_task_type
-from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
 
 SERIES_SOURCES: Mapping[str, tuple[str, ...]] = {
     HOURLY_ACTUAL_LOAD_TARGET: ("taipower_regional_supply_demand",)

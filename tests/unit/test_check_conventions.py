@@ -1419,7 +1419,7 @@ def test_lab_code_is_checked_for_data_access_but_its_tests_and_src_are_not() -> 
         "import shiro_mlops.contracts.declaration\n",
         "trained.model.save(directory)\n",
         "save_model(root, task.task_id, declared)\n",
-        "from shiro_mlops.tasks.model_store import store_directory\n",
+        "from shiro_mlops.ml_tasks.model_store import store_directory\n",
         "(directory / 'declaration.json').write_text(text)\n",
         "path = directory / artifact.DECLARATION_FILE\n",
     ],
@@ -1432,7 +1432,7 @@ def test_lab_writing_an_artifact_other_than_through_the_src_writers_is_flagged(
 
 def test_lab_writing_an_artifact_through_write_handoff_artifact_is_allowed() -> None:
     source = (
-        "from shiro_mlops.tasks.artifact import platform_artifact, write_handoff_artifact\n"
+        "from shiro_mlops.ml_tasks.artifact import platform_artifact, write_handoff_artifact\n"
         "declared = write_handoff_artifact(directory, model, task=task)\n"
         "in_memory = platform_artifact(task, model, data, as_of=origin)\n"
         "class _Stub:\n"

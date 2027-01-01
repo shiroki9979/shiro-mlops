@@ -20,6 +20,7 @@ from sqlalchemy import create_engine, text
 from shiro_mlops.core.config import IngestionMode, settings
 from shiro_mlops.data.gate_verdict_store import Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.pipelines.definitions import all_assets, build_definitions, defs
 from shiro_mlops.pipelines.smoke_check import (
     EXPECTED_SCHEDULES,
@@ -52,7 +53,6 @@ from shiro_mlops.raw_import.status import (
     LastImport,
     keep_last_import,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from tests.conftest import TEST_MIN_LOAD_HOURS
 from tests.helpers import (
     ModelHost,
@@ -923,7 +923,7 @@ def test_failing_tick_closes_the_instance_it_opened(
     def unreadable(*_: object, **__: object) -> None:
         raise OSError("serving state unreadable")
 
-    monkeypatch.setattr("shiro_mlops.tasks.model_versions.load_serving_state", unreadable)
+    monkeypatch.setattr("shiro_mlops.ml_tasks.model_versions.load_serving_state", unreadable)
     scope = {DYNAMIC_HORIZON_FORECAST: deployed_task(DYNAMIC_HORIZON_FORECAST)}
     (tmp_path / "instance").mkdir()
     with DagsterInstance.local_temp(tempdir=str(tmp_path / "instance")) as instance:

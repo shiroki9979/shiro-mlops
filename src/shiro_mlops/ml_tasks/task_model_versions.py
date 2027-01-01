@@ -1,13 +1,13 @@
 """One ML task's model versions as of one read: the snapshot ``ModelVersions`` takes and its rules judge.
 
 - The serving model (現役模型) is the one the newest activation names.
-- The platform model (平台模型) is derived by ``shiro_mlops.tasks.platform_model``.
+- The platform model (平台模型) is derived by ``shiro_mlops.ml_tasks.platform_model``.
 - Having served is a matter of records alone (ADR-0020 §2.5): any activation names the
   model. Whether its files are still stored is a separate answer; the models a task can
   be rolled back to are those for which both hold.
 
-It reads nothing itself. ``shiro_mlops.tasks.model_versions.ModelVersions.snapshot``
-builds it; ``shiro_mlops.tasks.reconciler`` and ``shiro_mlops.tasks.retention`` decide
+It reads nothing itself. ``shiro_mlops.ml_tasks.model_versions.ModelVersions.snapshot``
+builds it; ``shiro_mlops.ml_tasks.reconciler`` and ``shiro_mlops.ml_tasks.retention`` decide
 from it.
 """
 
@@ -18,7 +18,7 @@ from typing import Generic, TypeVar, cast
 
 from shiro_mlops.data.activation_store import ActivationStore, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, RecordedGateVerdict
-from shiro_mlops.tasks.platform_model import PlatformModel, platform_model
+from shiro_mlops.ml_tasks.platform_model import PlatformModel, platform_model
 
 _RecordT = TypeVar("_RecordT")
 

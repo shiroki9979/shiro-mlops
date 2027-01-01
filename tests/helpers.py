@@ -80,17 +80,17 @@ from shiro_mlops.data.worktree_update_store import (
     WorktreeUpdate,
     WorktreeUpdateStore,
 )
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, platform_artifact, read_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
+from shiro_mlops.ml_tasks.model_store import SavedModel, store_directory
+from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.ml_tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, read_artifact
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
-from shiro_mlops.tasks.model_store import SavedModel, store_directory
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
 from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 

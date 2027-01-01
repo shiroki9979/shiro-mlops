@@ -36,14 +36,14 @@ from shiro_mlops.contracts.task_type import TrainingData
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore
 from shiro_mlops.data.weather_resolution import ForecastMode
-from shiro_mlops.tasks.artifact import platform_artifact
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.prediction_inputs import (
+from shiro_mlops.ml_tasks.artifact import platform_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     WeatherUnavailableError,
 )
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.runner import (
     MissingLoadHistoryError,
     StaleLoadAnchorError,
     TaskRuntime,

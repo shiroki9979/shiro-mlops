@@ -31,9 +31,9 @@ from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.freeze import FreezeManifest
 from shiro_mlops.handoff import HandoffHost, HandoffRefusedError, main
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
-from shiro_mlops.tasks.model_versions import open_model_versions
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.model_store import model_directory, model_directory_sha256
+from shiro_mlops.ml_tasks.model_versions import open_model_versions
 from tests.helpers import handoff_provenance, record_activation, record_verdict
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "artifacts" / "recursive_regression" / "format_v1"

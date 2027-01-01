@@ -62,10 +62,10 @@ from shiro_mlops.data.gate_verdict_store import (
     Verdict,
 )
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR, floor_to_hour
-from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
+from shiro_mlops.ml_tasks.runner import (
     VALIDATION_WINDOW,
     PreparedInputs,
     ServingAnchor,

@@ -20,14 +20,14 @@ from shiro_mlops.features.transformers import (
     create_lag_features,
     create_rolling_features,
 )
+from shiro_mlops.ml_tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.task_types import get_task_type
 from shiro_mlops.task_types.recursive_regression import (
     RecursiveRegressionModel,
     RecursiveRegressionParams,
     training_features,
 )
-from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from tests.helpers import OFFICIAL_2026_WEEKDAY_DAYS_OFF, hourly_load_with_weather
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)

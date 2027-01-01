@@ -4,7 +4,7 @@ The runner owns I/O and the shared components (ADR-0009): the minimum
 accumulation gate, bounded data retrieval, the stale load anchor rule, and
 weather resolution with degradation; the forecast mode is never set here but
 derived from the weather sources (``src/shiro_mlops/data/weather_resolution.py``).
-The prediction input gate (``src/shiro_mlops/tasks/prediction_inputs.py``) judges
+The prediction input gate (``src/shiro_mlops/ml_tasks/prediction_inputs.py``) judges
 the frames it reads before any task type sees them; task types only ever receive
 in-memory frames. Every time-dependent decision takes an explicit ``as_of`` in
 Taiwan-local naive time. Serving reads its prediction inputs as known at ``as_of``
@@ -43,23 +43,22 @@ from shiro_mlops.data.weather_resolution import (
     WeatherValueSource,
     resolve_weather,
 )
-from shiro_mlops.task_types import get_task_type
-from shiro_mlops.tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
-from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
-from shiro_mlops.tasks.definition import TaskDefinition, WeatherSpec, require_training
+from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness, check_training_load_readiness
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
+from shiro_mlops.ml_tasks.definition import TaskDefinition, WeatherSpec, require_training
 
 # WHY-NOT(InsufficientLoadHistoryError): 看似未用的匯入是重新匯出；例外定義於預測輸入關卡，
 # runner 本身不引用它；只有 runner 的兩支整合測試由此匯入，保留這條既有匯入路徑。
-from shiro_mlops.tasks.prediction_inputs import (
+from shiro_mlops.ml_tasks.prediction_inputs import (
     InsufficientLoadHistoryError as InsufficientLoadHistoryError,
 )
-from shiro_mlops.tasks.prediction_inputs import (
+from shiro_mlops.ml_tasks.prediction_inputs import (
     TaskUnavailableError,
     WeatherUnavailableError,
     admit_prediction_inputs,
     require_load_coverage,
 )
-from shiro_mlops.tasks.weighted_weather import (
+from shiro_mlops.ml_tasks.weighted_weather import (
     HourInputs,
     PointInput,
     PointResolution,
@@ -69,6 +68,7 @@ from shiro_mlops.tasks.weighted_weather import (
     weighted_observations,
     weighted_resolution,
 )
+from shiro_mlops.task_types import get_task_type
 
 if TYPE_CHECKING:
     from shiro_mlops.data.repository import TimeSeriesRepository

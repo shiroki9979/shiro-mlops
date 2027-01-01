@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from shiro_mlops.data.issued_forecast import IssuedForecast
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.model_store import SavedModel
 from shiro_mlops.pipelines.issued_forecast import (
     ISSUED_FORECAST_ASSET,
     ISSUED_FORECAST_JOB,
@@ -21,7 +22,6 @@ from shiro_mlops.pipelines.issued_forecast import (
 )
 from shiro_mlops.raw_import.lock import Deadline, import_lock
 from shiro_mlops.raw_responses.objects import RawResponseObject
-from shiro_mlops.tasks.model_store import SavedModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,

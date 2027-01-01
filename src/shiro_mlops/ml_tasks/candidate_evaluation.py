@@ -3,7 +3,7 @@
 ``CandidateEvaluator`` owns the order ADR-0020 §2.3 sets for both provenances: a candidate
 is checked and the check recorded, and only a servable one is gated against its opponent,
 which is loaded before any verdict is written. When a candidate is due, and what a run
-reports, is for the callers (``shiro_mlops.tasks.handoff_evaluation`` and the Dagster runs).
+reports, is for the callers (``shiro_mlops.ml_tasks.handoff_evaluation`` and the Dagster runs).
 
 - A platform training result is judged against the platform model and stored only when it
   wins; the platform model it replaced is then removed if it never served.
@@ -27,9 +27,9 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
-from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.gate import (
     Contender,
     GateMatch,
     GateOutcome,
@@ -37,11 +37,11 @@ from shiro_mlops.tasks.gate import (
     evaluate_gate,
     gate_candidate,
 )
-from shiro_mlops.tasks.model_store import LoadedModel, model_directory_sha256
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.servability import ServabilityReport, check_servability
-from shiro_mlops.tasks.serving_state import ServingStateError
+from shiro_mlops.ml_tasks.model_store import LoadedModel, model_directory_sha256
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.servability import ServabilityReport, check_servability
+from shiro_mlops.ml_tasks.serving_state import ServingStateError
 
 
 @dataclass(frozen=True)

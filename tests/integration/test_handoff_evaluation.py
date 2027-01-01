@@ -25,12 +25,12 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.model_versions import ModelNotServableError
+from shiro_mlops.ml_tasks.servability import ServabilityRule
+from shiro_mlops.ml_tasks.serving_state import ServingStateError
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_versions import ModelNotServableError
-from shiro_mlops.tasks.servability import ServabilityRule
-from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     ScoringStandIn,
     handoff_provenance,

@@ -27,16 +27,16 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
-from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import LoadedModel, ModelNotStoredError
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import LoadedModel, ModelNotStoredError
+from shiro_mlops.ml_tasks.model_versions import (
     LoadedServingModel,
     ModelNotServableError,
     ModelVersions,
 )
-from shiro_mlops.tasks.monitoring import (
+from shiro_mlops.ml_tasks.monitoring import (
     API_LOAD_TIMEOUT,
     EvaluationTarget,
     MonitoringReport,
@@ -44,11 +44,11 @@ from shiro_mlops.tasks.monitoring import (
     WarningSource,
     monitor_serving,
 )
-from shiro_mlops.tasks.reconciler import Reconciliation
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.servability import ServabilityRule
-from shiro_mlops.tasks.serving_state import ServingState
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.ml_tasks.reconciler import Reconciliation
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.servability import ServabilityRule
+from shiro_mlops.ml_tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 from tests.helpers import (
     canonical_observation_batch,
     gate_verdict,

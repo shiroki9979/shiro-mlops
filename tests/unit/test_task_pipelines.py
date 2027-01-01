@@ -9,15 +9,15 @@ from dagster import AssetKey, Definitions, load_assets_from_modules
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
-from shiro_mlops.pipelines import assets as assets_module
-from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
-from shiro_mlops.tasks.definition import (
+from shiro_mlops.ml_tasks.definition import (
     TaskDefinition,
     load_task_definitions,
     require_training,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.pipelines import assets as assets_module
+from shiro_mlops.pipelines.definitions import defs
+from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
 
 FEAST_ASSETS = {"taipower_features", "weather_features"}
 EXTRA_TASK = "evening_peak_forecast"

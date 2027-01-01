@@ -15,7 +15,7 @@ import pytest
 import shiro_mlops
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.gate_verdict_store import GateVerdict
-from shiro_mlops.tasks import gate
+from shiro_mlops.ml_tasks import gate
 from tests.scenarios.gate_reports import (
     SCENARIOS,
     SamplingNotAppliedError,

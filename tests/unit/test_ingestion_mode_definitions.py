@@ -7,8 +7,8 @@ import sys
 from dagster import Definitions
 
 from shiro_mlops.core.config import IngestionMode
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
 from shiro_mlops.pipelines.definitions import build_definitions, defs
-from shiro_mlops.tasks.deployed import deployed_tasks
 
 DIRECT_INGESTION_JOBS = {
     "taipower_supply_demand_snapshot_job",

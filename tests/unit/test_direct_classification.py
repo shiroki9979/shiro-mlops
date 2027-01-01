@@ -17,13 +17,13 @@ from shiro_mlops.contracts.task_type import (
     TrainingData,
     WeatherInput,
 )
+from shiro_mlops.ml_tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.task_types import get_task_type
 from shiro_mlops.task_types.direct_classification import (
     DirectClassificationParams,
     training_rows,
 )
-from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from tests.helpers import hourly_load_with_weather
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)

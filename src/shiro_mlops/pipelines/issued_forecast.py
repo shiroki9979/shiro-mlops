@@ -38,6 +38,10 @@ from dagster import (
 )
 
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.ml_tasks.deployed import deployed_task
+from shiro_mlops.ml_tasks.gate import ISSUE_MINUTE
+from shiro_mlops.ml_tasks.ingested_sources import sources_of_task
+from shiro_mlops.ml_tasks.runner import TaskRuntime
 from shiro_mlops.pipelines.execution_origin import (
     LateStartError,
     WithoutTick,
@@ -67,10 +71,6 @@ from shiro_mlops.pipelines.task_pipelines import (
     platform_model_versions,
 )
 from shiro_mlops.raw_import.run_start import RunStartImport
-from shiro_mlops.tasks.deployed import deployed_task
-from shiro_mlops.tasks.gate import ISSUE_MINUTE
-from shiro_mlops.tasks.ingested_sources import sources_of_task
-from shiro_mlops.tasks.runner import TaskRuntime
 
 ISSUED_FORECAST_ASSET = "issued_forecast"
 # SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job 名稱與 cron

@@ -6,7 +6,7 @@ import pytest
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
-from shiro_mlops.tasks.definition import (
+from shiro_mlops.ml_tasks.definition import (
     TaskDefinitionError,
     build_weather_spec,
     load_task_definition,

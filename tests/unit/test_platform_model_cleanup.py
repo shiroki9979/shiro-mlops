@@ -18,9 +18,9 @@ import pytest
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.activation_store import ActivationBasis, ActivationStore, Provenance
-from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.model_store import model_directory
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.serving_state import ServingState
 from tests.helpers import model_versions_in, record_activation, record_verdict, store_named_model
 
 TASK = "sample_task"

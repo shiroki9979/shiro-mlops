@@ -47,13 +47,13 @@ from shiro_mlops.contracts.task_type import (
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.data.cwa_client import resolve_cwa_location
 from shiro_mlops.deployment.git_checkout import GitCheckout
-from shiro_mlops.task_types import get_task_type
-from shiro_mlops.tasks.definition import (
+from shiro_mlops.ml_tasks.definition import (
     TaskDefinition,
     WeatherSpec,
     WeightedReferencePoint,
     require_training,
 )
+from shiro_mlops.task_types import get_task_type
 
 
 class UncommittedChangesError(RuntimeError):

@@ -8,6 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
+from shiro_mlops.ml_tasks.runner import InputsUnavailable, Ready
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.served_tasks import (
     Failed,
@@ -16,8 +18,6 @@ from shiro_mlops.service.served_tasks import (
     ServedReadiness,
     Untrained,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.runner import InputsUnavailable, Ready
 
 TASK = DYNAMIC_HORIZON_FORECAST
 DESIRED = "d" * 64

@@ -4,7 +4,7 @@ Task types never touch repositories and never see Dagster or Feast:
 tests/unit/test_task_type_import_boundary.py rejects direct imports of the data
 layer, SQLAlchemy, Dagster and Feast. The runner applies the shared components
 (accumulation gate, data retrieval, stale load anchor, weather resolution with
-degradation); the prediction input gate (``src/shiro_mlops/tasks/prediction_inputs.py``) then
+degradation); the prediction input gate (``src/shiro_mlops/ml_tasks/prediction_inputs.py``) then
 judges the frames, so every ``PredictionData`` a task type receives has passed it.
 """
 

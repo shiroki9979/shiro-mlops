@@ -12,6 +12,7 @@ from dagster import DagsterInstance
 from shiro_mlops.data.activation_store import RecordedActivation
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.smoke_check import (
     CheckResult,
@@ -19,7 +20,6 @@ from shiro_mlops.pipelines.smoke_check import (
     Deployment,
     check_serving_models,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from tests.helpers import record_activation
 
 TASK = DYNAMIC_HORIZON_FORECAST
