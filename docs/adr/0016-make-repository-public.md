@@ -85,4 +85,3 @@
 - 決策經 2026-11-22 的設計訪談定案。公開與設定的人工步驟追蹤於 [GitHub #281](https://github.com/shiroki9979/shiro-mlops/issues/281)。
 - GitHub 方案與公開後行為的事實取自 GitHub 定價頁與 GitHub 官方文件，包括 repository visibility、fork PR 的 secrets 與 `GITHUB_TOKEN` 權限、自架 runner 的安全建議。查閱日期為 2026-11-22。
 - 2026-11-23：維護者決定暫不隱藏 commit email，§2.1 原本「之後的 commit 一律使用 noreply email」改為「email 不隱藏」。歷史裡的 email 本來就無法移除，這項修訂只影響之後的 commit；日後要改為隱藏時，更新 §2.1 與[GitHub 儲存庫設定 §4](../reference/github-repository-settings.md#4-維護者帳號)。
-- 2027-01-01：更正 §2.3 中 plan 角色的 `sub`，由只含名稱的格式改為含帳號 ID 與儲存庫 ID 的格式。依這個儲存庫的 OIDC 設定，token 的 `sub` 採用後者；AWS 比對完整字串，信任條件若維持舊格式，預期會拒絕本儲存庫自己的 PR。決策不變。
