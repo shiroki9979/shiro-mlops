@@ -56,6 +56,11 @@ uv run pytest tests/unit/test_task_definition.py -v
 # a second run on the same machine waits for the first
 make test
 
+# When you change a migration, SQL, a store or the import, also run the TimescaleDB tests `make test` skips.
+# They need Docker: in a cloud session it is installed but not started, and this target then prints the
+# command that starts it
+make timescaledb-test
+
 # Before claiming a gate change keeps behaviour, compare its reports with a base commit's and paste the
 # output into the PR
 make compare-reports BASE=<commit>

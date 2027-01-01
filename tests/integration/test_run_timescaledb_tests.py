@@ -19,6 +19,7 @@ SKIPPED = PASSED.replace("/></testsuite>", '><skipped type="pytest.skip"/></test
 
 DOCKER = """#!/usr/bin/env bash
 echo "$*" >> "$CALLS/docker"
+if [[ "$1" == version && -n "${DAEMON_DOWN:-}" ]]; then echo "no daemon" >&2; exit 1; fi
 if [[ "$1" == run && -n "${DOCKER_RUN_FAILS:-}" ]]; then exit 125; fi
 if [[ "$1" == port ]]; then echo "127.0.0.1:54321"; fi
 """
@@ -67,7 +68,8 @@ def _run(
 
 def _container_was_removed(calls: Path) -> bool:
     commands = (calls / "docker").read_text(encoding="utf-8").splitlines()
-    name = commands[0].split("--name ")[1].split()[0]
+    run = next(command for command in commands if command.startswith("run "))
+    name = run.split("--name ")[1].split()[0]
     return commands[-1] == f"rm -fv {name}"
 
 
@@ -110,3 +112,13 @@ def test_a_container_that_does_not_start_is_still_removed(calls: Path) -> None:
     assert _run(calls, DOCKER_RUN_FAILS="1").returncode == 125
     assert not (calls / "uv").exists()
     assert _container_was_removed(calls)
+
+
+def test_a_daemon_that_does_not_answer_is_reported_with_the_way_to_start_it(calls: Path) -> None:
+    result = _run(calls, DAEMON_DOWN="1")
+
+    assert result.returncode == 1
+    assert "no daemon" in result.stderr
+    assert "(dockerd " in result.stderr
+    assert (calls / "docker").read_text(encoding="utf-8").splitlines() == ["version"]
+    assert not (calls / "uv").exists()

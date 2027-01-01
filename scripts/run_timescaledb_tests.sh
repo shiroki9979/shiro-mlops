@@ -15,12 +15,30 @@ readonly DATABASE="pagination_acceptance"
 
 main() {
   cd "$REPO_ROOT"
+  require_docker_daemon
   work_dir="$(mktemp -d)"
   trap cleanup EXIT
 
   start_database
   run_tests "$@"
   fail_on_skipped_tests
+}
+
+# The start command runs dockerd itself: in a cloud container `service docker start` fails on a
+# ulimit, and `service` drops the proxy variables dockerd needs to pull the image.
+require_docker_daemon() {
+  if docker version >/dev/null; then
+    return
+  fi
+  cat >&2 <<'MESSAGE'
+
+The Docker daemon does not answer. On your own machine, start Docker the way you usually do.
+In a cloud session Docker is installed but not started: run this, which waits until it answers,
+then run the tests again.
+
+  (dockerd >/tmp/dockerd.log 2>&1 &); timeout 60 sh -c 'until docker version; do sleep 1; done' >/dev/null 2>&1 || tail /tmp/dockerd.log
+MESSAGE
+  exit 1
 }
 
 start_database() {
