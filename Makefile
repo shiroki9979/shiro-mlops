@@ -53,14 +53,16 @@ install:
 dev:
 	uv run uvicorn shiro_mlops.service.api:app --reload --host 0.0.0.0 --port 8000
 
+# 先 cd 再執行 pnpm，不用 --dir：corepack 只從目前目錄往上找 package.json 的 packageManager，
+# 在根目錄找不到就改用自己的預設版本，pnpm 會因版本不符而停止。
 frontend:
-	pnpm --dir frontend run dev
+	cd frontend && pnpm run dev
 
 frontend-test:
-	pnpm --dir frontend run test
+	cd frontend && pnpm run test
 
 frontend-build:
-	pnpm --dir frontend run build
+	cd frontend && pnpm run build
 
 frontend-bundle-check:
 	node scripts/check_forecast_view_bundle.mjs

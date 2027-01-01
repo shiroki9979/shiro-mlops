@@ -12,7 +12,7 @@ export PATH="$HOME/.local/bin:$PATH"
 uv sync --all-extras
 
 # 依 pnpm-lock.yaml 安裝前端依賴，鎖定版本避免漂移。
-pnpm --dir frontend install --frozen-lockfile
+(cd frontend && pnpm install --frozen-lockfile)
 
 # Dagster 要求 DAGSTER_HOME 目錄事先存在，否則 webserver 無法啟動。
 mkdir -p .dagster_home
