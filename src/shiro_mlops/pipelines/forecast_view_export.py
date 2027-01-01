@@ -63,8 +63,7 @@ from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
 
 FORECAST_VIEW_EXPORT_ASSET = "forecast_view_export"
 FORECAST_VIEW_PUBLISHER = "forecast_view_publisher"
-# job、排程名稱與 cron 由 smoke_check.FORECAST_VIEW_EXPORT_SCHEDULE 重述為部署契約；
-# 變更時須同步該處與 docs/reference/dagster-schedules.md 第 8 項。
+# SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): job、排程名稱與 cron 由 smoke_check.FORECAST_VIEW_EXPORT_SCHEDULE 重述為部署契約。
 FORECAST_VIEW_EXPORT_JOB = "forecast_view_export_job"
 FORECAST_VIEW_EXPORT_SCHEDULE = "forecast_view_export_schedule"
 # 匯出覆寫固定檔名，重試不會留下不一致的版本；S3 或檔案系統的短暫錯誤在數分鐘內重試。

@@ -4,7 +4,7 @@ The report names what each evaluation is of, so the platform model's health is n
 read as the serving model's:
 
 - **Serving model**: the model the newest activation names, replayed on the gate's
-  window ending at ``as_of`` (``tasks.gate.evaluate_gate`` against the naive baseline,
+  window ending at ``as_of`` (``ml_tasks.gate.evaluate_gate`` against the naive baseline,
   inputs known by each origin) and judged by the output contract's health rule with
   the task's ``[health]`` thresholds. A window that cannot support the core metric is
   inconclusive, not a warning.

@@ -241,6 +241,115 @@ def test_a_freeze_carries_the_import_state_and_one_made_before_it_reads_as_none(
     )
 
 
+def _issued_forecast_columns(freeze: Path) -> set[str]:
+    connection = sqlite3.connect(freeze)
+    try:
+        return {row[1] for row in connection.execute("PRAGMA table_info(issued_forecast)")}
+    finally:
+        connection.close()
+
+
+def _as_frozen_before_issued_forecast_task_id(freeze: Path) -> Path:
+    """``freeze`` as the program made it before migration 0016 named each issued forecast's task."""
+    connection = sqlite3.connect(freeze)
+    with connection:
+        connection.execute("ALTER TABLE issued_forecast RENAME TO issued_forecast_with_task_id")
+        connection.execute(
+            """
+            CREATE TABLE issued_forecast (
+                issued_at TIMESTAMP NOT NULL,
+                load_anchor TIMESTAMP NOT NULL,
+                status VARCHAR(16) NOT NULL,
+                model_sha256 VARCHAR(64) NOT NULL,
+                mlflow_model_version VARCHAR(64),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                import_state TEXT,
+                PRIMARY KEY (issued_at)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO issued_forecast (
+                issued_at, load_anchor, status, model_sha256,
+                mlflow_model_version, created_at, import_state
+            )
+            SELECT
+                issued_at, load_anchor, status, model_sha256,
+                mlflow_model_version, created_at, import_state
+            FROM issued_forecast_with_task_id
+            """
+        )
+        connection.execute("DROP TABLE issued_forecast_with_task_id")
+        connection.execute(
+            "ALTER TABLE issued_forecast_step RENAME TO issued_forecast_step_with_task_id"
+        )
+        connection.execute(
+            """
+            CREATE TABLE issued_forecast_step (
+                issued_at TIMESTAMP NOT NULL,
+                target_hour TIMESTAMP NOT NULL,
+                predicted_load_mw DOUBLE PRECISION NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (issued_at, target_hour)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO issued_forecast_step (
+                issued_at, target_hour, predicted_load_mw, created_at
+            )
+            SELECT issued_at, target_hour, predicted_load_mw, created_at
+            FROM issued_forecast_step_with_task_id
+            """
+        )
+        connection.execute("DROP TABLE issued_forecast_step_with_task_id")
+        connection.execute(
+            "DELETE FROM schema_migration WHERE id = '0016_add_issued_forecast_task_id'"
+        )
+    connection.close()
+    manifest = json.loads(manifest_path(freeze).read_text(encoding="utf-8"))
+    manifest["sha256"] = hashlib.sha256(freeze.read_bytes()).hexdigest()
+    manifest["schema_migrations"] = [
+        migration
+        for migration in manifest["schema_migrations"]
+        if migration != "0016_add_issued_forecast_task_id"
+    ]
+    manifest_path(freeze).write_text(json.dumps(manifest), encoding="utf-8")
+    return freeze
+
+
+def test_a_freeze_records_which_ml_task_issued_each_forecast(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
+
+    frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+
+    assert "task_id" in _issued_forecast_columns(frozen)
+    connection = sqlite3.connect(frozen)
+    try:
+        task_ids = {row[0] for row in connection.execute("SELECT task_id FROM issued_forecast")}
+    finally:
+        connection.close()
+    assert task_ids == {DYNAMIC_HORIZON_FORECAST}
+
+
+def test_a_freeze_made_before_issued_forecasts_named_their_task_still_opens(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
+    frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+    old = _as_frozen_before_issued_forecast_task_id(frozen)
+    identity = hashlib.sha256(old.read_bytes()).hexdigest()
+
+    assert "task_id" not in _issued_forecast_columns(old)
+    assert read_freeze_manifest(old).sha256 == identity
+    open_freeze(old)
+    assert hashlib.sha256(old.read_bytes()).hexdigest() == identity
+
+
 def test_the_late_rows_change_what_is_known_so_the_round_trip_compares_both_views(
     task: TaskDefinition, frozen: Path, model: TaskModel
 ) -> None:

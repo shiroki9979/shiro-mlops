@@ -9,7 +9,7 @@ It compares a task's desired state (``serving/<task_id>.toml``, see
   unpinning writes its activation with the basis that made it the platform model.
 - A pinned hand-off package that has not served: it must be stored under
   ``DATA_DIR/handoffs`` and hash to its name, hold a ``passed`` verdict that still holds
-  against the serving model (``tasks.gate.verdict_holds``), and pass the servability
+  against the serving model (``ml_tasks.gate.verdict_holds``), and pass the servability
   check. A pass reached against another opponent or scorer version is stale: the pin
   waits for the re-evaluation (the ``handoff_evaluation`` sensor) and the next reconciliation decides
   by the new verdict.

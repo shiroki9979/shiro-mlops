@@ -168,7 +168,12 @@ def _with_issuing(pipeline: TaskPipeline, task: TaskDefinition) -> TaskPipeline:
     """Append issuing and track-record assets, jobs and schedules when the definition opts in."""
     if not task.downstream.issued_forecast:
         return pipeline
+    # WHY-NOT(build_forecast_track_record_pipeline): that module imports this one; a
+    # module-level import would cycle.
     from shiro_mlops.pipelines.forecast_track_record import build_forecast_track_record_pipeline
+
+    # WHY-NOT(build_issued_forecast_pipeline): that module imports this one; a
+    # module-level import would cycle.
     from shiro_mlops.pipelines.issued_forecast import build_issued_forecast_pipeline
 
     issuing_asset, issuing_job, issuing_schedule = build_issued_forecast_pipeline(task)

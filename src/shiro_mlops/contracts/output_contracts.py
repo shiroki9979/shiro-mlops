@@ -30,12 +30,13 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 from sklearn.metrics import f1_score, precision_score, recall_score
 
+# WHY-NOT(PREDICTION_COL): 欄名屬於負載曲線契約；此處重新匯出，沿用既有的匯入路徑。
+from shiro_mlops.contracts.load_curve import PREDICTION_COL as PREDICTION_COL
 from shiro_mlops.core.constants import DATETIME_COL, HOURS_PER_DAY, LOAD_MW_COL, MAX_HORIZON_HOURS
 from shiro_mlops.models.evaluator import mean_absolute_percentage_error
 
 ORIGIN_COL = "origin"
 LEAD_HOURS_COL = "lead_hours"
-PREDICTION_COL = "predicted_load_mw"
 _ONE_HOUR = pd.Timedelta(hours=1)
 H = TypeVar("H", bound=BaseModel)
 

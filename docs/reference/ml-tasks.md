@@ -183,7 +183,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 `OBSERVED` 任務的 serving 路徑：負載起點過舊檢查照常適用；天氣改讀同一區間 `[anchor - lookback_hours, anchor]` 的測站觀測（加權規則同 `load_training_data`），不讀預報也不降級，`mode` 固定 `normal`。區間內沒有任何觀測時拋 `WeatherUnavailableError`；任務類型未能評分任何請求的結束小時（負載或天氣缺口）時拋 `ObservedInputsIncompleteError`。`PredictionOutcome.weather` 與 `inputs` 對齊至每個被評分的結束小時，取該小時以前最新一筆觀測，來源為 `station_observation` 並附 `observed_at`；`inputs` 的值為各代表點在該觀測小時自己的觀測值。
 
-天氣數值的來源：預報天氣路徑（`resolve_weather`）、觀測天氣路徑與加權天氣（`ml_tasks/weighted_weather.py`）逐值傳遞 `data/weather_resolution.py` 的 `WeatherValueSource`，不自行組來源字串。來源種類 `WeatherSourceKind` 是封閉集合：`three_day`、`weekly`（預報，帶產生該值的預報版本 `dataset_id`、`issued_at`、`source_updated_at`）、`previous_day_observation`、`climatology`（替代來源，不帶欄位）、`station_observation`（測站觀測，帶 `observed_at`）；只有兩種替代來源的 `is_substitute` 為真。欄位與種類不符的來源在建構時即拋 `ValueError`，`WeatherValueSource.substitute` 也拒絕非替代來源的種類。加權天氣逐列保留每個欄位在每個代表點的值與來源（`PointInput(value, source)`；該點該小時沒有值時 `value` 為 `None`），`predict_task` 以 `PredictionOutcome.inputs` 交出，與預測列依位置一一對應；API 再以 `as_dict()` 組成 item 的 `inputs` 物件（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
+天氣數值的來源：預報天氣路徑（`resolve_weather`）、觀測天氣路徑與加權天氣（`ml_tasks/weighted_weather.py`）逐值傳遞 `data/weather_resolution.py` 的 `WeatherValueSource`，不自行組來源字串。來源種類 `WeatherSourceKind` 是封閉集合：`three_day`、`weekly`（預報，帶產生該值的預報版本 `dataset_id`、`issued_at`、`source_updated_at`）、`previous_day_observation`、`climatology`（替代來源，不帶欄位）、`station_observation`（測站觀測，帶 `observed_at`）；只有兩種替代來源的 `is_substitute` 為真。欄位與種類不符的來源在建構時即拋 `ValueError`，`WeatherValueSource.substitute` 也拒絕非替代來源的種類。加權天氣逐列保留每個欄位在每個代表點的值與來源（`PointInput(value, source)`；該點該小時沒有值時 `value` 為 `None`），`predict_task` 以 `PredictionOutcome.inputs` 交出，與預測列依位置一一對應；API 再以 `as_dict()` 組成 item 的 `inputs` 物件（[REST API §3](rest-api.md#3-隨需預測的共用規則)）。
 
 預報天氣的無覆蓋只以拒絕表達：`resolve_weather` 遇到某代表點某小時的某欄位既沒有七小時內的預報版本、也沒有替代來源時，拋 `WeatherCoverageError`，訊息為 `"{代表點}: No weather coverage for {時刻} {欄位}"`；解析結果 `WeatherResolution` 只在每小時、每欄位皆有值時存在。`horizon_hours < 1` 屬呼叫端違反介面契約，拋一般的 `ValueError`。runner 依輸入需求的代表點順序逐點解析，第一個無覆蓋的代表點即中止；`_resolve_future_weather` 是唯一把 `WeatherCoverageError` 轉成 `WeatherUnavailableError`（同一訊息）的地方，`data/` 不依賴 `ml_tasks/`。加權天氣只接收完整的解析結果，不處理無覆蓋。
 
@@ -300,7 +300,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 每個契約定義：
 
-- `item`：一個預測小時的欄位、單位與語意（Pydantic model，欄位說明即 OpenAPI 的 description）。回應另補上固定形狀的 `inputs` 物件，不屬於契約（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
+- `item`：一個預測小時的欄位、單位與語意（Pydantic model，欄位說明即 OpenAPI 的 description）。回應另補上固定形狀的 `inputs` 物件，不屬於契約（[REST API §3](rest-api.md#3-隨需預測的共用規則)）。
 - `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
 - `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。

@@ -31,7 +31,11 @@ from pydantic import (
 )
 
 from shiro_mlops.contracts.declaration import WEIGHT_SUM_TOLERANCE
-from shiro_mlops.contracts.output_contracts import UnknownOutputContractError, get_output_contract
+from shiro_mlops.contracts.output_contracts import (
+    LOAD_CURVE,
+    UnknownOutputContractError,
+    get_output_contract,
+)
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
 from shiro_mlops.task_types import UnknownTaskTypeError, get_task_type
 
@@ -201,7 +205,7 @@ class _TaskFile(BaseModel):
 
     @model_validator(mode="after")
     def _only_a_load_curve_may_issue_forecasts(self) -> _TaskFile:
-        if self.downstream.issued_forecast and self.output_contract != "load_curve":
+        if self.downstream.issued_forecast and self.output_contract != LOAD_CURVE.name:
             raise ValueError(
                 "downstream.issued_forecast: only a load_curve task may issue forecasts; "
                 f"this task's output_contract is {self.output_contract!r}"

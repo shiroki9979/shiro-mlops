@@ -1,4 +1,4 @@
-"""An issued forecast: the immutable record of one scheduled dynamic horizon forecast (ADR-0013).
+"""An issued forecast: the immutable record of one scheduled forecast by an opted-in ML task (ADR-0013).
 
 All times are Taiwan-local naive datetimes. The issue time is the schedule tick
 and the forecast's ``as_of``; the load anchor is the latest actual load hour the
@@ -19,13 +19,11 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
+from shiro_mlops.contracts.load_curve import PREDICTION_COL
 from shiro_mlops.core.constants import DATETIME_COL
 from shiro_mlops.core.sha256 import is_sha256
 from shiro_mlops.data.weather_resolution import ForecastMode
 
-# WHY-NOT(PREDICTION_COL): contracts.output_contracts imports sklearn; this module is
-# imported by the repository and the forecast view, which must stay free of that.
-PREDICTION_COL = "predicted_load_mw"
 _ONE_HOUR = timedelta(hours=1)
 
 

@@ -121,7 +121,9 @@ class InsufficientTrackRecord:
                 f"got {self.accumulated_days}"
             )
         if self.metrics is not None:
-            raise ValueError("metrics must be None when accumulated_days is under 7")
+            raise ValueError(
+                f"metrics must be None when accumulated_days is under {TRACK_RECORD_MIN_DAYS}"
+            )
 
 
 @dataclass(frozen=True)
@@ -144,7 +146,9 @@ class ForecastTrackRecord:
                 f"got {self.accumulated_days}"
             )
         if self.metrics is None:
-            raise ValueError("metrics are required once accumulated_days reach 7")
+            raise ValueError(
+                f"metrics are required once accumulated_days reach {TRACK_RECORD_MIN_DAYS}"
+            )
 
 
 CompiledTrackRecord = InsufficientTrackRecord | ForecastTrackRecord
@@ -257,10 +261,7 @@ def compile_forecast_track_record(
 
 def uncompiled_track_record(moment: datetime) -> InsufficientTrackRecord:
     """累積不足, 0 days, cut off at ``moment`` floored to the hour."""
-    compiled = compile_forecast_track_record(track_record_cutoff(moment), ())
-    if not isinstance(compiled, InsufficientTrackRecord):
-        raise TypeError("an empty compilation must be insufficient")
-    return compiled
+    return InsufficientTrackRecord(cutoff=track_record_cutoff(moment), accumulated_days=0)
 
 
 def track_record_to_artifact(record: CompiledTrackRecord) -> dict[str, Any]:
@@ -279,10 +280,14 @@ def track_record_from_artifact(artifact: Mapping[str, Any]) -> CompiledTrackReco
     metrics = artifact["metrics"]
     if accumulated_days < TRACK_RECORD_MIN_DAYS:
         if metrics is not None:
-            raise ValueError("metrics must be None when accumulated_days is under 7")
+            raise ValueError(
+                f"metrics must be None when accumulated_days is under {TRACK_RECORD_MIN_DAYS}"
+            )
         return InsufficientTrackRecord(cutoff=cutoff, accumulated_days=accumulated_days)
     if metrics is None:
-        raise ValueError("metrics are required once accumulated_days reach 7")
+        raise ValueError(
+            f"metrics are required once accumulated_days reach {TRACK_RECORD_MIN_DAYS}"
+        )
     return ForecastTrackRecord(
         cutoff=cutoff,
         accumulated_days=accumulated_days,
