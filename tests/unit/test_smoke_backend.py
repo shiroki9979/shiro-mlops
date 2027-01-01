@@ -16,13 +16,28 @@ import pytest
 from smoke_backend import main
 
 DATA_STATUS = {"timezone": "Asia/Taipei", "datasets": []}
-# CI has no trained model, so the API reports the forecast task as not ready.
+FORECAST_TASK = "dynamic_horizon_forecast"
+ALERT_TASK = "high_load_alert"
+HEALTH = {
+    "status": "ok",
+    "version": "0.4.0",
+    "environment": "local",
+    "tasks": {
+        FORECAST_TASK: {"model_loaded": False},
+        ALERT_TASK: {"model_loaded": False},
+    },
+}
+# CI has no trained model, so the API reports each deployed task as not ready.
 NOT_READY = {
     "status": "not_ready",
     "mode": None,
     "model_loaded": False,
     "reason": "model is not loaded",
 }
+
+
+def _ready_path(task_id: str) -> str:
+    return f"/tasks/{task_id}/ready"
 
 
 @dataclass(frozen=True)
@@ -92,7 +107,14 @@ def _serve(stub: StubService) -> Iterator[StubService]:
 @pytest.fixture
 def api() -> Iterator[StubService]:
     yield from _serve(
-        StubService({"/data/status": _json(200, DATA_STATUS), "/ready": _json(503, NOT_READY)})
+        StubService(
+            {
+                "/data/status": _json(200, DATA_STATUS),
+                "/health": _json(200, HEALTH),
+                _ready_path(FORECAST_TASK): _json(503, NOT_READY),
+                _ready_path(ALERT_TASK): _json(503, NOT_READY),
+            }
+        )
     )
 
 
@@ -134,19 +156,21 @@ def test_backend_without_a_model_passes(api, mlflow, capsys) -> None:
 
 def test_not_ready_body_without_model_loaded_fails(api, mlflow, capsys) -> None:
     body = {key: value for key, value in NOT_READY.items() if key != "model_loaded"}
-    api.routes["/ready"] = _json(503, body)
+    api.routes[_ready_path(FORECAST_TASK)] = _json(503, body)
 
     exit_code, output = _run(api, mlflow, capsys)
 
     assert exit_code == 1
-    assert _failure_lines(output) == ["- API /ready: model_loaded is missing, expected a boolean"]
+    assert _failure_lines(output) == [
+        f"- API task readiness: {FORECAST_TASK}: model_loaded is missing, expected a boolean"
+    ]
 
 
 @pytest.mark.parametrize("mode", ["normal", "degraded"])
 def test_ready_with_a_forecast_mode_passes(api, mlflow, capsys, mode) -> None:
-    api.routes["/ready"] = _json(
-        200, {"status": "ready", "mode": mode, "model_loaded": True, "reason": None}
-    )
+    ready = _json(200, {"status": "ready", "mode": mode, "model_loaded": True, "reason": None})
+    api.routes[_ready_path(FORECAST_TASK)] = ready
+    api.routes[_ready_path(ALERT_TASK)] = ready
 
     exit_code, _ = _run(api, mlflow, capsys)
 
@@ -154,7 +178,7 @@ def test_ready_with_a_forecast_mode_passes(api, mlflow, capsys, mode) -> None:
 
 
 def test_ready_without_a_mode_fails(api, mlflow, capsys) -> None:
-    api.routes["/ready"] = _json(
+    api.routes[_ready_path(FORECAST_TASK)] = _json(
         200, {"status": "ready", "mode": None, "model_loaded": True, "reason": None}
     )
 
@@ -162,18 +186,33 @@ def test_ready_without_a_mode_fails(api, mlflow, capsys) -> None:
 
     assert exit_code == 1
     assert _failure_lines(output) == [
-        "- API /ready: mode is None with HTTP 200, expected 'normal' or 'degraded'"
+        f"- API task readiness: {FORECAST_TASK}: mode is None with HTTP 200,"
+        " expected 'normal' or 'degraded'"
     ]
 
 
 def test_status_that_disagrees_with_http_status_fails(api, mlflow, capsys) -> None:
-    api.routes["/ready"] = _json(503, {**NOT_READY, "status": "ready"})
+    api.routes[_ready_path(FORECAST_TASK)] = _json(503, {**NOT_READY, "status": "ready"})
 
     exit_code, output = _run(api, mlflow, capsys)
 
     assert exit_code == 1
     assert _failure_lines(output) == [
-        "- API /ready: status is 'ready' with HTTP 503, expected 'not_ready'"
+        f"- API task readiness: {FORECAST_TASK}: status is 'ready' with HTTP 503,"
+        " expected 'not_ready'"
+    ]
+
+
+def test_any_listed_task_whose_ready_check_fails_fails_the_smoke(api, mlflow, capsys) -> None:
+    """Every ML task named by /health is checked; one bad ready body fails the round."""
+    api.routes[_ready_path(ALERT_TASK)] = _json(503, {**NOT_READY, "reason": None})
+
+    exit_code, output = _run(api, mlflow, capsys)
+
+    assert exit_code == 1
+    assert _failure_lines(output) == [
+        f"- API task readiness: {ALERT_TASK}: reason is None with HTTP 503,"
+        " expected a non-empty string"
     ]
 
 
@@ -202,13 +241,14 @@ def test_every_check_still_failing_at_the_deadline_is_listed(api, mlflow, capsys
 
 
 def test_not_ready_without_a_reason_fails(api, mlflow, capsys) -> None:
-    api.routes["/ready"] = _json(503, {**NOT_READY, "reason": None})
+    api.routes[_ready_path(FORECAST_TASK)] = _json(503, {**NOT_READY, "reason": None})
 
     exit_code, output = _run(api, mlflow, capsys)
 
     assert exit_code == 1
     assert _failure_lines(output) == [
-        "- API /ready: reason is None with HTTP 503, expected a non-empty string"
+        f"- API task readiness: {FORECAST_TASK}: reason is None with HTTP 503,"
+        " expected a non-empty string"
     ]
 
 

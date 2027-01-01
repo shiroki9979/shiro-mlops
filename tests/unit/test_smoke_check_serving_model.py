@@ -108,7 +108,7 @@ def test_an_unreachable_api_fails(test_repo: TimeSeriesRepository) -> None:
 def test_readiness_is_read_from_both_ready_and_not_ready_answers(
     status: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``/ready`` answers 503 while inputs are missing; the body still names the serving model."""
+    """Task ready answers 503 while inputs are missing; the body still names the serving model."""
     from shiro_mlops.pipelines import smoke_check
 
     calls = []

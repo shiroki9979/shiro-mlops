@@ -1,5 +1,5 @@
-"""Verify the backend Compose services answer: API data status, API readiness, MLflow health
-and the MLflow tracking API under the host name the other containers call it by.
+"""Verify the backend Compose services answer: API data status, each ML task's readiness,
+MLflow health and the MLflow tracking API under the host name the other containers call it by.
 
 Runs every check, repeating the whole round until all pass or `--wait-seconds` runs out, then lists
 each check that failed in the last round with the status code or reason it got.
@@ -78,7 +78,27 @@ def check_data_status(api_url: str) -> None:
 
 
 def check_ready(api_url: str) -> None:
-    response = fetch(api_url, "/ready")
+    """Check ``/tasks/{task_id}/ready`` for every ML task ``/health`` lists."""
+    health = fetch(api_url, "/health")
+    require_status(health, 200)
+    health_body = parse_json(health)
+    if not isinstance(health_body, dict):
+        raise CheckFailedError("health body is not a JSON object")
+    tasks = health_body.get("tasks")
+    if not isinstance(tasks, dict) or not tasks:
+        raise CheckFailedError("health tasks is missing, expected a non-empty object")
+    failures: list[str] = []
+    for task_id in sorted(tasks):
+        try:
+            _check_task_ready(api_url, str(task_id))
+        except CheckFailedError as error:
+            failures.append(f"{task_id}: {error}")
+    if failures:
+        raise CheckFailedError("; ".join(failures))
+
+
+def _check_task_ready(api_url: str, task_id: str) -> None:
+    response = fetch(api_url, f"/tasks/{task_id}/ready")
     require_status(response, 200, 503)
     body = parse_json(response)
     if not isinstance(body, dict):
@@ -126,7 +146,7 @@ def check_mlflow_tracking_api(mlflow_url: str, internal_host: str) -> None:
 def planned_checks(api_url: str, mlflow_url: str, mlflow_internal_host: str) -> list[PlannedCheck]:
     return [
         ("API /data/status", lambda: check_data_status(api_url)),
-        ("API /ready", lambda: check_ready(api_url)),
+        ("API task readiness", lambda: check_ready(api_url)),
         ("MLflow /health", lambda: check_mlflow_health(mlflow_url)),
         (
             f"MLflow tracking API as {mlflow_internal_host}",

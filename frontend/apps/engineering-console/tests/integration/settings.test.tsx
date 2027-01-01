@@ -15,36 +15,38 @@ function renderSettings() {
 
 const predictionPayload = (horizon_hours: number) => ({
   status: 'success',
-  horizon_hours,
+  task_id: 'dynamic_horizon_forecast',
+  task_type: 'recursive_regression',
+  output_contract: 'load_curve',
   subject: 'nationwide',
-  predictions: [
-    {
-      datetime: '2026-10-26 01:00:00',
-      predicted_load_mw: 27123.4,
-      inputs: {
-        temperature: {
-          Taipei: {
-            value: 24.5,
-            source: 'three_day',
-            dataset_id: 'F-D0047-089',
-            issued_at: '2026-10-25T23:00:00',
-            source_updated_at: '2026-10-25T23:20:00',
-            observed_at: null,
-          },
+  mode: 'normal',
+  model_sha256: 'a'.repeat(64),
+  predictions: Array.from({ length: horizon_hours }, (_, index) => ({
+    datetime: `2026-10-26 ${String(index + 1).padStart(2, '0')}:00:00`,
+    predicted_load_mw: 27123.4,
+    inputs: {
+      temperature: {
+        Taipei: {
+          value: 24.5,
+          source: 'three_day',
+          dataset_id: 'F-D0047-089',
+          issued_at: '2026-10-25T23:00:00',
+          source_updated_at: '2026-10-25T23:20:00',
+          observed_at: null,
         },
-        relative_humidity: {
-          Taipei: {
-            value: 78,
-            source: 'climatology',
-            dataset_id: null,
-            issued_at: null,
-            source_updated_at: null,
-            observed_at: null,
-          },
+      },
+      relative_humidity: {
+        Taipei: {
+          value: 78,
+          source: 'climatology',
+          dataset_id: null,
+          issued_at: null,
+          source_updated_at: null,
+          observed_at: null,
         },
       },
     },
-  ],
+  })),
 })
 
 describe('Settings page', () => {
@@ -77,7 +79,7 @@ describe('Settings page', () => {
       releaseResponse = resolve
     })
     server.use(
-      http.post('*/predict', async ({ request }) => {
+      http.post('*/tasks/dynamic_horizon_forecast/predict', async ({ request }) => {
         const { horizon_hours } = (await request.json()) as { horizon_hours: number }
         await responseGate
         return HttpResponse.json(predictionPayload(horizon_hours))
@@ -98,13 +100,13 @@ describe('Settings page', () => {
     expect(await screen.findByText(zhTW.settings.tester.success)).toBeInTheDocument()
     expect(submitButton).toBeEnabled()
     const responseText = screen.getByText(/27123\.4/).textContent
-    expect(responseText).toContain('"horizon_hours": 6')
+    expect(responseText).toContain('"task_id": "dynamic_horizon_forecast"')
     expect(responseText).toContain('"source": "climatology"')
   })
 
   it('shows the API error when the manual prediction fails', async () => {
     server.use(
-      http.post('*/predict', () =>
+      http.post('*/tasks/dynamic_horizon_forecast/predict', () =>
         HttpResponse.json({ detail: 'model unavailable' }, { status: 503 }),
       ),
     )
@@ -127,7 +129,7 @@ describe('Settings page', () => {
     })
     let attempt = 0
     server.use(
-      http.post('*/predict', async () => {
+      http.post('*/tasks/dynamic_horizon_forecast/predict', async () => {
         attempt += 1
         if (attempt === 1) {
           return HttpResponse.json({ detail: 'model unavailable' }, { status: 503 })
@@ -156,7 +158,7 @@ describe('Settings page', () => {
   it('sends the manual prediction while the browser reports offline and shows the response', async () => {
     let requested = false
     server.use(
-      http.post('*/predict', () => {
+      http.post('*/tasks/dynamic_horizon_forecast/predict', () => {
         requested = true
         return HttpResponse.json(predictionPayload(24))
       }),
@@ -175,7 +177,7 @@ describe('Settings page', () => {
   })
 
   it('shows the failure when the API is unreachable while the browser reports offline', async () => {
-    server.use(http.post('*/predict', () => HttpResponse.error()))
+    server.use(http.post('*/tasks/dynamic_horizon_forecast/predict', () => HttpResponse.error()))
     const user = userEvent.setup()
     renderSettings()
     const submitButton = await screen.findByRole('button', { name: zhTW.settings.tester.submit })

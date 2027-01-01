@@ -37,10 +37,18 @@ def test_every_api_operation_has_a_description() -> None:
     assert _operations_without_description(openapi) == []
 
 
+def test_openapi_omits_the_removed_single_task_aliases() -> None:
+    openapi = app.openapi()
+
+    assert "/predict" not in openapi["paths"]
+    assert "/ready" not in openapi["paths"]
+    assert "model_loaded" not in openapi["components"]["schemas"]["HealthResponse"]["properties"]
+
+
 def test_every_prediction_item_schema_has_a_description() -> None:
     descriptions = _prediction_item_descriptions(app.openapi())
 
-    assert "PredictionItem" in descriptions
+    assert "LoadCurvePredictionItem" in descriptions
     assert len(descriptions) > 1
     assert {name for name, text in descriptions.items() if not text} == set()
 

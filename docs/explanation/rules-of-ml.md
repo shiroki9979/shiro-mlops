@@ -106,7 +106,7 @@
 原文：*Keep the first model simple and get the infrastructure right.*
 
 - **要點**：第一個模型帶來最大的提升，不需要花俏；真正花時間的是基礎設施：怎麼把樣本送進演算法、「好」與「壞」的初步定義、怎麼把模型接進應用（即時計算，或預先計算後存表）。簡單的特徵讓你容易確認特徵正確送達訓練與 serving、模型學到合理的權重。簡單模型也提供日後比較的基線。
-- **對照（已落實）**：動態視界預報以單一 LightGBM 遞迴預報器為基線（[ADR-0003](../adr/0003-recursive-multi-step-forecasting.md)），特徵只有 lag、rolling、日曆與天氣。兩種接法都有：隨需 `/predict` 即時計算；已發布預報每小時預先計算並保存（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)），預報檢視只呈現預先算好的結果（[ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)）。
+- **對照（已落實）**：動態視界預報以單一 LightGBM 遞迴預報器為基線（[ADR-0003](../adr/0003-recursive-multi-step-forecasting.md)），特徵只有 lag、rolling、日曆與天氣。兩種接法都有：隨需 `/tasks/{task_id}/predict` 即時計算；已發布預報每小時預先計算並保存（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)），預報檢視只呈現預先算好的結果（[ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)）。
 
 #### Rule 5：把基礎設施與 ML 分開測試
 
@@ -307,7 +307,7 @@
 原文：*The best way to make sure that you train like you serve is to save the set of features used at serving time, and then pipe those features to a log to use them at training time.*
 
 - **要點**：即使無法對每個樣本都這樣做，也至少對一小部分做，才能驗證訓練與 serving 一致。原文提到改為在 serving 時記錄特徵的團隊，品質明顯改善，程式也變簡單。
-- **對照（缺口）**：已發布預報只保存每步的 `predicted_load_mw`，不保存天氣值與天氣來源（[資料契約 §3](../reference/data-contracts.md)）；隨需 `/predict` 的回應以 `inputs` 帶有天氣值與來源，但不保存。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 把「已發布預報保存當時的輸入」與「研究者是否以預報天氣訓練」都列為延後。ADR-0018 的知悉時間是另一條路：以 `created_at <= T` 篩選，重建 T 時點已知的輸入，再以 serving 的解析規則推論。重建能否等於 serving 實際用到的值，取決於解析程式之後沒有改變、資料沒有被覆寫；保存 serving 時的值才能直接驗證。
+- **對照（缺口）**：已發布預報只保存每步的 `predicted_load_mw`，不保存天氣值與天氣來源（[資料契約 §3](../reference/data-contracts.md)）；隨需 `/tasks/{task_id}/predict` 的回應以 `inputs` 帶有天氣值與來源，但不保存。[ADR-0018](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md) 把「已發布預報保存當時的輸入」與「研究者是否以預報天氣訓練」都列為延後。ADR-0018 的知悉時間是另一條路：以 `created_at <= T` 篩選，重建 T 時點已知的輸入，再以 serving 的解析規則推論。重建能否等於 serving 實際用到的值，取決於解析程式之後沒有改變、資料沒有被覆寫；保存 serving 時的值才能直接驗證。
 
 #### Rule 30：抽樣的資料要做重要性加權，不要任意丟棄
 

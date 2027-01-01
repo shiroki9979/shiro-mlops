@@ -45,27 +45,29 @@ describe('findBundleViolations', () => {
   }
 
   it('reports an on-demand inference call apart from console paths', () => {
-    const files = [...CLEAN_FILES, { path: 'assets/chunk-2.js', text: 'fetch(`${base}/predict`,{method:"POST"})' }]
+    const files = [...CLEAN_FILES, { path: 'assets/chunk-2.js', text: 'fetch(`${base}/tasks/dynamic_horizon_forecast/predict`,{method:"POST"})' }]
 
-    assert.deepEqual(check({ files }), ['assets/chunk-2.js contains on-demand inference paths: /predict'])
+    assert.deepEqual(check({ files }), [
+      'assets/chunk-2.js contains on-demand inference paths: /tasks/dynamic_horizon_forecast/predict',
+    ])
   })
 
   it('passes a name that merely starts with the inference path, and still reports the path itself', () => {
     const lookalike = { path: 'assets/chunk-4.js', text: 'const href="/prediction-table"' }
-    const endpoint = { path: 'assets/chunk-5.js', text: 'fetch("/predict?h=24")' }
+    const endpoint = { path: 'assets/chunk-5.js', text: 'fetch("/tasks/dynamic_horizon_forecast/predict?h=24")' }
 
     assert.deepEqual(check({ files: [...CLEAN_FILES, lookalike] }), [])
     assert.deepEqual(check({ files: [...CLEAN_FILES, lookalike, endpoint] }), [
-      'assets/chunk-5.js contains on-demand inference paths: /predict',
+      'assets/chunk-5.js contains on-demand inference paths: /tasks/dynamic_horizon_forecast/predict',
     ])
   })
 
   it('reports console paths and an inference call in one file as two violations', () => {
-    const files = [...CLEAN_FILES, { path: 'assets/chunk-3.js', text: 'const a="/console";fetch("/api/predict")' }]
+    const files = [...CLEAN_FILES, { path: 'assets/chunk-3.js', text: 'const a="/console";fetch("/api/tasks/dynamic_horizon_forecast/predict")' }]
 
     assert.deepEqual(check({ files }), [
       'assets/chunk-3.js contains console paths: /console',
-      'assets/chunk-3.js contains on-demand inference paths: /predict',
+      'assets/chunk-3.js contains on-demand inference paths: /tasks/dynamic_horizon_forecast/predict',
     ])
   })
 
