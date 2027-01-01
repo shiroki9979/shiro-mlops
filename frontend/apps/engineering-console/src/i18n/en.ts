@@ -141,6 +141,7 @@ export const en: Messages = {
       read_failed: 'Objects could not be downloaded',
       offline: 'Ran in offline mode',
       time_limit: 'Stopped at the time limit',
+      write_failed: 'Could not write to the database or mirror',
       object_changed: 'Object differs from the import ledger',
       full_comparison_not_passed: 'Full comparison did not pass',
     },

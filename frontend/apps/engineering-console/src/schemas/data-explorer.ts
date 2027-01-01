@@ -39,7 +39,7 @@ export const StatusResponseSchema = z.object({
   timezone: z.literal('Asia/Taipei'),
   datasets: z.array(DatasetStatusSchema),
   // `null` means this stack does not import raw responses.
-  imports: z.array(ImportSourceStatusSchema).nullable().default(null),
+  imports: z.array(ImportSourceStatusSchema).nullable(),
 })
 
 export type StatusResponse = z.infer<typeof StatusResponseSchema>

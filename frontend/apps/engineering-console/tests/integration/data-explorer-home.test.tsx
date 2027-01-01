@@ -27,6 +27,7 @@ describe('Data Explorer home dataset status', () => {
         HttpResponse.json({
           timezone: 'Asia/Taipei',
           datasets: [{ kind: 'empty', id: 'hourly_load', label: loadLabel, overall: 'warning', href: '/data/power/load' }],
+          imports: null,
         }),
       ),
     )
@@ -103,6 +104,7 @@ describe('Data Explorer home dataset status', () => {
               href: '/data/power/load',
             },
           ],
+          imports: null,
         })
       }),
     )

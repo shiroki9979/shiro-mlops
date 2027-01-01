@@ -137,6 +137,7 @@ export const zhTW = {
       read_failed: '下載不到物件',
       offline: '以離線模式執行',
       time_limit: '超過期限而中止',
+      write_failed: '寫入資料庫或鏡像失敗',
       object_changed: '物件與匯入帳本不同',
       full_comparison_not_passed: '全量比對未通過',
     },

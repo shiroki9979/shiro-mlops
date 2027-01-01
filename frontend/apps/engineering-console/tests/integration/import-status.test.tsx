@@ -43,7 +43,11 @@ const everyState = [
     last_error_kind: 'object_changed',
     last_error_at: '2026-12-20T10:05:00+08:00',
   }),
-  source('cwa_forecast_f_d0047_091', 'inconsistent', { last_error_kind: 'a_kind_added_later' }),
+  source('cwa_forecast_f_d0047_091', 'inconsistent', {
+    last_verified_at: '2026-12-20T09:05:00+08:00',
+    last_error_kind: 'write_failed',
+    last_error_at: '2026-12-20T10:05:00+08:00',
+  }),
 ]
 
 function respondWith(imports: unknown) {
@@ -52,6 +56,10 @@ function respondWith(imports: unknown) {
 
 function renderPath(path: string) {
   render(<RouterProvider router={createAppRouter(createMemoryHistory({ initialEntries: [`/console${path}`] }))} />)
+}
+
+function readFailureOn(path: string): string {
+  return path === '/data' ? zhTW.explorer.statusError : zhTW.monitoring.sources.error
 }
 
 // The zh-TW formatter separates the date and the time with a thin space.
@@ -97,6 +105,12 @@ describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
       `${text.errorKinds.object_changed}2026/12/20 10:05:00`,
       '0',
     ])
+    expect(await cellsOf(sources.cwa_forecast_f_d0047_091)).toEqual([
+      text.states.inconsistent,
+      '2026/12/20 09:05:00',
+      `${text.errorKinds.write_failed}2026/12/20 10:05:00`,
+      '0',
+    ])
     expect(new Set(Object.values(text.states)).size).toBe(4)
     expect(screen.queryByText(text.notEnabled)).not.toBeInTheDocument()
   })
@@ -119,14 +133,23 @@ describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
     expect(screen.queryByRole('table', { name: text.title })).not.toBeInTheDocument()
   })
 
+  it('reports a response without the import field as a failed read, not as "not enabled"', async () => {
+    respondWith(undefined)
+
+    renderPath(path)
+
+    // The read and its one retry.
+    expect(await screen.findByText(readFailureOn(path), {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.queryByText(text.notEnabled)).not.toBeInTheDocument()
+  })
+
   it('shows neither states nor "not enabled" while offline, then the states once back online', async () => {
     respondWith(everyState)
     onlineManager.setOnline(false)
 
     renderPath(path)
 
-    const failure = path === '/data' ? zhTW.explorer.statusError : zhTW.monitoring.sources.error
-    expect(await screen.findByText(failure)).toBeInTheDocument()
+    expect(await screen.findByText(readFailureOn(path))).toBeInTheDocument()
     expect(screen.queryByText(text.title)).not.toBeInTheDocument()
     expect(screen.queryByText(text.notEnabled)).not.toBeInTheDocument()
 
