@@ -5,6 +5,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from itertools import islice
+from typing import Any, NamedTuple
 
 from sqlalchemy.engine import Connection, Engine
 
@@ -19,7 +21,6 @@ from shiro_mlops.ingestion_comparison.reading import (
     Condition,
     Expression,
     ListedKeys,
-    Row,
     TableShape,
     aligned,
     encoded,
@@ -222,31 +223,47 @@ def _compared_columns(shape: TableShape, rules: _Rules) -> list[str]:
     return sorted(set(shape.columns) - {*shape.key, *rules.never_compared, *rules.left_out})
 
 
+class _ComparedRow(NamedTuple):
+    """A row's key, the values compared, those left out, and the stored value one replaced."""
+
+    key: tuple[Any, ...]
+    compared: tuple[Any, ...]
+    left_out: tuple[Any, ...]
+    replaced: tuple[Any, ...]
+
+
 _IS_KEPT = Expression("raw_payload IS NOT NULL", bool)
 
 
 def _rows(
     connection: Connection, shape: TableShape, rules: _Rules, replacement: _Replacement | None
-) -> Iterator[Row]:
-    """A side's rows: the compared columns, those left out, then the stored value replaced."""
-    read, source, stored = dict(shape.columns), shape.name, list[Expression]()
+) -> Iterator[_ComparedRow]:
+    read, source, replaced = dict(shape.columns), shape.name, list[Expression]()
     if replacement is not None:
-        source, stored = replacement.source, [read[replacement.column]]
+        source, replaced = replacement.source, [read[replacement.column]]
         read[replacement.column] = shape.computed(replacement.column, replacement.sql)
-    compared = _compared_columns(shape, rules)
+    columns = _compared_columns(shape, rules)
+    compared = [read[column] for column in columns]
     left_out = [
         _IS_KEPT if difference is ExpectedDifference.WHOLE_RESPONSE else read[column]
         for column, difference in rules.left_out.items()
     ]
-    reads_whole_responses = rules.table in WHOLE_RESPONSE_TABLES and "raw_payload" in compared
-    return read_in_key_order(
+    reads_whole_responses = rules.table in WHOLE_RESPONSE_TABLES and "raw_payload" in columns
+    for key, values in read_in_key_order(
         connection,
         source,
         key=[read[column] for column in shape.key],
-        values=[*(read[column] for column in compared), *left_out, *stored],
+        values=[*compared, *left_out, *replaced],
         condition=_in_range(rules.before, read[rules.time_column].sql),
         rows_per_fetch=_WHOLE_RESPONSES_PER_FETCH if reads_whole_responses else ROWS_PER_FETCH,
-    )
+    ):
+        rest = iter(values)
+        yield _ComparedRow(
+            key,
+            tuple(islice(rest, len(compared))),
+            tuple(islice(rest, len(left_out))),
+            tuple(rest),
+        )
 
 
 def _in_range(before: datetime | None, time: str) -> Condition:
@@ -281,7 +298,7 @@ class _RowComparison:
         self._problems = {problem: ListedKeys(keys_kept) for problem in Problem}
         self._conversions = dict.fromkeys(rules.differences, 0)
 
-    def add(self, left: Row | None, right: Row | None) -> None:
+    def add(self, left: _ComparedRow | None, right: _ComparedRow | None) -> None:
         in_baseline = self._tally(self._baseline, left)
         in_candidate = self._tally(self._candidate, right)
         if left is not None:
@@ -295,42 +312,43 @@ class _RowComparison:
         elif right is not None:
             self._problems[Problem.ONLY_IN_CANDIDATE].add(self._shape.key, right.key)
 
-    def _tally(self, side: _Tally, row: Row | None) -> bytes | None:
+    def _tally(self, side: _Tally, row: _ComparedRow | None) -> bytes | None:
         if row is None:
             return None
-        content = encoded((*row.key, *row.values[: len(self._compared)]))
+        content = encoded((*row.key, *row.compared))
         side.add(content)
         return content
 
-    def _count_replaced(self, left: Row) -> None:
+    def _count_replaced(self, left: _ComparedRow) -> None:
         replacement = self._rules.replacement
         if replacement is None:
             return
         if replacement.column in self._shape.key:
             used = left.key[self._shape.key.index(replacement.column)]
         else:
-            used = left.values[self._compared.index(replacement.column)]
-        if used != left.values[-1]:
+            used = left.compared[self._compared.index(replacement.column)]
+        if (used,) != left.replaced:
             self._conversions[replacement.difference] += 1
 
-    def _count_left_out(self, left: Row, right: Row) -> None:
+    def _count_left_out(self, left: _ComparedRow, right: _ComparedRow) -> None:
         """Count the row once for each difference, however many of its columns show it."""
         affected = set[ExpectedDifference]()
-        first = len(self._compared)
-        for at, difference in enumerate(self._rules.left_out.values(), start=first):
+        for difference, ours, theirs in zip(
+            self._rules.left_out.values(), left.left_out, right.left_out, strict=True
+        ):
             if difference is ExpectedDifference.WHOLE_RESPONSE:
-                differs = left.values[at] or right.values[at]
+                differs = ours or theirs
             else:
-                differs = left.values[at] != right.values[at]
+                differs = ours != theirs
             if differs:
                 affected.add(difference)
         for difference in affected:
             self._conversions[difference] += 1
 
-    def _add_differing(self, left: Row, right: Row) -> None:
+    def _add_differing(self, left: _ComparedRow, right: _ComparedRow) -> None:
         differing = [
             column
-            for column, *values in zip(self._compared, left.values, right.values, strict=False)
+            for column, *values in zip(self._compared, left.compared, right.compared, strict=True)
             if encoded(values[:1]) != encoded(values[1:])
         ]
         values = [column for column in differing if column != "created_at"]
