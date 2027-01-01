@@ -18,7 +18,7 @@
 - 主設定不建立 OIDC provider，以 data source `aws_iam_openid_connect_provider` 依 URL `https://token.actions.githubusercontent.com` 引用 bootstrap 層建立的 provider；因此必須先 apply bootstrap 層。
 - Terraform 只管理長期資源；`site/` 與 `published/` 的物件不由 Terraform 管理。
 - 只有 bootstrap 層用到帳號 ID（state bucket 名稱與 CI 角色 policy 的 ARN），由目前憑證的身分（`aws_caller_identity`）推得，沒有對應的變數；主設定不需要帳號 ID。資料層的資料 bucket 名稱含帳號 ID，同樣由目前憑證推得，不寫進 repo。
-- 變數 `github_repo` 在 bootstrap 層與主設定都預設為 `shiroki9979/shiro-mlops`，是所有角色信任條件中的儲存庫名稱；兩處預設值以 `SYNC` 註解互相指向，須一起修改。資料層只有兩個 bool 變數，各自決定一個地端 alarm 是否建立（下方「地端停擺的通知」），沒有 sensitive 變數，plan 它不需要任何 secret。
+- 變數 `github_repo` 是角色信任的 `sub` 中 `repo:` 之後、事件或分支之前的部分，只用來組出 `sub`；bootstrap 層與主設定都預設為 `shiroki9979@92085403/shiro-mlops@1343924879`，`@` 之後分別是帳號 ID 與 repo ID。值只由預設值決定，CI 不傳入這個變數；兩處預設值以 `SYNC` 註解互相指向，須一起修改。查詢方式見[如何部署 AWS 基礎設施 §1](../how-to/deploy-aws-infrastructure.md#部署其他-repository-時)。資料層只有兩個 bool 變數，各自決定一個地端 alarm 是否建立（下方「地端停擺的通知」），沒有 sensitive 變數，plan 它不需要任何 secret。
 - **資料層使用者**：地端主機在資料層的身分（[ADR-0021 §2.8](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#28-程式部署與身分)）。Terraform 不替它建立 access key，key 由人以 AWS CLI 建立，不進 state；需要權限的票各自替它加一份自己的 policy，不預留共用的 policy；目前有讀取原始回應的 `shiro-mlops-data-onprem-read-raw-responses`（[雲端抓取的資源 §7](cloud-fetch.md#7-角色與權限)）、上傳備份的 `shiro-mlops-data-onprem-write-backups`（下方「備份 bucket」）與送出成功訊號的 `shiro-mlops-data-onprem-send-success-signals`（下方「地端停擺的通知」）。
 
 ### 名稱的契約
@@ -103,8 +103,8 @@ Deny 比對的是前綴：資料 bucket 為 `shiro-mlops-data-*`，備份 bucket
 
 | 角色 | 名稱（輸出） | 信任的 `sub` | 權限 |
 | :--- | :--- | :--- | :--- |
-| plan 角色（bootstrap 層） | `shiro-mlops-terraform-plan`（`terraform_plan_role_arn`） | `repo:shiroki9979/shiro-mlops:pull_request` | AWS 託管 `ReadOnlyAccess`；inline policy `shiro-mlops-terraform-plan-state` 允許 state bucket 的 `s3:ListBucket` 與三層 state key 的 `s3:GetObject`；inline policy `shiro-mlops-terraform-plan-data-denials` 只有下方「資料層的 Deny」中兩個角色共用的五項。沒有任何寫入權限，也沒有 lockfile 權限 |
-| apply 角色（bootstrap 層） | `shiro-mlops-terraform-apply`（`terraform_apply_role_arn`） | `repo:shiroki9979/shiro-mlops:ref:refs/heads/main` | 見下方 |
+| plan 角色（bootstrap 層） | `shiro-mlops-terraform-plan`（`terraform_plan_role_arn`） | `repo:shiroki9979@92085403/shiro-mlops@1343924879:pull_request` | AWS 託管 `ReadOnlyAccess`；inline policy `shiro-mlops-terraform-plan-state` 允許 state bucket 的 `s3:ListBucket` 與三層 state key 的 `s3:GetObject`；inline policy `shiro-mlops-terraform-plan-data-denials` 只有下方「資料層的 Deny」中兩個角色共用的五項。沒有任何寫入權限，也沒有 lockfile 權限 |
+| apply 角色（bootstrap 層） | `shiro-mlops-terraform-apply`（`terraform_apply_role_arn`） | `repo:shiroki9979@92085403/shiro-mlops@1343924879:ref:refs/heads/main` | 見下方 |
 | 網站上傳角色（主設定） | `shiro-mlops-site-deploy`（`site_deploy_role_arn`） | 同 apply 角色 | 只能列出、寫入與刪除預報檢視 bucket 的 `site/*`（[預報檢視的雲端託管 §1](forecast-view-hosting.md#1-s3-配置與寫入權限)） |
 
 - **plan 角色**：本儲存庫分支開的任何 PR 都能 assume，因此不得有寫入權限。fork 開的 PR 拿不到 `id-token: write`，無法 assume（[GitHub 儲存庫設定 §2](github-repository-settings.md#2-actions)）；PR 上的 plan 以 `-lock=false` 執行，不需要寫 lockfile。`ReadOnlyAccess` 目前已涵蓋 state 的讀取，inline policy 以明確的 Allow 讀取 bootstrap 層、主設定與資料層的 state（Sid `ReadLayerStates`），讓 AWS 日後縮減託管 policy 的 S3 讀取時 release PR 的 plan 仍可運作。`ReadOnlyAccess` 讀得到帳號內所有 bucket 的物件、SSM 參數的值與 CloudWatch Logs 的事件，下方的 Deny 把資料層的機密排除在外。
@@ -206,7 +206,7 @@ scripts/plan_terraform.sh [--layer main|bootstrap|data] [--no-changes] [--lock=f
 `.github/workflows/ci.yml` 的 `terraform-plan` job 讓 release 審查者在合併前看到雲端會怎麼變，並在只由人套用的層還有未套用的變更時擋下合併：
 
 - **觸發**：只在 base 為 `main` 的 PR（`dev` → `main` 的 release PR）執行；base 為 `dev` 的 PR 不執行。
-- **權限**：`ci.yml` 裡除了第 9 節的部署 job，只有這個 job 取得 `id-token: write`，以 GitHub OIDC assume plan 角色（第 3 節）；plan 角色沒有寫入權限，因此 plan 以 `-lock=false` 執行，不寫 lockfile。job 不安裝任何套件，只用第 3 節「殘餘風險」列出的四個 action。
+- **權限**：除了第 9 節的部署 job，只有這個 job 取得 `id-token: write`，以 GitHub OIDC assume plan 角色（第 3 節）；plan 角色沒有寫入權限，因此 plan 以 `-lock=false` 執行，不寫 lockfile。job 不安裝任何套件，只用第 3 節「殘餘風險」列出的四個 action。
 - **步驟**：依序對三層各執行一次 `scripts/plan_terraform.sh --layer <層> --lock=false --summary "$GITHUB_STEP_SUMMARY" "bucket=$TF_STATE_BUCKET"`（第 5 節），每一步各自 init、`plan -lock=false -out`、`show -json` 與檢查，已存 plan 存在各層的目錄：
 
   | 順序 | 層 | 規則 |

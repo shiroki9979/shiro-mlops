@@ -36,8 +36,21 @@
 
 - 已安裝 [Terraform](https://developer.hashicorp.com/terraform/downloads) ($\ge 1.11.0$) 與 AWS CLI v2
 - AWS 帳號為 Paid 方案，已以該帳號為 management account 建立 AWS Organizations 與 IAM Identity Center organization instance，並把 `AdministratorAccess` permission set 指派給自己；root 只開 MFA，不用來執行本指南
-- 已確定目標 GitHub Repository 名稱；兩層的變數 `github_repo` 都預設為 `shiroki9979/shiro-mlops`，部署其他 repository 時才需覆寫
+- 已確定目標 GitHub repository；不是 `shiroki9979/shiro-mlops` 時，先完成下方「部署其他 repository 時」
 - 已確定接收成本警示的 email 地址
+
+### 部署其他 repository 時
+
+三個 GitHub Actions 角色只信任一個 repository 的 token，由 bootstrap 層與主設定的變數 `github_repo` 決定。直接修改預設值，不要用 `terraform.tfvars` 或其他方式覆寫：
+
+1. **查出 `sub` 的前綴**：輸出去掉開頭的 `repo:`，就是 `github_repo` 的值：
+
+   ```bash
+   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+   ```
+
+2. **修改兩層的預設值**：`infra/terraform/bootstrap/variables.tf` 與 `infra/terraform/variables.tf` 的 `github_repo` 改成同一個值。
+3. **修改測試的預期值**：`infra/terraform/bootstrap/tests/bootstrap.tftest.hcl` 與 `infra/terraform/tests/main.tftest.hcl` 中三個角色的 `sub` 改成新的完整字串，再從 repository 根目錄執行 `make infra-check`，應全部通過。
 
 ---
 
@@ -112,7 +125,9 @@ state bucket 由 bootstrap 層自己建立，因此第一次以本機 state appl
 
 ### 之後修改 bootstrap 層時
 
-CI 沒有任何角色能修改 bootstrap 層。它有變更時，release PR 的 `terraform-plan` job 會在 bootstrap 層那一步失敗，摘要列出待套用的資源與 output；以第 2 節的短期憑證套用後重跑：
+CI 沒有任何角色能修改 bootstrap 層。它有變更時，release PR 的 `terraform-plan` job 會在 bootstrap 層那一步失敗，摘要列出待套用的資源與 output；以第 2 節的短期憑證套用後重跑。
+
+變更涉及 plan 角色的信任條件時，不能等 job 列出變更，要在開 release PR 之前先從 `dev` 完成步驟 1 與 2：job 以 AWS 上現有的信任條件取得 plan 角色，token 的 `sub` 不符時，取得角色就會失敗，不會執行 plan。
 
 1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。有變更時結束碼為 1，stdout 的摘要列出它們，確認正是預期的那些：
 
@@ -141,12 +156,13 @@ CI 沒有任何角色能修改 bootstrap 層。它有變更時，release PR 的 
    aws_region         = "ap-northeast-1"
    environment        = "dev"
    s3_bucket_name     = "shiro-mlops-forecast-view"
-   github_repo        = "shiroki9979/shiro-mlops"
    budget_alert_email = "ops@example.com"
    EOF
    ```
 
    `budget_alert_email` 沒有預設值，必須提供；它標為 sensitive，`plan` 與 `apply` 的輸出不會顯示這個地址。主設定不使用 AWS 帳號 ID，不需要設定對應的變數。
+
+   不要在這個檔案設定 `github_repo`，已有這一行時先刪除：檔案不進版控，CI 也不傳入這個變數，本機的值與預設值不同時，本機與 CI 的 apply 會互相改回對方的信任條件。
 
 2. **以 backend 設定檔初始化**：曾以 `make infra-check` 或 `terraform init -backend=false` 初始化過這個目錄時，加上 `-reconfigure`：
 

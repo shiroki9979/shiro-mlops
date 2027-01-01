@@ -54,7 +54,7 @@ run "plan_role_trusts_only_pull_requests" {
         Condition = {
           StringEquals = {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-            "token.actions.githubusercontent.com:sub" = "repo:shiroki9979/shiro-mlops:pull_request"
+            "token.actions.githubusercontent.com:sub" = "repo:shiroki9979@92085403/shiro-mlops@1343924879:pull_request"
           }
         }
       },
@@ -77,7 +77,7 @@ run "apply_role_trusts_only_main_branch_pushes" {
         Condition = {
           StringEquals = {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-            "token.actions.githubusercontent.com:sub" = "repo:shiroki9979/shiro-mlops:ref:refs/heads/main"
+            "token.actions.githubusercontent.com:sub" = "repo:shiroki9979@92085403/shiro-mlops@1343924879:ref:refs/heads/main"
           }
         }
       },
