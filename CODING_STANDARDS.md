@@ -17,6 +17,7 @@
 - **非直觀設定附 Why 註解**：行為取決於執行期機制的基礎設施設定，須在設定旁說明原因與所防範的失敗情境。例如 Nginx 以 `resolver` 加變數 upstream 延後 DNS 解析，API 容器重建後才不必重啟 Nginx。
 - **本機與 CI 共用的檢查放在腳本**：需要在本機重現的 CI 檢查（Docker smoke、慣例檢查）寫在 `scripts/`，由 Makefile target 與 CI 共同呼叫；workflow YAML 只負責準備環境與呼叫腳本，不內嵌多步驟 shell 流程。
 - **回歸檢查以負向對照驗證**：新增防回歸檢查時，確認拿掉修正後該檢查會失敗。例如 upstream 重建檢查先啟動替代容器再移除原容器，避免 Docker 重用同一 IP 使檢查恆過。
+- **影響還原的變更要說明需要演練**：PR 改動備份、匯入或重建的流程，或升級 PostgreSQL、TimescaleDB 時，正文要寫明合併並更新主機後需要做一次合併演練，並連到[還原指南 §11](docs/how-to/restore-on-prem-backup.md#11-合併演練)。CI 的測試不涵蓋以正式資料還原與重建。
 
 ## 重構
 

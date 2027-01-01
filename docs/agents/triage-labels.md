@@ -21,11 +21,11 @@ Edit the "Label in our tracker" column to match whatever vocabulary you actually
 
 Category labels describe what an issue is, not where it is in triage, and combine with any role above.
 
-| Label            | Meaning                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tech-debt`      | A known shortcut or gap with an ongoing cost; see [tech-debt.md](tech-debt.md)                                                                   |
-| `ops-acceptance` | Proves a milestone with production data in the running environment; closed once the evidence is posted. See [issue-tracker.md](issue-tracker.md) |
-| `local-only`     | Can't be completed without the maintainer's own machine; see [Local-only issues](#local-only-issues)                                             |
+| Label            | Meaning                                                                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tech-debt`      | A known shortcut or gap with an ongoing cost; see [tech-debt.md](tech-debt.md)                                                                                               |
+| `ops-acceptance` | Proves a milestone with production data in the running environment, or records a restore drill; closed once the evidence is posted. See [issue-tracker.md](issue-tracker.md) |
+| `local-only`     | Can't be completed without the maintainer's own machine; see [Local-only issues](#local-only-issues)                                                                         |
 
 ## Local-only issues
 
