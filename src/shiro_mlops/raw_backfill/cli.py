@@ -43,11 +43,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine = existing_database_of_argument(parser, "--database", options.database)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
-        target = _target(options) if options.action == "upload" else None
         with read_only(engine) as conn:
-            if target is not None:
-                return _upload(conn, target, options)
-            return _report(conn, options)
+            return int(options.run(conn, options))
     except TargetError as error:
         print(f"{error}. Objects already written stay; run again to go on.", file=sys.stderr)
         return 1
@@ -58,21 +55,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         engine.dispose()
 
 
-def _report(conn: Connection, options: argparse.Namespace) -> int:
-    """The audit, or the preview of an upload; neither writes anything."""
+def _audit(conn: Connection, options: argparse.Namespace) -> int:
     audit = audit_rows(conn)
-    if options.action == "audit":
-        _print_audit(audit, all_rows=options.all_rows)
-    else:
-        _print_selection(audit, _selection(audit, options))
-        _print_problems(audit, all_rows=options.all_rows)
+    _print_audit(audit, all_rows=options.all_rows)
     return 0 if audit.passed else 1
 
 
-def _upload(conn: Connection, target: Target, options: argparse.Namespace) -> int:
+def _preview(conn: Connection, options: argparse.Namespace) -> int:
+    audit = audit_rows(conn)
+    _print_selection(audit, _selection(audit, options))
+    _print_problems(audit, all_rows=options.all_rows)
+    return 0 if audit.passed else 1
+
+
+def _upload(conn: Connection, options: argparse.Namespace) -> int:
     try:
         report = upload(
-            conn, target, include_refetched_forecasts=options.include_refetched_forecasts
+            conn,
+            _target(options),
+            include_refetched_forecasts=options.include_refetched_forecasts,
         )
     except AuditNotPassedError as error:
         _print_problems(error.audit, all_rows=options.all_rows)
@@ -160,20 +161,21 @@ def _parser() -> argparse.ArgumentParser:
         help="include each dataset's forecast version fetched last; only once the host has "
         "stopped ingesting, which may still change it",
     )
-    actions = parser.add_subparsers(dest="action", required=True)
+    actions = parser.add_subparsers(required=True)
     actions.add_parser(
         "audit",
         parents=[source],
         help="count the objects and everything that would stop an upload or the switch",
-    )
+    ).set_defaults(run=_audit)
     actions.add_parser(
         "preview",
         parents=[source, chosen],
         help="count the objects an upload would write, and their size; write nothing",
-    )
+    ).set_defaults(run=_preview)
     uploading = actions.add_parser(
         "upload", parents=[source, chosen], help="check everything, then write what is missing"
     )
+    uploading.set_defaults(run=_upload)
     destination = uploading.add_mutually_exclusive_group(required=True)
     destination.add_argument(
         "--bucket",
