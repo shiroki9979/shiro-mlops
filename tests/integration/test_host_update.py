@@ -1,12 +1,17 @@
 """The host update command against throwaway git repositories built in tmp_path (ADR-0020 §2.8)."""
 
+import json
 import os
+import socket
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 from sqlalchemy.engine import Engine
@@ -19,7 +24,10 @@ from shiro_mlops.data.worktree_update_store import (
 from shiro_mlops.deployment import host_update
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.deployment.host_update import (
+    ComposeServices,
+    DagsterNotListeningError,
     LinkedWorktreeError,
+    ServiceError,
     UpdateOptions,
     main,
     update_host,
@@ -98,26 +106,40 @@ class FakeClock:
 
 @dataclass
 class FakeServices:
-    """Stands in for Docker Compose and Dagster; records what the command asked of it."""
+    """Stands in for Docker Compose and Dagster; records what the command asked of it.
+
+    As on the host, nothing listens on Dagster's port from ``stop`` until a start succeeds.
+    """
 
     clock: FakeClock
     runs_finish_at: datetime | None = None
     smoke_check_passes: bool = True
+    start_error: ServiceError | None = None
+    listing_error: ServiceError | None = None
+    dagster_is_up: bool = True
     on_stop: Callable[[], None] = lambda: None
     calls: list[str] = field(default_factory=list)
 
     def in_progress_runs(self) -> int:
         self.calls.append("in_progress_runs")
+        if not self.dagster_is_up:
+            raise DagsterNotListeningError("connection refused")
+        if self.listing_error is not None:
+            raise self.listing_error
         if self.runs_finish_at is None or self.clock.now() >= self.runs_finish_at:
             return 0
         return 1
 
     def stop(self) -> None:
         self.calls.append("stop")
+        self.dagster_is_up = False
         self.on_stop()
 
     def rebuild_and_start(self) -> None:
         self.calls.append("rebuild_and_start")
+        if self.start_error is not None:
+            raise self.start_error
+        self.dagster_is_up = True
 
     def smoke_check(self) -> bool:
         self.calls.append("smoke_check")
@@ -477,6 +499,152 @@ def test_serving_only_release_after_the_repair_stops_nothing(
     assert (record.method, record.outcome) == (UpdateMethod.SERVING_ONLY, UpdateOutcome.SUCCEEDED)
 
 
+def _fail_a_rebuild(repos: Repos, services: FakeServices, clock: FakeClock, engine: Engine) -> str:
+    """Release a change whose rebuild fails, which leaves Dagster down; return its commit."""
+    released = repos.release({"src/app.py": "V = 2\n"})
+    services.start_error = ServiceError("docker compose up failed")
+    assert _update(repos, services, clock, engine).outcome == UpdateOutcome.FAILED
+    assert not services.dagster_is_up
+    services.start_error = None
+    services.calls.clear()
+    return released
+
+
+def test_rerun_after_a_failed_rebuild_repairs_while_dagster_is_down(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    released = _fail_a_rebuild(repos, services, clock, sqlite_engine)
+    clock.now_value = datetime(2026, 12, 1, 10, 7)
+
+    record = _update(
+        repos, services, clock, sqlite_engine, UpdateOptions(downtime_budget=timedelta(minutes=5))
+    )
+
+    assert (record.method, record.outcome) == (UpdateMethod.FULL, UpdateOutcome.SUCCEEDED)
+    assert repos.host_head() == released
+    assert services.service_calls() == ["stop", "rebuild_and_start", "smoke_check"]
+    assert clock.now() == datetime(2026, 12, 1, 10, 11)
+
+
+def test_serving_only_release_after_a_failed_rebuild_repairs_while_dagster_is_down(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    _fail_a_rebuild(repos, services, clock, sqlite_engine)
+    released = repos.release({"serving/task.toml": "auto_train = false\n"})
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert (record.method, record.outcome) == (UpdateMethod.FULL, UpdateOutcome.SUCCEEDED)
+    assert repos.host_head() == released
+    assert services.service_calls() == ["stop", "rebuild_and_start", "smoke_check"]
+
+
+def test_repair_aborts_when_dagster_answers_without_listing_its_runs(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+    services.listing_error = ServiceError("timed out")
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert record.outcome == UpdateOutcome.ABORTED
+    assert services.service_calls() == []
+    assert "--force" in record.detail
+
+
+def test_dagster_down_without_a_failed_update_aborts_and_names_force(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    before = repos.host_head()
+    repos.release({"src/app.py": "V = 2\n"})
+    services.dagster_is_up = False
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert record.outcome == UpdateOutcome.ABORTED
+    assert repos.host_head() == before
+    assert services.service_calls() == []
+    assert "--force" in record.detail
+
+
+def test_release_that_fails_after_a_failed_one_does_not_suggest_the_broken_release(
+    repos: Repos, services: FakeServices, clock: FakeClock, sqlite_engine: Engine
+) -> None:
+    broken = _fail_an_update(repos, services, clock, sqlite_engine, {"src/app.py": "V = 2\n"})
+    repos.release({"src/app.py": "V = 3\n"})
+    services.smoke_check_passes = False
+
+    record = _update(repos, services, clock, sqlite_engine)
+
+    assert (record.from_commit, record.outcome) == (broken, UpdateOutcome.FAILED)
+    assert f"--to {broken}" not in record.detail
+    assert "newest succeeded record" in record.detail
+
+
+def _compose_services(repo_root: Path, port: int) -> ComposeServices:
+    return ComposeServices(repo_root=repo_root, graphql_url=f"http://127.0.0.1:{port}/graphql")
+
+
+def test_listing_runs_on_a_port_nobody_listens_on_says_dagster_is_not_listening(
+    tmp_path: Path,
+) -> None:
+    with socket.socket() as bound_but_not_listening:
+        bound_but_not_listening.bind(("127.0.0.1", 0))
+        port = bound_but_not_listening.getsockname()[1]
+
+        with pytest.raises(DagsterNotListeningError):
+            _compose_services(tmp_path, port).in_progress_runs()
+
+
+@contextmanager
+def _server_answering(status: int | None, payload: object) -> Iterator[int]:
+    """A loopback HTTP server on an ephemeral port; without ``status`` it hangs up unanswered."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if status is None:
+                return
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize(
+    ("status", "payload", "message"),
+    [
+        pytest.param(None, None, "closed connection", id="hangs_up"),
+        pytest.param(500, {}, "HTTP Error 500", id="http_error"),
+        pytest.param(
+            200,
+            {"data": {"runsOrError": {"__typename": "PythonError", "message": "no storage"}}},
+            "no storage",
+            id="graphql_error",
+        ),
+    ],
+)
+def test_listing_runs_on_a_server_that_answers_badly_is_not_taken_for_dagster_being_down(
+    tmp_path: Path, status: int | None, payload: object, message: str
+) -> None:
+    with _server_answering(status, payload) as port:
+        with pytest.raises(ServiceError, match=message) as raised:
+            _compose_services(tmp_path, port).in_progress_runs()
+
+    assert not isinstance(raised.value, DagsterNotListeningError)
+
+
 @pytest.fixture
 def host_command(
     repos: Repos,
@@ -545,3 +713,13 @@ def test_killed_run_leaves_no_lock_behind(repos: Repos, host_command: Callable[[
     after_kill = host_command()
 
     assert (while_held, after_kill) == (3, 0)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only file")
+def test_lock_file_the_user_cannot_write_still_locks(
+    repos: Repos, host_command: Callable[[], int]
+) -> None:
+    lock_file = repos.host / ".git" / host_update.LOCK_FILE
+    lock_file.touch(mode=0o444)
+
+    assert host_command() == 0

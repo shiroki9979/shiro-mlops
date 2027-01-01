@@ -16,7 +16,8 @@ default the release branch's newest commit:
 
 After a failed run, until a full update succeeds, every run takes the full path: also when
 only ``serving/`` changed, and when the checkout is already on the target, where the
-services are restarted and checked without a move.
+services are restarted and checked without a move. The failed run may have left Dagster
+stopped; those runs take a refused connection to it as no Dagster run in progress.
 
 ``--to`` names an earlier ancestor of the release branch to move back to, unless the
 move would drop a schema migration. Every run in the main checkout appends one
@@ -35,6 +36,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -99,6 +101,10 @@ class ServiceError(RuntimeError):
     """Docker Compose or Dagster did not do what the command asked."""
 
 
+class DagsterNotListeningError(ServiceError):
+    """Nothing listens on Dagster's port, so its container runs no Dagster runs either."""
+
+
 class HostServices(Protocol):
     """The running stack the full update stops, rebuilds and checks."""
 
@@ -153,7 +159,9 @@ def exclusive_run(checkout: GitCheckout) -> Iterator[None]:
         When another run holds the lock; it is not waited for.
     """
     lock_path = checkout.common_dir() / LOCK_FILE
-    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+    # WHY-NOT(O_RDONLY): flock 不需要寫入權限；以可寫模式開啟時，root 建立過的鎖檔
+    # 會讓一般使用者之後每次都遇到 PermissionError。
+    descriptor = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666)
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -233,8 +241,8 @@ def _update(
         return
     run.method = UpdateMethod.FULL
     if not options.force:
-        _wait_for_quiet_window(services, options, now, sleep)
-    _restart_around(services, move, run.target, run.start)
+        _wait_for_quiet_window(services, options, run, now, sleep)
+    _restart_around(services, move, run.target, _failure_advice(run))
 
 
 def _changes_only_serving(checkout: GitCheckout, start: str, target: str) -> bool:
@@ -287,6 +295,7 @@ def _migration_ids(checkout: GitCheckout, revision: str) -> set[str]:
 def _wait_for_quiet_window(
     services: HostServices,
     options: UpdateOptions,
+    run: _Run,
     now: Callable[[], datetime],
     sleep: Callable[[float], None],
 ) -> None:
@@ -300,7 +309,7 @@ def _wait_for_quiet_window(
     while True:
         moment = now()
         resume = _safe_to_stop_from(moment, options.downtime_budget)
-        if resume == moment and not _runs_in_progress(services):
+        if resume == moment and not _runs_in_progress(services, run):
             return
         if resume == moment:
             resume = moment + options.poll_interval
@@ -325,19 +334,24 @@ def _safe_to_stop_from(moment: datetime, downtime: timedelta) -> datetime:
     return moment
 
 
-def _runs_in_progress(services: HostServices) -> bool:
+def _runs_in_progress(services: HostServices, run: _Run) -> bool:
     try:
         return services.in_progress_runs() > 0
     except ServiceError as error:
-        raise _abort(f"cannot list Dagster runs: {error}") from error
+        if run.repairs_failure and isinstance(error, DagsterNotListeningError):
+            return False
+        raise _abort(
+            f"cannot list Dagster runs: {error}; to update without waiting for them, run the "
+            "update with --force"
+        ) from error
 
 
 def _restart_around(
-    services: HostServices, move: Callable[[str], None], target: str, start: str
+    services: HostServices, move: Callable[[str], None], target: str, advice: str
 ) -> None:
-    """Stop, move, rebuild and start, then smoke check; a failure never moves back.
+    """Stop, move, rebuild and start, then smoke check; a failure carries ``advice``.
 
-    Moving to the commit the worktree is already on changes nothing.
+    Nothing is moved back. Moving to the commit the worktree is already on changes nothing.
     """
     try:
         services.stop()
@@ -347,7 +361,6 @@ def _restart_around(
         move(target)
     except GitError as error:
         raise _abort(f"cannot move the worktree: {error}; {_start_again(services)}") from error
-    advice = _failure_advice(start, target)
     try:
         services.rebuild_and_start()
     except ServiceError as error:
@@ -358,13 +371,15 @@ def _restart_around(
         raise _RunEndedError(UpdateOutcome.FAILED, f"smoke check failed; {advice}")
 
 
-def _failure_advice(start: str, target: str) -> str:
-    if target == start:
+def _failure_advice(run: _Run) -> str:
+    """How to move back; while a failure is unresolved, ``run.start`` is not known to work."""
+    if run.repairs_failure:
         return (
-            f"the worktree was already on {start}; run the update again to retry, or with "
-            "--to and an earlier release to move back"
+            f"{run.start} may not work either, since no full update has succeeded after an "
+            "earlier failure; to move back, run the update with --to and the to_commit of the newest succeeded "
+            "record in worktree_update"
         )
-    return f"to move back, run the update with --to {start}"
+    return f"to move back, run the update with --to {run.start}"
 
 
 def _start_again(services: HostServices) -> str:
@@ -399,6 +414,10 @@ class ComposeServices:
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 payload = json.load(response)
+        except urllib.error.URLError as error:
+            refused = isinstance(error.reason, ConnectionRefusedError)
+            failure = DagsterNotListeningError if refused else ServiceError
+            raise failure(f"{self.graphql_url}: {error}") from error
         except OSError as error:
             raise ServiceError(f"{self.graphql_url}: {error}") from error
         runs = (payload.get("data") or {}).get("runsOrError") or {}

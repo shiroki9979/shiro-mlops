@@ -265,10 +265,10 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - `method` (VARCHAR(16))：`serving_only`（變更全部在 `serving/` 底下，不停服務）或 `full`（停 API 與 Dagster、移動、重建並啟動、smoke check；已在目標時不移動）；有未解決的失敗時一律為 `full`；還沒選定做法就結束時為 `NULL`。
   - `outcome` (VARCHAR(32), NOT NULL)：`succeeded`、`up_to_date`（已在目標且沒有未解決的失敗，什麼都沒動）、`aborted`（工作樹沒有移動，原因在 `detail`）、`failed`（工作樹在目標 commit，但重建、啟動或 smoke check 失敗；不自動退回）。資料庫不設 CHECK 約束，讀回時以 `UpdateOutcome` 驗證。
   - `forced` (BOOLEAN, NOT NULL)：是否以 `--force` 略過等待 run 與避開快照擷取。
-  - `detail` (TEXT, NOT NULL)：中止或失敗的原因；`failed` 附上退回用的 `--to <from_commit>`，這次沒有移動工作樹時改為說明可重新執行或退回較早的發布。成功時為空字串。
+  - `detail` (TEXT, NOT NULL)：中止或失敗的原因；`failed` 附上退回用的 `--to <from_commit>`；執行前已有未解決的失敗時，`from_commit` 本身也沒有通過，改為指向最新一筆 `succeeded` 的 `to_commit`。成功時為空字串。
   - **Constraint**: `PRIMARY KEY (id)`。
 - **只能新增**：TimescaleDB 以 statement 層級的 trigger 拒絕 `UPDATE`、`DELETE` 與 `TRUNCATE`（函式 `reject_append_only_change`），SQLite 以 trigger 拒絕 `UPDATE` 與 `DELETE`，錯誤訊息為 `worktree_update is append-only`。永久保留。
-- **未解決的失敗**：一列 `failed` 之後，還沒有 `method` 為 `full` 的 `succeeded`。`up_to_date`、`aborted` 與 `serving_only` 的列沒有重啟並檢查服務，不算解決。
+- **未解決的失敗**：一列 `failed` 之後，還沒有 `method` 為 `full` 的 `succeeded`。`up_to_date`、`aborted` 與 `serving_only` 的列沒有重啟並檢查服務，不算解決。這段期間 Dagster 拒絕連線視為沒有執行中的 run；其他查詢失敗，或沒有未解決的失敗時拒絕連線，都記為 `aborted`。
 - **讀取**：`shiro_mlops.data.worktree_update_store.WorktreeUpdateStore`。`append` 寫一列；`latest()` 回傳 `id` 最大的一列，沒有任何列時為 `None`；`latest_commit()` 回傳該列的 `to_commit`；`has_unresolved_failure()` 回傳是否有未解決的失敗。平台出處的 commit 取自 `latest_commit()`，不取映像建置時注入的 revision。
 - **smoke check 的主機端檢查**：`make smoke-check` 先在主機上執行 `shiro_mlops.deployment.host_check`，再在 Dagster 容器內執行既有的 smoke check，任一邊有 `FAIL` 即回傳非零。主機端檢查一律看 repo 的主要 checkout，只回報、不修正：
 
