@@ -1,7 +1,7 @@
 # ML 治理與 MLOps 業界用語對照調查
 
 > - Created: 2026-11-27
-> - Last Updated: 2026-11-27
+> - Last Updated: 2027-01-01
 > - Status: Open
 > - Related: [GitHub #408](https://github.com/shiroki9979/shiro-mlops/issues/408)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
 
@@ -541,7 +541,7 @@ repo 的事實取自 GLOSSARY、ADR、`docs/reference/`，以及 [#270](https://
 [iso-22989]: https://www.iso.org/standard/74296.html
 [iso-obp]: https://www.iso.org/obp
 [repo-issue-tracker]: ../agents/issue-tracker.md
-[repo-ml-tasks]: ../reference/ml-tasks.md#4-模型存放tasksmodel_storepy
+[repo-ml-tasks]: ../reference/ml-tasks.md#4-模型存放ml_tasksmodel_storepy
 [repo-lab]: ../reference/lab.md#5-研究報告labyyyy-mm-dd-topicreadmemd
 [repo-metadata]: ../reference/markdown-metadata.md
 [repo-data-contracts]: ../reference/data-contracts.md#5-dagster-artifact-序列化與信任邊界
