@@ -29,11 +29,13 @@ from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.raw_import_objects import (
     FORECAST_091,
     LOCATIONS,
+    OBSERVATIONS,
     T0,
     forecasts,
     objects_holding,
     observations,
     one_object_of_every_source,
+    raw_object,
     regions,
     supply_demand,
     units,
@@ -325,6 +327,40 @@ def a_row_without_its_time_is_in_every_range(databases: Databases) -> None:
         (REGIONS_TABLE, Problem.ONLY_IN_BASELINE): 2,
         ("raw_import_object", Problem.ONLY_IN_BASELINE): 6,
     }
+
+
+def comparing_no_row_at_all_fails(databases: Databases) -> None:
+    """A wrong range or an empty database on both sides would otherwise look like a pass."""
+    for mode in ComparisonMode:
+        empty = compare_ingestion_tables(databases.baseline, databases.candidate, mode=mode)
+        assert (empty.passed, empty.nothing_compared, _problems(empty)) == (False, True, {})
+
+    _import_both(databases)
+    for mode in ComparisonMode:
+        out_of_range = compare_ingestion_tables(
+            databases.baseline, databases.candidate, mode=mode, before=T0
+        )
+        assert (out_of_range.passed, out_of_range.nothing_compared) == (False, True)
+
+
+def a_ledger_alone_is_no_comparison_of_the_data(databases: Databases) -> None:
+    """Objects nothing could be read from leave a ledger row each and no data."""
+    _import_both(databases, [raw_object(OBSERVATIONS, T0, b"<html>maintenance</html>")])
+
+    report = compare_ingestion_tables(databases.baseline, databases.candidate)
+
+    assert _table(report, "raw_import_object").baseline.rows == 1
+    assert (report.passed, report.nothing_compared) == (False, True)
+
+
+def one_table_without_rows_passes_and_is_marked(databases: Databases) -> None:
+    _import_both(databases, [supply_demand(T0)])
+
+    report = compare_ingestion_tables(databases.baseline, databases.candidate)
+
+    assert report.passed
+    assert not _table(report, "raw_taipower_supply_demand_snapshot").nothing_compared
+    assert _table(report, REGIONS_TABLE).nothing_compared
 
 
 UNIT_BATCHES = "raw_taipower_unit_generation_batch"
@@ -730,7 +766,8 @@ def only_what_was_first_stored_in_the_period_is_checked(databases: Databases) ->
 
     def missing(start: datetime, end: datetime) -> int:
         report = check_parallel_period(databases.baseline, databases.candidate, start, end)
-        assert report.passed is (sum(source.missing.count for source in report.coverage) == 0)
+        assert not report.passed
+        assert report.nothing_checked is (end == NEXT_SLOT and start > T0)
         return sum(source.missing.count for source in report.coverage)
 
     assert missing(T0, NEXT_SLOT) == 7
@@ -740,7 +777,9 @@ def only_what_was_first_stored_in_the_period_is_checked(databases: Databases) ->
 
 def a_slot_counts_from_the_first_of_its_rows(databases: Databases) -> None:
     """A region that joined the slot inside the period does not bring the slot into it."""
-    _import(databases.baseline, [regions(T0, {"北部": "1100.0", "中部": "900.0"})])
+    in_the_period = supply_demand(T0 + timedelta(minutes=2))
+    _import(databases.baseline, [regions(T0, {"北部": "1100.0", "中部": "900.0"}), in_the_period])
+    _import(databases.candidate, [in_the_period])
     _change(
         databases.baseline,
         f"UPDATE {REGIONS_TABLE} SET created_at = :later WHERE region = '中部'",
@@ -753,7 +792,22 @@ def a_slot_counts_from_the_first_of_its_rows(databases: Databases) -> None:
     )
 
     assert report.passed
-    assert all(source.checked == 0 for source in report.coverage)
+    assert {source.source_id for source in report.coverage if not source.nothing_checked} == {
+        "taipower_supply_demand"
+    }
+
+
+def a_period_in_which_nothing_was_stored_fails(databases: Databases) -> None:
+    """A wrong period or an empty baseline would otherwise look like a pass."""
+    _import_both(databases)
+
+    report = check_parallel_period(
+        databases.baseline, databases.candidate, NEXT_SLOT, NEXT_SLOT + timedelta(days=7)
+    )
+
+    assert (report.passed, report.nothing_checked) == (False, True)
+    assert all(source.missing.count == 0 for source in report.coverage)
+    assert all(table.nothing_compared for table in report.values)
 
 
 SCENARIOS: dict[str, Callable[[Databases], None]] = {
@@ -771,6 +825,9 @@ SCENARIOS: dict[str, Callable[[Databases], None]] = {
         a_row_in_range_on_one_side_only_is_missing_from_the_other,
         the_ledger_inside_the_range_still_has_to_match,
         a_row_without_its_time_is_in_every_range,
+        comparing_no_row_at_all_fails,
+        a_ledger_alone_is_no_comparison_of_the_data,
+        one_table_without_rows_passes_and_is_marked,
         a_unit_header_takes_the_earliest_time_of_its_units,
         an_observation_batch_is_found_by_its_knowledge_time,
         the_last_fetch_of_a_release_is_not_compared,
@@ -791,5 +848,6 @@ SCENARIOS: dict[str, Callable[[Databases], None]] = {
         what_only_the_cloud_has_is_counted_and_passes,
         only_what_was_first_stored_in_the_period_is_checked,
         a_slot_counts_from_the_first_of_its_rows,
+        a_period_in_which_nothing_was_stored_fails,
     )
 }

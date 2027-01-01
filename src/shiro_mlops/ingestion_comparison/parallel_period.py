@@ -63,6 +63,11 @@ class SourceCoverage:
     missing: ListedKeys
     only_in_candidate: int
 
+    @property
+    def nothing_checked(self) -> bool:
+        """The baseline first stored nothing of this source in the period."""
+        return not self.checked
+
 
 @dataclass(frozen=True)
 class SourceTimeValues:
@@ -72,10 +77,18 @@ class SourceTimeValues:
     compared: int
     different: ListedKeys
 
+    @property
+    def nothing_compared(self) -> bool:
+        return not self.compared
+
 
 @dataclass(frozen=True)
 class ParallelReport:
-    """The whole check; what only the candidate has does not fail it."""
+    """The whole check; what only the candidate has does not fail it.
+
+    A period in which the baseline first stored nothing at all fails; one source without items
+    does not.
+    """
 
     coverage: tuple[SourceCoverage, ...]
     values: tuple[SourceTimeValues, ...]
@@ -83,7 +96,12 @@ class ParallelReport:
     @property
     def passed(self) -> bool:
         missing = any(source.missing.count for source in self.coverage)
-        return not missing and not any(table.different.count for table in self.values)
+        different = any(table.different.count for table in self.values)
+        return not (self.nothing_checked or missing or different)
+
+    @property
+    def nothing_checked(self) -> bool:
+        return all(source.nothing_checked for source in self.coverage)
 
 
 def check_parallel_period(

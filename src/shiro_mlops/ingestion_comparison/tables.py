@@ -87,16 +87,26 @@ class TableComparison:
     def passed(self) -> bool:
         return not any(listed.count for listed in self.problems.values())
 
+    @property
+    def nothing_compared(self) -> bool:
+        """Neither side had a row in the range, so passing says nothing about this table."""
+        return not self.baseline.rows and not self.candidate.rows
+
 
 @dataclass(frozen=True)
 class TableReport:
-    """Every compared table."""
+    """Every compared table. Comparing no data row at all fails; one table without rows does not."""
 
     tables: tuple[TableComparison, ...]
 
     @property
     def passed(self) -> bool:
-        return all(table.passed for table in self.tables)
+        return not self.nothing_compared and all(table.passed for table in self.tables)
+
+    @property
+    def nothing_compared(self) -> bool:
+        """No data table had a row. The ledger does not count: it can hold objects without rows."""
+        return all(table.nothing_compared for table in self.tables if table.table != LEDGER_TABLE)
 
 
 def compare_ingestion_tables(

@@ -140,6 +140,42 @@ def test_the_parallel_check_exits_non_zero_listing_what_the_cloud_lacks(
     assert printed.endswith("FAILED\n")
 
 
+def test_comparing_nothing_exits_non_zero_and_says_so(
+    sides: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["tables", *sides, "--before", "2026-12-01"]) == 1
+
+    printed = capsys.readouterr()
+    assert "raw_cwa_township_forecast: NO ROWS COMPARED\n" in printed.out
+    assert printed.out.endswith("FAILED\n")
+    assert "no data row of either database is in the range" in printed.err
+
+    assert cli.main(["parallel", *sides, "--start", "2026-12-01", "--end", "2026-12-02"]) == 1
+
+    printed = capsys.readouterr()
+    assert "cwa_observation: NOTHING CHECKED, 0 checked, 0 missing" in printed.out
+    assert "raw_cwa_township_forecast: NOTHING COMPARED, 0 compared" in printed.out
+    assert printed.out.endswith("FAILED\n")
+    assert "the baseline first stored nothing in the period" in printed.err
+
+
+def test_one_empty_table_or_source_is_marked_and_does_not_fail(
+    sides: list[str], baseline: Engine, candidate: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for engine in (baseline, candidate):
+        _change(engine, "DELETE FROM raw_taipower_regional_supply_demand_snapshot")
+
+    assert cli.main(["tables", *sides]) == 0
+    printed = capsys.readouterr().out
+    assert "raw_taipower_regional_supply_demand_snapshot: NO ROWS COMPARED\n" in printed
+    assert printed.count("NO ROWS COMPARED") == 1
+
+    assert cli.main(["parallel", *sides, *PERIOD]) == 0
+    printed = capsys.readouterr().out
+    assert "taipower_regional_supply_demand: NOTHING CHECKED, 0 checked" in printed
+    assert printed.count("NOTHING CHECKED") == 1
+
+
 def test_databases_with_other_migrations_are_refused(
     sides: list[str], candidate: Engine, capsys: pytest.CaptureFixture[str]
 ) -> None:

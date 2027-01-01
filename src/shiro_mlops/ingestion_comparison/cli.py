@@ -105,6 +105,12 @@ def _compare_tables(baseline: Engine, candidate: Engine, options: argparse.Names
         keys_kept=options.keys_shown,
     )
     _print_tables(report)
+    if report.nothing_compared:
+        print(
+            "Nothing was compared: no data row of either database is in the range. "
+            "Check --before and that both databases were filled.",
+            file=sys.stderr,
+        )
     return report.passed
 
 
@@ -114,6 +120,12 @@ def _check_parallel(baseline: Engine, candidate: Engine, options: argparse.Names
         baseline, candidate, options.start, options.end, keys_kept=options.keys_shown
     )
     _print_parallel(report)
+    if report.nothing_checked:
+        print(
+            "Nothing was checked: the baseline first stored nothing in the period. "
+            "Check --start, --end and which database is the baseline.",
+            file=sys.stderr,
+        )
     return report.passed
 
 
@@ -124,7 +136,7 @@ def _print_tables(report: TableReport) -> None:
 
 def _table_lines(table: TableComparison) -> list[str]:
     lines = [
-        f"{table.table}: {'same' if table.passed else 'DIFFERENT'}",
+        f"{table.table}: {_verdict(table)}",
         f"  baseline {table.baseline.rows} rows, sha256 {table.baseline.sha256}",
         f"  candidate {table.candidate.rows} rows, sha256 {table.candidate.sha256}",
     ]
@@ -139,6 +151,12 @@ def _table_lines(table: TableComparison) -> list[str]:
     return lines
 
 
+def _verdict(table: TableComparison) -> str:
+    if table.nothing_compared:
+        return "NO ROWS COMPARED"
+    return "same" if table.passed else "DIFFERENT"
+
+
 def _print_parallel(report: ParallelReport) -> None:
     print("Coverage, by source:")
     for source in report.coverage:
@@ -149,16 +167,18 @@ def _print_parallel(report: ParallelReport) -> None:
 
 
 def _coverage_lines(source: SourceCoverage) -> list[str]:
+    marked = "NOTHING CHECKED, " if source.nothing_checked else ""
     return [
-        f"{source.source_id}: {source.checked} checked, {source.missing.count} missing, "
+        f"{source.source_id}: {marked}{source.checked} checked, {source.missing.count} missing, "
         f"{source.only_in_candidate} only in the candidate",
         *_key_lines(source.missing),
     ]
 
 
 def _value_lines(table: SourceTimeValues) -> list[str]:
+    marked = "NOTHING COMPARED, " if table.nothing_compared else ""
     return [
-        f"{table.table}: {table.compared} compared, {table.different.count} different",
+        f"{table.table}: {marked}{table.compared} compared, {table.different.count} different",
         *_key_lines(table.different),
     ]
 
