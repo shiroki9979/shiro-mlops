@@ -1,7 +1,8 @@
 """ADR-0021 §4: only the import reads S3; operations and requests read what it put in the database.
 
 The scan covers every package but the two that define and import raw responses. It sees direct
-imports, so an exception is a module that talks to S3 itself, with what it does there.
+imports of the AWS SDK, whichever service they are for, and of those packages' S3 modules, so an
+exception is a module with such an import of its own, listed with what it uses it for.
 """
 
 import subprocess
@@ -28,6 +29,10 @@ EXCEPTIONS = {
     "src/shiro_mlops/backup.py",
     # 只上傳預報檢視到它自己的公開 bucket（ADR-0015），不讀任何原始回應。
     "src/shiro_mlops/core/forecast_view_publisher.py",
+    # 只把匯入與備份的成功訊號送到 CloudWatch（ADR-0021 §2.9），不碰 S3。
+    "src/shiro_mlops/core/success_signals.py",
+    # 在雲端轉送通知的 Lambda，只以 SSM 讀 Discord webhook 的網址（ADR-0021 §2.9），不碰 S3。
+    "src/shiro_mlops/discord/lambda_handler.py",
 }
 IMPORTER = "shiro_mlops.raw_import.importer"
 RUN_START = "shiro_mlops.raw_import.run_start"

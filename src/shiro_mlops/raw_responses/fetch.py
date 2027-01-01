@@ -45,10 +45,14 @@ class FetchRuntime:
 
 @dataclass(frozen=True)
 class FetchResult:
-    """The objects one run wrote, in order; the last passed the format check."""
+    """The objects one run wrote, in order; the last passed the format check.
+
+    ``fetched_at`` is when that last response had fully arrived.
+    """
 
     source: str
     keys: tuple[str, ...]
+    fetched_at: datetime
 
 
 @dataclass(frozen=True)
@@ -102,7 +106,7 @@ def fetch_source(
         keys.append(obj.key)
         logger.info("%s saved %s (format check: %s)", progress, obj.key, check.value)
         if check is FormatCheck.MATCH:
-            return FetchResult(source=source.id, keys=tuple(keys))
+            return FetchResult(source=source.id, keys=tuple(keys), fetched_at=received.fetched_at)
         outcome = f"HTTP 200 that is not {source.format.value}"
     raise FetchFailedError(
         f"{source.id}: no response passed the {source.format.value} check in "

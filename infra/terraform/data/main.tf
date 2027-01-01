@@ -1,7 +1,8 @@
-# Data layer: the AWS resources that fetch external data in the cloud and back up on-prem data
-# (ADR-0021 §2.8). Only a person with administrator credentials applies it; the release PR's plan
-# fails while it has unapplied changes. The bootstrap layer denies the CI roles these resources
-# by name, so names follow the contract in docs/reference/terraform-state-and-deployment.md.
+# Data layer: the AWS resources that fetch external data in the cloud, back up on-prem data and
+# notify when either, or the on-prem import, stops succeeding (ADR-0021 §2.8, §2.9). Only a person
+# with administrator credentials applies it; the release PR's plan fails while it has unapplied
+# changes. The bootstrap layer denies the CI roles these resources by name, so names follow the
+# contract in docs/reference/terraform-state-and-deployment.md.
 terraform {
   # S3 native locking (use_lockfile) is GA from 1.11.
   required_version = ">= 1.11.0"
@@ -21,7 +22,8 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.73"
     }
-    # Builds the fetcher's zip from src/ at plan time (fetch.tf); only this layer uses it.
+    # Builds the Lambdas' zips from src/ at plan time (infra/terraform/data/fetch.tf,
+    # infra/terraform/data/notifications.tf); only this layer uses it.
     archive = {
       source  = "hashicorp/archive"
       version = "~> 2.8"

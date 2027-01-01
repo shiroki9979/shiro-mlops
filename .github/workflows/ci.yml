@@ -89,7 +89,7 @@ jobs:
 
       - name: Run unit & integration tests
         if: steps.scope.outputs.docs_only != 'true'
-        run: make test
+        run: make test TEST_WORKERS=logical
 
       - name: Run lab workspace tests
         if: steps.scope.outputs.docs_only != 'true'

@@ -103,6 +103,7 @@ LAST_IMPORT_CHECK = "last import"
 API_TIMEOUT_SECONDS = 10.0
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
 BACKUP_CHECK = "on-prem backup"
+# SYNC(infra/terraform/data/onprem_notifications.tf): the backup alarm notifies after as long.
 BACKUP_MAX_AGE = timedelta(hours=48)
 REMOVE_LEGACY_ROWS_GUIDE = "docs/how-to/remove-legacy-d015046-load-rows.md"
 

@@ -29,6 +29,9 @@ class Transport(Protocol):
         ...
 
 
+# SYNC(src/shiro_mlops/discord/webhook.py): the same class and the same _lowercase, and
+# UrllibTransport there also returns a 3xx, 4xx or 5xx instead of raising. Each Lambda's zip holds
+# only its own package, so neither can import the other's.
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self,

@@ -603,17 +603,18 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | `has_slot` | 布林 | 物件是否帶 slot（§7.3） |
 | `requires_cwa_api_key` | 布林 | 是否以查詢參數 `Authorization` 送出氣象署金鑰；為真時 `url` 必須在 `https://opendata.cwa.gov.tw/` 且不帶查詢字串 |
 | `redirect_host` | 字串或 `null` | 只用於氣象署 file API：第一個請求回 302 後，只跟隨到這個 HTTPS 主機，且不帶金鑰；其他來源為 `null`，不跟隨轉址 |
+| `notify_after_minutes` | 正整數 | 雲端抓取多久沒有格式正確的新回應就通知，單位為分鐘；必須是 5 的倍數，且不超過 1440（一天）。Terraform 由它產生這個來源的 alarm（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)） |
 
 六個來源：
 
-| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 | 通知門檻 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 | 180 分鐘 |
+| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 | 180 分鐘 |
+| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 | 180 分鐘 |
 
 - **排程只有一個欄位**：每個排程都由 `cron_minute` 組出自己的 cron 運算式，不另存一份：EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`（`infra/terraform/data/fetch.tf`）；之後在地端以 Dagster 排程抓取時，取五欄的 `<cron_minute> * * * *`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
 - **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
@@ -663,7 +664,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 ### 7.6 進入點
 
-- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
+- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。一次執行成功後送一個 CloudWatch 資料點，送不出去時只記警告（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)）。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
 - **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
 
 ---
@@ -730,7 +731,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 - **交易**：每個交易含至多 20 個連續的物件，資料列與帳本列一起提交。帳本已有的 key 不再處理，中斷後再執行一次匯入即接著做。
 - **清單範圍**：增量列出從匯入水位往前回看一段時間（預設 24 小時）開始；帳本沒有該來源時，列出的就是全部，並視為一次全量比對。更早才寫入的物件由全量比對找出。全量比對以選項要求；匯入函式的這個選項也接受一個函式，在取得鎖之後以當時的狀態決定，同時啟動的匯入因此不會各做一次。
 - **鎖**：同一個資料庫同時只有一個匯入或重建。TimescaleDB 用 session 層級的 advisory lock（鍵值與 schema 遷移的不同），所有寫入都走持有鎖的那條連線；SQLite 用資料庫檔案旁 `<檔名>.import.lock` 的 `flock`。
-- **期限**：選用，自呼叫起算，等鎖的時間計入，在物件之間檢查；單一 S3 請求有自己的逾時與重試上限，所以可能超過期限數十秒。到期時提交手上的物件後停止，還沒處理完的來源記為不一致。期限內拿不到鎖時不匯入，已持久化的狀態不變。
+- **期限**：選用，自呼叫起算，等鎖的時間計入，在物件之間檢查；單一 S3 請求有自己的逾時與重試上限，所以可能超過期限數十秒。送出成功訊號的時間也計入期限。到期時提交手上的物件後停止，還沒處理完的來源記為不一致。期限內拿不到鎖時不匯入，已持久化的狀態不變。
 
 ### 9.4 重建
 
@@ -751,8 +752,9 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `RAW_RESPONSES_S3_BUCKET` | 原始回應 bucket；留空代表不使用 S3 |
 | `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` | 資料層使用者的 key。設定了 bucket 而缺任一把時，在建立 client 之前以 `MissingDataLayerKeyError` 失敗並指出變數；不讀 `AWS_ACCESS_KEY_ID`，也不退回 boto3 的預設憑證鏈 |
 | `AWS_DEFAULT_REGION` | bucket 的區域 |
+| `SUCCESS_SIGNALS_ENABLED` | 匯入成功時是否送訊號到 CloudWatch，預設 `false`；條件見 [Dagster 排程](dagster-schedules.md#成功訊號) |
 
-- **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把三個變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
+- **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把這些變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
 - **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None, ...)`（`...` 是測試用來替換物件來源、時鐘與等待的參數），由呼叫端先以 `raw_import_enabled` 判斷。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
 - **指令**：`python -m shiro_mlops.raw_import`，逐來源印出狀態、數量與涵蓋範圍。
 

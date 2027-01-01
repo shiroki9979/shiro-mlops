@@ -79,3 +79,14 @@ def test_only_dagster_gets_the_data_layer_key_and_the_api_the_bucket_name() -> N
             "DATA_AWS_SECRET_ACCESS_KEY",
         },
     }
+
+
+def test_only_dagster_can_send_success_signals_and_not_unless_told() -> None:
+    """The imports and the backup run there; any other stack leaves the switch off."""
+    switches = {
+        name: service["environment"]["SUCCESS_SIGNALS_ENABLED"]
+        for name, service in _services().items()
+        if "SUCCESS_SIGNALS_ENABLED" in service.get("environment", {})
+    }
+
+    assert switches == {"dagster-webserver": "${SUCCESS_SIGNALS_ENABLED:-false}"}
