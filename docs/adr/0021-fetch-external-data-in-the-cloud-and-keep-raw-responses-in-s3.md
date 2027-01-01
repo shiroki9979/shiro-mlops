@@ -1,7 +1,7 @@
 # ADR-0021：外部資料改由雲端抓取，原始回應存進 S3 作為正本，地端匯入後才使用
 
 > - Created: 2026-12-30
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0013](0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0016](0016-make-repository-public.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0018](0018-access-research-data-through-data-freezes-and-knowledge-time.md)、[ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -103,7 +103,7 @@
 - **以「多久沒有成功」判定**：不逐次通知失敗。排程沒觸發、來源連不上、格式不對與地端停擺，都會表現為太久沒有成功。
 - **對象**：每個抓取的 URL、地端匯入與地端備份各自判定，由雲端判斷，地端停擺時仍發得出通知。
 - **送出**：異常與恢復各通知一次，同時送 email 與 Discord。訊息不含帳號資訊。
-- **log**：修訂 ADR-0015 §2.6「雲端不開 log」。抓取保留 30 天的執行紀錄，預報檢視維持不開。
+- **log**：修訂 ADR-0015 §2.6「雲端不開 log」。抓取保留 30 天的執行紀錄，通知的轉送同樣保留 30 天的執行紀錄，預報檢視維持不開。
 
 ### 2.10 歷史資料與切換
 
@@ -188,3 +188,4 @@
 - 部分取代 ADR-0007：外部存取由地端 Dagster job 改為雲端抓取程式，並納入台電。消費端只讀資料庫、不得繞過入庫邊界的規則照舊有效。
 - 在切換完成前，系統照舊由地端抓取；現況以 `docs/reference/` 為準。
 - 實作追蹤：里程碑 M12、[GitHub #588](https://github.com/shiroki9979/shiro-mlops/issues/588)。
+- 2027-01-01：§2.9「log」補上通知的轉送同樣保留 30 天的執行紀錄；原條文只提到抓取。

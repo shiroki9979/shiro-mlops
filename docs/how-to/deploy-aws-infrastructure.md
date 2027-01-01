@@ -1,9 +1,9 @@
 # 如何部署 AWS 基礎設施 (Terraform & IAM OIDC)
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
-負責雲端基礎設施部署的 MLOps / DevOps 工程師可依本指南，以 IAM Identity Center 的短期憑證建立 Terraform 的 bootstrap 層與 S3 遠端 state、首次 apply 預報檢視的靜態託管資源（S3 與 CloudFront）、建立與輪替地端上傳用 access key、設定 CI 使用的 GitHub variables 與 secrets、取得預報檢視的網址並執行雲端 smoke check、套用資料層並寫入氣象署金鑰，最後依序拆除三層。本指南假設讀者已熟悉 AWS 基本概念，也不涵蓋 AWS Organizations 與 IAM Identity Center 的開通、本機快速預測操作與 CD 管線設定。
+負責雲端基礎設施部署的 MLOps / DevOps 工程師可依本指南，以 IAM Identity Center 的短期憑證建立 Terraform 的 bootstrap 層與 S3 遠端 state、首次 apply 預報檢視的靜態託管資源（S3 與 CloudFront）、建立與輪替地端上傳用 access key、設定 CI 使用的 GitHub variables 與 secrets、取得預報檢視的網址並執行雲端 smoke check、套用資料層、寫入氣象署金鑰與 Discord webhook 網址並訂閱 email 通知，最後依序拆除三層。本指南假設讀者已熟悉 AWS 基本概念，也不涵蓋 AWS Organizations 與 IAM Identity Center 的開通、本機快速預測操作與 CD 管線設定。
 
 依 [ADR-0015](../adr/0015-publish-forecast-view-as-static-precomputed-output.md)，雲端公開的只有預報檢視的發布產物；依 [ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，外部資料的雲端抓取與地端資料的備份另成資料層。Terraform 分成三層，結構、state 與各角色的信任與權限見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)：
 
@@ -23,6 +23,7 @@
   - 原始回應 bucket（名稱見輸出 `raw_responses_bucket_name`）：只寫一次，拒絕覆寫與刪除，物件永不過期。
   - 抓取 Lambda（名稱見輸出 `fetch_function_name`）與六個 EventBridge Scheduler 排程：依來源清單定時抓取外部資料寫進 bucket；log 寫在輸出 `fetch_log_group_name` 的 log group，保留 30 天。
   - 氣象署金鑰：SSM 參數 `/shiro-mlops/data/cwa-api-key`，由人寫入，不由 Terraform 建立。
+  - 抓取中斷的通知：每個來源一個 CloudWatch alarm、SNS topic（ARN 見輸出 `notifications_topic_arn`）與轉送到 Discord 的 Lambda；webhook 網址是 SSM 參數 `/shiro-mlops/data/discord-webhook-url`，email 由人訂閱，兩者都不由 Terraform 建立。
   - 各資源的設定與保護見[雲端抓取的資源](../reference/cloud-fetch.md)。
   - 備份 bucket（名稱見輸出 `backups_bucket_name`）：存放地端自產資料的每日備份，拒絕覆寫，只有資料庫的 dump 會過期（設定見 [Terraform state 與部署權責](../reference/terraform-state-and-deployment.md#備份-bucket)）。
 
@@ -335,9 +336,9 @@ make -C ../.. cloud-smoke ARGS="--base-url $(terraform output -raw forecast_view
 
 ### 首次與之後的套用
 
-首次與之後的套用步驟相同。首次套用前資料層的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗，這是預期的結果。首次套用前先依下方「寫入與更換氣象署金鑰」寫入金鑰：套用後排程立刻開始，金鑰不存在時氣象署來源的每次執行都會失敗。
+首次與之後的套用步驟相同。首次套用前資料層的 state 不存在，release PR 的 plan 會顯示建立資料層使用者而失敗，這是預期的結果。首次套用前先依下方「寫入與更換氣象署金鑰」寫入金鑰：套用後排程立刻開始，金鑰不存在時氣象署來源的每次執行都會失敗。webhook 網址也要在套用建立通知的變更之前，先依「寫入與更換 Discord webhook 網址」寫入：alarm 建立後很快就會送出第一則通知，網址不存在時這則通知到不了 Discord。
 
-Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terraform/data/build/fetch.zip`，不需要另外建置（[雲端抓取的資源 §3](../reference/cloud-fetch.md#3-lambda)）。
+Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terraform/data/build/`，不需要另外建置（[雲端抓取的資源 §3](../reference/cloud-fetch.md#3-lambda)）。
 
 1. **從 release PR 的 head 存下 plan**：在本機 checkout release PR 的 head（`dev`），從 repository 根目錄執行。腳本以第 3 節的 `state.s3.tfbackend` 初始化資料層，資料層的 state 存放在 state bucket 的 `data/terraform.tfstate`，不需要搬移 state。有變更時結束碼為 1，stdout 的摘要列出待套用的資源與 output，確認正是預期的那些：
 
@@ -361,6 +362,18 @@ Lambda 的 zip 由 plan 從 `src/` 組出，寫到不進版控的 `infra/terrafo
    aws s3 ls "s3://$(terraform output -raw raw_responses_bucket_name)/" --recursive | tail
    ```
 
+5. **訂閱 email 並確認通知**：首次建立通知的套用之後，依「訂閱 email 通知」訂閱。alarm 建立時還沒有資料，會先進入異常，抓取成功後恢復，因此**每個來源各收到一則異常與一則恢復**，這是預期的結果，不需要處理：Discord 應收到全部，email 從確認訂閱之後開始收。台電在 10 分鐘內、氣象署在一小時內輪到下一次排程，抓取成功後就恢復；之後仍異常的，依[如何處理通知](handle-notifications.md)檢查。
+
+#### AWS 拒絕對齊時鐘的視窗時
+
+alarm 使用對齊時鐘的評估視窗（`evaluation_window`）。套用時 AWS 若以驗證錯誤拒絕它，其他資源已經建立，只缺 alarm。退回預設的滑動視窗：
+
+1. 在修正分支刪除 `infra/terraform/data/notifications.tf` 中 `aws_cloudwatch_metric_alarm.fetch` 的 `evaluation_window` 區塊，以及 `infra/terraform/data/tests/notifications.tftest.hcl` 檢查它的斷言，並更新[雲端抓取的資源 §8](../reference/cloud-fetch.md#8-通知)與[如何處理通知](handle-notifications.md)的預期時間。
+2. 依「緊急修正與回退」推送、套用，再合進 `main`。
+3. 把 AWS 回傳的錯誤與結果記在[營運驗收](https://github.com/shiroki9979/shiro-mlops/issues/625)。
+
+退回後 alarm 在缺資料時會多看更早的時段，通知會晚於門檻，晚多久 AWS 沒有載明，以實測為準。
+
 ### 寫入與更換氣象署金鑰
 
 氣象署的 `CWA_API_KEY` 放在 SSM 參數 `/shiro-mlops/data/cwa-api-key`（SecureString，使用預設的 `aws/ssm` 金鑰），由人以第 2 節的短期憑證寫入，不經 Terraform，值不進 state。區域與 Lambda 相同。以 `read -rs` 讀入，金鑰不回顯，也不留在 shell 歷史：
@@ -383,6 +396,55 @@ unset CWA_API_KEY
   ```
 
 - **金鑰失效時**：氣象署來源每次執行都失敗，log 只記 HTTP 狀態；更換金鑰後下一次排程即恢復。台電來源不讀金鑰，不受影響。
+
+### 寫入與更換 Discord webhook 網址
+
+在 Discord 的伺服器設定 → **整合** → **Webhook** 為接收通知的頻道建立一個 webhook，複製它的網址。網址本身就是憑證，拿到的人都能在該頻道發言，不要貼進 issue、PR 或聊天。它放在 SSM 參數 `/shiro-mlops/data/discord-webhook-url`（SecureString，使用預設的 `aws/ssm` 金鑰），寫入方式與氣象署金鑰相同：
+
+```bash
+read -rs DISCORD_WEBHOOK_URL
+aws ssm put-parameter --region ap-northeast-1 \
+  --name /shiro-mlops/data/discord-webhook-url \
+  --type SecureString \
+  --value "$DISCORD_WEBHOOK_URL"
+unset DISCORD_WEBHOOK_URL
+```
+
+- **更換**：同一個指令加上 `--overwrite`。轉送 Lambda 每次執行時讀取參數，下一則通知就用新網址，不必重新部署或套用資料層。網址外洩時，先在 Discord 刪除舊的 webhook，再寫入新的。
+- **確認送得到**：套用資料層之後，在 `infra/terraform/data/` 送一則測試訊息，Discord 應收到「收到無法辨識的通知，請查看 email。」，已訂閱的 email 收到 `test`：
+
+  ```bash
+  aws sns publish --topic-arn "$(terraform output -raw notifications_topic_arn)" --message test
+  ```
+
+  Discord 沒有收到時，依[如何處理通知](handle-notifications.md#收到-email-而-discord-沒有訊息)檢查。
+
+### 訂閱 email 通知
+
+email 的訂閱由人以指令建立，不經 Terraform，位址因此不進 state，也不進 GitHub；之後的 plan 不會因此有差異。在 `infra/terraform/data/` 執行：
+
+1. **訂閱**：回傳的 `SubscriptionArn` 為 `pending confirmation`：
+
+   ```bash
+   aws sns subscribe --topic-arn "$(terraform output -raw notifications_topic_arn)" \
+     --protocol email --notification-endpoint <email>
+   ```
+
+2. **確認**：AWS 寄出確認信，在 48 小時內點選其中的 **Confirm subscription**；逾期後 AWS 會刪除這筆訂閱，要重新訂閱。沒有確認之前收不到任何通知。
+
+3. **檢查**：這個 email 的 `SubscriptionArn` 應是一個 ARN，而不是 `PendingConfirmation`：
+
+   ```bash
+   aws sns list-subscriptions-by-topic \
+     --topic-arn "$(terraform output -raw notifications_topic_arn)" \
+     --query 'Subscriptions[].[Protocol,Endpoint,SubscriptionArn]' --output table
+   ```
+
+- **取消訂閱**：以上一步查到的 ARN 執行下列指令。每封通知信的頁尾也有取消訂閱的連結，任何拿到信的人都能點，轉寄通知信前先刪掉它：
+
+  ```bash
+  aws sns unsubscribe --subscription-arn <SubscriptionArn>
+  ```
 
 ### 緊急修正與回退
 
@@ -534,6 +596,13 @@ make smoke-check
 
    ```bash
    terraform destroy
+   ```
+
+   排程停止後到 alarm 銷毀之前，可能收到抓取中斷的通知，不需要處理。氣象署金鑰與 Discord webhook 網址的 SSM 參數不由 Terraform 管理，要另外刪除：
+
+   ```bash
+   aws ssm delete-parameters --region ap-northeast-1 \
+     --names /shiro-mlops/data/cwa-api-key /shiro-mlops/data/discord-webhook-url
    ```
 
 ### 拆除主設定

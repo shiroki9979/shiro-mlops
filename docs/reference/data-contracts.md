@@ -583,17 +583,18 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | `has_slot` | 布林 | 物件是否帶 slot（§7.3） |
 | `requires_cwa_api_key` | 布林 | 是否以查詢參數 `Authorization` 送出氣象署金鑰；為真時 `url` 必須在 `https://opendata.cwa.gov.tw/` 且不帶查詢字串 |
 | `redirect_host` | 字串或 `null` | 只用於氣象署 file API：第一個請求回 302 後，只跟隨到這個 HTTPS 主機，且不帶金鑰；其他來源為 `null`，不跟隨轉址 |
+| `notify_after_minutes` | 正整數 | 雲端抓取多久沒有格式正確的新回應就通知，單位為分鐘；必須是 5 的倍數，且不超過 1440（一天）。Terraform 由它產生這個來源的 alarm（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)） |
 
 六個來源：
 
-| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 | 通知門檻 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 | 180 分鐘 |
+| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 | 180 分鐘 |
+| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 | 180 分鐘 |
 
 - **排程只有一個欄位**：每個排程都由 `cron_minute` 組出自己的 cron 運算式，不另存一份：EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`（`infra/terraform/data/fetch.tf`）；之後在地端以 Dagster 排程抓取時，取五欄的 `<cron_minute> * * * *`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
 - **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
@@ -643,7 +644,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 ### 7.6 進入點
 
-- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
+- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。一次執行成功後送一個 CloudWatch 資料點，送不出去時只記警告（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)）。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
 - **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
 
 ---

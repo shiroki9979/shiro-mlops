@@ -1,7 +1,7 @@
 # shiro-mlops
 
 > - Created: 2026-08-23
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Feast, Dagster, MLflow, and LightGBM.
 
@@ -13,7 +13,7 @@ Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Feast,
 - **Forecasting Model**: LightGBM (Recursive multi-step forecasting with dynamic exogenous weather forecasts from CWA)
 - **Serving & API**: FastAPI (Dynamic horizon load predictions)
 - **Monitoring**: per-task monitoring assets check each model's validation metrics against the health thresholds in its task config; feature drift monitoring is not implemented yet ([Rules of ML](docs/explanation/rules-of-ml.md))
-- **Infrastructure**: AWS + Terraform (S3, CloudFront, Lambda, EventBridge Scheduler, IAM OIDC). The cloud serves the precomputed Forecast View, its only public surface (ADR-0015), and in the separately applied data layer fetches the external sources on a schedule into a write-once raw-responses bucket (ADR-0021, [cloud fetch](docs/reference/cloud-fetch.md)); until the M12 cutover the host still fetches and ingests on its own.
+- **Infrastructure**: AWS + Terraform (S3, CloudFront, Lambda, EventBridge Scheduler, CloudWatch alarms, SNS, IAM OIDC). The cloud serves the precomputed Forecast View, its only public surface (ADR-0015), and in the separately applied data layer fetches the external sources on a schedule into a write-once raw-responses bucket and notifies by email and Discord when a source goes silent (ADR-0021, [cloud fetch](docs/reference/cloud-fetch.md), [handling notifications](docs/how-to/handle-notifications.md)); until the M12 cutover the host still fetches and ingests on its own.
 - **Frontend**: `frontend/` pnpm workspace (React 19 + TypeScript + Vite + TanStack): the Forecast View app, the local-only Engineering Console app under `/console/`, and a shared package (ADR-0014)
 
 ---

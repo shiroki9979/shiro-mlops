@@ -1,7 +1,7 @@
 # Terraform state 與部署權責
 
 > - Created: 2026-11-21
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | bootstrap 層 | `infra/terraform/bootstrap/` | state bucket、GitHub OIDC provider、plan 角色、apply 角色及其 policy | 只由人以 IAM Identity Center 的管理員短期憑證在本機 apply；CI 沒有任何角色能修改它 |
 | 主設定 | `infra/terraform/` | 預報檢視的 bucket、CloudFront、網站上傳角色、地端上傳用 IAM 使用者、AWS Budgets | CI 以 apply 角色 apply；需要刪除或替換資源時由人在本機 apply |
-| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色（[雲端抓取的資源](cloud-fetch.md)）；備份 bucket（下方「備份 bucket」） | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
+| 資料層 | `infra/terraform/data/` | 資料層使用者 `shiro-mlops-data-onprem`（輸出 `onprem_user_name`）；雲端抓取的原始回應 bucket、Lambda、排程、log group 與角色，以及抓取中斷的通知：alarm、SNS topic 與轉送到 Discord 的 Lambda（[雲端抓取的資源](cloud-fetch.md)）；備份 bucket（下方「備份 bucket」） | 只由人以管理員短期憑證在本機 apply；release PR 的 plan 在它有未套用的變更時失敗（第 6 節） |
 
 - 主設定不建立 OIDC provider，以 data source `aws_iam_openid_connect_provider` 依 URL `https://token.actions.githubusercontent.com` 引用 bootstrap 層建立的 provider；因此必須先 apply bootstrap 層。
 - Terraform 只管理長期資源；`site/` 與 `published/` 的物件不由 Terraform 管理。
@@ -29,7 +29,7 @@ bootstrap 層的 Deny（第 3 節）依名稱比對資料層的資源，下列�
 | :--- | :--- |
 | 原始回應 bucket | `shiro-mlops-data-raw-responses-<帳號 ID>` |
 | 備份 bucket | `shiro-mlops-data-backups-<帳號 ID>` |
-| 機密參數 | SSM 的 `/shiro-mlops/data/` 路徑下；氣象署金鑰是 `/shiro-mlops/data/cwa-api-key` |
+| 機密參數 | SSM 的 `/shiro-mlops/data/` 路徑下；氣象署金鑰是 `/shiro-mlops/data/cwa-api-key`，Discord webhook 網址是 `/shiro-mlops/data/discord-webhook-url` |
 | IAM 的 user、role 與 policy | `shiro-mlops-data-*`，位於預設的路徑 `/` |
 | Lambda 的 log group | `/aws/lambda/shiro-mlops-data-*` |
 
@@ -146,7 +146,7 @@ job 取得 `id-token: write` 後，其中每個 step 都能自行請求 OIDC tok
 - 「資料層的 Deny」每一項的角色、動作與範圍；plan 角色的 Deny 不涵蓋非備份 bucket 的物件，也不涵蓋 bucket、參數與 log group 設定的讀取。
 - state bucket 開啟 versioning、SSE 與完整的 public access block。
 - 網站上傳角色只能寫 `site/*`；`budget_alert_email` 為 sensitive。
-- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取的資源的斷言見[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取金鑰參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。三層的測試之後，`make infra-check` 再以 `scripts/check_fetch_zip.py` 檢查資料層測試組出的 Lambda zip 的實際項目（[雲端抓取的資源 §8](cloud-fetch.md#8-驗證)）。
+- 資料層使用者名稱為 `shiro-mlops-data-onprem`，並輸出為 `onprem_user_name`；雲端抓取與通知的資源的斷言見[雲端抓取的資源 §9](cloud-fetch.md#9-驗證)。Terraform 測試無法列出設定中的資源，資料層的資源清單（沒有 access key）、bucket 的 `prevent_destroy` 與沒有讀取機密參數的區塊由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認。三層的測試之後，`make infra-check` 再以 `scripts/check_lambda_zip.py` 檢查資料層測試組出的兩份 Lambda zip 的實際項目（[雲端抓取的資源 §9](cloud-fetch.md#9-驗證)）。
 - 備份 bucket 的名稱、不公開、versioning 與加密；bucket policy 拒絕不帶條件標頭的物件建立；只有 dump 的前綴有過期規則；資料層使用者對它只能列出與上傳。
 
 ## 5. Plan 安全檢查
