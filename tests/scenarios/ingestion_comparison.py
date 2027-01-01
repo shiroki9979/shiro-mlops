@@ -14,8 +14,9 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.ingestion_comparison.parallel_period import check_parallel_period
-from shiro_mlops.ingestion_comparison.reading import SchemaMigrationMismatchError, read_only
+from shiro_mlops.ingestion_comparison.reading import SchemaMigrationMismatchError
 from shiro_mlops.ingestion_comparison.tables import (
     ComparisonMode,
     ExpectedDifference,

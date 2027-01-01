@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 
 from sqlalchemy.engine import Connection, Engine
 
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.core.schema_migrations import ROW_FETCH_TIME_COLUMNS
 from shiro_mlops.core.storage_time import half_open_window, to_storage_time
 from shiro_mlops.ingestion_comparison.reading import (
@@ -21,7 +22,6 @@ from shiro_mlops.ingestion_comparison.reading import (
     aligned,
     encoded,
     read_in_key_order,
-    read_only,
     require_same_migrations,
     table_shapes,
 )

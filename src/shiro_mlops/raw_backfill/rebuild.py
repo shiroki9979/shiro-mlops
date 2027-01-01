@@ -5,7 +5,6 @@ for everything that keeps the rows from being imported again as they are.
 """
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -14,7 +13,7 @@ from itertools import groupby
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.engine import Connection, Engine, RowMapping
+from sqlalchemy.engine import Connection, RowMapping
 
 from shiro_mlops import __version__
 from shiro_mlops.core.storage_time import (
@@ -87,22 +86,11 @@ class RebuiltObject:
     still_refetched: bool = False
 
 
-@contextmanager
-def reading(engine: Engine) -> Iterator[Connection]:
-    """A connection that only reads, and sees the rows as they are now until it is closed."""
-    with engine.connect() as conn:
-        if conn.dialect.name == "sqlite":
-            conn.exec_driver_sql("BEGIN")
-        else:
-            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-        yield conn
-
-
 def rebuild_objects(conn: Connection) -> Iterator[RebuiltObject | Problem]:
     """Every object of every source, in source list order, and every problem but a key collision.
 
-    Rows are read a few at a time. Call it on a connection from ``reading``, so that reading twice
-    gives the same.
+    Rows are read a few at a time. Call it on a connection from
+    ``shiro_mlops.core.read_only.read_only``, so that reading twice gives the same.
     """
     for source in load_sources().values():
         yield from _SOURCE_ROWS[source.id](conn, source)

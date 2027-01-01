@@ -11,8 +11,9 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from shiro_mlops.core.database_argument import existing_database_of_argument
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.raw_backfill.audit import Audit, audit_rows
-from shiro_mlops.raw_backfill.rebuild import AuditItem, Problem, reading
+from shiro_mlops.raw_backfill.rebuild import AuditItem, Problem
 from shiro_mlops.raw_backfill.targets import (
     Target,
     TargetError,
@@ -43,7 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         target = _target(options) if options.action == "upload" else None
-        with reading(engine) as conn:
+        with read_only(engine) as conn:
             if target is not None:
                 return _upload(conn, target, options)
             return _report(conn, options)

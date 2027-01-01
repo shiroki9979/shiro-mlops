@@ -12,7 +12,8 @@ import pytest
 from botocore.stub import ANY, Stubber
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.raw_backfill.rebuild import RebuiltObject, reading
+from shiro_mlops.core.read_only import read_only
+from shiro_mlops.raw_backfill.rebuild import RebuiltObject
 from shiro_mlops.raw_backfill.targets import Target, TargetError, directory_target, s3_target
 from shiro_mlops.raw_backfill.upload import (
     AuditNotPassedError,
@@ -36,7 +37,7 @@ LATEST_VERSIONS = 2
 
 
 def _upload(engine: Engine, target: Target, **options: Any) -> UploadReport:
-    with reading(engine) as conn:
+    with read_only(engine) as conn:
         return upload(conn, target, **options)
 
 

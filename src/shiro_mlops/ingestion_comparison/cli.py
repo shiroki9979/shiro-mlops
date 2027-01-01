@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from shiro_mlops.core.database_argument import existing_database_of_argument, shown_database
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.core.storage_time import to_storage_time
 from shiro_mlops.ingestion_comparison.parallel_period import (
     ParallelReport,
@@ -21,7 +22,6 @@ from shiro_mlops.ingestion_comparison.reading import (
     DEFAULT_KEYS_KEPT,
     ListedKeys,
     SchemaMigrationMismatchError,
-    read_only,
     written_value,
 )
 from shiro_mlops.ingestion_comparison.tables import (

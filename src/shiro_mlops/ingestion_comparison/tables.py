@@ -9,6 +9,7 @@ from enum import StrEnum
 from sqlalchemy.engine import Connection, Engine
 
 from shiro_mlops.core.database import CWA_FORECAST_RELEASE_TABLE, CWA_OBSERVATION_BATCH_TABLE
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.core.schema_migrations import ROW_FETCH_TIME_COLUMNS, WHOLE_RESPONSE_TABLES
 from shiro_mlops.core.storage_time import window_before
 from shiro_mlops.ingestion_comparison.reading import (
@@ -23,7 +24,6 @@ from shiro_mlops.ingestion_comparison.reading import (
     aligned,
     encoded,
     read_in_key_order,
-    read_only,
     require_same_migrations,
     table_shapes,
 )

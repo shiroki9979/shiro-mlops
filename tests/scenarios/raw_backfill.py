@@ -11,12 +11,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+import pytest
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
 
 from shiro_mlops import __version__
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.raw_backfill.audit import Audit, audit_rows
-from shiro_mlops.raw_backfill.rebuild import AuditItem, RebuiltObject, reading, rebuild_objects
+from shiro_mlops.raw_backfill.rebuild import AuditItem, RebuiltObject, rebuild_objects
 from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.raw_import.object_sources import LocalDirectory
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
@@ -43,7 +47,7 @@ from tests.scenarios.nullable_payload import WHOLE_RESPONSE_TABLES
 
 def rebuilt(engine: Engine) -> list[RebuiltObject]:
     """Every object, after asserting that no row has a problem."""
-    with reading(engine) as conn:
+    with read_only(engine) as conn:
         items = list(rebuild_objects(conn))
     assert [item for item in items if not isinstance(item, RebuiltObject)] == []
     return [item for item in items if isinstance(item, RebuiltObject)]
@@ -179,6 +183,15 @@ def rebuilt_bytes_are_fixed(engine: Engine) -> None:
     )
 
 
+def the_rows_are_read_on_a_connection_that_refuses_writes(engine: Engine) -> None:
+    ingest_history(engine)
+
+    with pytest.raises(DBAPIError, match="read-?only"), read_only(engine) as conn:
+        conn.execute(text("DELETE FROM raw_taipower_supply_demand_snapshot"))
+
+    assert len(stored_rows(engine, "raw_taipower_supply_demand_snapshot")) == 2
+
+
 def rebuilding_twice_gives_the_same_objects(engine: Engine) -> None:
     ingest_history(engine)
 
@@ -310,7 +323,7 @@ def _problem_rows(engine: Engine) -> set[tuple[str, AuditItem, str]]:
 
 
 def _audited(engine: Engine) -> Audit:
-    with reading(engine) as conn:
+    with read_only(engine) as conn:
         return audit_rows(conn)
 
 
@@ -323,6 +336,7 @@ SCENARIOS: dict[str, Callable[[Engine], None]] = {
         units_are_fetched_when_the_first_unit_row_was_stored,
         cwa_objects_keep_the_original_fetch_time_in_their_metadata,
         rebuilt_bytes_are_fixed,
+        the_rows_are_read_on_a_connection_that_refuses_writes,
         rebuilding_twice_gives_the_same_objects,
         a_sound_history_passes_its_audit,
         each_kind_of_broken_row_is_found_and_nothing_else,
