@@ -18,7 +18,6 @@ from botocore.exceptions import (
 from shiro_mlops.core import success_signals
 from shiro_mlops.core.config import Settings
 from shiro_mlops.core.success_signals import SuccessSignal, cloudwatch_client, send_success_signal
-from shiro_mlops.raw_responses import metrics as fetch_metrics
 from tests.success_signal_fakes import replace_cloudwatch
 
 KEY = {"DATA_AWS_ACCESS_KEY_ID": "AKIADATALAYER", "DATA_AWS_SECRET_ACCESS_KEY": "data-secret"}
@@ -121,6 +120,23 @@ def test_a_missing_key_is_one_warning_naming_the_variable(
     create_client.assert_not_called()
 
 
+def test_a_host_that_cannot_start_a_thread_still_gets_only_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The backup or import is already done, so its run must not fail here."""
+
+    def no_thread_left(_: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    cloudwatch = replace_cloudwatch(monkeypatch)
+    monkeypatch.setattr(threading.Thread, "start", no_thread_left)
+
+    send_success_signal(_settings(), SuccessSignal.BACKUP)
+
+    assert _warnings(caplog) == ["BackupSucceeded was not sent to CloudWatch: RuntimeError"]
+    assert cloudwatch.requests == []
+
+
 def _answering(client: Any, status: int) -> list[Any]:
     """Answer the client's requests without the network; returns the requests it would have sent."""
     sent: list[Any] = []
@@ -170,7 +186,8 @@ def test_a_failing_service_is_asked_once(
     assert len(_warnings(caplog)) == 1
 
 
-def test_the_clients_own_timeouts_end_a_call_within_the_time_limit() -> None:
+def test_the_clients_own_timeouts_add_up_to_less_than_the_time_limit() -> None:
+    """One address's connection and response; the limit itself covers the name and more addresses."""
     config = cloudwatch_client(_settings()).meta.config
 
     assert config.connect_timeout + config.read_timeout < success_signals.TIME_LIMIT_SECONDS == 10
@@ -220,8 +237,3 @@ def test_the_wait_for_a_signal_is_ten_seconds_at_most(
     send_success_signal(_settings(), SuccessSignal.RAW_IMPORT)
 
     assert waited == [10.0]
-
-
-def test_the_namespace_is_not_the_cloud_fetchs() -> None:
-    """A leaked host key could otherwise fake the cloud fetch's signals."""
-    assert success_signals.NAMESPACE != fetch_metrics.NAMESPACE

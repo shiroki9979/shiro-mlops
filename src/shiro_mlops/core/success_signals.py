@@ -37,7 +37,8 @@ def send_success_signal(
 ) -> None:
     """Send one data point, dated by CloudWatch on receipt; do nothing where the switch is off.
 
-    Never raises: what succeeded stays a success, so a signal that cannot be sent is one warning.
+    Never raises: what succeeded stays a success, so a signal that cannot be sent is one warning,
+    even on a host that cannot start another thread.
     It returns within ``time_limit_seconds``; a call still running then is left behind and may
     yet arrive.
     """
@@ -56,8 +57,11 @@ def send_success_signal(
     # WHY-NOT(Thread): the client's timeouts alone do not bound the call. They cover neither
     # resolving the name nor more than one address, each of which may wait again.
     sending = Thread(target=send, name=f"send-{signal.value}", daemon=True)
-    sending.start()
-    sending.join(time_limit_seconds)
+    try:
+        sending.start()
+        sending.join(time_limit_seconds)
+    except Exception as error:
+        failures.append(error)
     if sending.is_alive():
         logger.warning(
             "%s was not sent to CloudWatch within %g seconds", signal.value, time_limit_seconds
@@ -72,8 +76,9 @@ def cloudwatch_client(settings: "Settings") -> Any:
     A retry's backoff can follow a server-sent wait of several seconds, and the next import or
     backup sends a signal of its own.
     """
-    # WHY-NOT(boto3): imported here, not at the top; data_layer_s3 loads it too. The raw-response
-    # import loads this module, and a stack that sends no signals never needs the AWS SDK.
+    # WHY-NOT(boto3): imported here, not at the top, as is data_layer_s3, which loads it. The
+    # importer loads this module and must itself load without the AWS SDK
+    # (tests/unit/test_raw_import_boundary.py).
     import boto3
     from botocore.config import Config
 
