@@ -1,7 +1,7 @@
 # 如何更新地端主機的部署
 
 > - Created: 2026-12-01
-> - Last Updated: 2026-12-02
+> - Last Updated: 2027-01-01
 
 平台維護者可依本指南把主機的主要 checkout 轉為部署專用，之後以 `make host-update` 把它移到發布分支 `main` 的最新 commit，或退回較早的發布。決策與理由見 [ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)；每次執行寫入的紀錄見 [資料契約 §3.5](../reference/data-contracts.md#35-工作樹更新紀錄-worktree_update)。啟動整個 Stack 的步驟見 [如何在全地端運行完整 MLOps 容器化環境](run-full-local-stack.md)。
 
@@ -82,7 +82,11 @@ make host-update
 - **其他變更**：等執行中的 Dagster run 結束，並等到停機不會跨過一次台電快照擷取（每 10 分鐘一次）的時段，再停 API 與 Dagster、fast-forward、以 `docker compose up -d --build` 重建並啟動，最後在 Dagster 容器內執行 smoke check。輸出為 `succeeded: <舊 sha> -> <新 sha> (full)`。
 - **已在最新的發布**：什麼都不動，輸出 `up_to_date`。指令可以重複執行。
 
-等待的上限預設 30 分鐘（`ARGS="--run-wait-timeout <秒>"`），停機的預估預設 5 分鐘（`ARGS="--downtime-budget <秒>"`）。超過上限時指令中止、工作樹不動，輸出 `aborted` 與原因；稍後重新執行即可。停機預估超過兩次擷取的間隔時直接中止。
+上一次完整更新失敗、之後還沒有一次完整更新成功時，不論變更範圍都走完整更新；已在最新的發布時也會重啟服務並執行 smoke check（見第 4 節）。
+
+同一時間只能有一次更新。另一次還在執行時，指令立刻拒絕並印出 `Refused: another host update is running`，什麼都不動、也不寫紀錄；等那一次結束再執行。模組本身的結束碼為 `3`，經 `make` 執行時一律顯示為 `2`，以訊息區分。
+
+等待的上限預設 30 分鐘（`ARGS="--run-wait-timeout <秒>"`），停機的預估預設 5 分鐘（`ARGS="--downtime-budget <秒>"`）。超過上限時指令中止、工作樹不動，輸出 `aborted` 與原因；稍後重新執行即可。查不到執行中的 run 時（例如 Dagster 停著或沒有回應）也會中止，確認沒有要保留的 run 後加上 `--force`；上一次完整更新失敗而還沒解決時的例外見第 4 節。停機預估超過兩次擷取的間隔時直接中止。
 
 必須立刻更新時（例如止損），加上強制選項，不等 run 結束也不避開擷取：
 
@@ -96,16 +100,32 @@ make host-update ARGS="--force"
 
 ---
 
-## 4. smoke check 失敗時
+## 4. 完整更新失敗時
 
-完整更新後的 smoke check 失敗時，指令輸出 `failed`，工作樹留在新的 commit，不自動退回。輸出的第二行印出更新前的 commit：
+完整更新的重建、啟動或 smoke check 失敗時，指令輸出 `failed`，工作樹留在新的 commit，不自動退回。輸出的第二行印出更新前的 commit：
 
 ```text
 failed: <舊 sha> -> <新 sha> (full)
 smoke check failed; to move back, run the update with --to <舊 sha>
 ```
 
-先修正並發布新的 commit，再執行 `make host-update` 往前更新。必須先退回時，見第 5 節。
+依失敗的原因處理：
+
+- **原因在程式**：先修正並發布新的 commit，再執行 `make host-update` 往前更新。必須先退回時，見第 5 節。
+- **原因在主機或外部服務，且已排除**：重新執行 `make host-update`。工作樹已在最新的發布時不移動，只等待適合停機的時段、重建並啟動服務、執行 smoke check；成功時輸出 `succeeded: <sha> -> <sha> (full)`。失敗的那次帶有 `--to <sha>` 時，重新執行要帶同一個 `--to <sha>`；不帶時目標是 `origin/main` 的最新 commit，也就是剛退離的發布。
+
+重建或啟動失敗後 Dagster 可能還停著。此時 Dagster 拒絕連線視為沒有執行中的 run，重新執行只避開快照擷取，不必加 `--force`。Dagster 逾時、中斷連線或回傳錯誤時仍會中止，因為可能還有 run 在執行；確認可以中斷它們後加上 `--force`。
+
+連續失敗時，第二行不含退回用的 sha，因為更新前的 commit 本身也沒有通過。退回用的 sha 是最新一筆 `succeeded` 紀錄的 `to_commit`：
+
+```bash
+docker exec shiro_postgres psql -U postgres -d shiro_timeseries -c \
+  "SELECT to_commit FROM worktree_update WHERE outcome = 'succeeded' ORDER BY id DESC LIMIT 1;"
+```
+
+沒有任何 `succeeded` 紀錄時，改用最早一筆 `failed` 紀錄的 `from_commit`。
+
+在一次完整更新成功之前，每次更新都會停機，只改 `serving/` 的發布也一樣。
 
 ---
 
@@ -119,7 +139,7 @@ make host-update ARGS="--to <sha>"
 
 - `<sha>` 必須是 `origin/main` 的祖先，否則中止。主要 checkout 上有不在 `origin/main` 的 commit 時，不論有沒有 `--to` 都中止，不丟掉那些 commit。
 - 退回會丟掉 schema 遷移時中止：資料庫已經記下新版的遷移，舊版程式會拒絕啟動（[ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)）。含 schema 遷移的發布只能往前修。
-- 退回同樣依變更的範圍選擇做法：只差在 `serving/` 時不停服務，其他情況走完整更新。
+- 退回同樣依變更的範圍選擇做法：只差在 `serving/` 時不停服務，其他情況走完整更新；上一次完整更新失敗而還沒解決時，一律走完整更新（見第 4 節）。
 - 退回後主要 checkout 仍在 `main`，只是落後 `origin/main`；`make smoke-check` 的 `host behind release` 判 `WARNING`，直到下一次往前更新。
 
 ---
@@ -160,7 +180,7 @@ make host-update ARGS="--to <sha>"
    gh pr create --base main --title "<止損說明>" --body "<原因>"
    ```
 
-4. 在主機的主要 checkout 更新。只改了 `serving/` 時不停服務：
+4. 在主機的主要 checkout 更新。只改了 `serving/` 時不停服務，除非上一次完整更新失敗而還沒解決（見第 4 節）：
 
    ```bash
    make host-update

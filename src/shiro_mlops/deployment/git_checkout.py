@@ -33,13 +33,15 @@ class GitCheckout:
     def is_linked_worktree(self) -> bool:
         """True in a linked worktree: its git dir is not the repository's common git dir."""
         git_dir = self._git("rev-parse", "--path-format=absolute", "--git-dir")
-        common_dir = self._git("rev-parse", "--path-format=absolute", "--git-common-dir")
-        return Path(git_dir).resolve() != Path(common_dir).resolve()
+        return Path(git_dir).resolve() != self.common_dir()
 
     def main_checkout(self) -> GitCheckout:
         """The repository's main checkout, wherever this checkout is."""
-        common_dir = self._git("rev-parse", "--path-format=absolute", "--git-common-dir")
-        return GitCheckout(Path(common_dir).resolve().parent)
+        return GitCheckout(self.common_dir().parent)
+
+    def common_dir(self) -> Path:
+        """The git directory every working tree of the repository shares."""
+        return Path(self._git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
 
     def head(self) -> str:
         return self._git("rev-parse", "HEAD")
