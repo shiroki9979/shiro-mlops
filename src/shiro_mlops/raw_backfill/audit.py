@@ -15,7 +15,11 @@ from shiro_mlops.raw_backfill.rebuild import AuditItem, Problem, RebuiltObject, 
 from shiro_mlops.raw_responses.sources import load_sources
 
 _EVERY_OBJECT = (AuditItem.KEY_COLLISION, AuditItem.UNUSABLE_PAYLOAD, AuditItem.UNUSABLE_TIME)
-_FORECAST_ROWS = (AuditItem.FORECAST_ROW_WITHOUT_RELEASE, AuditItem.FORECAST_ROW_ADDED_LATER)
+_FORECAST_ROWS = (
+    AuditItem.FORECAST_ROW_WITHOUT_RELEASE,
+    AuditItem.FORECAST_ROW_FROM_EARLIER_RESPONSE,
+    AuditItem.FORECAST_ROW_ADDED_LATER,
+)
 CHECKS: Mapping[str, tuple[AuditItem, ...]] = {
     "taipower_supply_demand": _EVERY_OBJECT,
     "taipower_regional_supply_demand": (
@@ -26,6 +30,7 @@ CHECKS: Mapping[str, tuple[AuditItem, ...]] = {
     "taipower_unit_generation": (
         *_EVERY_OBJECT,
         AuditItem.UNIT_ROW_FROM_EARLIER_RESPONSE,
+        AuditItem.UNIT_ROW_ADDED_LATER,
         AuditItem.UNIT_SLOT_WITHOUT_HEADER,
     ),
     "cwa_observation": (*_EVERY_OBJECT, AuditItem.OBSERVATION_WITHOUT_BATCH),

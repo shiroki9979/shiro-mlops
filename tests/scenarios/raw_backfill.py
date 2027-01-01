@@ -16,7 +16,7 @@ from sqlalchemy.engine import Engine
 from shiro_mlops import __version__
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.raw_backfill.audit import Audit, audit_rows
-from shiro_mlops.raw_backfill.rebuild import RebuiltObject, reading, rebuild_objects
+from shiro_mlops.raw_backfill.rebuild import AuditItem, RebuiltObject, reading, rebuild_objects
 from shiro_mlops.raw_import.importer import import_raw_responses
 from shiro_mlops.raw_import.object_sources import LocalDirectory
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
@@ -125,9 +125,6 @@ def units_are_fetched_when_the_first_unit_row_was_stored(engine: Engine) -> None
     ingest(engine, units(T0 + timedelta(minutes=2), {"A": "11", "B": "21"}), slot=slot)
     execute(
         engine,
-        "UPDATE raw_taipower_unit_generation_snapshot SET source_time = observed_at",
-        "UPDATE raw_taipower_unit_generation_snapshot "
-        "SET created_at = '2026-12-20 01:00:07+00:00' WHERE unit_name = 'A'",
         "UPDATE raw_taipower_unit_generation_batch SET created_at = '2026-12-24 03:00:00+00:00'",
     )
 
@@ -222,6 +219,96 @@ def each_kind_of_broken_row_is_found_and_nothing_else(engine: Engine) -> None:
         assert audit.problems[0].row == broken.row, name
 
 
+def rows_the_last_response_lacked_are_found(engine: Engine) -> None:
+    """The object holds only the last response, whichever response was written last."""
+    later = T0 + timedelta(minutes=2)
+    both, one = {"63000000": "20", "66000000": "22"}, {"63000000": "20"}
+    unit = "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=B"
+    township = (
+        "F-D0047-089 issued_at=2026-12-20T05:00:00+08:00"
+        " source_updated_at=2026-12-20T05:00:00+08:00 valid_from=2026-12-20T12:00:00+08:00"
+        " valid_to=2026-12-20T12:00:00+08:00 geocode=66000000"
+    )
+    first = (units(T0, {"A": "10", "B": "20"}), forecasts(T0, both))
+    last = (units(later, {"A": "10"}, measured=T0), forecasts(later, one))
+    for responses in ((*first, *last), (*last, *first)):
+        empty_ingestion_tables(engine)
+        ingest(engine, *responses)
+
+        assert _problem_rows(engine) == {
+            (UNITS, AuditItem.UNIT_ROW_FROM_EARLIER_RESPONSE, unit),
+            (FORECAST_089, AuditItem.FORECAST_ROW_FROM_EARLIER_RESPONSE, township),
+        }
+
+
+def a_township_a_release_says_it_lacks_is_found_without_fetch_times(engine: Engine) -> None:
+    """Rows stored before migration 0013 have none, and their release still names the township."""
+    ingest(engine, forecasts(T0, {"63000000": "20", "66000000": "22"}))
+    ingest(engine, forecasts(T0 + timedelta(hours=1), {"63000000": "20"}))
+    execute(engine, "UPDATE raw_cwa_township_forecast SET fetched_at = NULL")
+
+    [(source_id, item, row)] = _problem_rows(engine)
+
+    assert (source_id, item) == (FORECAST_089, AuditItem.FORECAST_ROW_FROM_EARLIER_RESPONSE)
+    assert row.endswith("geocode=66000000")
+
+
+def a_unit_not_in_the_first_response_with_a_fetch_time_is_found(engine: Engine) -> None:
+    """Migration 0013 came between the two responses, so only what the last one held has a time."""
+    ingest(engine, units(T0, {"A": "10", "B": "20"}))
+    execute(
+        engine,
+        "UPDATE raw_taipower_unit_generation_snapshot SET fetched_at = NULL",
+        "UPDATE raw_taipower_unit_generation_batch SET fetched_at = NULL",
+    )
+    ingest(engine, units(T0 + timedelta(minutes=2), {"A": "10"}, measured=T0))
+
+    [(_, item, row)] = _problem_rows(engine)
+
+    assert item is AuditItem.UNIT_ROW_FROM_EARLIER_RESPONSE
+    assert row.endswith("unit_name=B")
+
+
+def a_unit_first_in_a_later_response_of_its_slot_is_found(engine: Engine) -> None:
+    """Rebuilt, it would be known from the slot's first response on."""
+    ingest(engine, units(T0, {"A": "10"}))
+    ingest(engine, units(T0 + timedelta(minutes=2), {"A": "10", "B": "20"}, measured=T0))
+
+    assert _problem_rows(engine) == {
+        (
+            UNITS,
+            AuditItem.UNIT_ROW_ADDED_LATER,
+            "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=B",
+        )
+    }
+
+
+def rows_every_response_held_are_no_problem(engine: Engine) -> None:
+    """Fetched again with the same and with other values, in and out of order, with and without
+    the fetch times migration 0013 added."""
+    minutes = [timedelta(minutes=late) for late in (2, 0, 4, 4)]
+    for late in minutes:
+        ingest(
+            engine,
+            units(T0 + late, {"A": "10", "B": "20"}, measured=T0),
+            forecasts(T0 + late, {"63000000": "20", "66000000": "22"}),
+        )
+    ingest(engine, forecasts(T0 + timedelta(hours=1), {"63000000": "20", "66000000": "-99"}))
+    assert _problem_rows(engine) == set()
+
+    execute(
+        engine,
+        "UPDATE raw_cwa_township_forecast SET fetched_at = NULL",
+        "UPDATE raw_taipower_unit_generation_snapshot SET fetched_at = NULL",
+        "UPDATE raw_taipower_unit_generation_batch SET fetched_at = NULL",
+    )
+    assert _problem_rows(engine) == set()
+
+
+def _problem_rows(engine: Engine) -> set[tuple[str, AuditItem, str]]:
+    return {(found.source_id, found.item, found.row) for found in _audited(engine).problems}
+
+
 def _audited(engine: Engine) -> Audit:
     with reading(engine) as conn:
         return audit_rows(conn)
@@ -239,5 +326,10 @@ SCENARIOS: dict[str, Callable[[Engine], None]] = {
         rebuilding_twice_gives_the_same_objects,
         a_sound_history_passes_its_audit,
         each_kind_of_broken_row_is_found_and_nothing_else,
+        rows_the_last_response_lacked_are_found,
+        a_township_a_release_says_it_lacks_is_found_without_fetch_times,
+        a_unit_not_in_the_first_response_with_a_fetch_time_is_found,
+        a_unit_first_in_a_later_response_of_its_slot_is_found,
+        rows_every_response_held_are_no_problem,
     )
 }

@@ -56,9 +56,11 @@ class AuditItem(StrEnum):
     REGIONAL_SLOT_MIXED_CREATED_AT = "regional_slot_mixed_created_at"
     REGIONAL_SLOT_MIXED_SOURCE_TIME = "regional_slot_mixed_source_time"
     UNIT_ROW_FROM_EARLIER_RESPONSE = "unit_row_from_earlier_response"
+    UNIT_ROW_ADDED_LATER = "unit_row_added_later"
     UNIT_SLOT_WITHOUT_HEADER = "unit_slot_without_header"
     OBSERVATION_WITHOUT_BATCH = "observation_without_batch"
     FORECAST_ROW_WITHOUT_RELEASE = "forecast_row_without_release"
+    FORECAST_ROW_FROM_EARLIER_RESPONSE = "forecast_row_from_earlier_response"
     FORECAST_ROW_ADDED_LATER = "forecast_row_added_later"
 
 
@@ -182,71 +184,78 @@ def _regional_supply_demand(conn: Connection, source: Source) -> Iterator[Rebuil
 
 
 def _unit_generation(conn: Connection, source: Source) -> Iterator[RebuiltObject | Problem]:
-    slots = _unit_slots(conn)
+    first_created = _first_created_of_unit_slots(conn)
     for row in _rows(
         conn,
         "SELECT observed_at, CAST(raw_payload AS TEXT) AS payload "
         "FROM raw_taipower_unit_generation_batch ORDER BY observed_at",
     ):
         observed_at = _instant(row, "observed_at")
-        slot = slots.pop(observed_at, None)
-        if slot is not None and slot.first_source_time < slot.last_source_time:
-            yield from _units_of_earlier_responses(conn, source, observed_at, slot)
         yield _StoredResponse(
             source=source,
             row=_at("observed_at", observed_at),
-            created_at=None if slot is None else slot.first_created_at,
+            created_at=first_created.pop(observed_at, None),
             content=partial(json_content, row["payload"]),
             slot=observed_at,
         ).rebuilt()
-    for observed_at in slots:
+    for observed_at in first_created:
         row_key = _at("observed_at", observed_at)
         yield Problem(AuditItem.UNIT_SLOT_WITHOUT_HEADER, source.id, row_key)
+    yield from _misplaced_unit_rows(conn, source)
 
 
-@dataclass(frozen=True)
-class _UnitSlot:
-    """The unit rows of one slot; no first ``created_at`` when any of them lacks one."""
+def _first_created_of_unit_slots(conn: Connection) -> dict[datetime, datetime | None]:
+    """Each slot's earliest ``created_at``, or ``None`` when any of its unit rows lacks one.
 
-    first_created_at: datetime | None
-    first_source_time: datetime
-    last_source_time: datetime
-
-
-def _unit_slots(conn: Connection) -> dict[datetime, _UnitSlot]:
-    """Read in one pass: the table holds a few hundred rows a slot."""
+    Read in one pass: the table holds a few hundred rows a slot.
+    """
     return {
-        _instant(row, "observed_at"): _UnitSlot(
-            _instant_or_none(row["created_at"]),
-            _instant(row, "first_source_time"),
-            _instant(row, "last_source_time"),
-        )
+        _instant(row, "observed_at"): _instant_or_none(row["created_at"])
         for row in _rows(
             conn,
-            "SELECT observed_at, MIN(source_time) AS first_source_time, "
-            "MAX(source_time) AS last_source_time, "
+            "SELECT observed_at, "
             "CASE WHEN COUNT(created_at) = COUNT(*) THEN MIN(created_at) END AS created_at "
             "FROM raw_taipower_unit_generation_snapshot GROUP BY observed_at ORDER BY observed_at",
         )
     }
 
 
-def _units_of_earlier_responses(
-    conn: Connection, source: Source, observed_at: datetime, slot: _UnitSlot
-) -> Iterator[Problem]:
-    """The header holds the slot's last response, which these rows are not in."""
+def _misplaced_unit_rows(conn: Connection, source: Source) -> Iterator[Problem]:
+    """Unit rows the slot's one object does not give back as they are.
+
+    The header holds the response fetched last, and every write stamps each row of its response
+    with the fetch time the header gets. A row with an earlier one, or with none beside a header
+    that has one, is therefore not in that response. Where neither has a fetch time (stored before
+    migration 0013) only the source time can tell.
+    """
     for row in _rows(
         conn,
-        "SELECT unit_type, unit_name FROM raw_taipower_unit_generation_snapshot "
-        "WHERE observed_at = :observed_at AND source_time < :last_source_time "
-        "ORDER BY unit_type, unit_name",
-        observed_at=observed_at,
-        last_source_time=slot.last_source_time,
+        f"""
+        SELECT observed_at, unit_type, unit_name, item FROM (
+            SELECT unit.observed_at, unit.unit_type, unit.unit_name, CASE
+                WHEN unit.source_time < slot.last_source_time
+                    OR unit.fetched_at < header.fetched_at
+                    OR (unit.fetched_at IS NULL AND header.fetched_at IS NOT NULL)
+                    THEN '{AuditItem.UNIT_ROW_FROM_EARLIER_RESPONSE}'
+                WHEN unit.created_at > slot.first_created_at
+                    THEN '{AuditItem.UNIT_ROW_ADDED_LATER}'
+                END AS item
+            FROM raw_taipower_unit_generation_snapshot AS unit
+            JOIN raw_taipower_unit_generation_batch AS header
+                ON header.observed_at = unit.observed_at
+            JOIN (
+                SELECT observed_at, MAX(source_time) AS last_source_time,
+                    MIN(created_at) AS first_created_at
+                FROM raw_taipower_unit_generation_snapshot GROUP BY observed_at
+            ) AS slot ON slot.observed_at = unit.observed_at
+        ) AS judged
+        WHERE item IS NOT NULL ORDER BY observed_at, unit_type, unit_name
+        """,
     ):
         yield Problem(
-            AuditItem.UNIT_ROW_FROM_EARLIER_RESPONSE,
+            AuditItem(row["item"]),
             source.id,
-            f"{_at('observed_at', observed_at)} unit_type={row['unit_type']} "
+            f"{_at('observed_at', _instant(row, 'observed_at'))} unit_type={row['unit_type']} "
             f"unit_name={row['unit_name']}",
         )
 
@@ -305,24 +314,40 @@ def _forecasts(conn: Connection, source: Source) -> Iterator[RebuiltObject | Pro
 def _misplaced_township_rows(
     conn: Connection, source: Source, dataset_id: str | None
 ) -> Iterator[Problem]:
+    """Township rows their version's one object does not give back as they are.
+
+    As with units, a row fetched before its release is not in the response the release holds. Rows
+    stored before migration 0013 have no fetch time and a release always has one, so for them only
+    the townships the release says it lacks can tell.
+    """
     for row in _rows(
         conn,
-        "SELECT township.dataset_id, township.issued_at, township.source_updated_at, "
-        "township.valid_from, township.valid_to, township.geocode, "
-        "release.dataset_id AS release_dataset_id "
-        "FROM raw_cwa_township_forecast AS township LEFT JOIN raw_cwa_forecast_release AS release "
-        "ON release.dataset_id = township.dataset_id AND release.issued_at = township.issued_at "
-        "AND release.source_updated_at = township.source_updated_at "
-        "WHERE township.dataset_id = :dataset_id AND (release.dataset_id IS NULL "
-        "OR township.created_at IS NULL OR township.created_at > release.created_at) "
-        "ORDER BY township.issued_at, township.source_updated_at, township.valid_from, "
-        "township.valid_to, township.geocode",
+        f"""
+        SELECT dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode, item FROM (
+            SELECT township.dataset_id, township.issued_at, township.source_updated_at,
+                township.valid_from, township.valid_to, township.geocode, CASE
+                WHEN release.dataset_id IS NULL
+                    THEN '{AuditItem.FORECAST_ROW_WITHOUT_RELEASE}'
+                WHEN township.fetched_at < release.fetched_at
+                    OR CAST(release.missing_geocodes AS TEXT) LIKE '%"' || township.geocode || '"%'
+                    THEN '{AuditItem.FORECAST_ROW_FROM_EARLIER_RESPONSE}'
+                WHEN township.created_at IS NULL OR township.created_at > release.created_at
+                    THEN '{AuditItem.FORECAST_ROW_ADDED_LATER}'
+                END AS item
+            FROM raw_cwa_township_forecast AS township
+            LEFT JOIN raw_cwa_forecast_release AS release
+                ON release.dataset_id = township.dataset_id
+                AND release.issued_at = township.issued_at
+                AND release.source_updated_at = township.source_updated_at
+            WHERE township.dataset_id = :dataset_id
+        ) AS judged
+        WHERE item IS NOT NULL
+        ORDER BY issued_at, source_updated_at, valid_from, valid_to, geocode
+        """,
         dataset_id=dataset_id,
     ):
         yield Problem(
-            AuditItem.FORECAST_ROW_WITHOUT_RELEASE
-            if row["release_dataset_id"] is None
-            else AuditItem.FORECAST_ROW_ADDED_LATER,
+            AuditItem(row["item"]),
             source.id,
             f"{_version(row)} {_at('valid_from', _instant(row, 'valid_from'))} "
             f"{_at('valid_to', _instant(row, 'valid_to'))} geocode={row['geocode']}",
