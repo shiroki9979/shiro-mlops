@@ -28,6 +28,7 @@ _REQUIRED_FIELDS = frozenset(
         "code-version",
     }
 )
+_OPTIONAL_FIELDS = frozenset({"slot", "original-fetched-at"})
 
 
 class FormatCheck(StrEnum):
@@ -55,7 +56,11 @@ class Provenance:
 
 @dataclass(frozen=True)
 class ObjectMetadata:
-    """What every object says about itself; S3 user metadata and the local sidecar alike."""
+    """What every object says about itself; S3 user metadata and the local sidecar alike.
+
+    ``original_fetched_at`` is only on backfilled CWA objects: the ``fetched_at`` their database
+    row held, which the import does not use.
+    """
 
     source: str
     fetched_at: datetime
@@ -65,11 +70,14 @@ class ObjectMetadata:
     format_check: FormatCheck
     origin: Origin
     code_version: str
+    original_fetched_at: datetime | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "fetched_at", _as_utc(self.fetched_at))
         if self.slot is not None:
             object.__setattr__(self, "slot", _as_utc(self.slot))
+        if self.original_fetched_at is not None:
+            object.__setattr__(self, "original_fetched_at", _as_utc(self.original_fetched_at))
         for name in ("source", "source_url", "code_version"):
             value = getattr(self, name)
             if not value or not value.isascii() or not value.isprintable():
@@ -78,7 +86,7 @@ class ObjectMetadata:
             raise ValueError("metadata content_sha256 must be 64 lowercase hex digits")
 
     def to_mapping(self) -> dict[str, str]:
-        """Encode as string pairs that fit S3 user metadata; ``slot`` only when there is one."""
+        """Encode as string pairs that fit S3 user metadata; optional fields only when present."""
         mapping = {
             "schema-version": str(SCHEMA_VERSION),
             "source": self.source,
@@ -91,6 +99,8 @@ class ObjectMetadata:
         }
         if self.slot is not None:
             mapping["slot"] = self.slot.strftime(_SLOT_FORMAT)
+        if self.original_fetched_at is not None:
+            mapping["original-fetched-at"] = self.original_fetched_at.strftime(_FETCHED_AT_FORMAT)
         return mapping
 
     @classmethod
@@ -98,12 +108,13 @@ class ObjectMetadata:
         """Decode what ``to_mapping`` wrote; unknown versions, fields or values are rejected."""
         fields = set(mapping)
         missing = sorted(_REQUIRED_FIELDS - fields)
-        unexpected = sorted(fields - _REQUIRED_FIELDS - {"slot"})
+        unexpected = sorted(fields - _REQUIRED_FIELDS - _OPTIONAL_FIELDS)
         if missing or unexpected:
             raise ValueError(f"metadata fields missing {missing}, unexpected {unexpected}")
         if mapping["schema-version"] != str(SCHEMA_VERSION):
             raise ValueError(f"unsupported metadata schema-version {mapping['schema-version']!r}")
         slot = mapping.get("slot")
+        original = mapping.get("original-fetched-at")
         return cls(
             source=mapping["source"],
             fetched_at=_parse_utc(mapping["fetched-at"], _FETCHED_AT_FORMAT),
@@ -113,6 +124,9 @@ class ObjectMetadata:
             format_check=FormatCheck(mapping["format-check"]),
             origin=Origin(mapping["origin"]),
             code_version=mapping["code-version"],
+            original_fetched_at=(
+                None if original is None else _parse_utc(original, _FETCHED_AT_FORMAT)
+            ),
         )
 
 
