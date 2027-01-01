@@ -3,24 +3,22 @@
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.engine import Engine
 
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import (
     TaipowerRegionalSupplyDemandSnapshot,
 )
-from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
-from shiro_mlops.service.data_explorer.power import (
-    NationalSupplyDemandReader,
-    RegionalSupplyDemandReader,
-    UnitGenerationReader,
+from shiro_mlops.service.data_explorer.datasets import (
+    NATIONAL_SUPPLY_DEMAND,
+    REGIONAL_SUPPLY_DEMAND,
+    UNIT_GENERATION,
 )
+from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
 from tests.helpers import (
-    TAIWAN,
+    DatasetLister,
     rfc3339,
     supply_demand_snapshot,
-    unit_generation_snapshots,
+    unit_generation_batch,
 )
 from tests.scenarios.data_explorer_power import (
     assert_national_reader_pages,
@@ -29,17 +27,21 @@ from tests.scenarios.data_explorer_power import (
 )
 
 
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    """Missing slots stop at "now", so a fixed clock keeps the window's slots in the past."""
+    monkeypatch.setattr("shiro_mlops.service.data_explorer.dataset_query.now_taiwan", lambda: now)
+
+
 def test_national_reader_converts_mw_and_preserves_nullable_fields(
-    test_repo: TimeSeriesRepository,
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """全台供需 reader 必須以 MW 為主顯示，並保留契約允許的空值與萬瓩欄位。"""
-    observed = datetime.now(TAIWAN).replace(tzinfo=None, minute=30, second=0, microsecond=0)
-    test_repo.upsert_supply_demand_snapshot(
-        supply_demand_snapshot(observed - timedelta(minutes=20))
-    )
-    test_repo.upsert_supply_demand_snapshot(supply_demand_snapshot(observed))
+    observed = datetime(2026, 9, 5, 17, 30)
+    _freeze_clock(monkeypatch, observed + timedelta(hours=1))
+    test_repo.supply_demand_store.upsert(supply_demand_snapshot(observed - timedelta(minutes=20)))
+    test_repo.supply_demand_store.upsert(supply_demand_snapshot(observed))
 
-    page = NationalSupplyDemandReader(test_repo.engine).list(
+    page = DatasetLister(test_repo.engine, NATIONAL_SUPPLY_DEMAND).list(
         {"start": rfc3339(observed - timedelta(hours=1)), "end": rfc3339(observed)}
     )
     item = page.items[0]
@@ -51,10 +53,11 @@ def test_national_reader_converts_mw_and_preserves_nullable_fields(
 
 
 def test_regional_reader_marks_incomplete_slots_and_filters_completeness(
-    test_repo: TimeSeriesRepository,
+    test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """缺少任一區時該 slot 必須標記 incomplete；completeness 篩選不得改變此判定。"""
-    observed = datetime.now(TAIWAN).replace(tzinfo=None, minute=20, second=0, microsecond=0)
+    observed = datetime(2026, 9, 5, 17, 20)
+    _freeze_clock(monkeypatch, observed + timedelta(hours=1))
     complete_slot = observed - timedelta(minutes=10)
     rows = [
         TaipowerRegionalSupplyDemandSnapshot(
@@ -77,8 +80,8 @@ def test_regional_reader_marks_incomplete_slots_and_filters_completeness(
             raw_payload={"區域": "北部"},
         )
     )
-    test_repo.upsert_regional_supply_demand_snapshots(rows)
-    reader = RegionalSupplyDemandReader(test_repo.engine)
+    test_repo.regional_supply_demand_store.upsert(rows)
+    reader = DatasetLister(test_repo.engine, REGIONAL_SUPPLY_DEMAND)
     params = {"start": rfc3339(complete_slot), "end": rfc3339(observed), "limit": "50"}
 
     page = reader.list(params)
@@ -104,9 +107,9 @@ def test_unit_generation_reader_preserves_zero_and_nullable_fields(
     test_repo: TimeSeriesRepository,
 ) -> None:
     """機組零發電必須保留，契約允許空值不得被當成缺失。"""
-    observed = datetime.now(TAIWAN).replace(tzinfo=None, minute=10, second=0, microsecond=0)
-    test_repo.upsert_unit_generation_snapshots(unit_generation_snapshots(observed))
-    reader = UnitGenerationReader(test_repo.engine)
+    observed = datetime(2026, 9, 5, 17, 10)
+    test_repo.unit_generation_store.upsert(unit_generation_batch(observed))
+    reader = DatasetLister(test_repo.engine, UNIT_GENERATION)
     window = {
         "start": rfc3339(observed - timedelta(hours=1)),
         "end": rfc3339(observed),
@@ -140,33 +143,3 @@ def test_unit_reader_paginates_full_composite_key_and_preserves_nulls(
     test_repo: TimeSeriesRepository,
 ) -> None:
     assert_unit_reader_pages(test_repo)
-
-
-def test_regional_completeness_filter_matches_mixed_sqlite_time_storage(
-    sqlite_engine: Engine,
-) -> None:
-    """Aware and naive UTC rows for one slot count as the same instant for four-region completeness."""
-    stored = {
-        "北部": "2026-09-20 04:00:00",
-        "中部": "2026-09-20 04:00:00",
-        "南部": "2026-09-20 04:00:00.000000",
-        "東部": "2026-09-20 04:00:00+00:00",
-    }
-    with sqlite_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO raw_taipower_regional_supply_demand_snapshot "
-                "(observed_at, region, source_time, load_wan_kw, raw_payload) "
-                "VALUES (:time, :region, :time, 1, '{}')"
-            ),
-            [{"time": time, "region": region} for region, time in stored.items()],
-        )
-    params = {
-        "start": "2026-09-20T12:00:00+08:00",
-        "end": "2026-09-20T12:00:00+08:00",
-        "completeness": "complete",
-    }
-
-    page = RegionalSupplyDemandReader(sqlite_engine).list(params)
-
-    assert sorted(item["region"] for item in page.items) == ["中部", "北部", "南部", "東部"]

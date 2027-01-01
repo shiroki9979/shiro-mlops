@@ -1,0 +1,576 @@
+# 資料模型與契約 (Data Contracts)
+
+> - Created: 2026-11-20
+> - Last Updated: 2026-12-31
+
+---
+
+## 1. 台電用電負載實體 (Taipower Load Schema)
+
+- **資料來源**：由 `raw_taipower_regional_supply_demand_snapshot` 推算之全台逐時實際負載（[ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)）；不使用每日尖峰負載、全台供需快照或機組淨發電量。
+- **推算契約**：
+  - **有效樣本**：以區域快照 `source_time` 識別；同一 `source_time` 重複擷取只計一次；北、中、南、東四區皆存在時才有效，四區 `load_wan_kw` 加總乘以 10 轉為 MW。
+  - **逐時聚合**：`datetime` 為小時起點（台灣本地時間），`load_mw` 為 `[datetime, datetime + 1h)` 內有效樣本平均；有效樣本數低於 `HOURLY_LOAD_MIN_SAMPLES`（預設 `4`，每小時最多 6）時該小時缺值，不內插；未結束的小時不產出。
+  - **可取得範圍**：只自開始累積區域快照時往後取得，不回補歷史。
+- **預測對象**：全台逐時實際負載的預測對象識別碼固定為 `nationwide`（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。預測對象只識別負載序列本身，與天氣取自哪個氣象代表點無關。
+- **欄位契約**：
+
+| 欄位名稱 | 型態 | 單位/範例 | 說明 |
+| :--- | :--- | :--- | :--- |
+| `datetime` | `datetime64[ns]` | `2026-08-20 14:00:00` | 時間戳記（逐時） |
+| `subject` | `str` | `nationwide` | 預測對象識別碼 |
+| `load_mw` | `float64` | `39800.0` | 當前系統總用電負載（百萬瓦） |
+
+## 2. 中央氣象署資料實體 (CWA Weather Schemas)
+
+氣象署逐時測站觀測與鄉鎮預報版本為不同資料實體，不得以單一模糊的
+`location` 與時間欄位混合識別。兩者的擷取範圍皆由 allowlist 設定；預設涵蓋
+臺北、臺中、高雄三個代表點。預設觀測站為臺北 `466920`、臺中 `467490`、
+高雄 `467441`。
+
+allowlist 使用單一結構化 mapping 設定，每個項目同時包含對外 alias、`station_id`
+與 `geocode`，不得以兩份依賴排序的獨立清單配對。預設 mapping 對齊
+`F-D0047-089`／`F-D0047-091` 縣市 `Geocode`：`Taipei: 466920 / 63000000`、
+`Taichung: 467490 / 66000000`、`Kaohsiung: 467441 / 64000000`。
+
+allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代表點，載入時由目錄取得其
+`station_id` 與 `geocode`；觀測天氣讀取與天氣解析只收解析出的代表點，不再查目錄。
+測站編號與鄉鎮代碼不得寫死於目錄以外的程式碼。
+動態視界預報目前使用氣象代表點 `Taipei`；引用不存在的 alias 時直接失敗。
+
+### 2.1 氣象署逐時測站觀測
+
+- **資料來源**：中央氣象署 OpenData API `O-A0001-001`。
+- **身分契約**：以來源 `StationId` 作為穩定測站識別；測站名稱僅作顯示與跨來源映射，不參與身分判定。
+- **時間契約**：以來源 `ObsTime/DateTime` 作為觀測發生時間。
+- **Typed 氣象因子**：氣溫、相對濕度、測站氣壓、降水量、風速與風向；無法正規化的其他來源欄位仍保留於完整原始回應。
+
+### 2.2 氣象署鄉鎮預報版本
+
+- **資料來源**：中央氣象署 OpenData 原始檔 API `F-D0047-089`（未來三日）與 `F-D0047-091`（未來一週）。預報 ingestion 必須使用保留 `IssueTime`／`Update` 的原始 XML 檔，不得使用省略版本時間的 flattened REST 回應。
+- **身分契約**：以來源 `Geocode` 作為穩定行政區識別；鄉鎮名稱僅作顯示與跨來源映射。
+- **版本契約**：同一行政區與預報有效時間的不同發布版本必須並存，不得以新版覆寫舊版；資料身分至少包含預報產品編號、發布時間、有效時間與 `Geocode`。
+- **時間契約**：發布時間與預報有效時間分開保存，以支援 point-in-time correct 的預測重現與回測。
+- **版本時間驗證**：來源未提供或無法解析 `IssueTime`／`Update` 時，ingestion 必須失敗；不得以擷取時間冒充來源版本時間。
+- **Typed 氣象因子**：溫度、露點溫度、體感溫度、相對濕度、降雨機率、風速與風向；天氣現象、舒適度描述及其他來源欄位仍保留於完整原始回應。
+
+## 3. 地端時序資料庫模型 (TimescaleDB Hypertables)
+
+- **資料庫**：`shiro_timeseries` (TimescaleDB / PostgreSQL 15+)
+- **時間契約**：
+  - 擷取與特徵工程邊界的無時區時間均表示台灣本地時間（`Asia/Taipei`）；帶時區的來源時間保留其原始瞬間。
+  - 儲存時刻轉換只經 `shiro_mlops.core.storage_time`，所有 store 與 Data Explorer 皆然：寫入值與查詢參數以 `to_storage_time`（nullable 欄位用 `to_storage_time_or_none`）轉換；半開窗 `[start, end)` 以 `half_open_window` 產生 SQL 條件與參數，無起點的窗以 `window_before` 產生；讀回以 `from_storage_time`、`from_storage_time_series` 轉為無時區的台灣本地時間。
+  - 綁定參數一律為帶時區的 UTC，寫入 `TIMESTAMPTZ` 因此不依賴 session `TimeZone`。此規則只適用於應用程式寫入的時刻欄位；DDL 預設值（下一條以外各表的 `created_at`）與 `legacy_cwa_weather` 不在此列，讀回時無時區的儲存值視為 UTC。
+  - **知悉時間**（GLOSSARY 知悉時間，[ADR-0018 §2.1](../adr/0018-access-research-data-through-data-freezes-and-knowledge-time.md#21-point-in-time-語意)）：`raw_taipower_load`、`raw_cwa_observation_batch`、`raw_cwa_station_observation`、`raw_cwa_forecast_release`、`raw_cwa_township_forecast` 的 `created_at` 由 store 明確寫入：`HourlyActualLoadStore` 與 `CWAWeatherStore` 以建構時注入的 `clock`（預設為當下的台灣本地時間，`TimeSeriesRepository(clock=...)` 一併傳入）經 `to_storage_time` 綁定，同一次寫入的列共用一個值，不依賴 DDL 預設值。覆寫既有的列（upsert 的 `DO UPDATE`）不改寫 `created_at`，所以它是首次寫入時間；`tests/unit/test_knowledge_time.py` 對這四張表各以覆寫鎖住此前提。
+  - **以知悉時間讀取**：預測輸入的讀取有必填的關鍵字參數 `known_by`，只取 `created_at <= known_by` 的列：`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`、`CWAWeatherStore.fetch_cwa_forecast_rows`、`CWAWeatherStore.fetch_cwa_station_observations` 與包裝後者的 `fetch_weather_range`。`known_by=None` 明示讀取全部的列（取最終值），供訓練、排程推算與擷取檢查使用；漏傳 `known_by` 在型別檢查與執行時都會失敗。條件由 `shiro_mlops.core.storage_time.known_by_condition` 產生，同一段 SQL 在 TimescaleDB 與 SQLite 都成立。runner 與 `resolve_weather` 的傳法見 [ML 任務 §3](ml-tasks.md#3-runnertasksrunnerpy)。`CWAWeatherStore.first_forecast_known_at()` 回傳 `raw_cwa_forecast_release` 最早的 `created_at`（沒有預報版本時為 `None`），標準回測以它界定可用起點（[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）。
+  - NOT NULL 時刻欄位讀到 `NULL` 視為儲存損毀並失敗，不以查詢條件代填；nullable 時刻欄位讀回 `None`。
+  - SQLite 只用於測試，時刻以文字保存為單一形式 `YYYY-MM-DD HH:MM:SS[.ffffff]+00:00`（小數秒僅在非零時出現），字串比較、排序與跨表等值 join 因此與 TimescaleDB 的時刻比較一致。測試環境註冊的 SQLite adapter 拒絕無時區或非 UTC 的 datetime 綁定，繞過 `shiro_mlops.core.storage_time` 的寫入或查詢會直接失敗。
+- **Payload 契約**：`raw_payload` 與 `missing_*` 等 `JSONB` 欄位一律以同一份序列化寫入合法 JSON 文字：物件與陣列保存為 JSON 物件與陣列（保留非 ASCII 字元），字串 payload（如氣象署預報原始 XML）保存為 JSON 字串字面值，不得原樣寫入。讀回時 TimescaleDB 的 `JSONB` 與 SQLite 的 `TEXT` 一律以 JSON 文字交給 repository，由對應的反序列化解碼一次還原為原值；engine 不得讓驅動預先解析 `JSONB`，否則字串 payload 會被解碼兩次。
+- **Schema 版本**：基線 DDL（`src/shiro_mlops/core/sql/01_init_hypertables.sql`）加上依序套用的遷移即為現行 schema（[ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)），規則見 §3.4。下列主表結構描述現行 schema。
+- **主表結構**：
+  1. `raw_taipower_load`:
+     - `time` (TIMESTAMPTZ, NOT NULL)
+     - `subject` (VARCHAR(64), NOT NULL)：預測對象識別碼；全台逐時實際負載為 `nationwide`。
+     - `load_mw` (DOUBLE PRECISION, NOT NULL)
+     - `source` (VARCHAR(32), NOT NULL)：推算來源；目前唯一值為 `regional_snapshot_sum`。
+     - `created_at` (TIMESTAMPTZ DEFAULT NOW())：知悉時間，由 store 明確寫入，重算覆寫時不變。一次性補推的小時在補推之前的起點上仍屬未知。
+     - **預測對象遷移**：ADR-0009 之前的資料庫以 `location = 'Taipei'` 保存全台負載。遷移 `0003_migrate_taipower_load_subject` 在單一交易內將 `location` 改名為 `subject`，並把 `Taipei` 列改為 `nationwide`；已遷移的資料庫不改動任何列。新建資料庫直接採 `subject`。升級順序見[遷移全台負載預測對象](../how-to/migrate-load-subject-to-nationwide.md)。
+     - 啟用推算前須確認並清除 d015046 時期留下的資料列，不得與推算序列混用。既有資料庫升級時只補上可為 `NULL` 的 `source`，不改寫或刪除任何列；`source IS NULL` 即 d015046 時期資料列。清除與補上 `NOT NULL` 由操作人員依[移除 d015046 時期舊負載資料列](../how-to/remove-legacy-d015046-load-rows.md)執行後，才開啟 `hourly_actual_load_schedule`。約束是否已補上由 container smoke check 的 `raw_taipower_load source constraint` 回報（[Dagster 排程規格](dagster-schedules.md)）。
+     - **存取**：由全台逐時實際負載 store（`src/shiro_mlops/data/hourly_actual_load_store.py` 的 `HourlyActualLoadStore`）擁有。寫入的每一列由 store 固定帶推算來源；推算序列以台灣本地半開窗 `[start, end)` 讀取，最新推算小時、推算序列與累積盤點都只含推算來源的列，舊列只計入累積盤點的 `legacy_rows`。排程推算以 upsert 更新重算的小時；區間補推只寫入尚無任何列（不論來源）的小時，由 `ON CONFLICT DO NOTHING` 保證不覆寫既有列。推算來源常數 `REGIONAL_SNAPSHOT_SUM_SOURCE` 只在 store 定義。store 以外只有 schema 初始化與遷移、營運資料檢視器的逐時負載資料集定義與預報實績 join（`src/shiro_mlops/data/forecast_track_record.py` 的 `ForecastTrackRecordStore.fetch_pairs`）讀寫此表，後兩者以 store 的常數綁定口徑條件；`tests/unit/test_hourly_actual_load_ownership.py` 掃描 `src/`、`scripts/` 與 `lab/` 檢查此邊界。
+     - **Constraint**: `PRIMARY KEY (time, subject)`
+     - **Hypertable**: `create_hypertable('raw_taipower_load', 'time')`
+  2. `raw_cwa_observation_batch`:
+     - 每次逐時觀測 API 成功回應保存一筆批次 header；完整來源回應僅在此保存一次，不複製到各測站觀測列。
+     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：實際開始擷取時間，為批次識別。
+     - `missing_station_ids` (JSONB, NOT NULL)：未出現在成功回應中的 allowlist 測站編號，為批次完整度的唯一事實：空陣列即完整，非空即不完整。header 不保存完整度欄位；批次的 `complete`／`incomplete` 由此清單推導，判定與兩個字面值只由 CWA 擷取模組 `shiro_mlops.data.cwa_client` 擁有，以兩種形式提供：由清單推導的 Python 函式，與以清單欄位為參數的 SQL 運算式；Data Explorer 讀取 header 時使用 SQL 形式，不另行定義判定。批次建立時不接受完整度。
+     - `raw_payload` (JSONB, NOT NULL)：完整成功回應。
+     - **完整度欄位遷移**：舊資料庫的 header 帶有 `status` 欄。遷移 `0004_drop_cwa_header_status_columns` 移除此欄，其他欄位與資料列不變；已移除時不做任何事。PostgreSQL 以 `DROP COLUMN IF EXISTS` 移除：遷移紀錄出現前的程式版本不取遷移鎖，與它同時執行時不因欄位已被移除而失敗。此表不是 hypertable。
+     - **Constraint**: `PRIMARY KEY (fetched_at)`。
+  3. `raw_cwa_station_observation`:
+     - `observed_at` (TIMESTAMPTZ, NOT NULL)：來源 `ObsTime/DateTime`，寫入前轉為 UTC。
+     - `station_id` (VARCHAR(16), NOT NULL)：來源 `StationId`。
+     - `station_name`、`town_code`：顯示名稱與預報行政區映射資訊，不參與觀測身分判定。
+     - typed 氣象欄位為 `temperature_c`、`relative_humidity_pct`、`air_pressure_hpa`、`precipitation_mm`、`wind_speed_m_s`、`wind_direction_deg`，可因來源缺值為 `NULL`。
+     - **Constraint**: `PRIMARY KEY (observed_at, station_id)`；重抓同一來源觀測時更新同一筆資料，`created_at` 不變；`temperature_c` 與 `relative_humidity_pct` 的空值不覆寫已存的值。
+     - **Hypertable**: `create_hypertable('raw_cwa_station_observation', 'observed_at')`。
+  4. `raw_cwa_forecast_release`:
+     - 每個新 `IssueTime` 保存一筆預報版本 header；完整來源回應僅在此保存一次。
+     - `dataset_id` (VARCHAR(16), NOT NULL)：`F-D0047-089` 或 `F-D0047-091`。
+     - `issued_at` (TIMESTAMPTZ, NOT NULL)：來源 `IssueTime`，為預報版本識別。
+     - `source_updated_at` (TIMESTAMPTZ, NOT NULL)：來源 `Update`；同一發布時間的修正版以此區分。
+     - `fetched_at` (TIMESTAMPTZ, NOT NULL)：最近一次取得此版本的時間。每小時的擷取只要仍取得同一版本，就以該次回應更新 `fetched_at`、`missing_geocodes` 與 `raw_payload`。首次寫入時間記在 `created_at`，重新擷取時不變。Data Explorer 以此欄計算鄉鎮預報與預報版本審計的最新入庫時間與 `ingestion_age_seconds`，所以擷取停止時擷取年齡會持續增加，與看 `issued_at` 的來源年齡分開。
+     - `missing_geocodes` (JSONB, NOT NULL)：未出現在此版本中的 allowlist 行政區代碼；完整度語意與 `status` 欄遷移同觀測批次的 `missing_station_ids`。
+     - `raw_payload` (JSONB, NOT NULL)：完整來源回應。
+     - **Constraint**: `PRIMARY KEY (dataset_id, issued_at, source_updated_at)`；每小時檢查時以此去重。
+  5. `raw_cwa_township_forecast`:
+     - `dataset_id` (VARCHAR(16), NOT NULL)：識別三日或一週預報產品。
+     - `issued_at` (TIMESTAMPTZ, NOT NULL)：所屬預報版本發布時間。
+     - `source_updated_at` (TIMESTAMPTZ, NOT NULL)：所屬來源更新時間。
+     - `valid_from`、`valid_to` (TIMESTAMPTZ, NOT NULL)：預報有效區間；來源為時間點 `DataTime` 時兩者相同，來源為 `StartTime`／`EndTime` 時保留原始區間。
+     - `geocode` (VARCHAR(16), NOT NULL)：來源行政區代碼；行政區名稱不參與身分判定。
+     - typed 氣象欄位為 `temperature_c`、`dew_point_c`、`apparent_temperature_c`、`relative_humidity_pct`、`probability_of_precipitation_pct`、`wind_speed_m_s`、`wind_direction`，可因來源解析度或缺值為 `NULL`。
+     - **Constraint**: `PRIMARY KEY (dataset_id, issued_at, source_updated_at, valid_from, valid_to, geocode)`；不同預報產品與來源更新不得互相覆寫。
+     - **Hypertable**: `create_hypertable('raw_cwa_township_forecast', 'valid_from')`。
+  6. `raw_taipower_supply_demand_snapshot`:
+     - **資料來源**：台電官方開放資料端點 `https://service.taipower.com.tw/data/opendata/apply/file/d006020/001.json`。
+     - 保存台電電力供需快照，與 `raw_taipower_load` 的逐時實際負載資料分離，且不得成為既有訓練特徵的輸入。
+     - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間，為唯一鍵；同一排程 tick 重跑時更新同一筆快照。
+     - `source_publish_time` (TIMESTAMPTZ, NULL)：來源 payload 的預估尖峰發布時間，僅作資料欄位，不參與唯一鍵。
+     - 功率欄位以來源單位 `萬瓩` 保存，欄位名使用 `*_wan_kw`；使用率與備轉率使用 `*_pct`。typed 欄位包括目前用電／使用率、預估最大供電能力／尖峰用電／備轉容量／備轉率／指標／尖峰時段、昨日日期與對應尖峰供需資訊，以及實際最高供電能力與尖峰時間。
+     - `raw_payload` (JSONB, NOT NULL) 保存完整成功回應；原始字串中的民國曆發布時間同時解析至 `source_publish_time`，並以 `Asia/Taipei` 解讀後寫入 UTC。
+     - 永久保留歷史快照，不設定資料保留政策。
+  7. `raw_taipower_regional_supply_demand_snapshot`:
+     - **資料來源**：台電官方開放資料端點 `https://service.taipower.com.tw/data/opendata/apply/file/d006019/001.csv`（政府資料開放平臺資料集「今日區域別用電情況」）。
+     - 保存北、中、南、東四區的區域發電量與區域用電負載成對快照，與全台 `raw_taipower_supply_demand_snapshot` 及 `raw_taipower_load` 分離，且不得直接成為訓練特徵的輸入；唯一例外為 §1 全台逐時實際負載推算。
+     - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間。
+     - `region` (VARCHAR(16), NOT NULL)：來源區域名稱，正規化後為 `北部`／`中部`／`南部`／`東部`。
+     - **Constraint**: `PRIMARY KEY (observed_at, region)`；同一排程 tick 重跑時更新同一區域快照。
+     - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 CSV `時間` 欄位（`YYYYMMDDTHHMMSS`，以 `Asia/Taipei` 解讀後寫入 UTC）。
+     - 功率欄位以來源單位 `萬瓩` 保存：`generation_wan_kw`（可為 NULL）、`load_wan_kw`（必填）。
+     - `raw_payload` (JSONB, NOT NULL) 保存該列來源欄位物件。
+     - 永久保留歷史快照，不設定資料保留政策。
+  8. `raw_taipower_unit_generation_batch` 與 `raw_taipower_unit_generation_snapshot`:
+     - **資料來源**：台電官方開放資料端點 `https://service.taipower.com.tw/data/opendata/apply/file/d006001/001.json`（政府資料開放平臺資料集「各機組發電量即時資訊(含外購電力)」）。
+     - 保存台電自有及外購電力各機組即時淨發電量快照，與全台／區域供需快照及 `raw_taipower_load` 分離，且不得成為既有訓練特徵的輸入。
+     - 每次成功回應寫入一筆 batch header 與其機組快照，兩者在同一交易內寫入；完整來源回應僅在 header 保存一次，不複製到各機組列。header 存在而沒有任何機組列代表儲存毀損，讀取時拒絕（`ValueError`）。
+     - **`raw_taipower_unit_generation_batch`**（一般資料表，非 hypertable）：
+       - `observed_at` (TIMESTAMPTZ, NOT NULL)：與機組快照相同的排程觀測時間，為 batch 識別。
+       - `raw_payload` (JSONB, NOT NULL)：該次成功回應的完整 JSON，包含頂層 `DateTime` 與全部 `aaData` 機組列，含解析時略過的列。
+       - **Constraint**: `PRIMARY KEY (observed_at)`；同一排程 tick 重跑時以新回應更新 header。重跑的回應少了某機組時，該機組的快照列不刪除、維持前一次的值，但 header 只保存新回應，因此該列的來源物件不再可追溯。
+     - **`raw_taipower_unit_generation_snapshot`**：
+       - `observed_at` (TIMESTAMPTZ, NOT NULL)：Dagster 排程觸發的快照觀測時間。
+       - `unit_type` (VARCHAR(128), NOT NULL)：來源 `機組類型`（去除明顯 HTML 標記後保存）。
+       - `unit_name` (VARCHAR(128), NOT NULL)：來源 `機組名稱`，為機組識別之一部分。
+       - **Constraint**: `PRIMARY KEY (observed_at, unit_type, unit_name)`；同一排程 tick 重跑時更新同一機組快照。
+       - `source_time` (TIMESTAMPTZ, NOT NULL)：來源 payload 的 `DateTime`（以 `Asia/Taipei` 解讀後寫入 UTC）。
+       - 功率與比率以來源單位保存：`capacity_mw`、`net_generation_mw`（可為 NULL，含 `N/A` 或 `-`）、`capacity_ratio_pct`（可為 NULL；來源百分比字串去除 `%` 後保存）、`remark`（可為 NULL；空白備註視為空值）。零發電（`0.0`）為合法數值並保留停機／歲修等備註。
+     - **回應移入 header 的遷移**：舊資料庫的每個機組列都帶 `raw_payload`，內容為該觀測時刻的完整回應。遷移 `0006_move_unit_generation_payload_to_batch` 為每個 `observed_at` 建立一筆 header，取 `source_time` 最新的一列的 `raw_payload`（同為最新時依 `(unit_type, unit_name)` 取第一列），再移除機組列的 `raw_payload` 欄。同一 tick 重跑時回應少了某機組，該機組列仍帶較早的回應與較早的 `source_time`，因此不會被選為 header。遷移後仍在執行舊版程式的 process 寫入機組快照時會因欄位不存在而失敗；新啟動的舊版程式遇到紀錄表裡的 `0006` 會拒絕啟動（§3.4 不支援降版）。移除欄位不會立即釋放磁碟空間：PostgreSQL 在列被改寫前仍保留已移除欄位的值。回收方式是逐 chunk 執行 `VACUUM FULL`，步驟見[回收機組快照表已移除欄位佔用的磁碟空間](../how-to/reclaim-dropped-unit-payload-space.md)。
+     - 兩表皆永久保留歷史，不設定資料保留政策。
+  9. `issued_forecast`（已發布預報 header，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）：
+     - 每個發布時刻一列，由 `issued_forecast_job`（[Dagster 排程](dagster-schedules.md)）寫入；隨需 `/predict` 不寫入。一般資料表，非 hypertable。
+     - `issued_at` (TIMESTAMPTZ, NOT NULL)：發布時刻，即排程 tick 時刻與預報的 `as_of`，不取整點（例如 `10:15`）。
+     - `load_anchor` (TIMESTAMPTZ, NOT NULL)：負載起點，即遞迴預報起算的最新實際負載小時。
+     - `status` (VARCHAR(16), NOT NULL)：預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）`normal`／`degraded`，由預報當時各天氣數值的來源推導（§3.3）。資料庫不設 CHECK 約束；`IssuedForecast` 建構時以 `ForecastMode` 驗證，寫入與讀出遇到其他值皆拒絕（`ValueError`）。
+     - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊，也就是當時最新一筆生效紀錄（§3.6）的 `model_sha256`（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)），不依賴 MLflow。
+     - `mlflow_model_version` (VARCHAR(64))：MLflow 版本附註，可為 `NULL`；只作參考，模型版本以 `model_sha256` 為準。發布時從 Dagster instance 讀 `dynamic_horizon_forecast__model` 最新一次 materialization 的 metadata（[Dagster 排程](dagster-schedules.md)）：只有其 `model_sha256` 等於本次實際載入模型的雜湊時，才填入其 `mlflow_model_version`；雜湊不符（例如訓練恰在載入模型後完成）、缺少 metadata 或 MLflow 版本為空時為 `NULL`（寧缺勿錯）。不另呼叫 MLflow，附註的有無不影響是否發布。
+     - **Constraint**: `PRIMARY KEY (issued_at)`；只新增、沒有更新路徑。同一發布時刻已存在時以 `ON CONFLICT (issued_at) DO NOTHING` 略過，header 與步數皆不改動。
+     - 永久保留，不設定資料保留政策。
+  10. `issued_forecast_step`（已發布預報步數）：
+      - 與同一發布時刻的 header 於同一 transaction 寫入；header 已存在時不寫入任何步數。
+      - `issued_at` (TIMESTAMPTZ, NOT NULL)：所屬 header 的發布時刻。
+      - `target_hour` (TIMESTAMPTZ, NOT NULL)：目標小時，負載起點後第 1 至 168 小時。
+      - `predicted_load_mw` (DOUBLE PRECISION, NOT NULL)：預測負載（MW）。
+      - **Constraint**: `PRIMARY KEY (issued_at, target_hour)`。
+      - **Hypertable**: `create_hypertable('issued_forecast_step', 'issued_at')`，以發布時刻分區。
+      - 模型產出的步數原樣全存：不過濾目標小時不晚於發布時刻的步，也不保存天氣值與天氣來源。
+      - 永久保留，不設定資料保留政策。
+
+### 3.1 CWA 既有資料遷移
+
+- 既有 `raw_cwa_weather` 不具可信的 `StationId` provenance；建立 canonical CWA tables 後，全部既有列保留於唯讀 `legacy_cwa_weather`，不得遷入 canonical table，也不得再成為正式消費端的新資料來源。
+- migration 必須保留既有資料，且可安全重跑。
+- canonical typed data、batch／release 原始回應及 `legacy_cwa_weather` 均永久保留，不設定資料保留政策。
+
+### 3.2 CWA 特殊值與批次完整度
+
+- `X`、`-` 與 `-99` 正規化為 `NULL`；降水量 `T` 與 `-98` 正規化為 `0.0 mm`；風向 `990` 正規化為 `NULL`。來源原值仍可由 batch／release 的 `raw_payload` 追溯。
+- allowlist 中任一測站或行政區缺少時，以單一 transaction 寫入所有有效 child rows 與缺漏清單非空的 header，再使 asset 失敗以觸發有限重試；重試不得產生重複觀測或預報版本。
+
+### 3.3 CWA 預報版本選取與逐時投影
+
+- 只能選取 `issued_at <= prediction_time` 的預報版本，禁止使用預測當時尚未發布的資料。
+- 預報列與替代用的測站觀測都以知悉時間讀取（`known_by=prediction_time`）：`created_at` 晚於預測時刻的列，包括晚入庫的版本與同一版本晚補入的行政區列，在該時刻視為不存在，由下列回退規則處理。插值端點也只在已知的點中找最近的一點。
+- 每個氣象代表點、每個有效小時與 typed 欄位依序取值：發布未超過七小時的 `F-D0047-089` → 發布未超過七小時的 `F-D0047-091` → 測站前日同小時觀測 → 歷史同期平均。七小時以實際提供該數值的預報版本 `issued_at` 判定，而非兩個 dataset 中較新的版本；門檻只定義於 `shiro_mlops.data.weather_resolution.FORECAST_STALE_AFTER`。
+- 歷史同期平均取同一測站、與有效小時同一個小時、該欄位有值的已知觀測，日期與目標日或目標日往前一年的同一天相差不超過 21 天者計入；至少須涵蓋 7 個不同日期（同一日期的多筆觀測只算一天），否則視為無可用替代資料。視窗半寬與最少天數只定義於 `shiro_mlops.data.weather_resolution`。
+- 同一 dataset 內，每個小時與欄位由新到舊逐一嘗試所有發布未超過七小時、且 `source_updated_at <= prediction_time` 的版本（`issued_at` 較新者先，同一 `issued_at` 取 `source_updated_at` 較新者先），取第一個能提供該值的版本；最新版本的有效時間尚未涵蓋、或該欄位為空的小時，由仍新鮮的較舊版本提供，不降級。較舊的 `F-D0047-089` 版本優先於任何 `F-D0047-091` 版本。
+- `F-D0047-089` 的連續數值點資料在同一版本的相鄰時間點間線性插值，兩端點不得取自不同版本；`F-D0047-091` 的區間平均值展開為有效區間內每小時固定值；風向與文字／代碼不得線性插值。
+- 可消費缺漏清單非空的版本中已存在的指定行政區資料；指定行政區缺少時，該版本對此代表點不提供任何值，由上一條的逐版本回退處理，不要求較舊版本的缺漏清單為空。
+- 只讀 `issued_at` 在預測時刻前七小時以內的版本（`CWAWeatherStore.fetch_cwa_forecast_rows` 的 `issued_after`），更早的版本不會被讀取：它們無論持有什麼都已過期、會被丟棄，所以結果不變，而讀取不必掃過該行政區的全部歷史。Store 不選版本，以一次有界查詢讀出這些版本在有效時間窗內的列，每個版本各自帶上窗外最近的插值端點；選版、投影與降級都由 `shiro_mlops.data.weather_resolution.resolve_weather` 負責。
+- 預報與觀測皆取自同一氣象代表點：預報讀其 `geocode`，替代資料讀其 `station_id`。
+- 改用 `F-D0047-091` 仍屬正常預報；只有以觀測填補的數值才使整次預報成為 `mode: degraded`，其餘仍有效的預報數值照常採用。任一數值無替代資料即無法產出。
+- Data Explorer 狀態的 `latest_release_stale` 只表示該資料集最新發布是否超過同一七小時門檻，屬資料集層級的粗略訊號，不等同單次請求的降級判定。
+- 多氣象代表點（[ADR-0012](../adr/0012-combine-weather-reference-points-into-weighted-weather.md)）：每個代表點各自依上列規則選版、投影與降級，再依任務設定權重逐小時合成加權天氣。任一點降級，整次即為 `mode: degraded`；任一點連替代資料都無法涵蓋某小時，整次即無法產出（HTTP 503），不剔除該點、不重新正規化。
+
+### 3.4 Schema 遷移紀錄 `schema_migration`
+
+決策與未採用的方案見 [ADR-0017](../adr/0017-freeze-baseline-ddl-and-record-schema-migrations.md)。
+
+- **紀錄表**：一般資料表，非 hypertable，由基線 DDL 建立。
+  - `id` (VARCHAR(128), NOT NULL)：遷移識別，四位序號加名稱，例如 `0001_isolate_legacy_cwa_weather`。
+  - `applied_at` (TIMESTAMPTZ, NOT NULL DEFAULT NOW())：套用時刻。
+  - **Constraint**: `PRIMARY KEY (id)`。
+- **查詢**：`SELECT * FROM schema_migration ORDER BY id` 即資料庫已套用的遷移。程式不提供讀取函式。
+- **基線凍結**：基線 DDL 裡既有表的 `CREATE TABLE` 不再修改；對既有表的變更一律在 `src/shiro_mlops/core/schema_migrations.py` 的 `MIGRATIONS` 末尾新增一筆。新增整張表仍直接加進基線 DDL，唯一的例外是 append-only 的平台紀錄表（§3.5–§3.10）：資料庫以 trigger 拒絕修改與刪除，trigger 的語法因方言而異，基線轉成 SQLite 時又只保留 `CREATE TABLE`，所以連同 trigger 寫成一筆遷移。基線每次啟動都執行，所以只含建立缺少物件的語句（`CREATE ... IF NOT EXISTS`、`create_hypertable(..., if_not_exists => TRUE)`）；`ALTER TABLE` 即使什麼都不改也會取 ACCESS EXCLUSIVE，不得放進基線。
+- **套用**：`ensure_timescale_hypertables` 是唯一入口，由 API 啟動與每個建立 repository 的 Dagster run 執行。它先執行基線，再依序套用紀錄表裡沒有的遷移；全新與既有資料庫走同一條路。全部已記錄時，遷移只做一次查詢；基線不取任何表的鎖，不必等正在讀取的交易。
+- **已發布的遷移**：
+
+| `id` | 變更 |
+| :--- | :--- |
+| `0001_isolate_legacy_cwa_weather` | `raw_cwa_weather` 的列移入 `legacy_cwa_weather` 後移除該表（§3.1） |
+| `0002_add_taipower_load_source_column` | `raw_taipower_load` 補上可為 `NULL` 的 `source` |
+| `0003_migrate_taipower_load_subject` | `raw_taipower_load.location` 改名為 `subject`，`Taipei` 改為 `nationwide` |
+| `0004_drop_cwa_header_status_columns` | 移除 `raw_cwa_observation_batch` 與 `raw_cwa_forecast_release` 的 `status` |
+| `0005_add_cwa_township_forecast_location_name` | `raw_cwa_township_forecast` 補上 `location_name`（原為基線裡的 `ADD COLUMN IF NOT EXISTS`）；SQLite 不執行 |
+| `0006_move_unit_generation_payload_to_batch` | 機組快照的完整回應移入 `raw_taipower_unit_generation_batch`，每個 `observed_at` 一筆，再移除 `raw_taipower_unit_generation_snapshot.raw_payload`（§3 第 8 項） |
+| `0007_create_worktree_update` | 建立 append-only 的 `worktree_update` 與拒絕修改、刪除的 trigger（§3.5） |
+| `0008_create_activation` | 建立 append-only 的 `activation` 與拒絕修改、刪除的 trigger（§3.6） |
+| `0009_create_servability_report` | 建立 append-only 的 `servability_report` 與拒絕修改、刪除的 trigger（§3.7） |
+| `0010_create_gate_verdict` | 建立 append-only 的 `gate_verdict` 與拒絕修改、刪除的 trigger（§3.8） |
+| `0011_create_model_load` | 建立 append-only 的 `model_load` 與拒絕修改、刪除的 trigger（§3.9） |
+| `0012_create_model_handoff` | 建立 append-only 的 `model_handoff` 與拒絕修改、刪除的 trigger（§3.10） |
+
+- **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
+- **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
+- **同時執行**：TimescaleDB 上，基線與每筆遷移共用同一把 advisory lock（`pg_advisory_xact_lock`）。基線在單一交易內先取鎖再執行，同時啟動的 process 因此不會同時建立基線新增的表。有未記錄的遷移時，該遷移的交易先取鎖，取得後重查紀錄表再決定是否執行，同一筆遷移只執行一次。SQLite 不加鎖。
+- **不支援降版**：紀錄表出現程式不認得的 `id` 時，`ensure_timescale_hypertables` 拋出 `UnknownSchemaMigrationError`，不執行任何遷移；API 啟動失敗，Dagster run 失敗。
+
+### 3.5 工作樹更新紀錄 `worktree_update`
+
+主機更新指令（`make host-update`，`shiro_mlops.deployment.host_update`）每次在主要 checkout 執行都寫一列；最新一列的 `to_commit` 是「主機目前在哪個 commit」的權威來源（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。在連結工作樹執行時指令拒絕執行，不寫任何列。操作步驟見 [如何更新地端主機的部署](../how-to/update-host-deployment.md)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0007_create_worktree_update` 建立（§3.4）。
+  - `id`（TimescaleDB 為 `BIGINT GENERATED ALWAYS AS IDENTITY`，SQLite 為 `INTEGER`，NOT NULL）：寫入順序。
+  - `updated_at` (TIMESTAMPTZ, NOT NULL)：指令結束的時刻，經 `to_storage_time` 寫入。
+  - `from_commit` (VARCHAR(64), NOT NULL)：執行前的 HEAD。
+  - `to_commit` (VARCHAR(64), NOT NULL)：執行結束時的 HEAD，不論結果；中止時等於 `from_commit`。
+  - `target_commit` (VARCHAR(64))：這次要移到的 commit，預設為 `origin/main` 的最新 commit，`--to` 指定時為該 commit；還沒解析出目標就中止時為 `NULL`。
+  - `method` (VARCHAR(16))：`serving_only`（變更全部在 `serving/` 底下，不停服務）或 `full`（停 API 與 Dagster、移動、重建並啟動、smoke check）；還沒選定做法就結束時為 `NULL`。
+  - `outcome` (VARCHAR(32), NOT NULL)：`succeeded`、`up_to_date`（已在目標，什麼都沒動）、`aborted`（工作樹沒有移動，原因在 `detail`）、`failed`（工作樹已移動，但重建、啟動或 smoke check 失敗；不自動退回）。資料庫不設 CHECK 約束，讀回時以 `UpdateOutcome` 驗證。
+  - `forced` (BOOLEAN, NOT NULL)：是否以 `--force` 略過等待 run 與避開快照擷取。
+  - `detail` (TEXT, NOT NULL)：中止或失敗的原因；`failed` 附上退回用的 `--to <from_commit>`。成功時為空字串。
+  - **Constraint**: `PRIMARY KEY (id)`。
+- **只能新增**：TimescaleDB 以 statement 層級的 trigger 拒絕 `UPDATE`、`DELETE` 與 `TRUNCATE`（函式 `reject_append_only_change`），SQLite 以 trigger 拒絕 `UPDATE` 與 `DELETE`，錯誤訊息為 `worktree_update is append-only`。永久保留。
+- **讀取**：`shiro_mlops.data.worktree_update_store.WorktreeUpdateStore`。`append` 寫一列；`latest()` 回傳 `id` 最大的一列，沒有任何列時為 `None`；`latest_commit()` 回傳該列的 `to_commit`。平台出處的 commit 取自 `latest_commit()`，不取映像建置時注入的 revision。
+- **smoke check 的主機端檢查**：`make smoke-check` 先在主機上執行 `shiro_mlops.deployment.host_check`，再在 Dagster 容器內執行既有的 smoke check，任一邊有 `FAIL` 即回傳非零。主機端檢查一律看 repo 的主要 checkout，只回報、不修正：
+
+| 檢查 | `FAIL` | `WARNING` |
+| :--- | :--- | :--- |
+| `host release branch` | 不在 `main` | — |
+| `host uncommitted changes` | `git status --porcelain` 非空（含未追蹤的檔案） | — |
+| `host recorded commit` | HEAD 不等於 `latest_commit()`，或還沒有任何紀錄 | — |
+| `host behind release` | — | HEAD 落後最近一次 fetch 的 `origin/main`，或沒有 `origin/main` |
+
+### 3.6 生效紀錄 `activation`
+
+ML 任務的現役模型每更替一次寫一列；每個任務 `id` 最大的一列指出現役模型，API 在啟動與每次輪詢時載入它（§3.9），已發布預報也用它（[ADR-0020 §2.4](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#24-期望狀態在-repo平台紀錄在資料庫)）。模型存放以這一列的 `model_sha256` 找到模型目錄（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0008_create_activation` 建立（§3.4）。
+  - `id`（TimescaleDB 為 `BIGINT GENERATED ALWAYS AS IDENTITY`，SQLite 為 `INTEGER`，NOT NULL）：寫入順序；`rollback` 以它引用先前的生效紀錄。
+  - `task_id` (VARCHAR(128), NOT NULL)：ML 任務。
+  - `model_sha256` (CHAR(64), NOT NULL)：生效的模型目錄雜湊，64 字元小寫十六進位（`Activation` 建構時驗證）。
+  - `provenance` (VARCHAR(16), NOT NULL)：出處種類，`platform`（平台訓練）或 `handoff`（模型交付包）。
+  - `basis` (VARCHAR(16), NOT NULL)：依據，`gate`（通過的閘門判定）、`rollback`（退回）或 `grandfathered`（沒有判定）。
+  - `basis_record_id` (BIGINT)：依據所引用的紀錄：`gate` 為閘門判定的 `id`，`rollback` 為同一 SHA 先前那一筆 `activation` 的 `id`，`grandfathered` 為 `NULL`。
+  - `platform_commit` (VARCHAR(64))：生效時主機執行的 commit，取自 `WorktreeUpdateStore.latest_commit()`（§3.5）；主機還沒有工作樹更新紀錄時為 `NULL`，既有模型接軌也寫 `NULL`。
+  - `activated_at` (TIMESTAMPTZ, NOT NULL)：生效時刻，經 `to_storage_time` 寫入。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance` 與 `basis` 的值，以及「`basis` 為 `grandfathered` 恰好在 `basis_record_id` 為 `NULL` 時」；索引 `(task_id, id)`。`grandfathered` 只用於 `platform`，由 `Activation` 建構時檢查。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `activation is append-only`。永久保留，不受模型清理影響。
+- **讀寫**：`shiro_mlops.data.activation_store.ActivationStore`。`append(Activation)` 回傳帶 `id` 的 `RecordedActivation`；`latest(task_id)` 回傳該任務 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。寫入只經 `ModelVersions`（[ML 任務設定 §4.2](ml-tasks.md#42-模型版本tasksmodel_versionspy)），以它的時鐘為生效時刻。
+- **寫入者**：
+  - 既有模型接軌：`ModelVersions.adopt_existing`，寫 `platform`、`grandfathered`（[ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）。
+  - reconciler：期望狀態（`serving/<task_id>.toml`）指到的模型驗證通過、而且還不是現役模型時寫一筆（[ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)）。沒有釘選時寫平台模型，出處種類 `platform`，依據沿用讓它成為平台模型的那一筆（通過的閘門判定為 `gate`）；釘選交付包時寫 `handoff`、`gate`，`basis_record_id` 為對目前現役模型仍然有效的 `passed` 判定。平台訓練本身不寫生效紀錄。
+- **已發布預報的平台版本**：已發布預報以發布時刻對照 `worktree_update` 對回平台版本，不另加欄位。
+
+### 3.7 可服務檢查報告 `servability_report`
+
+平台每做一次可服務檢查寫一列（[ADR-0020 §2.4](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#24-期望狀態在-repo平台紀錄在資料庫)）；只有平台的檢查算數，研究空間的預檢不寫。規則代碼與三段見 [ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0009_create_servability_report` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序。
+  - `task_id` (VARCHAR(128), NOT NULL)、`model_sha256` (CHAR(64), NOT NULL)：受檢成品的 ML 任務與目錄雜湊。
+  - `provenance` (VARCHAR(16), NOT NULL)：`platform` 或 `handoff`。
+  - `servable` (BOOLEAN, NOT NULL)：沒有任何違規時為真（`ServabilityCheck` 建構時檢查兩者一致）。
+  - `stage` (VARCHAR(16), NOT NULL)：最後執行的階段，`static`、`load` 或 `inference`。
+  - `violations` (TEXT, NOT NULL)：違規清單的 JSON 陣列，每項含 `rule`、`path`、`message`。
+  - `platform_commit` (VARCHAR(64))：檢查時主機執行的 commit，取自 `WorktreeUpdateStore.latest_commit()`（§3.5），沒有更新紀錄時為 `NULL`。
+  - `checked_at` (TIMESTAMPTZ, NOT NULL)：檢查時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `provenance`；索引 `(task_id, model_sha256, id)`。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `servability_report is append-only`。全部保留。
+- **讀寫**：`shiro_mlops.data.servability_report_store.ServabilityReportStore`。`append(ServabilityCheck)` 回傳帶 `id` 的 `RecordedServabilityCheck`；`for_model(task_id, model_sha256)` 依 `id` 由舊到新回傳一份成品的全部檢查。
+- **目前的寫入者**：平台訓練的 `{task_id}__model`，在進閘門之前；交付包的評估 run（`handoff_evaluation_job`），每次交付之後檢查一次（[Dagster 排程](dagster-schedules.md)）。兩者都經 `CandidateEvaluator`（[ML 任務設定 §8.5](ml-tasks.md#85-候選模型的評估taskscandidate_evaluationpy)）寫入。退回的檢查由它的票接上。API 載入前的檢查不寫這張表，結果與違規記在載入紀錄（§3.9）。
+
+### 3.8 閘門判定 `gate_verdict`
+
+每評估一次候選對一個對手寫一列（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定的規則與評估窗見 [ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0010_create_gate_verdict` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序；`gate` 生效紀錄以它引用判定。
+  - `task_id` (VARCHAR(128), NOT NULL)。
+  - `candidate_sha256` (CHAR(64), NOT NULL)、`candidate_provenance` (VARCHAR(16), NOT NULL)：候選成品與其出處種類（`platform` 或 `handoff`）。
+  - `opponent_sha256` (CHAR(64))：對手成品；對手是輸出契約的 naive 基準（冷啟動）時為 `NULL`。
+  - `verdict` (VARCHAR(16), NOT NULL)：`passed`、`failed` 或 `inconclusive`。
+  - `scorer_version` (INTEGER, NOT NULL)：評分所用輸出契約評分器的版本。
+  - `core_metric` (VARCHAR(64), NOT NULL)：核心指標名稱，例如 `mape`。
+  - `tolerance` (DOUBLE PRECISION)：平台訓練結果所用的相對容忍幅度；交付包必須嚴格優於對手，為 `NULL`。
+  - `candidate_core_metric`、`opponent_core_metric`、`naive_core_metric` (DOUBLE PRECISION)：雙方在共同起點上的核心指標與 naive 基準的核心指標；無法計算或沒有對手時為 `NULL`。
+  - `window_start`、`window_end` (TIMESTAMPTZ)：評估窗的第一個與最後一個起點；窗內沒有起點時為 `NULL`。
+  - `report` (TEXT, NOT NULL)：JSON 物件，含 `reason`（決定判定的規則）、`origins`（評估窗的起點數）、`candidate` 與 `opponent`（`sha256`、`core_metric`、`qualified`、`metrics`、`admitted_origins`、被預測輸入關卡拒絕的 `rejected_origins`，每項含 `origin` 與 `reason`；沒有對手時 `opponent` 為 `null`）、`naive`（`core_metric`、`metrics`）。
+  - `evaluated_at` (TIMESTAMPTZ, NOT NULL)：評估時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `candidate_provenance` 與 `verdict`；索引 `(task_id, candidate_sha256, id)`。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `gate_verdict is append-only`。全部保留：`inconclusive` 重評時另寫一列，不改舊列。
+- **讀寫**：`shiro_mlops.data.gate_verdict_store.GateVerdictStore`。`append(GateVerdict)` 回傳帶 `id` 的 `RecordedGateVerdict`；`get(id)`；`for_candidate(task_id, candidate_sha256)` 與 `history(task_id)` 依 `id` 由舊到新回傳。判定值為 `Verdict`（StrEnum）。
+- **寫入者**：平台訓練的 `{task_id}__model` 與交付包的評估 run（`handoff_evaluation_job`），都由 `CandidateEvaluator`（[ML 任務設定 §8.5](ml-tasks.md#85-候選模型的評估taskscandidate_evaluationpy)）經 `shiro_mlops.tasks.gate.gate_candidate` 寫入（[Dagster 排程](dagster-schedules.md)）。交付包的判定 `candidate_provenance` 為 `handoff`，對手是評估當下的現役模型。
+
+### 3.9 載入紀錄 `model_load`
+
+API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或失敗（[ADR-0020 §5](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#5-notes) 的 2026-11-30 註記）。API 有沒有換上新的模型，查這張表即可，不必手動檢查。載入與熱替換的行為見 [REST API §2](rest-api.md#2-就緒狀態檢查)。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0011_create_model_load` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序。
+  - `task_id` (VARCHAR(128), NOT NULL)、`model_sha256` (CHAR(64), NOT NULL)：ML 任務與嘗試載入的模型目錄雜湊。
+  - `activation_id` (BIGINT, NOT NULL)：指到這個模型的那一筆生效紀錄（§3.6）的 `id`。
+  - `outcome` (VARCHAR(16), NOT NULL)：`loaded`（載入成功，此後由它服務）或 `failed`。
+  - `reason` (TEXT)：失敗的原因，`outcome` 為 `loaded` 時為 `NULL`。模型不在存放區時為 `model <sha256> is not stored in <目錄>`；未通過可服務檢查時為 `not servable:` 之後接每項違規的 `<規則代碼> at <路徑>: <說明>`，各項以分號加空白分隔；其餘載入例外為 `<例外類型>: <訊息>`。
+  - `attempted_at` (TIMESTAMPTZ, NOT NULL)：嘗試的時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；`CHECK` 限定 `outcome`，以及「`outcome` 為 `loaded` 恰好在 `reason` 為 `NULL` 時」；索引 `(task_id, id)`。
+- **何時寫入**：API 啟動時每個有生效紀錄的任務寫一列；之後每次輪詢發現最新一筆生效紀錄的 SHA 與目前載入的不同時嘗試一次。同一個 process 對同一個 SHA 以同一個原因再次失敗時不重寫；原因改變或重試成功時再寫一列。API 重新啟動後的第一次嘗試照樣寫。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `model_load is append-only`。全部保留。
+- **讀寫**：`shiro_mlops.data.model_load_store.ModelLoadStore`。`record(task_id, model_sha256, *, activation_id, reason)` 以 store 的時鐘寫一列，`reason` 為 `None` 時即成功；`append(ModelLoad)` 回傳帶 `id` 的 `RecordedModelLoad`；`latest(task_id)` 回傳 `id` 最大的一列，沒有時為 `None`；`history(task_id)` 依 `id` 由舊到新回傳全部。結果為 `LoadOutcome`（StrEnum）。
+- **讀者**：smoke check 的 `{task_id} serving model`（[如何執行完整地端服務堆疊](../how-to/run-full-local-stack.md)）比對 API 回報的 `serving_sha` 與最新一筆生效紀錄，不一致時以這張表區分「API 還沒試」（`WAIT`）與「試過而失敗」（`FAIL`，附 `reason`）。
+
+### 3.10 交付紀錄 `model_handoff`
+
+研究者每執行一次 `submit`（[ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)）寫一列（[ADR-0020 §2.1](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#21-交付的是成品不是配方)）。相同位元組重新交付也寫一列。
+
+- **資料表**：一般資料表，非 hypertable，由遷移 `0012_create_model_handoff` 建立（§3.4）。
+  - `id`（型別同 §3.6）：寫入順序。
+  - `task_id` (VARCHAR(128), NOT NULL)：宣告的 ML 任務。
+  - `model_sha256` (CHAR(64), NOT NULL)：複製進 `DATA_DIR/handoffs/<task_id>/` 之後重新雜湊的目錄雜湊。
+  - `source_revision` (VARCHAR(64), NOT NULL)：宣告的研究出處 commit。
+  - `freeze_sha256` (CHAR(64), NOT NULL)：宣告的凍結檔 SHA-256；`submit` 已確認主機上的凍結檔與它相符。
+  - `source_revision_on_dev` (BOOLEAN, NOT NULL)：fetch 之後 `source_revision` 是否為 `origin/dev` 的祖先。為假時正式的可服務檢查判 `servability-source-revision-not-on-dev`。
+  - `submitted_at` (TIMESTAMPTZ, NOT NULL)：交付時刻。
+  - **Constraint**: `PRIMARY KEY (id)`；索引 `(model_sha256, id)`。
+- **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `model_handoff is append-only`。全部保留：`delete` 只刪成品，紀錄留著。
+- **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
+- **寫入者**：只有 `python -m shiro_mlops.handoff submit`。
+
+## 4. Feast 特徵庫視圖 (Feature View Schema)
+
+- **Entity**: `location` (Join Key: `location`)；schema 凍結為動態視界預報任務專屬匯出（ADR-0009），entity 名稱不變，值為預測對象（`nationwide`）。`cwa_weather_features` 以其代表的預測對象為 entity 值，使兩個 view 可依同一 entity join。
+- **Features (`taipower_load_features`)**:
+  - `load_mw`: float32
+  - `load_mw_lag_1`, `load_mw_lag_2`, `load_mw_lag_24`: float32
+  - `load_mw_rolling_mean_6`, `load_mw_rolling_mean_24`: float32
+  - `hour`, `dayofweek`, `is_weekend`, `is_day_off`: int64（`is_day_off` 依 GLOSSARY「放假日」，以 `holidays` 套件 Taiwan 曆的 `is_working_day` 判定）
+  - `hour_sin`, `hour_cos`: float32
+- **Features (`cwa_weather_features`)**:
+  - `temperature`: float32
+  - `relative_humidity`: float32
+- **匯出來源**：`cwa_weather_features` 為預測對象的加權天氣（[ML 任務設定 §3](ml-tasks.md#3-runnertasksrunnerpy) runner 讀取觀測時合成）。Feast 凍結為動態視界預報任務專屬匯出，由 `dynamic_horizon_forecast__features` 的訓練表（[Dagster 排程](dagster-schedules.md)，經 [ML 任務設定 §3](ml-tasks.md#3-runnertasksrunnerpy) `training_data_from_table` 還原為目標序列與觀測天氣）自行計算上列欄位，不共用任何任務的特徵配方；Feast 無正式讀取者。
+- **時間正確性**：訓練資料由 runner 以明確 `as_of` 讀取 `as_of` 以前的目標序列，時間窗由已累積的目標列推導，任務設定訓練窗上限（`training.policies.max_training_hours`）時只讀該窗內的列；serving 只讀負載起點往前 `lookback_hours`（[ML 任務設定 §3](ml-tasks.md#3-runnertasksrunnerpy)）的歷史，禁止無界歷史掃描。lag 依時間戳取前 `L` 小時的負載，rolling 只統計前 `W` 小時內已有的觀測；缺漏小時不得由相鄰資料列冒充。lag / rolling 缺值不得以未來用電負載（`bfill`）填補，warm-up 列使用非洩漏哨兵值 `0.0`。
+- **訓練氣象缺口**：氣溫與相對濕度只能由較早觀測 forward-fill 最多兩小時；補值後仍缺少任一必要氣象欄位的 load row 必須移除。禁止 `bfill` 與固定氣象常數。
+
+## 5. Dagster Artifact 序列化與信任邊界
+
+本節的 artifact 指 Dagster 資產經 `io_manager` 保存的 I/O 產物，與成品（model artifact，也就是模型目錄，見 [ML 任務設定 §4](ml-tasks.md#4-模型存放tasksmodel_storepy)）不同，兩者的格式與信任邊界各自規定。
+
+- 本機 `DATA_DIR` 下的 artifact 視為讀取時的非信任位元組；檔案系統寫入權限不等同於可安全執行其內容。
+- DataFrame artifact 使用 Parquet；非 DataFrame artifact 僅允許 JSON-compatible 值，並以 `SHIRO-JSON-V1` envelope 標記後保存。
+- loader 僅接受 Parquet magic 或 `SHIRO-JSON-V1` envelope；未識別格式（包含既有未標記 pickle）必須失敗，禁止執行 pickle 反序列化。
+- 既有 pickle artifact 不提供相容性載入；需重新 materialize Dagster asset 產生新的 JSON artifact。此為明確的遷移策略。
+
+### 5.1 預報實績 `forecast_track_record`
+
+資產 `forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)）回傳 frozen dataclass `ForecastTrackRecord`（`data/forecast_track_record.py`），由 `io_manager` 以 `SHIRO-JSON-V1` 保存為 JSON 物件，下游的 `forecast_view_export` 以 input 讀取並投影為公開的預報實績 JSON（第 6 節）。累積天數未滿 7 時：
+
+```json
+{"cutoff": "2026-11-20T10:00:00", "accumulated_days": 3, "metrics": null}
+```
+
+累積天數滿 7 時（曲線與時序節錄）：
+
+```json
+{
+  "cutoff": "2026-11-20T10:00:00",
+  "accumulated_days": 9,
+  "metrics": {
+    "lead_time_curve": [
+      {"lead_time_hours": 1, "mape": 2.41, "mae": 612.5},
+      {"lead_time_hours": 168, "mape": null, "mae": null}
+    ],
+    "lead_24": {"lead_time_hours": 24, "mape": 4.87, "mae": 1240.3},
+    "lead_24_series": [
+      {"target_hour": "2026-11-13T09:00:00", "actual_load_mw": 25012.0, "predicted_load_mw": 25830.4}
+    ]
+  }
+}
+```
+
+- `cutoff`（字串）：統計截至時刻，台灣本地時間的整點，ISO 8601 不帶時區。計入的目標小時為 `[cutoff − 720h, cutoff)`。
+- `accumulated_days`（整數，0–31）：累積天數，即窗內有配對（任一提前時數）的目標小時取台灣日期去重後的天數。尚無已發布預報時為 `0`。一律輸出。
+- `metrics`（物件或 `null`）：`accumulated_days` 未滿 7 時為 `null`，曲線、提前 24 指標與時序都不產出，由資料源頭決定，不交給前端隱藏。滿 7 時為下列三個欄位：
+  - `lead_time_curve`（陣列）：提前時數 1–168 固定 168 格，依提前時數排序。每格 `mape`（%）= mean(|預測 − 實際| / 實際) × 100、`mae`（MW）= mean(|預測 − 實際|)；窗內同一提前時數的所有配對混在一起算，不先按日或按發布時刻平均。沒有配對的格子 `mape` 與 `mae` 皆為 `null`，不設每格最少配對數。實際值不大於 0 的配對沒有百分比誤差，只計入 `mae`；某格的配對實際值全都不大於 0 時，該格 `mape` 為 `null` 而 `mae` 有值。提前 168 在正常營運下恆為 `null`：負載起點至少落後發布時刻一小時，提前時數最大只到 167。
+  - `lead_24`（物件）：提前 24 的 MAPE 與 MAE，即 `lead_time_curve` 第 24 格，欄位相同；窗內沒有提前 24 配對時 `mape` 與 `mae` 為 `null`。
+  - `lead_24_series`（陣列）：窗內同時有提前 24 已發布預報與有效逐時觀測的目標小時，每點 `target_hour`（字串，格式同 `cutoff`）、`actual_load_mw`、`predicted_load_mw`（MW），依目標小時排序，每個目標小時恰好一點。缺的小時直接省略，不補 `null`。同一目標小時有兩份發布都落在提前 24 時（只在發布間隔不足一小時時發生）取發布時刻較晚者；曲線仍計入兩者。
+- 不含運行狀態、天氣來源、模型版本與資料缺口；窗內配對數與提前 24 配對數只記在 materialization metadata，不在輸出內。
+
+## 6. 預報檢視公開 JSON（`/published/`）
+
+資產 `forecast_view_export`（[Dagster 排程](dagster-schedules.md)第 8 項，[ADR-0015 §2.4](../adr/0015-publish-forecast-view-as-static-precomputed-output.md#24-公開資料契約)）每次執行都覆寫下列兩個固定檔名，不保留歷史。預報檢視只以相對路徑 `/published/<檔名>` 讀取；地端由 Nginx 提供地端目錄，雲端由 CloudFront 提供 S3（[預報檢視託管](forecast-view-hosting.md)）。
+
+| 檔名 | 內容 | 地端路徑 | S3 key |
+| :--- | :--- | :--- | :--- |
+| `latest_issued_forecast.json` | 最新已發布預報（§6.1） | `DATA_DIR/published/latest_issued_forecast.json` | `published/latest_issued_forecast.json` |
+| `forecast_track_record.json` | 預報實績（§6.2） | `DATA_DIR/published/forecast_track_record.json` | `published/forecast_track_record.json` |
+
+- **欄位逐一列舉**：兩份 JSON 由 `data/forecast_view.py` 逐欄投影產生，上游新增的欄位不會自動公開。運行狀態、負載起點、天氣值、天氣來源、模型版本與資料缺口都不輸出。
+- **時刻格式**：所有時刻為台灣本地時間、ISO 8601 帶 `+08:00` offset（例如 `2026-11-20T10:15:00+08:00`），觀眾瀏覽器不論位於哪個時區都能換算距當下的時間。與 §5.1 的 Dagster artifact（不帶時區）不同。
+- **編碼**：UTF-8 JSON，不含 `NaN` 或無限大；出現時匯出失敗，不寫出無效 JSON。HTTP `Content-Type` 為 `application/json`；`Cache-Control` 由 Nginx 與 CloudFront 決定，上傳端不設定物件 metadata。
+- **空狀態只由內容決定**：還沒有已發布預報、或累積天數未滿 7 時，兩份 JSON 仍照常輸出（見各小節），前端不以 HTTP 狀態碼推斷空狀態。
+- **前端只驗證文件本身表達得出的關係**：前端 schema（`frontend/apps/forecast-view/src/schemas/published.ts`）驗證欄位型別與 §6.1 的 `issued_at` 與 `steps` 關係，不重複累積天數門檻與統計期間長度這類匯出端的規則。網站與 JSON 分開部署（[預報檢視託管 §5](forecast-view-hosting.md#5-部署與驗證)），前端若內建這些數字，匯出端調整後、網站更新前的合法文件會被判為讀取失敗。預報實績是否累積不足因此只看 `metrics` 是否為 `null`，`accumulated_days` 只供顯示；兩者是否一致由匯出端保證。
+- **fixtures**：`tests/fixtures/published/` 是兩份 JSON 的範例，由單元測試核對與匯出結果一致，也供 Nginx smoke check 掛載。前端的 Docker 建置只含 `frontend/`，因此預報檢視的 MSW 另存一份 `latest_issued_forecast.json` 副本於應用內，由前端單元測試核對與此 fixture 相同。
+
+### 6.1 最新已發布預報 `latest_issued_forecast.json`
+
+發布時刻最晚的一份已發布預報（[§3](#3-地端時序資料庫模型-timescaledb-hypertables) 的 `issued_forecast`），不論距今多久；過舊提示由前端依 `issued_at` 判斷。
+
+```json
+{
+  "issued_at": "2026-11-20T10:15:00+08:00",
+  "steps": [
+    {"target_hour": "2026-11-20T11:00:00+08:00", "predicted_load_mw": 31250.5},
+    {"target_hour": "2026-11-20T12:00:00+08:00", "predicted_load_mw": 31980.0}
+  ]
+}
+```
+
+- `issued_at`（字串或 `null`）：預報時刻，即發布時刻。
+- `steps`（陣列）：只含目標小時晚於 `issued_at` 的步，依目標小時排序；每步 `target_hour`（字串）與 `predicted_load_mw`（MW）。負載起點落後 $k$ 小時時，目標小時不晚於發布時刻的前 $k$ 步不輸出，因此步數為 $168 - k$。
+- 還沒有任何已發布預報時為 `{"issued_at": null, "steps": []}`。`issued_at` 為 `null` 時 `steps` 必為空，前端把 `issued_at` 為 `null` 卻帶有步的文件視為讀取失敗；反之不然，`issued_at` 有值時 `steps` 仍可為空，契約不保證步數下限。
+
+### 6.2 預報實績 `forecast_track_record.json`
+
+最近一次 `forecast_track_record` materialization（§5.1）的公開欄位，即 [ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容) 的公開欄位加上統計截至時刻。結構與 §5.1 相同，差別只在時刻帶 `+08:00`：
+
+```json
+{
+  "cutoff": "2026-11-20T10:00:00+08:00",
+  "accumulated_days": 9,
+  "metrics": {
+    "lead_time_curve": [
+      {"lead_time_hours": 1, "mape": 2.41, "mae": 612.5},
+      {"lead_time_hours": 168, "mape": null, "mae": null}
+    ],
+    "lead_24": {"lead_time_hours": 24, "mape": 4.87, "mae": 1240.3},
+    "lead_24_series": [
+      {"target_hour": "2026-11-13T09:00:00+08:00", "actual_load_mw": 25012.0, "predicted_load_mw": 25830.4}
+    ]
+  }
+}
+```
+
+- `cutoff`：統計截至時刻；`accumulated_days`：累積天數；`metrics`：未滿 7 天時為 `null`。各欄位的計算規則見 §5.1，數值原樣輸出、不另行四捨五入。
+- 還沒有已發布預報時為 `{"cutoff": "<統計截至時刻>", "accumulated_days": 0, "metrics": null}`。
+- `forecast_track_record` 從未 materialize 過時（全新環境）同為此空狀態，`cutoff` 取匯出 run 建立時刻的整點（同一 run 內的重試不變），即該時刻彙整在首次發布前會得到的結果。
+- 窗內配對數與提前 24 配對數不輸出（只在 §5.1 的 materialization metadata）。
+
+### 6.3 跨版相容
+
+網站（CloudFront）與 JSON（地端匯出後上傳）的生效時刻不同：發布後網站可能先換新版、JSON 仍是上一版匯出端寫的，止損時主機也可能退回較早的發布（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。每一版預報檢視都必須讀得懂上一版匯出端產生的 JSON。
+
+- **新欄位在引入的那一版必須是選填**：前端 schema 要讀的新欄位，在第一次加入匯出的那一版以 `.optional()`（或 `.nullable().optional()`）宣告，網站在欄位缺席時照常顯示。要改成必填，等下一次發布、`main` 上的 fixture 已帶有這個欄位之後。
+- **不刪除、不改型別**：匯出端不移除前端仍在讀的欄位，也不改變既有欄位的型別或意義；需要時新增欄位，舊欄位依上一條的節奏退場。前端 schema 會略去未知欄位，匯出端先加欄位不影響已部署的網站。
+- **fixture 隨匯出端更新**：§6 的 fixtures 與匯出結果一致，因此 `main` 上的 fixture 代表上一版匯出端的輸出。
+- **CI 驗證**：進入 `main` 的 PR，`frontend` job 以 `make published-compat-check BASE=<PR base 的 commit>`（`scripts/check_published_compat.sh`）取出 PR base（`main`）上的 `tests/fixtures/published/`，以 PR 的前端 schema 解析（`frontend/apps/forecast-view/tests/unit/published-compat.test.ts`，以環境變數 `PREVIOUS_PUBLISHED_DIR` 指定目錄）；任一份被拒即失敗；base 上還沒有這個目錄時（fixtures 進入 `main` 之前的第一次發布），沒有需要相容的已發布 JSON，檢查略過並印出原因。本機以 `make published-compat-check BASE=origin/main` 重現。檔名與 schema 的對照在 `src/schemas/published-compat.ts`，網站已不讀的檔案不檢查。其他 PR 以同一個測試檢查自己分支的 fixtures。
+
+## 7. 外部資料原始回應（`shiro_mlops.raw_responses`）
+
+[ADR-0021](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 的雲端抓取、歷史回填與地端匯入共用本節的來源清單、物件 key 與中繼資料。子套件只匯入標準函式庫、boto3／botocore 與頂層的 `shiro_mlops`（只取 `__version__`），不讀 `Settings`。**切換前現行擷取不變**：§1–§3 的資料仍由 `shiro_mlops.data` 的 client 與 Dagster 排程（[Dagster 排程](dagster-schedules.md)）擷取入庫；本節的程式在雲端由資料層的 Lambda 依排程執行（[雲端抓取的資源](cloud-fetch.md)），也可在本機以 `python -m shiro_mlops.raw_responses --source <識別碼> --output-dir <目錄>` 執行；匯入由後續的票接上。
+
+### 7.1 來源清單 `src/shiro_mlops/raw_responses/sources.json`
+
+一份 JSON 物件，唯一的欄位 `sources` 是來源的陣列。Python 載入時驗證，任一來源不合即整份失敗；Terraform 以 `jsondecode(file())` 讀同一份檔案，所以每個來源都帶齊下列欄位，沒有選填欄位。
+
+| 欄位 | 型態 | 說明 |
+| :--- | :--- | :--- |
+| `id` | 字串 | 來源識別碼，即物件 key 的 `source=` 前綴；定案後不得更改 |
+| `url` | 字串 | 不含金鑰的 HTTPS URL，與現行 client 相同 |
+| `format` | `json`／`csv`／`xml` | 格式檢查的依據（§7.4），也是物件副檔名 |
+| `cron_minute` | 字串 | 每小時觸發的 cron 分鐘欄位：`*/N`（N 整除 60）或 `0`–`59` 的單一分鐘 |
+| `retry_wait_seconds` | 正整數陣列，1–3 個 | 每次重試前的等待秒數；一次執行最多嘗試「個數 + 1」次 |
+| `request_timeout_seconds` | 正整數 | 對 `url` 的請求逾時秒數，作用於每一次阻塞的 socket 操作 |
+| `download_timeout_seconds` | 正整數或 `null` | 兩段式抓取中下載轉址目標的逾時秒數；`redirect_host` 不為 `null` 時必填，否則必須為 `null` |
+| `has_slot` | 布林 | 物件是否帶 slot（§7.3） |
+| `requires_cwa_api_key` | 布林 | 是否以查詢參數 `Authorization` 送出氣象署金鑰；為真時 `url` 必須在 `https://opendata.cwa.gov.tw/` 且不帶查詢字串 |
+| `redirect_host` | 字串或 `null` | 只用於氣象署 file API：第一個請求回 302 後，只跟隨到這個 HTTPS 主機，且不帶金鑰；其他來源為 `null`，不跟隨轉址 |
+
+六個來源：
+
+| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
+| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
+| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
+| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 |
+| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+
+- **排程只有一個欄位**：每個排程都由 `cron_minute` 組出自己的 cron 運算式，不另存一份：EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`（`infra/terraform/data/fetch.tf`）；之後在地端以 Dagster 排程抓取時，取五欄的 `<cron_minute> * * * *`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
+- **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
+
+### 7.2 物件 key 與內容
+
+- **key**：`source=<id>/date=<UTC 日期>/<UTC 抓取時刻>.<format>.gz`，抓取時刻精確到微秒、固定六位小數，例如 `source=taipower_supply_demand/date=2026-12-28/20261228T155530.123456Z.json.gz`。同一來源前綴內的字典序等於時間序。產生函式為 `shiro_mlops.raw_responses.objects.object_key`。
+- **內容**：來源回傳的原始位元組以 gzip 壓縮（gzip 標頭的時間固定為 0），不轉碼也不重新序列化；S3 的 `Content-Type` 為 `application/gzip`，不設 `Content-Encoding`。
+- **抓取時刻**：收到完整回應的時刻（UTC），不是排定時刻，也不是發出請求的時刻；兩段式抓取取下載回應的時刻。
+- **只存 HTTP 200**：每次拿到的 200 各存成一個物件，格式不符的也存；非 200、逾時、連線錯誤與未核准的轉址都不存，只記 log。
+
+### 7.3 中繼資料
+
+S3 物件以使用者中繼資料（`x-amz-meta-<欄位>`）保存下列欄位；本機目錄以相同欄位寫進 JSON 檔（§7.5）。值都是可列印的 ASCII 字串。
+
+| 欄位 | 值 | 說明 |
+| :--- | :--- | :--- |
+| `schema-version` | `1` | 中繼資料格式版本；讀取時不認得的版本即失敗 |
+| `source` | 來源識別碼 | 同 `id` |
+| `fetched-at` | `2026-12-28T15:55:30.123456Z` | 抓取時刻（UTC），固定六位小數 |
+| `slot` | `2026-12-28T15:50:00Z` | 抓取時刻向下取整到 10 分鐘（UTC）；只有 `has_slot` 為真的台電來源有這個欄位，氣象署的物件沒有 |
+| `source-url` | 來源清單的 `url` | 不含金鑰；鄉鎮預報記 file API 的 URL，不記轉址後的 URL |
+| `content-sha256` | 64 位小寫十六進位 | 原始內容（壓縮前）的 SHA-256 |
+| `format-check` | `match`／`mismatch` | 格式檢查結果（§7.4） |
+| `origin` | `cloud_fetch`／`local_fetch`／`backfill` | 產生方式：雲端抓取、本機抓取、歷史回填 |
+| `code-version` | 字串 | 雲端抓取取 Lambda 環境變數 `CODE_VERSION`；本機抓取取 `shiro_mlops.__version__` |
+
+不記 HTTP 狀態，因為只存 200。延誤或重送的執行寫入實際收到回應的 slot；同一 slot 可以有多個物件。`ObjectMetadata.from_mapping` 讀回 `to_mapping` 的輸出後與寫入前相等，缺欄位、多欄位或值不合時失敗。
+
+### 7.4 成功條件與格式檢查
+
+一次執行最多嘗試 `retry_wait_seconds` 個數加一次。HTTP 200 且通過格式檢查即保存並結束；重試用盡仍未成功、或寫入失敗時，以例外結束，讓 Lambda 的非同步重送接手。格式檢查只看格式，不看欄位：
+
+- **JSON**：原始位元組能以 `json.loads` 解析。
+- **CSV**：能以 UTF-8 解碼（可帶 BOM），略過空白列後至少兩列，每列欄數相同且不少於 2。HTML 維護頁因此判為不符。
+- **XML**：能以標準函式庫 `xml.etree.ElementTree` 解析為 well-formed XML。不用 defusedxml，以免帶入第三方套件；惡意文件最壞讓該次執行記憶體用盡後失敗重送，內容不被解析，不會洩漏資料。
+- **解析器放棄也算不符**：解析時拋出的任何例外都判為不符，包括格式錯誤以外的例外，例如巢狀極深的 JSON 讓 `json.loads` 拋出 `RecursionError`；這個 200 照樣保存，然後繼續重試。
+
+log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後的 URL 或回應內容；每次嘗試的結果只記 HTTP 狀態或例外的型別名稱。
+
+### 7.5 寫入目的地
+
+兩種目的地的 key 相同，對呼叫端的行為也相同：key 已存在時以 `ObjectExistsError` 失敗，既有內容不變。
+
+- **S3**：`PutObject` 帶 `If-None-Match: *`。S3 回 `PreconditionFailed`（412）或 `ConditionalRequestConflict`（409，同一 key 的條件寫入正在進行）時視為 key 已存在。只有一種 412 例外：botocore 已自動重送過的請求（回應的 `RetryAttempts` 大於 0）收到 412 時視為寫入成功，並以 INFO 記下 key，因為那是先前的傳送已寫入物件、只是回應沒有送達。重送後收到 409 仍視為 key 已存在，另一個寫入的結果還不確定。
+- **本機目錄**：物件寫在 `<目錄>/<key>`；中繼資料寫在同一目錄的 `<物件檔名>.metadata.json`，內容是 §7.3 欄位的 JSON 物件。兩個檔案都先寫完暫存檔，再以 hard link 排他建立；中繼資料先建立，所以物件存在時它的中繼資料必定已完整寫入。中繼資料檔已存在時同樣視為 key 已存在。
+
+### 7.6 進入點
+
+- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
+- **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
+
+## 8. 地端自產資料的備份
+
+`src/shiro_mlops/backup.py` 把只存在主機上的資料備份到資料層的備份 bucket（[ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)）。執行時機見 [Dagster 排程](dagster-schedules.md)第 14 項，bucket 的保護與過期規則見 [Terraform state 與部署權責](terraform-state-and-deployment.md#備份-bucket)，還原步驟見[還原指南](../how-to/restore-on-prem-backup.md)。
+
+| key | 內容 | 期限 |
+| :--- | :--- | :--- |
+| `dumps/daily/<時刻>.dump` | 整個資料庫的 `pg_dump` custom format，不以 `--table` 挑表 | 35 天 |
+| `dumps/daily/<時刻>.json` | 該份 dump 的伺服器版本：`{"postgresql": "15.18", "timescaledb": "2.28.3"}` | 與 dump 相同 |
+| `dumps/monthly/<時刻>.dump`、`.json` | 當月第一次存成的每月 dump，與同一次備份的每日 dump 內容與檔名都相同 | 365 天 |
+| `files/<相對於 DATA_DIR 的路徑>` | `models/`、`handoffs/` 與 `lab/freezes/` 的檔案，例如 `files/models/<task_id>/<sha256>/declaration.json` | 不過期 |
+
+- **時刻**：開始備份的台灣本地時間，格式 `YYYY-MM-DDTHHMMSS`，例如 `2027-01-03T044500`。月份也以它判定；`dumps/monthly/` 已有當月的 `.dump` 時不再寫。
+- **順序**：先存 dump 再上傳檔案，dump 的紀錄指到的模型因此都在備份裡。每份 dump 的 `.json` 先寫，所以 bucket 裡的 dump 必定查得到版本。
+- **略過的檔案**：三個目錄的第一層中以 `.` 開頭的項目，即模型儲存的鎖檔與暫存目錄、凍結進行中的 `.partial`。模型目錄之內以 `.` 開頭的檔案屬於模型的雜湊，照樣備份。
+- **只新增**：這些檔案寫入後不再改變，所以只比對 key，bucket 已有的不重傳。本機刪除的檔案仍留在 bucket。
+- **條件寫入**：每個物件都以單次 `PutObject` 帶 `If-None-Match: *` 建立。檔案的 key 已存在（412）視為已備份；dump 的 key 已存在則失敗，除非是 botocore 重送時遇到自己先前寫入的物件。409 一律失敗，因為另一個寫入的結果還不確定。
+- **大小上限**：S3 的單次 `PutObject` 上限為 5 GB，任何一個檔案超過時該次備份失敗。

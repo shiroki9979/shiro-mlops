@@ -2,37 +2,30 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import groupby
 
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.service.data_explorer.power import (
-    NationalSupplyDemandReader,
-    RegionalSupplyDemandReader,
-    UnitGenerationReader,
+from shiro_mlops.data.taipower_unit_generation import TaipowerUnitGenerationBatch
+from shiro_mlops.service.data_explorer.datasets import (
+    NATIONAL_SUPPLY_DEMAND,
+    REGIONAL_SUPPLY_DEMAND,
+    UNIT_GENERATION,
 )
 from tests.helpers import (
+    DatasetLister,
+    explorer_pages,
     regional_supply_demand_snapshots,
     rfc3339,
     supply_demand_snapshot,
-    unit_generation_snapshots,
+    unit_generation_batch,
 )
 
 
 def _all_pages(reader, params: dict, identity) -> tuple[list, list]:
-    items = []
-    gaps = []
-    cursor = None
-    seen_cursors = set()
-    while True:
-        page = reader.list({**params, **({"cursor": cursor} if cursor else {})})
-        items.extend(identity(item) for item in page.items)
-        gaps.append(page.missing_slots)
-        assert page.has_more is (page.next_cursor is not None)
-        if not page.has_more:
-            break
-        cursor = page.next_cursor
-        assert cursor not in seen_cursors
-        seen_cursors.add(cursor)
-    return items, gaps
+    pages = explorer_pages(reader, params)
+    return [identity(item) for page in pages for item in page.items], [
+        page.missing_slots for page in pages
+    ]
 
 
 def assert_national_reader_pages(
@@ -45,7 +38,7 @@ def assert_national_reader_pages(
         observed - timedelta(minutes=20),
     ]
     for index, moment in enumerate(moments):
-        test_repo.upsert_supply_demand_snapshot(
+        test_repo.supply_demand_store.upsert(
             replace(supply_demand_snapshot(moment), curr_load_wan_kw=1000.0 + index)
         )
     params = {
@@ -55,7 +48,9 @@ def assert_national_reader_pages(
     }
 
     loads, gaps = _all_pages(
-        NationalSupplyDemandReader(test_repo.engine), params, lambda item: item["curr_load_wan_kw"]
+        DatasetLister(test_repo.engine, NATIONAL_SUPPLY_DEMAND),
+        params,
+        lambda item: item["curr_load_wan_kw"],
     )
 
     assert loads == [1000.0, 1001.0, 1002.0]
@@ -72,8 +67,8 @@ def assert_regional_reader_pages(
     rows = regional_supply_demand_snapshots(complete)
     rows += [replace(row, observed_at=newer, load_wan_kw=900.0) for row in rows[:1]]
     rows += [replace(row, observed_at=older, load_wan_kw=800.0) for row in rows[:1]]
-    test_repo.upsert_regional_supply_demand_snapshots(rows)
-    reader = RegionalSupplyDemandReader(test_repo.engine)
+    test_repo.regional_supply_demand_store.upsert(rows)
+    reader = DatasetLister(test_repo.engine, REGIONAL_SUPPLY_DEMAND)
     params = {"start": rfc3339(older), "end": rfc3339(observed + timedelta(seconds=1)), "limit": 1}
 
     regions, gaps = _all_pages(reader, params, lambda item: (item["region"], item["slot_complete"]))
@@ -96,7 +91,7 @@ def assert_regional_reader_pages(
         ("中部", True),
         ("北部", False),
     ]
-    assert gaps == [[rfc3339(newer), rfc3339(older)]] * 6
+    assert gaps == [[rfc3339(older), rfc3339(observed)]] * 6
     assert complete_north == [("北部", True, [])]
     assert incomplete == [900.0, 800.0]
 
@@ -105,7 +100,8 @@ def assert_unit_reader_pages(
     test_repo: TimeSeriesRepository,
 ) -> None:
     observed = datetime(2026, 9, 5, 17, 30)
-    seed = unit_generation_snapshots(observed)[0]
+    seed_batch = unit_generation_batch(observed)
+    seed = seed_batch.snapshots[0]
     rows = [
         replace(
             seed,
@@ -126,8 +122,15 @@ def assert_unit_reader_pages(
         replace(seed, unit_type="燃氣", unit_name="B", net_generation_mw=None),
         replace(seed, unit_type="燃氣", unit_name="A", net_generation_mw=1.0),
     ]
-    test_repo.upsert_unit_generation_snapshots(rows)
-    reader = UnitGenerationReader(test_repo.engine)
+    for slot, slot_rows in groupby(
+        sorted(rows, key=lambda row: row.observed_at), key=lambda row: row.observed_at
+    ):
+        test_repo.unit_generation_store.upsert(
+            TaipowerUnitGenerationBatch(
+                observed_at=slot, raw_payload=seed_batch.raw_payload, snapshots=tuple(slot_rows)
+            )
+        )
+    reader = DatasetLister(test_repo.engine, UNIT_GENERATION)
     params = {
         "start": rfc3339(observed),
         "end": rfc3339(observed + timedelta(seconds=1)),

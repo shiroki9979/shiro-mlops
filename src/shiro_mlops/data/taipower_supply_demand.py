@@ -1,4 +1,4 @@
-"""Parse and fetch Taipower power supply-demand snapshots."""
+"""Parse Taipower power supply-demand payloads into snapshots; the HTTP adapter fetches them."""
 
 from __future__ import annotations
 
@@ -7,12 +7,9 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
-from zoneinfo import ZoneInfo
+from typing import Any, Protocol
 
 import httpx
-
-from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 
 DEFAULT_SUPPLY_DEMAND_URL = (
     "https://service.taipower.com.tw/data/opendata/apply/file/d006020/001.json"
@@ -87,24 +84,8 @@ class TaipowerSupplyDemandSnapshot:
 
 
 def floor_to_ten_minutes(moment: datetime) -> datetime:
-    """Floor a timestamp to the start of its 10-minute observation slot."""
+    """Floor a run's as_of to the start of its 10-minute observation slot."""
     return moment.replace(minute=(moment.minute // 10) * 10, second=0, microsecond=0)
-
-
-def resolve_manual_observed_at(now: datetime | None = None) -> datetime:
-    """Resolve the Taiwan-local observation slot used by manual materialize runs."""
-    if now is None:
-        now = datetime.now(tz=ZoneInfo(TAIWAN_TZ)).replace(tzinfo=None)
-    return floor_to_ten_minutes(now)
-
-
-def resolve_snapshot_observed_at(observed_at: str | datetime | None = None) -> datetime:
-    """Resolve observation slot from a schedule tick, ISO string, or manual fallback."""
-    if observed_at is None:
-        return resolve_manual_observed_at()
-    if isinstance(observed_at, str):
-        return floor_to_ten_minutes(datetime.fromisoformat(observed_at))
-    return floor_to_ten_minutes(observed_at)
 
 
 def parse_roc_datetime(value: str) -> datetime:
@@ -274,15 +255,29 @@ def parse_supply_demand_payload(
     )
 
 
-class TaipowerSupplyDemandClient:
-    """HTTP client for the Taipower current supply-demand open-data endpoint."""
+class SupplyDemandSource(Protocol):
+    """Port that fetches the raw supply-demand payload; parsing stays in this module."""
 
-    def __init__(self, base_url: str = DEFAULT_SUPPLY_DEMAND_URL) -> None:
+    def fetch_payload(self) -> dict[str, Any]:
+        """Return the decoded JSON object exactly as the source published it."""
+        ...
+
+
+class TaipowerSupplyDemandClient:
+    """HTTP adapter for the Taipower current supply-demand open-data endpoint."""
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_SUPPLY_DEMAND_URL,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.base_url = base_url
+        self._transport = transport
 
     def fetch_payload(self) -> dict[str, Any]:
         """Fetch and decode the raw JSON payload from Taipower."""
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, transport=self._transport) as client:
             response = client.get(self.base_url)
             response.raise_for_status()
             try:
@@ -292,12 +287,3 @@ class TaipowerSupplyDemandClient:
         if not isinstance(payload, dict):
             raise SupplyDemandParseError("Response JSON must be an object")
         return payload
-
-    def fetch_snapshot(self, observed_at: datetime | None = None) -> TaipowerSupplyDemandSnapshot:
-        """Fetch, validate, and return a typed snapshot for the given observation slot."""
-        slot = (
-            floor_to_ten_minutes(observed_at)
-            if observed_at is not None
-            else resolve_manual_observed_at()
-        )
-        return parse_supply_demand_payload(self.fetch_payload(), observed_at=slot)

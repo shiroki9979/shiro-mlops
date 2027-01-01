@@ -2,24 +2,26 @@
 
 import logging
 import re
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine
-from sqlalchemy.exc import NoInspectionAvailable
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine, make_url
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.core.constants import NATIONWIDE_SUBJECT, SUBJECT_COL
+from shiro_mlops.core.schema_migrations import apply_schema_migrations, hold_schema_lock
+from shiro_mlops.core.storage_time import register_sqlite_datetime_adapter
 
 logger = logging.getLogger(__name__)
 
-# ADR-0009 之前全台負載借用氣象代表點名稱保存；只用於辨識待遷移的舊值。
-LEGACY_NATIONWIDE_SUBJECT = "Taipei"
+CWA_OBSERVATION_BATCH_TABLE = "raw_cwa_observation_batch"
+CWA_FORECAST_RELEASE_TABLE = "raw_cwa_forecast_release"
 
-INIT_SQL_PATH = (
-    Path(__file__).resolve().parents[3] / "docker" / "init-db" / "01_init_hypertables.sql"
-)
+# DDL 隨套件安裝，不依賴 repo 目錄結構：API 映像只含 src/（#112）。
+# docker-compose 亦把同一目錄掛為資料庫容器的 init-db，兩者共用單一來源。
+INIT_SQL_PATH: Traversable = files(__package__).joinpath("sql", "01_init_hypertables.sql")
 
 
 def get_timescale_init_ddl(sql_path: Path | None = None) -> str:
@@ -28,21 +30,31 @@ def get_timescale_init_ddl(sql_path: Path | None = None) -> str:
     Parameters
     ----------
     sql_path : Path | None
-        Optional custom path to the SQL initialization file.
+        Optional custom path to the SQL initialization file. Defaults to the DDL
+        packaged with ``shiro_mlops``.
 
     Returns
     -------
     str
         Contents of the initialization SQL file.
     """
-    target_path = sql_path or INIT_SQL_PATH
-    if not target_path.exists():
+    target_path: Path | Traversable = sql_path or INIT_SQL_PATH
+    if not target_path.is_file():
         raise FileNotFoundError(f"DDL initialization script not found at {target_path}")
     return target_path.read_text(encoding="utf-8")
 
 
+def _keep_json_text(value: str) -> str:
+    """Return JSON column values as JSON text instead of parsed Python objects."""
+    return value
+
+
 def get_timescale_engine(uri: str | None = None, **kwargs: Any) -> Engine:
     """Create and return a SQLAlchemy Engine for TimescaleDB.
+
+    JSON and JSONB columns read back as JSON text, as SQLite TEXT columns do,
+    so ``deserialize_raw_payload`` decodes every stored payload exactly once
+    whichever database holds it.
 
     Parameters
     ----------
@@ -57,7 +69,9 @@ def get_timescale_engine(uri: str | None = None, **kwargs: Any) -> Engine:
         Configured SQLAlchemy Engine instance.
     """
     db_uri = uri or settings.timescale_uri
-    engine_kwargs: dict[str, Any] = {"pool_pre_ping": True}
+    if make_url(db_uri).get_backend_name() == "sqlite":
+        register_sqlite_datetime_adapter()
+    engine_kwargs: dict[str, Any] = {"pool_pre_ping": True, "json_deserializer": _keep_json_text}
     engine_kwargs.update(kwargs)
     return create_engine(db_uri, **engine_kwargs)
 
@@ -85,95 +99,6 @@ def _execute_sql_statements(engine: Engine, statements: list[str]) -> None:
             if cleaned:
                 conn.execute(text(cleaned))
         conn.commit()
-
-
-def _isolate_legacy_cwa_weather(engine: Engine) -> None:
-    """Move ambiguous pre-canonical weather rows into the permanent legacy table."""
-    try:
-        tables = set(inspect(engine).get_table_names())
-    except NoInspectionAvailable:
-        return
-    if "raw_cwa_weather" not in tables:
-        return
-
-    if "legacy_cwa_weather" not in tables:
-        with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE raw_cwa_weather RENAME TO legacy_cwa_weather"))
-        return
-
-    insert_statement = (
-        """
-        INSERT OR IGNORE INTO legacy_cwa_weather
-            (time, location, temperature, relative_humidity, created_at)
-        SELECT time, location, temperature, relative_humidity, created_at
-        FROM raw_cwa_weather
-        """
-        if engine.dialect.name == "sqlite"
-        else """
-        INSERT INTO legacy_cwa_weather
-            (time, location, temperature, relative_humidity, created_at)
-        SELECT time, location, temperature, relative_humidity, created_at
-        FROM raw_cwa_weather
-        ON CONFLICT (time, location) DO NOTHING
-        """
-    )
-    with engine.begin() as connection:
-        connection.execute(text(insert_statement))
-        connection.execute(text("DROP TABLE raw_cwa_weather"))
-
-
-def _taipower_load_columns(engine: Engine, purpose: str) -> set[str]:
-    try:
-        columns = inspect(engine).get_columns("raw_taipower_load")
-    except NoInspectionAvailable as error:
-        raise RuntimeError(f"Cannot inspect raw_taipower_load schema for {purpose}") from error
-    return {column["name"] for column in columns}
-
-
-def _add_taipower_load_source_column(engine: Engine) -> None:
-    """Add the derivation provenance column to load tables created before ADR-0008.
-
-    The column stays nullable on upgraded databases: NULL identifies d015046-era
-    rows so operators can review and remove them before NOT NULL is enforced
-    (docs/how-to/remove-legacy-d015046-load-rows.md). Existing rows are never
-    rewritten here because relabelling them would mix incompatible load semantics.
-    """
-    if "source" in _taipower_load_columns(engine, "source migration"):
-        return
-    with engine.begin() as connection:
-        connection.execute(text("ALTER TABLE raw_taipower_load ADD COLUMN source VARCHAR(32)"))
-    logger.warning(
-        "Added nullable raw_taipower_load.source; rows with NULL source predate the "
-        "regional snapshot derivation and must be removed by an operator."
-    )
-
-
-def _migrate_taipower_load_subject(engine: Engine) -> None:
-    """Identify load series by prediction subject instead of a place name (ADR-0009).
-
-    Rename and relabel share one transaction, so an interrupted upgrade never leaves
-    a renamed column still holding the legacy value. The relabel is a no-op once
-    migrated, which keeps every restart safe to repeat.
-    """
-    columns = _taipower_load_columns(engine, "subject migration")
-    with engine.begin() as connection:
-        if SUBJECT_COL not in columns:
-            connection.execute(
-                text(f"ALTER TABLE raw_taipower_load RENAME COLUMN location TO {SUBJECT_COL}")
-            )
-        relabelled = connection.execute(
-            text(
-                f"UPDATE raw_taipower_load SET {SUBJECT_COL} = :subject WHERE {SUBJECT_COL} = :legacy"
-            ),
-            {"subject": NATIONWIDE_SUBJECT, "legacy": LEGACY_NATIONWIDE_SUBJECT},
-        ).rowcount
-    if relabelled:
-        logger.warning(
-            "Relabelled %s raw_taipower_load rows from subject %r to %r.",
-            relabelled,
-            LEGACY_NATIONWIDE_SUBJECT,
-            NATIONWIDE_SUBJECT,
-        )
 
 
 def convert_timescale_ddl_to_sqlite(ddl: str) -> list[str]:
@@ -231,27 +156,31 @@ except FileNotFoundError:
 def ensure_timescale_hypertables(engine: Engine | None = None) -> None:
     """Ensure database tables and TimescaleDB hypertables exist and are migrated safely.
 
-    Idempotent and safe for both new and existing persistent data volumes.
-    If tables already exist with rows, converts them to hypertables with migrate_data => TRUE.
+    Idempotent and safe for both new and existing persistent data volumes: the frozen
+    baseline DDL runs first, then every schema migration the database has not recorded
+    (src/shiro_mlops/core/schema_migrations.py). If tables already exist with rows,
+    converts them to hypertables with migrate_data => TRUE.
+
+    On TimescaleDB the baseline runs in one transaction under the schema lock, so
+    processes starting together do not race to create a table the baseline adds. On a
+    database that is fully set up, the baseline takes no table lock and waits for no
+    reader.
     """
     db_engine = engine or get_timescale_engine()
     dialect_obj = getattr(db_engine, "dialect", None)
     dialect = getattr(dialect_obj, "name", "postgresql").lower()
 
+    ddl = get_timescale_init_ddl()
     if dialect == "sqlite":
-        statements = convert_timescale_ddl_to_sqlite(get_timescale_init_ddl())
-        _execute_sql_statements(db_engine, statements)
-        _isolate_legacy_cwa_weather(db_engine)
-        _add_taipower_load_source_column(db_engine)
-        _migrate_taipower_load_subject(db_engine)
+        _execute_sql_statements(db_engine, convert_timescale_ddl_to_sqlite(ddl))
+        apply_schema_migrations(db_engine)
         return
 
-    # PostgreSQL / TimescaleDB
-    ddl = get_timescale_init_ddl()
-    _execute_sql_statements(db_engine, split_sql_statements(ddl))
-    _isolate_legacy_cwa_weather(db_engine)
-    _add_taipower_load_source_column(db_engine)
-    _migrate_taipower_load_subject(db_engine)
+    with db_engine.begin() as connection:
+        hold_schema_lock(connection)
+        for statement in split_sql_statements(ddl):
+            connection.execute(text(statement))
+    apply_schema_migrations(db_engine)
     logger.info("TimescaleDB hypertables verified and initialized successfully.")
 
 

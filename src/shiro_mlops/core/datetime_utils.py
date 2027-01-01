@@ -1,5 +1,7 @@
 """Timezone utilities for standardizing Taiwan (Asia/Taipei) local timestamps."""
 
+from datetime import datetime
+
 import pandas as pd
 
 from shiro_mlops.core.constants import DATETIME_COL, STORAGE_TIME_COL
@@ -31,29 +33,18 @@ def standardize_taiwan_datetime(s: pd.Series) -> pd.Series:
         return pd.to_datetime(s)
 
     if getattr(s.dtype, "tz", None) is not None:
-        return s.dt.tz_convert(TAIWAN_TZ).dt.tz_localize(None)
+        local: pd.Series = s.dt.tz_convert(TAIWAN_TZ).dt.tz_localize(None)
+        return local
 
-    def to_taiwan_local(value: object) -> pd.Timestamp:
+    if pd.api.types.is_datetime64_dtype(s.dtype):
+        return s.astype("datetime64[ns]")
+
+    def to_taiwan_local(value: str | datetime | None) -> pd.Timestamp | None:
         if pd.isna(value):
-            return pd.NaT
+            return None
         timestamp = pd.Timestamp(value)
         if timestamp.tzinfo is not None:
             return timestamp.tz_convert(TAIWAN_TZ).tz_localize(None)
         return timestamp
 
     return pd.to_datetime(s.map(to_taiwan_local), errors="coerce")
-
-
-def taiwan_local_to_utc(s: pd.Series) -> pd.Series:
-    """Convert source timestamps to UTC for persistence and database filtering.
-
-    Timezone-naive values represent Taiwan local time at the ingestion boundary;
-    timezone-aware values retain their stated instant before conversion to UTC.
-    """
-    local_time = standardize_taiwan_datetime(s)
-    return local_time.dt.tz_localize(TAIWAN_TZ).dt.tz_convert("UTC")
-
-
-def utc_to_taiwan_datetime(s: pd.Series) -> pd.Series:
-    """Convert UTC database timestamps to Taiwan-local, timezone-naive feature time."""
-    return pd.to_datetime(s, utc=True).dt.tz_convert(TAIWAN_TZ).dt.tz_localize(None)

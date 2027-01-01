@@ -1,13 +1,13 @@
 """Unit tests for TimescaleDB configuration, DDL initialization, and database helpers."""
 
+import re
+from importlib.resources import files
 from pathlib import Path
-from unittest.mock import patch
 
 import pandas as pd
 import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import NoInspectionAvailable
 
 from shiro_mlops.core.config import Settings
 from shiro_mlops.core.database import (
@@ -17,8 +17,18 @@ from shiro_mlops.core.database import (
     get_timescale_engine,
     get_timescale_init_ddl,
     init_db,
+    split_sql_statements,
 )
-from tests.helpers import create_legacy_load_table, create_location_keyed_load_table
+from tests.helpers import (
+    create_legacy_load_table,
+    create_location_keyed_load_table,
+    derived_load_series,
+    write_derived_load,
+)
+from tests.scenarios.cwa_header_upgrade import (
+    assert_header_status_is_dropped_repeatably,
+    header_columns,
+)
 
 
 def test_settings_timescaledb_defaults():
@@ -31,7 +41,7 @@ def test_settings_timescaledb_defaults():
     assert settings.TIMESCALE_PASSWORD == "postgrespassword"
     assert (
         settings.timescale_uri
-        == "postgresql://postgres:postgrespassword@localhost:5432/shiro_timeseries"
+        == "postgresql+psycopg2://postgres:postgrespassword@localhost:5432/shiro_timeseries"
     )
 
 
@@ -76,7 +86,7 @@ def test_settings_timescaledb_env_override(monkeypatch):
     assert settings.TIMESCALE_PASSWORD == "secret123"
     assert (
         settings.timescale_uri
-        == "postgresql://shiro_user:secret123@timescale.internal:5433/shiro_timeseries"
+        == "postgresql+psycopg2://shiro_user:secret123@timescale.internal:5433/shiro_timeseries"
     )
 
 
@@ -114,12 +124,25 @@ def test_timescale_init_ddl_file_not_found(tmp_path):
         get_timescale_init_ddl(sql_path=non_existent)
 
 
-def test_docker_init_sql_file_exists_and_matches():
-    """Verify docker/init-db/01_init_hypertables.sql exists on disk and contains valid DDL."""
-    sql_path = Path("docker/init-db/01_init_hypertables.sql")
-    assert sql_path.exists(), f"Expected {sql_path} to exist"
+PACKAGED_INIT_SQL = files("shiro_mlops.core").joinpath("sql", "01_init_hypertables.sql")
+COMPOSE_FILE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yml"
 
-    sql_content = sql_path.read_text(encoding="utf-8")
+
+def test_init_ddl_ships_inside_the_installed_package():
+    """API 映像只複製 src/，DDL 須隨套件安裝才讀得到，不依賴 repo 目錄結構（#112）。"""
+    assert PACKAGED_INIT_SQL.is_file()
+    assert get_timescale_init_ddl() == PACKAGED_INIT_SQL.read_text(encoding="utf-8")
+
+
+def test_postgres_init_mounts_the_packaged_ddl():
+    """資料庫容器首次初始化與應用程式共用同一份 DDL，避免兩份檔案漂移。"""
+    compose = COMPOSE_FILE.read_text(encoding="utf-8")
+    assert "../src/shiro_mlops/core/sql:/docker-entrypoint-initdb.d:ro" in compose
+
+
+def test_packaged_init_sql_contains_valid_ddl():
+    """Verify the packaged 01_init_hypertables.sql contains the expected table DDL."""
+    sql_content = PACKAGED_INIT_SQL.read_text(encoding="utf-8")
     assert "raw_taipower_load" in sql_content
     assert "raw_cwa_forecast_release" in sql_content
     assert "raw_cwa_township_forecast" in sql_content
@@ -199,11 +222,28 @@ def test_init_db_with_sqlite_custom_ddl(tmp_path):
 
 def test_timescale_ddl_contains_migrate_data():
     """Verify TimescaleDB DDL specifies migrate_data => TRUE for existing volumes."""
-    sql_path = Path("docker/init-db/01_init_hypertables.sql")
-    content = sql_path.read_text(encoding="utf-8")
+    content = PACKAGED_INIT_SQL.read_text(encoding="utf-8")
     assert "migrate_data => TRUE" in content
     # Ensure hypertables have migrate_data set
     assert content.count("migrate_data => TRUE") >= 5
+
+
+BASELINE_STATEMENT = re.compile(
+    r"(CREATE EXTENSION IF NOT EXISTS|CREATE TABLE IF NOT EXISTS|SELECT create_hypertable\()",
+    re.IGNORECASE,
+)
+
+
+def test_baseline_ddl_only_creates_what_is_missing():
+    """每次啟動都執行基線；改動既有表的語句會在每次啟動時鎖住那張表（#374）。
+
+    例如 ``ALTER TABLE ... ADD COLUMN IF NOT EXISTS`` 即使欄位已存在也取 ACCESS EXCLUSIVE，
+    所以對既有表的變更只能寫成遷移（ADR-0017）。
+    """
+    for statement in split_sql_statements(get_timescale_init_ddl()):
+        assert BASELINE_STATEMENT.match(statement), statement
+        if statement.upper().startswith("SELECT"):
+            assert "if_not_exists => TRUE" in statement, statement
 
 
 def test_ensure_timescale_hypertables_creates_tables_and_is_idempotent(tmp_path):
@@ -399,19 +439,59 @@ def test_pre_provenance_load_table_gains_source_and_subject_together(tmp_path) -
         engine.dispose()
 
 
-def test_load_source_migration_reports_unavailable_schema_inspection(tmp_path) -> None:
+def test_fresh_schema_has_no_cwa_header_status_column(tmp_path) -> None:
+    """New CWA batch and release headers carry the missing list without a status column."""
     from shiro_mlops.core.database import ensure_timescale_hypertables
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'inspection_failure.db'}")
+    engine = create_engine(f"sqlite:///{tmp_path / 'fresh_cwa_headers.db'}")
     try:
-        with (
-            patch(
-                "shiro_mlops.core.database.inspect",
-                side_effect=[inspect(engine), NoInspectionAvailable("inspection unavailable")],
-            ),
-            pytest.raises(RuntimeError, match="Cannot inspect raw_taipower_load schema"),
-        ):
-            ensure_timescale_hypertables(engine)
+        ensure_timescale_hypertables(engine)
+
+        assert header_columns(engine, "raw_cwa_observation_batch") == [
+            "fetched_at",
+            "missing_station_ids",
+            "raw_payload",
+            "created_at",
+        ]
+        assert header_columns(engine, "raw_cwa_forecast_release") == [
+            "dataset_id",
+            "issued_at",
+            "source_updated_at",
+            "fetched_at",
+            "missing_geocodes",
+            "raw_payload",
+            "created_at",
+        ]
+    finally:
+        engine.dispose()
+
+
+def test_fresh_schema_keeps_unit_generation_responses_in_the_batch_header(tmp_path) -> None:
+    """New unit rows carry no response; each slot's response lives once in the batch header."""
+    from shiro_mlops.core.database import ensure_timescale_hypertables
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'fresh_unit_generation.db'}")
+    try:
+        ensure_timescale_hypertables(engine)
+
+        assert header_columns(engine, "raw_taipower_unit_generation_batch") == [
+            "observed_at",
+            "raw_payload",
+            "created_at",
+        ]
+        assert "raw_payload" not in header_columns(engine, "raw_taipower_unit_generation_snapshot")
+    finally:
+        engine.dispose()
+
+
+def test_existing_cwa_headers_lose_status_column_repeatably(tmp_path) -> None:
+    from shiro_mlops.core.database import ensure_timescale_hypertables
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy_cwa_headers.db'}")
+    try:
+        ensure_timescale_hypertables(engine)
+
+        assert_header_status_is_dropped_repeatably(engine)
     finally:
         engine.dispose()
 
@@ -427,11 +507,11 @@ def test_repository_auto_init_on_existing_volume(tmp_path):
         # Launch repo against fresh volume
         repo1 = TimeSeriesRepository(engine=engine, auto_init=True)
         sample_df = pd.DataFrame([{"datetime": "2026-08-20 00:00:00", "load_mw": 30000.0}])
-        repo1.upsert_taipower_load(sample_df)
+        write_derived_load(repo1.engine, sample_df)
 
         # Launch new repo instance against existing volume (service reboot)
         repo2 = TimeSeriesRepository(engine=engine, auto_init=True)
-        persisted = repo2.fetch_load_range(subject="nationwide")
+        persisted = derived_load_series(repo2.engine)
         assert len(persisted) == 1
         assert persisted.iloc[0]["load_mw"] == 30000.0
     finally:
@@ -480,16 +560,23 @@ def test_convert_timescale_ddl_to_sqlite_statements():
 
 
 def test_sqlite_and_timescale_schema_parity(tmp_path):
-    """Verify SQLite schema dynamically derived from 01_init_hypertables.sql has 100% parity."""
+    """Verify SQLite schema dynamically derived from 01_init_hypertables.sql has 100% parity.
+
+    Only the baseline runs: migrations change tables after it (ADR-0017), so the schema they
+    leave is compared with TimescaleDB's by
+    tests/integration/test_data_explorer_timescaledb_schema_migrations.py instead.
+    """
     import re
 
-    from shiro_mlops.core.database import ensure_timescale_hypertables
+    from shiro_mlops.core.database import convert_timescale_ddl_to_sqlite
 
     db_path = tmp_path / "parity.db"
     engine = create_engine(f"sqlite:///{db_path}")
 
     try:
-        ensure_timescale_hypertables(engine)
+        with engine.begin() as connection:
+            for statement in convert_timescale_ddl_to_sqlite(get_timescale_init_ddl()):
+                connection.execute(text(statement))
         inspector = inspect(engine)
         sqlite_tables = set(inspector.get_table_names())
 

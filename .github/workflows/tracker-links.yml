@@ -1,0 +1,45 @@
+name: Tracker Links
+
+# Text written to GitHub from a Claude Code cloud session can come back with a link stored inside
+# backticks, where it no longer renders (docs/agents/issue-tracker.md, Conventions), and a link
+# into a branch dies when the branch is deleted. An issue's Blocked by section and a milestone's
+# description are kept by hand beside the native dependencies and the milestone's issues, and
+# drift from them. Nothing in a PR's CI sees issue text, so this scan runs weekly and on demand,
+# and on PRs that change the scan itself. It is not a required check: all of these are repaired on
+# GitHub, not by a commit.
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/tracker_links.py
+      - .github/workflows/tracker-links.yml
+
+# The repository is public (ADR-0016), so a read-only token reads its issues, pull requests,
+# comments and milestones. Fork PRs run this too: no secrets, and the scan only reads.
+permissions:
+  contents: read
+
+env:
+  # Must match UV_VERSION in .github/workflows/ci.yml.
+  UV_VERSION: "0.11.32"
+
+jobs:
+  tracker-links:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: List links, blockers and milestone descriptions that are out of step on the issue tracker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project python scripts/tracker_links.py scan

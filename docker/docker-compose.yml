@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: timescale/timescaledb:latest-pg15
+    image: timescale/timescaledb:2.28.3-pg15@sha256:6343bdc87ca132c6b53acb26113a6bad1821d188fa39975a745f32ddd9757634
     container_name: shiro_postgres
     restart: unless-stopped
     environment:
@@ -11,7 +11,8 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./init-db:/docker-entrypoint-initdb.d:ro
+      # 與應用程式共用隨套件安裝的 DDL（src/shiro_mlops/core/sql/）
+      - ../src/shiro_mlops/core/sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -19,7 +20,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:7-alpine
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: shiro_redis
     restart: unless-stopped
     ports:
@@ -39,14 +40,34 @@ services:
     ports:
       - "127.0.0.1:5001:5000"
     environment:
-      BACKEND_STORE_URI: postgresql://postgres:postgrespassword@postgres:5432/shiro_timeseries
+      # WHY-NOT(BACKEND_STORE_URI): a bare postgresql:// lets SQLAlchemy choose the driver, and 2.1
+      # defaults to psycopg v3, which the MLflow image does not install (#205).
+      BACKEND_STORE_URI: postgresql+psycopg2://postgres:postgrespassword@postgres:5432/shiro_timeseries
       ARTIFACT_ROOT: /mlflow/artifacts
+      # WHY-NOT(MLFLOW_SERVER_ALLOWED_HOSTS): MLflow 3 answers 403 to an API request whose Host
+      # header it was not told to serve, and by default that is only localhost and private IPs.
+      # The api and dagster containers call it as mlflow:5000 (MLFLOW_TRACKING_URI below), so
+      # without this entry every training run fails to record itself while /health, which is
+      # exempt, stays green. localhost and 127.0.0.1 keep the published port 5001 working.
+      MLFLOW_SERVER_ALLOWED_HOSTS: mlflow:5000,localhost:*,127.0.0.1:*
 
     depends_on:
       postgres:
         condition: service_healthy
     volumes:
       - mlflow_artifacts:/mlflow/artifacts
+    # The server exits on a schema it cannot run (an older MLflow over a newer database), and
+    # restart: unless-stopped turns that into a silent restart loop; the healthcheck lets
+    # `docker compose up` report it through the services that wait on mlflow. The image has no
+    # curl, so the probe uses Python. start_period covers the first-start schema migration,
+    # which scripts/ci_backend_smoke.sh allows up to 180 s.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+      start_interval: 2s
 
   api:
     build:
@@ -58,6 +79,10 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       ENVIRONMENT: local
+      # The API runs the worktree mounted read-only below, not code in its image, so Python must
+      # not try to write __pycache__ beside the modules it imports.
+      REPO_ROOT: /workspace
+      PYTHONDONTWRITEBYTECODE: "1"
       CWA_API_KEY: ${CWA_API_KEY:-}
       CWA_LOCATION_ALLOWLIST: ${CWA_LOCATION_ALLOWLIST:-}
       DATA_DIR: /workspace/data
@@ -73,6 +98,7 @@ services:
     volumes:
       - ..:/workspace:ro
 
+  # One Nginx origin for both frontend apps: Forecast View at /, Engineering Console at /console/ (ADR-0014 §2.5).
   frontend:
     build:
       context: ../frontend
@@ -81,6 +107,11 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:80"
+    volumes:
+      # 預報檢視匯出寫入 Dagster 的 DATA_DIR/published（主機的 data/published），Nginx 以 /published/ 提供。
+      # 掛載整個目錄而非單檔：匯出以 rename 原子替換檔案，單檔 bind mount 會一直指向舊檔。
+      # 容器內路徑須與 frontend/nginx.conf 的 /published/ root 及 scripts/ci_nginx_smoke.sh 的 PUBLISHED_MOUNT 一致。
+      - ../data/published:/usr/share/nginx/published:ro
 
   dagster-webserver:
     build:
@@ -91,13 +122,30 @@ services:
     working_dir: /dagster_home
     command: dagster dev -h 0.0.0.0 -p 3000 -f /workspace/src/shiro_mlops/pipelines/definitions.py
     ports:
+      # SYNC(src/shiro_mlops/deployment/host_update.py): 主機更新指令經這個埠查詢執行中的 run
       - "127.0.0.1:3000:3000"
     environment:
       DAGSTER_HOME: /dagster_home
       ENVIRONMENT: local
+      # Dagster runs the worktree mounted below from working_dir /dagster_home, so the relative
+      # default would not find tasks/.
+      REPO_ROOT: /workspace
       DATA_DIR: /workspace/data
+      # The source is mounted read-only below; without this Python tries, and silently fails,
+      # to write __pycache__ next to every module it imports from /workspace/src.
+      PYTHONDONTWRITEBYTECODE: "1"
       CWA_API_KEY: ${CWA_API_KEY:-}
       CWA_LOCATION_ALLOWLIST: ${CWA_LOCATION_ALLOWLIST:-}
+      # 預報檢視匯出的 S3 上傳；bucket 留空時只寫地端目錄（ADR-0015 §2.3）。
+      FORECAST_VIEW_S3_BUCKET: ${FORECAST_VIEW_S3_BUCKET:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      # 須等於 terraform output aws_region；預設值與 infra/terraform/variables.tf 的 aws_region 同步。
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-northeast-1}
+      # 地端自產資料的每日備份；bucket 留空時不備份。DATA_AWS_* 是資料層使用者的 key，與上面那組不同。
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      DATA_AWS_ACCESS_KEY_ID: ${DATA_AWS_ACCESS_KEY_ID:-}
+      DATA_AWS_SECRET_ACCESS_KEY: ${DATA_AWS_SECRET_ACCESS_KEY:-}
       REDIS_HOST: redis
       MLFLOW_TRACKING_URI: http://mlflow:5000
       TIMESCALE_HOST: postgres
@@ -105,11 +153,15 @@ services:
       redis:
         condition: service_healthy
       mlflow:
-        condition: service_started
+        condition: service_healthy
       postgres:
         condition: service_healthy
     volumes:
-      - ..:/workspace
+      # The repo is read-only so code running in this container cannot rewrite the host's
+      # source, .git/hooks or .env; DATA_DIR is the only host path it writes (#466).
+      # `make compose-up` creates data/ first, or Docker would create it on the host as root.
+      - ..:/workspace:ro
+      - ../data:/workspace/data
       - dagster_home:/dagster_home
 
 volumes:

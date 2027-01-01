@@ -4,13 +4,16 @@ Each window holds ``window_hours`` consecutive hours of actual load and observed
 weather plus the calendar position of its end hour. The AutoEncoder reconstructs
 its own input; the reconstruction error of the load part is the anomaly score, so
 weather and calendar only describe the conditions a load shape is judged against
-(CONTEXT.md, load-pattern anomaly). Training needs no labels: validation windows alternate
+(GLOSSARY.md, load-pattern anomaly). Training needs no labels: validation windows alternate
 by calendar day between calibration, whose error quantile is the decision
 threshold, and holdout, where the clean false positive rate and the recall on
 injected synthetic anomalies are measured.
 
-Models are persisted as ``.npz`` arrays (``allow_pickle=False``) plus JSON and
-served by a numpy forward pass (ADR-0010).
+A model is an artifact (ADR-0019 §2.1): ``declaration.json`` beside ``model.npz``
+arrays (``allow_pickle=False``), served by a numpy forward pass (ADR-0010;
+tests/unit/test_model_persistence_boundary.py enforces ``allow_pickle=False`` on every
+``np.load``). The arrays keep the calibration windows' reconstruction errors, so the
+declaration's ``task_type_params`` choose the decision quantile at load without retraining.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Final
 
 import numpy as np
 import pandas as pd
@@ -31,26 +34,40 @@ from shiro_mlops.core.constants import (
     DAYS_PER_WEEK,
     HOURS_PER_DAY,
     LOAD_MW_COL,
-    MAX_HORIZON_HOURS,
     SATURDAY,
 )
+from shiro_mlops.features.vocabulary import (
+    LOAD_WINDOW,
+    WEATHER_WINDOW,
+    WEEKEND_WINDOW,
+    WINDOW_END_CYCLE,
+)
+from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
+from shiro_mlops.tasks.output_contracts import (
+    ANOMALY_FLAG,
+    FALSE_POSITIVE_RATE_METRIC,
+    RECALL_METRIC,
+    SyntheticAnomaly,
+)
 from shiro_mlops.tasks.types.base import (
-    HealthAssessment,
-    HealthStatus,
     InputRequirements,
     PredictionData,
     Trained,
     TrainingData,
     WeatherInput,
+    declared_feature_params,
+    require_declared_weather,
 )
-from shiro_mlops.tasks.types.metadata import ModelFormat, read_metadata, write_metadata
 
 TASK_TYPE_NAME = "unsupervised_reconstruction"
 ARRAYS_FILE = "model.npz"
-MODEL_FORMAT = ModelFormat(TASK_TYPE_NAME, version=1)
+FEATURE_KINDS = frozenset(
+    {LOAD_WINDOW.name, WEATHER_WINDOW.name, WEEKEND_WINDOW.name, WINDOW_END_CYCLE.name}
+)
+REQUIRED_FEATURE_KINDS = FEATURE_KINDS - {WEATHER_WINDOW.name}
 # ADR-0010：numpy 前向計算只實作這兩種激活函數，訓練時固定之。
-HIDDEN_ACTIVATION = "relu"
-OUTPUT_ACTIVATION = "identity"
+HIDDEN_ACTIVATION: Final = "relu"
+OUTPUT_ACTIVATION: Final = "identity"
 RANDOM_STATE = 42
 # 與 recursive_regression 訓練特徵相同：觀測天氣最多向前補兩小時，更長的缺口不補值。
 WEATHER_FILL_LIMIT_HOURS = 2
@@ -62,13 +79,6 @@ SCORE_COL = "anomaly_score"
 IS_ANOMALY_COL = "is_anomaly"
 THRESHOLD_COL = "threshold"
 THRESHOLD_METRIC = "threshold"
-RECALL_METRIC = "recall"
-FALSE_POSITIVE_RATE_METRIC = "false_positive_rate"
-# 合成異常強度以常態負載的比例表示；對應颱風停班停課、大規模停電等用電型態異常的量級。
-SUDDEN_DROP_HOURS = 6
-SUDDEN_DROP_FRACTION = 0.2
-PATTERN_SWAP_SHIFT_HOURS = 12
-LEVEL_SHIFT_FRACTION = 0.1
 
 
 class AutoEncoderParams(BaseModel):
@@ -88,32 +98,69 @@ class UnsupervisedReconstructionParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    window_hours: int = Field(ge=SUDDEN_DROP_HOURS)
+    window_hours: int = Field(ge=ANOMALY_FLAG.sudden_drop_hours)
     threshold_quantile: float = Field(gt=0.0, lt=1.0)
     model: AutoEncoderParams
 
     @property
     def lookback_hours(self) -> int:
         """History that covers a full window for each of the most window end hours served."""
-        return self.window_hours + MAX_HORIZON_HOURS
+        return self.window_hours + ANOMALY_FLAG.max_horizon_hours
 
 
-class UnsupervisedReconstructionPrediction(BaseModel):
-    """One scored window, reported at its end hour."""
-
-    datetime: str
-    anomaly_score: float
-    is_anomaly: bool
-    threshold: float
-
-
-class UnsupervisedReconstructionHealth(BaseModel):
-    """Monitoring thresholds read from the task definition's ``[health]`` table."""
+class UnsupervisedReconstructionTaskTypeParams(BaseModel):
+    """The declaration's ``task_type_params``: the quantile of calibration errors flagged."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    min_recall: float = Field(gt=0.0, le=1.0)
-    max_false_positive_rate: float = Field(ge=0.0, lt=1.0)
+    threshold_quantile: float = Field(gt=0.0, lt=1.0)
+
+
+@dataclass(frozen=True)
+class _Recipe:
+    """What decides a model's windows: their length and the weather fields, in row order."""
+
+    window_hours: int
+    weather_columns: tuple[str, ...]
+
+    def features(self) -> tuple[DeclaredFeature, ...]:
+        recipe = [DeclaredFeature(kind=LOAD_WINDOW.name, params={"hours": self.window_hours})]
+        if self.weather_columns:
+            recipe.append(
+                DeclaredFeature(
+                    kind=WEATHER_WINDOW.name, params={"fields": list(self.weather_columns)}
+                )
+            )
+        recipe += [
+            DeclaredFeature(kind=WEEKEND_WINDOW.name),
+            DeclaredFeature(kind=WINDOW_END_CYCLE.name),
+        ]
+        return tuple(recipe)
+
+    def feature_names(self) -> list[str]:
+        return _feature_names(self.window_hours, list(self.weather_columns))
+
+    @classmethod
+    def from_declaration(cls, declaration: Declaration) -> _Recipe:
+        """Interpret the declared recipe; ``ValueError`` names what this task type cannot serve."""
+        declared = declared_feature_params(
+            declaration, kinds=FEATURE_KINDS, required=REQUIRED_FEATURE_KINDS
+        )
+        weather = WEATHER_WINDOW.params_in(declared)
+        return cls(
+            window_hours=LOAD_WINDOW.required_in(declared).hours,
+            weather_columns=() if weather is None else tuple(weather.fields),
+        )
+
+
+def _requirements(window_hours: int, max_horizon_hours: int) -> InputRequirements:
+    return InputRequirements(
+        weather=WeatherInput.OBSERVED,
+        lookback_hours=window_hours + max_horizon_hours,
+        # WHY-NOT(history_coverage): 不要求 lookback 完整；任務類型只跳過有缺口的時間窗，
+        # 要求完整會讓負載缺一小時就使整個異常偵測任務不可用。
+        history_coverage=None,
+    )
 
 
 class UnsupervisedReconstruction:
@@ -123,17 +170,17 @@ class UnsupervisedReconstruction:
     params_model: ClassVar[type[UnsupervisedReconstructionParams]] = (
         UnsupervisedReconstructionParams
     )
-    prediction_item: ClassVar[type[UnsupervisedReconstructionPrediction]] = (
-        UnsupervisedReconstructionPrediction
-    )
-    health_model: ClassVar[type[UnsupervisedReconstructionHealth]] = (
-        UnsupervisedReconstructionHealth
-    )
+    output_contracts: ClassVar[frozenset[str]] = frozenset({ANOMALY_FLAG.name})
+    feature_kinds: ClassVar[frozenset[str]] = FEATURE_KINDS
+    task_type_params_model: ClassVar[type[BaseModel]] = UnsupervisedReconstructionTaskTypeParams
+    artifact_files: ClassVar[frozenset[str]] = frozenset({ARRAYS_FILE})
 
     def requirements(self, params: UnsupervisedReconstructionParams) -> InputRequirements:
-        return InputRequirements(
-            weather=WeatherInput.OBSERVED, lookback_hours=params.lookback_hours
-        )
+        return _requirements(params.window_hours, ANOMALY_FLAG.max_horizon_hours)
+
+    def serving_requirements(self, declaration: Declaration) -> InputRequirements:
+        recipe = _Recipe.from_declaration(declaration)
+        return _requirements(recipe.window_hours, declaration.max_horizon_hours)
 
     def train(self, params: UnsupervisedReconstructionParams, data: TrainingData) -> Trained:
         """Fit on windows ending before the split; calibrate and evaluate on alternate days after it.
@@ -158,31 +205,16 @@ class UnsupervisedReconstruction:
         }
         return Trained(model=model, metrics=metrics)
 
-    def load(self, directory: Path) -> UnsupervisedReconstructionModel:
-        return UnsupervisedReconstructionModel.load(directory)
-
-    def assess_health(
-        self, thresholds: UnsupervisedReconstructionHealth, metrics: Mapping[str, float]
-    ) -> HealthAssessment:
-        """Healthy while recall reaches ``min_recall`` and false positives stay within bounds."""
-        limits = (
-            f"min_recall={thresholds.min_recall}, "
-            f"max_false_positive_rate={thresholds.max_false_positive_rate}"
+    def load(self, directory: Path, declaration: Declaration) -> UnsupervisedReconstructionModel:
+        """Read ``model.npz`` and refuse it unless its feature layout is the declared recipe's."""
+        recipe = _Recipe.from_declaration(declaration)
+        params = UnsupervisedReconstructionTaskTypeParams.model_validate(
+            declaration.task_type_params
         )
-        missing = [m for m in (RECALL_METRIC, FALSE_POSITIVE_RATE_METRIC) if m not in metrics]
-        if missing:
-            return HealthAssessment(
-                HealthStatus.WARNING, f"No {', '.join(missing)} metric to compare with {limits}"
-            )
-        recall = float(metrics[RECALL_METRIC])
-        false_positive_rate = float(metrics[FALSE_POSITIVE_RATE_METRIC])
-        observed = f"recall={recall:.4g}, false_positive_rate={false_positive_rate:.4g}"
-        healthy = (
-            recall >= thresholds.min_recall
-            and false_positive_rate <= thresholds.max_false_positive_rate
+        require_declared_weather(declaration, WeatherInput.OBSERVED, recipe.weather_columns)
+        return UnsupervisedReconstructionModel.load(
+            directory, recipe, threshold_quantile=params.threshold_quantile
         )
-        status = HealthStatus.HEALTHY if healthy else HealthStatus.WARNING
-        return HealthAssessment(status, f"{observed} against {limits}")
 
 
 # --- numpy forward pass --------------------------------------------------------------------
@@ -232,30 +264,45 @@ class _Scaler:
 
     @classmethod
     def fit(cls, features: np.ndarray) -> _Scaler:
-        scale = features.std(axis=0)
-        return cls(mean=features.mean(axis=0), scale=np.where(scale > 0.0, scale, 1.0))
+        # WHY-NOT(ptp): constant features are found by their range, not by std > 0; the std of
+        # a repeated inexact float (70.1) is round-off near 1e-14, and dividing by it turns the
+        # first different reading at serving into a score trillions of times the threshold.
+        is_constant = np.ptp(features, axis=0) == 0.0
+        return cls(
+            mean=features.mean(axis=0), scale=np.where(is_constant, 1.0, features.std(axis=0))
+        )
 
     def transform(self, features: np.ndarray) -> np.ndarray:
-        return (features - self.mean) / self.scale
+        scaled: np.ndarray = (features - self.mean) / self.scale
+        return scaled
 
 
 class UnsupervisedReconstructionModel:
-    """Fitted AutoEncoder, its input scaling, and the decision threshold on anomaly scores."""
+    """Fitted AutoEncoder, its input scaling, and the calibration errors its threshold comes from."""
 
     def __init__(
         self,
         network: NumpyMLP,
         scaler: _Scaler,
+        recipe: _Recipe,
         *,
-        threshold: float,
-        window_hours: int,
-        weather_columns: list[str],
+        calibration_errors: np.ndarray,
+        threshold_quantile: float,
     ):
         self.network = network
         self.scaler = scaler
-        self.threshold = threshold
-        self.window_hours = window_hours
-        self.weather_columns = weather_columns
+        self._recipe = recipe
+        self.calibration_errors = calibration_errors
+        self.threshold_quantile = threshold_quantile
+        self.threshold = float(np.quantile(calibration_errors, threshold_quantile))
+
+    @property
+    def window_hours(self) -> int:
+        return self._recipe.window_hours
+
+    @property
+    def weather_columns(self) -> list[str]:
+        return list(self._recipe.weather_columns)
 
     @classmethod
     def fit(
@@ -278,13 +325,24 @@ class UnsupervisedReconstructionModel:
         )
         regressor.fit(scaled, scaled)
         network = NumpyMLP.from_regressor(regressor)
-        errors = _load_reconstruction_errors(network, scaler, calibration, params.window_hours)
         return cls(
             network,
             scaler,
-            threshold=float(np.quantile(errors, params.threshold_quantile)),
-            window_hours=params.window_hours,
-            weather_columns=weather_columns,
+            _Recipe(window_hours=params.window_hours, weather_columns=tuple(weather_columns)),
+            calibration_errors=_load_reconstruction_errors(
+                network, scaler, calibration, params.window_hours
+            ),
+            threshold_quantile=params.threshold_quantile,
+        )
+
+    def recipe(self) -> ModelRecipe:
+        """What the model decides of its declaration: windows, observed weather, quantile."""
+        return ModelRecipe(
+            task_type=TASK_TYPE_NAME,
+            features=self._recipe.features(),
+            weather_mode=WeatherInput.OBSERVED,
+            weather_fields=self._recipe.weather_columns,
+            task_type_params={"threshold_quantile": self.threshold_quantile},
         )
 
     def score(self, features: np.ndarray) -> np.ndarray:
@@ -330,18 +388,9 @@ class UnsupervisedReconstructionModel:
         )
 
     def save(self, directory: Path) -> None:
+        """Write ``model.npz`` only; the artifact writer adds the declaration beside it."""
         directory.mkdir(parents=True, exist_ok=True)
-        np.savez(directory / ARRAYS_FILE, **self._arrays())
-        metadata = {
-            "hidden_activation": HIDDEN_ACTIVATION,
-            "output_activation": OUTPUT_ACTIVATION,
-            "layers": len(self.network.coefs),
-            "window_hours": self.window_hours,
-            "weather_columns": self.weather_columns,
-            "feature_names": _feature_names(self.window_hours, self.weather_columns),
-            "threshold": self.threshold,
-        }
-        write_metadata(directory, MODEL_FORMAT, metadata)
+        np.savez(directory / ARRAYS_FILE, allow_pickle=False, **self._arrays())
 
     def _arrays(self) -> dict[str, np.ndarray]:
         layers = {}
@@ -350,28 +399,42 @@ class UnsupervisedReconstructionModel:
         ):
             layers[f"coef_{layer}"] = coef
             layers[f"intercept_{layer}"] = intercept
-        return {"scaler_mean": self.scaler.mean, "scaler_scale": self.scaler.scale, **layers}
+        return {
+            "scaler_mean": self.scaler.mean,
+            "scaler_scale": self.scaler.scale,
+            "calibration_errors": self.calibration_errors,
+            "feature_names": np.array(self._recipe.feature_names(), dtype=np.str_),
+            **layers,
+        }
 
     @classmethod
-    def load(cls, directory: Path) -> UnsupervisedReconstructionModel:
-        metadata = read_metadata(directory, MODEL_FORMAT)
-        _require_supported_activations(directory, metadata)
+    def load(
+        cls, directory: Path, recipe: _Recipe, *, threshold_quantile: float
+    ) -> UnsupervisedReconstructionModel:
+        """``ValueError`` when the arrays' feature layout is not the recipe's."""
         with np.load(directory / ARRAYS_FILE, allow_pickle=False) as arrays:
-            layers = range(metadata["layers"])
+            saved_names = [str(name) for name in arrays["feature_names"]]
+            if saved_names != recipe.feature_names():
+                raise ValueError(
+                    f"Model in {directory} has features {saved_names}, but its declaration's "
+                    f"recipe yields {recipe.feature_names()}"
+                )
+            layers = range(sum(name.startswith("coef_") for name in arrays.files))
             network = NumpyMLP(
                 coefs=tuple(arrays[f"coef_{layer}"] for layer in layers),
                 intercepts=tuple(arrays[f"intercept_{layer}"] for layer in layers),
             )
             scaler = _Scaler(mean=arrays["scaler_mean"], scale=arrays["scaler_scale"])
-        expected_inputs = len(metadata["feature_names"])
+            calibration_errors = arrays["calibration_errors"]
+        expected_inputs = len(saved_names)
         if network.coefs[0].shape[0] != expected_inputs or scaler.mean.shape != (expected_inputs,):
             raise ValueError(f"Model arrays in {directory} do not match {expected_inputs} features")
         return cls(
             network,
             scaler,
-            threshold=float(metadata["threshold"]),
-            window_hours=int(metadata["window_hours"]),
-            weather_columns=list(metadata["weather_columns"]),
+            recipe,
+            calibration_errors=calibration_errors,
+            threshold_quantile=threshold_quantile,
         )
 
 
@@ -382,13 +445,8 @@ def _load_reconstruction_errors(
     scaled = scaler.transform(features)
     reconstructed = network.predict(scaled)
     load = slice(0, window_hours)
-    return np.mean((reconstructed[:, load] - scaled[:, load]) ** 2, axis=1)
-
-
-def _require_supported_activations(directory: Path, metadata: Mapping[str, object]) -> None:
-    activations = (metadata.get("hidden_activation"), metadata.get("output_activation"))
-    if activations != (HIDDEN_ACTIVATION, OUTPUT_ACTIVATION):
-        raise ValueError(f"Unsupported activations {activations} in {directory}")
+    errors: np.ndarray = np.mean((reconstructed[:, load] - scaled[:, load]) ** 2, axis=1)
+    return errors
 
 
 # --- Windows -------------------------------------------------------------------------------
@@ -508,28 +566,31 @@ def _require_enough_windows(
 def _sudden_drop(features: np.ndarray, window_hours: int) -> np.ndarray:
     """The latest hours of the window lose a fraction of their load, as in a large outage."""
     injected = features.copy()
-    injected[:, window_hours - SUDDEN_DROP_HOURS : window_hours] *= 1.0 - SUDDEN_DROP_FRACTION
+    drop_start = window_hours - ANOMALY_FLAG.sudden_drop_hours
+    injected[:, drop_start:window_hours] *= 1.0 - ANOMALY_FLAG.sudden_drop_fraction
     return injected
 
 
 def _pattern_swap(features: np.ndarray, window_hours: int) -> np.ndarray:
-    """The same load values in a shifted daily shape, e.g. night-time demand at noon."""
+    """The same load values rotated by half the window, e.g. night-time demand at noon.
+
+    Half the window is twelve hours for a day-long window; a fixed twelve would hand a
+    6- or 12-hour window back unchanged and report the false positive rate as recall.
+    """
     injected = features.copy()
-    injected[:, :window_hours] = np.roll(
-        features[:, :window_hours], PATTERN_SWAP_SHIFT_HOURS, axis=1
-    )
+    injected[:, :window_hours] = np.roll(features[:, :window_hours], window_hours // 2, axis=1)
     return injected
 
 
 def _level_shift(features: np.ndarray, window_hours: int) -> np.ndarray:
     """The whole window keeps its shape at a higher level than its conditions explain."""
     injected = features.copy()
-    injected[:, :window_hours] *= 1.0 + LEVEL_SHIFT_FRACTION
+    injected[:, :window_hours] *= 1.0 + ANOMALY_FLAG.level_shift_fraction
     return injected
 
 
-SYNTHETIC_ANOMALIES: Mapping[str, Callable[[np.ndarray, int], np.ndarray]] = {
-    "sudden_drop": _sudden_drop,
-    "pattern_swap": _pattern_swap,
-    "level_shift": _level_shift,
+SYNTHETIC_ANOMALIES: Mapping[SyntheticAnomaly, Callable[[np.ndarray, int], np.ndarray]] = {
+    SyntheticAnomaly.SUDDEN_DROP: _sudden_drop,
+    SyntheticAnomaly.PATTERN_SWAP: _pattern_swap,
+    SyntheticAnomaly.LEVEL_SHIFT: _level_shift,
 }

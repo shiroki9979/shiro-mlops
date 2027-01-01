@@ -1,6 +1,5 @@
 """Data Explorer HTTP contracts against a real SQLite repository."""
 
-import importlib
 import json
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timedelta
@@ -15,9 +14,11 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.service.api import app
+from shiro_mlops.service.api import create_app
 from shiro_mlops.service.data_explorer.cursor import encode_cursor
+from shiro_mlops.service.data_explorer.datasets import CWA_FORECASTS, DATASETS, HOURLY_LOAD, Dataset
 from shiro_mlops.service.data_explorer.query import ExplorerQuery
+from shiro_mlops.service.data_explorer.status import MISSED_CYCLE_WARNING
 from tests.helpers import (
     TAIWAN,
     create_legacy_load_table,
@@ -27,7 +28,11 @@ from tests.helpers import (
     rfc3339,
     supply_demand_snapshot,
     township_forecast,
-    unit_generation_snapshots,
+    unit_generation_batch,
+    write_derived_load,
+)
+from tests.scenarios.data_explorer_gaps import (
+    assert_regional_gaps_list_zero_region_slots_on_every_page,
 )
 
 
@@ -47,8 +52,7 @@ def _replace_cursor_key(cursor: str, key: dict[str, str]) -> str:
 def explorer_client(test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch):
     """Enable Data Explorer against an isolated SQLite repository."""
     monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", True)
-    monkeypatch.setattr("shiro_mlops.service.api.repository_store", test_repo)
-    with TestClient(app) as client:
+    with TestClient(create_app(repository=test_repo)) as client:
         yield client, test_repo
 
 
@@ -56,13 +60,16 @@ def _upsert_hours(
     repo: TimeSeriesRepository, hours: list[datetime], subject: str = "nationwide"
 ) -> None:
     frame = pd.DataFrame(
-        {
-            DATETIME_COL: hours,
-            LOAD_MW_COL: [30000.0 + index for index in range(len(hours))],
-            "subject": subject,
-        }
+        {DATETIME_COL: hours, LOAD_MW_COL: [30000.0 + index for index in range(len(hours))]}
     )
-    repo.upsert_taipower_load(frame, default_subject=subject)
+    write_derived_load(repo.engine, frame, subject=subject)
+
+
+class _UnreachableEngine:
+    """An engine whose every connection fails, as when TimescaleDB is down."""
+
+    def connect(self):
+        raise SQLAlchemyError("connection refused\n[SQL: SELECT 1]")
 
 
 def test_data_explorer_is_unavailable_when_disabled(
@@ -70,10 +77,9 @@ def test_data_explorer_is_unavailable_when_disabled(
 ) -> None:
     """未啟用時不得暴露 Data Explorer 路由。"""
     monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", False)
-    monkeypatch.setattr(settings, "ENVIRONMENT", "aws")
-    monkeypatch.setattr("shiro_mlops.service.api.repository_store", test_repo)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
     monkeypatch.setattr("shiro_mlops.core.database.init_db", lambda: None)
-    with TestClient(app) as client:
+    with TestClient(create_app(repository=test_repo)) as client:
         assert client.get("/data/status").status_code == 404
         assert client.get("/health").json()["data_explorer_enabled"] is False
 
@@ -84,30 +90,40 @@ def test_legacy_features_latest_is_removed(explorer_client) -> None:
     assert client.get("/features/latest").status_code == 404
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/data/power/load",
-        "/data/power/supply-demand",
-        "/data/power/regional",
-        "/data/power/units",
-        "/data/weather/observations",
-        "/data/weather/forecasts",
-        "/data/audits/cwa-observations",
-        "/data/audits/cwa-forecasts",
-    ],
-)
-def test_all_lists_reject_v1_cursor_before_database_access(
+LIST_PATHS = [dataset.api_path for dataset in DATASETS.values()]
+
+
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_every_list_is_unavailable_when_disabled(
     explorer_client, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
+    """未啟用時一律回 404，參數有錯也不例外。"""
     client, _ = explorer_client
+    monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", False)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+
+    responses = [client.get(path, params=params) for params in ({}, {"limit": "abc"})]
+
+    assert [response.status_code for response in responses] == [404, 404]
+
+
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_every_list_refuses_a_non_integer_limit_with_the_same_message(
+    explorer_client, path: str
+) -> None:
+    client, _ = explorer_client
+
+    response = client.get(path, params={"limit": "abc"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "limit must be an integer"
+
+
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_all_lists_reject_v1_cursor_before_database_access(explorer_client, path: str) -> None:
+    client, repo = explorer_client
     legacy = urlsafe_b64encode(b'{"v":1,"ds":"hourly_load","f":{},"k":{}}').decode().rstrip("=")
-
-    def unavailable(_request):
-        raise SQLAlchemyError("database unavailable")
-
-    router_module = importlib.import_module("shiro_mlops.service.data_explorer.router")
-    monkeypatch.setattr(router_module, "_engine", unavailable)
+    repo.engine = _UnreachableEngine()
 
     response = client.get(path, params={"cursor": legacy})
 
@@ -115,21 +131,72 @@ def test_all_lists_reject_v1_cursor_before_database_access(
     assert response.json()["detail"] == "Incompatible cursor version"
 
 
-def test_malformed_v2_cursor_precedes_database_failure(
-    explorer_client, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_all_lists_reject_undeclared_parameters_before_database_access(
+    explorer_client, path: str
 ) -> None:
+    """打錯的篩選名稱回 422，而不是回傳未篩選的結果。"""
+    client, repo = explorer_client
+    repo.engine = _UnreachableEngine()
+
+    response = client.get(path, params={"regoin": "北部", "bucket": "1h"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "unsupported list parameters: bucket, regoin"
+
+
+def test_undeclared_list_parameter_precedes_invalid_cursor(explorer_client) -> None:
+    """打錯的參數先回 422：否則使用者回到第一頁後才會看到第二個錯誤。"""
     client, _ = explorer_client
+
+    response = client.get(
+        "/data/power/regional", params={"regoin": "北部", "cursor": "not-a-cursor"}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "unsupported list parameters: regoin"
+
+
+@pytest.mark.parametrize(
+    "query", [[("regoin", "")], [("regoin", "北部"), ("regoin", "")]], ids=["empty", "last-empty"]
+)
+def test_list_rejects_an_undeclared_parameter_sent_empty(
+    explorer_client, query: list[tuple[str, str]]
+) -> None:
+    """值為空的未宣告參數也回 422：`?regoin=` 不得回傳未篩選的結果。"""
+    client, _ = explorer_client
+
+    response = client.get("/data/power/regional", params=query)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "unsupported list parameters: regoin"
+
+
+def test_list_reads_a_declared_filter_sent_empty_as_not_given(explorer_client) -> None:
+    """值為空的已宣告篩選視為沒有篩選。"""
+    client, repo = explorer_client
+    hour = _now().replace(minute=0) - timedelta(hours=2)
+    _upsert_hours(repo, [hour])
+    window = {"start": rfc3339(hour - timedelta(hours=1)), "end": rfc3339(hour)}
+
+    with_empty = client.get("/data/power/load", params={**window, "subject": ""})
+    without = client.get("/data/power/load", params=window)
+
+    assert with_empty.status_code == 200
+    assert with_empty.json()["items"] == without.json()["items"]
+    assert len(with_empty.json()["items"]) == 1
+
+
+def test_malformed_v2_cursor_precedes_database_failure(
+    explorer_client,
+) -> None:
+    client, repo = explorer_client
     window = {"start": "2026-08-01T00:00:00+08:00", "end": "2026-08-02T00:00:00+08:00"}
-    filters = ExplorerQuery.from_params("hourly_load", window).filters
+    filters = ExplorerQuery.from_params(HOURLY_LOAD, window).filters
     cursor = encode_cursor(
         dataset="hourly_load", filters=filters, key={"time": 123, "subject": "nationwide"}
     )
-    router_module = importlib.import_module("shiro_mlops.service.data_explorer.router")
-    monkeypatch.setattr(
-        router_module,
-        "_engine",
-        lambda _request: (_ for _ in ()).throw(SQLAlchemyError("database unavailable")),
-    )
+    repo.engine = _UnreachableEngine()
 
     response = client.get("/data/power/load", params={**window, "cursor": cursor})
 
@@ -138,11 +205,11 @@ def test_malformed_v2_cursor_precedes_database_failure(
 
 
 def test_forecast_cursor_filter_mismatch_precedes_database_failure(
-    explorer_client, monkeypatch: pytest.MonkeyPatch
+    explorer_client,
 ) -> None:
-    client, _ = explorer_client
+    client, repo = explorer_client
     window = {"start": "2026-08-01T00:00:00+08:00", "end": "2026-08-02T00:00:00+08:00"}
-    filters = ExplorerQuery.from_params("cwa_forecasts", {**window, "geocode": "A"}).filters
+    filters = ExplorerQuery.from_params(CWA_FORECASTS, {**window, "geocode": "A"}).filters
     cursor = encode_cursor(
         dataset="cwa_forecasts",
         filters=filters,
@@ -155,12 +222,7 @@ def test_forecast_cursor_filter_mismatch_precedes_database_failure(
             "valid_to": "2026-08-01T13:00:00+08:00",
         },
     )
-    router_module = importlib.import_module("shiro_mlops.service.data_explorer.router")
-    monkeypatch.setattr(
-        router_module,
-        "_engine",
-        lambda _request: (_ for _ in ()).throw(SQLAlchemyError("database unavailable")),
-    )
+    repo.engine = _UnreachableEngine()
 
     response = client.get(
         "/data/weather/forecasts", params={**window, "geocode": "B", "cursor": cursor}
@@ -174,7 +236,7 @@ def test_forecast_cursor_filter_mismatch_precedes_database_failure(
 def test_hourly_load_rejects_nonscalar_cursor_key(explorer_client, subject) -> None:
     client, _ = explorer_client
     window = {"start": "2026-08-01T00:00:00+08:00", "end": "2026-08-02T00:00:00+08:00"}
-    filters = ExplorerQuery.from_params("hourly_load", window).filters
+    filters = ExplorerQuery.from_params(HOURLY_LOAD, window).filters
     cursor = encode_cursor(
         dataset="hourly_load",
         filters=filters,
@@ -224,7 +286,7 @@ def test_status_and_hourly_load_contract(explorer_client) -> None:
     status = client.get("/data/status")
     assert status.status_code == 200
     load_status = next(item for item in status.json()["datasets"] if item["id"] == "hourly_load")
-    assert load_status["availability"] == "available"
+    assert load_status["kind"] == "populated"
     assert load_status["freshness"] == "fresh"
     assert load_status["latest_source_at"].endswith("+08:00")
     assert load_status["ingestion_age_seconds"] is not None
@@ -248,23 +310,37 @@ def test_status_and_hourly_load_contract(explorer_client) -> None:
     assert all(item["datetime"].endswith("+08:00") for item in body["items"])
 
 
+def _whole_hours_beyond(span: timedelta) -> timedelta:
+    """The fewest whole hours strictly longer than `span`."""
+    return timedelta(hours=span // timedelta(hours=1) + 1)
+
+
+@pytest.mark.parametrize("minutes_past_hour", [0, 5, 30])
 def test_hourly_load_explorer_ignores_legacy_rows_during_database_upgrade(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, minutes_past_hour: int
 ) -> None:
+    """升級中殘留的舊表列不得當成推算負載，且結果不隨整點後經過的分鐘而變。"""
     engine = create_engine(f"sqlite:///{tmp_path / 'upgraded_load.db'}")
     try:
         create_legacy_load_table(engine)
         ensure_timescale_hypertables(engine)
         repo = TimeSeriesRepository(engine=engine, auto_init=False)
-        current_hour = _now().replace(minute=0)
-        legacy_hour = current_hour - timedelta(hours=1)
-        derived_hour = current_hour - timedelta(hours=3)
+        current_hour = datetime(2026, 9, 6, 8)
+        clock = current_hour + timedelta(minutes=minutes_past_hour)
+        monkeypatch.setattr(
+            "shiro_mlops.service.data_explorer.dataset_query.now_taiwan", lambda: clock
+        )
+        legacy_hour = current_hour - _whole_hours_beyond(HOURLY_LOAD.arrival_lag)
+        # SYNC(src/shiro_mlops/service/data_explorer/status.py): evaluate_freshness threshold.
+        stale_after = (
+            HOURLY_LOAD.expected_update_interval * MISSED_CYCLE_WARNING + HOURLY_LOAD.arrival_lag
+        )
+        derived_hour = current_hour - _whole_hours_beyond(stale_after)
         _upsert_hours(repo, [derived_hour])
         insert_legacy_load_row(engine, legacy_hour, 99999.0)
         monkeypatch.setattr(settings, "DATA_EXPLORER_ENABLED", True)
-        monkeypatch.setattr("shiro_mlops.service.api.repository_store", repo)
 
-        with TestClient(app) as client:
+        with TestClient(create_app(repository=repo)) as client:
             window = {"start": rfc3339(derived_hour), "end": rfc3339(current_hour)}
             page = client.get("/data/power/load", params=window)
             status = client.get("/data/status")
@@ -407,18 +483,27 @@ def test_default_window_cursor_stays_valid_after_clock_advances(
     assert second.json()["items"][0]["datetime"] == rfc3339(latest - timedelta(hours=1))
 
 
-def test_status_returns_503_when_database_unavailable(explorer_client) -> None:
-    """TimescaleDB 無法連線時必須回傳 HTTP 503。"""
+def test_status_returns_503_when_database_unavailable(
+    explorer_client, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TimescaleDB 無法連線時回 HTTP 503 與固定訊息；錯誤原文只記入 warning，不帶 traceback。"""
     client, repo = explorer_client
 
-    class BrokenEngine:
-        def connect(self):
-            raise SQLAlchemyError("connection refused")
+    repo.engine = _UnreachableEngine()
+    with caplog.at_level("DEBUG"):
+        responses = [
+            client.get(path)
+            for path in ("/data/status", "/data/power/load", "/data/weather/forecasts")
+        ]
 
-    repo.engine = BrokenEngine()
-    assert client.get("/data/status").status_code == 503
-    assert client.get("/data/power/load").status_code == 503
-    assert client.get("/data/weather/forecasts").status_code == 503
+    assert [response.status_code for response in responses] == [503, 503, 503]
+    assert all(response.json()["detail"] == "Persistence unavailable" for response in responses)
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    logged = (
+        "Data Explorer persistence unavailable: SQLAlchemyError: connection refused [SQL: SELECT 1]"
+    )
+    assert warnings == [logged] * 3
+    assert not [record for record in caplog.records if record.exc_info]
 
 
 def test_national_supply_demand_uses_mw_and_preserves_nullable_fields(explorer_client) -> None:
@@ -427,8 +512,8 @@ def test_national_supply_demand_uses_mw_and_preserves_nullable_fields(explorer_c
     observed = _now().replace(minute=30, second=0, microsecond=0)
     snapshot = supply_demand_snapshot(observed)
     earlier_snapshot = supply_demand_snapshot(observed - timedelta(minutes=20))
-    repo.upsert_supply_demand_snapshot(earlier_snapshot)
-    repo.upsert_supply_demand_snapshot(snapshot)
+    repo.supply_demand_store.upsert(earlier_snapshot)
+    repo.supply_demand_store.upsert(snapshot)
 
     body = client.get(
         "/data/power/supply-demand",
@@ -444,9 +529,9 @@ def test_national_supply_demand_uses_mw_and_preserves_nullable_fields(explorer_c
         for item in client.get("/data/status").json()["datasets"]
         if item["id"] == "national_supply_demand"
     )
-    assert status["availability"] == "available"
+    assert status["kind"] == "populated"
     assert status["completeness"] == "incomplete"
-    assert status["missing_slot_count"] == 1
+    assert len(status["missing_identifiers"]) == 1
 
 
 def test_regional_supply_demand_marks_incomplete_slots(explorer_client) -> None:
@@ -479,7 +564,7 @@ def test_regional_supply_demand_marks_incomplete_slots(explorer_client) -> None:
             raw_payload={"區域": "北部"},
         )
     )
-    repo.upsert_regional_supply_demand_snapshots(rows)
+    repo.regional_supply_demand_store.upsert(rows)
 
     params = {"start": rfc3339(complete_slot), "end": rfc3339(observed), "limit": 50}
     page = client.get("/data/power/regional", params=params).json()
@@ -506,11 +591,43 @@ def test_regional_supply_demand_marks_incomplete_slots(explorer_client) -> None:
     assert "completeness=incomplete" in status["href"]
 
 
+def test_regional_missing_slots_list_zero_region_slots_on_every_page(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """四區全缺的時段也是缺口；缺口以整個窗口計算，第 1 頁與第 2 頁相同。"""
+    assert_regional_gaps_list_zero_region_slots_on_every_page(test_repo)
+
+
+def test_missing_slots_exclude_slots_after_now(explorer_client, monkeypatch) -> None:
+    """窗口延伸到未來時，尚未發生的時段不是缺口。"""
+    client, _ = explorer_client
+    monkeypatch.setattr(
+        "shiro_mlops.service.data_explorer.dataset_query.now_taiwan",
+        lambda: datetime(2026, 9, 6, 8, 25),
+    )
+    window = {"start": "2026-09-06T08:00:00+08:00", "end": "2026-09-06T09:00:00+08:00"}
+    elapsed_ten_minute_slots = [
+        "2026-09-06T08:00:00+08:00",
+        "2026-09-06T08:10:00+08:00",
+        "2026-09-06T08:20:00+08:00",
+    ]
+
+    national = client.get("/data/power/supply-demand", params=window).json()
+    regional = client.get("/data/power/regional", params=window).json()
+    observations = client.get(
+        "/data/weather/observations", params={**window, "station_id": "466920"}
+    ).json()
+
+    assert national["missing_slots"] == elapsed_ten_minute_slots
+    assert regional["missing_slots"] == elapsed_ten_minute_slots
+    assert observations["missing_slots"] == ["2026-09-06T08:00:00+08:00:466920"]
+
+
 def test_unit_generation_preserves_zero_and_nullable_fields(explorer_client) -> None:
     """機組零發電必須保留，契約允許空值不得被當成缺失，且不以固定數量判定不完整。"""
     client, repo = explorer_client
     observed = _now().replace(minute=10, second=0, microsecond=0)
-    repo.upsert_unit_generation_snapshots(unit_generation_snapshots(observed))
+    repo.unit_generation_store.upsert(unit_generation_batch(observed))
 
     page = client.get(
         "/data/power/units",
@@ -537,7 +654,6 @@ def test_unit_generation_preserves_zero_and_nullable_fields(explorer_client) -> 
         if item["id"] == "unit_generation"
     )
     assert status["completeness"] == "complete"
-    assert status["record_count"] == 4
 
 
 _POWER_LIST_PATHS = (
@@ -583,12 +699,12 @@ def test_power_endpoints_paginate_newest_first(explorer_client) -> None:
     newer_at = rfc3339(newer)
     older_at = rfc3339(older)
 
-    repo.upsert_supply_demand_snapshot(supply_demand_snapshot(older))
-    repo.upsert_supply_demand_snapshot(supply_demand_snapshot(newer))
-    repo.upsert_regional_supply_demand_snapshots(regional_supply_demand_snapshots(older))
-    repo.upsert_regional_supply_demand_snapshots(regional_supply_demand_snapshots(newer))
-    repo.upsert_unit_generation_snapshots(unit_generation_snapshots(older))
-    repo.upsert_unit_generation_snapshots(unit_generation_snapshots(newer))
+    repo.supply_demand_store.upsert(supply_demand_snapshot(older))
+    repo.supply_demand_store.upsert(supply_demand_snapshot(newer))
+    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(older))
+    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(newer))
+    repo.unit_generation_store.upsert(unit_generation_batch(older))
+    repo.unit_generation_store.upsert(unit_generation_batch(newer))
 
     pages = (
         ("/data/power/supply-demand", 1),
@@ -619,9 +735,9 @@ def test_regional_completeness_filter_reaches_older_matching_slots(explorer_clie
     newest = _now().replace(minute=30, second=0, microsecond=0)
     middle = newest - timedelta(minutes=10)
     oldest = newest - timedelta(minutes=20)
-    repo.upsert_regional_supply_demand_snapshots(regional_supply_demand_snapshots(newest))
-    repo.upsert_regional_supply_demand_snapshots(regional_supply_demand_snapshots(middle))
-    repo.upsert_regional_supply_demand_snapshots(regional_supply_demand_snapshots(oldest)[:1])
+    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(newest))
+    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(middle))
+    repo.regional_supply_demand_store.upsert(regional_supply_demand_snapshots(oldest)[:1])
 
     response = client.get(
         "/data/power/regional",
@@ -643,10 +759,9 @@ def test_cwa_observations_and_audits_exclude_raw_payload(explorer_client) -> Non
 
     client, repo = explorer_client
     observed = _now().replace(minute=0)
-    repo.upsert_cwa_observation_batch(
+    repo.cwa_weather_store.upsert_cwa_observation_batch(
         CWAObservationBatch(
             fetched_at=observed,
-            status="incomplete",
             missing_station_ids=("467490",),
             raw_payload={"secret": "do-not-return"},
             observations=(
@@ -712,8 +827,8 @@ def test_cwa_forecasts_default_to_latest_vintage_and_keep_all_vintages(explorer_
             raw_payload={"secret": "do-not-return"},
         )
 
-    repo.upsert_cwa_forecast_release(release(older, 28.0))
-    repo.upsert_cwa_forecast_release(release(newer, 31.0))
+    repo.cwa_weather_store.upsert_cwa_forecast_releases([release(older, 28.0)])
+    repo.cwa_weather_store.upsert_cwa_forecast_releases([release(newer, 31.0)])
     latest_page = client.get(
         "/data/weather/forecasts",
         params={"start": rfc3339(valid - timedelta(hours=1)), "end": rfc3339(valid)},
@@ -761,7 +876,7 @@ def test_cwa_forecasts_default_to_latest_vintage_and_keep_all_vintages(explorer_
         for item in client.get("/data/status").json()["datasets"]
         if item["id"] == "cwa_forecasts"
     )
-    assert status["serving_stale"] is False
+    assert status["latest_release_stale"] is False
     assert status["freshness"] in {"fresh", "warning"}
 
 
@@ -784,7 +899,7 @@ def test_latest_forecast_cursor_stays_on_original_vintage(explorer_client) -> No
             ),
         )
 
-    repo.upsert_cwa_forecast_release(release(issued_at, (28.0, 29.0)))
+    repo.cwa_weather_store.upsert_cwa_forecast_releases([release(issued_at, (28.0, 29.0))])
     params = {
         "start": rfc3339(valid_from),
         "end": rfc3339(valid_from + timedelta(hours=1)),
@@ -794,7 +909,9 @@ def test_latest_forecast_cursor_stays_on_original_vintage(explorer_client) -> No
     assert first.status_code == 200
     assert first.json()["has_more"] is True
 
-    repo.upsert_cwa_forecast_release(release(issued_at + timedelta(hours=1), (31.0,)))
+    repo.cwa_weather_store.upsert_cwa_forecast_releases(
+        [release(issued_at + timedelta(hours=1), (31.0,))]
+    )
     second = client.get(
         "/data/weather/forecasts",
         params={**params, "cursor": first.json()["next_cursor"]},
@@ -820,7 +937,7 @@ def test_forecast_cursor_distinguishes_rows_by_valid_to(explorer_client) -> None
             for hours, temperature in ((1, 28.0), (2, 31.0))
         ),
     )
-    repo.upsert_cwa_forecast_release(release)
+    repo.cwa_weather_store.upsert_cwa_forecast_releases([release])
     params = {
         "start": rfc3339(valid_from),
         "end": rfc3339(valid_from),
@@ -840,35 +957,280 @@ def test_forecast_cursor_distinguishes_rows_by_valid_to(explorer_client) -> None
     assert [item["temperature_c"] for item in second.json()["items"]] == [28.0]
 
 
-def test_incomplete_audit_without_missing_ids_stays_incomplete(explorer_client) -> None:
-    """Audit header 已標 incomplete 時，不得因 missing identifiers 為空而改標 complete。"""
-    from shiro_mlops.data.cwa_client import CWAForecastRelease, CWAObservationBatch
+@pytest.mark.parametrize("path", ["/data/audits/cwa-observations", "/data/audits/cwa-forecasts"])
+def test_audit_status_filter_accepts_only_ingestion_completeness(explorer_client, path) -> None:
+    """審計 status 篩選只接受 complete 與 incomplete，其他值回 422。"""
+    client, _ = explorer_client
+    observed = _now().replace(minute=0)
+    window = {"start": rfc3339(observed - timedelta(hours=1)), "end": rfc3339(observed)}
 
+    statuses = {
+        value: client.get(path, params={**window, "status": value}).status_code
+        for value in ("complete", "incomplete", "partial", "failed")
+    }
+
+    assert statuses == {"complete": 200, "incomplete": 200, "partial": 422, "failed": 422}
+
+
+# --- malformed and hostile request values ---------------------------------------------------
+
+SERIES_PATHS = [f"{path}/series" for path in LIST_PATHS]
+
+
+@pytest.mark.parametrize("path", [*LIST_PATHS, *SERIES_PATHS])
+def test_an_unencoded_plus_in_the_offset_is_refused_instead_of_read_as_another_window(
+    explorer_client, path: str
+) -> None:
+    """`+08:00` sent without URL-encoding arrives as ` 08:00`; guessing it queried 08:00–08:00."""
     client, repo = explorer_client
-    observed_at = _now().replace(minute=0)
-    repo.upsert_cwa_observation_batch(
+    repo.engine = _UnreachableEngine()
+
+    response = client.get(f"{path}?start=2026-11-20T00:00:00+08:00&end=2026-11-20T12:00:00+08:00")
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "start and end must be valid RFC 3339 timestamps"
+
+
+@pytest.mark.parametrize("path", [*LIST_PATHS, *SERIES_PATHS])
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("0001-01-01T00:00:00", "0001-01-02T00:00:00"),
+        ("1500-01-01T00:00:00", "1500-01-02T00:00:00"),
+        ("1677-09-21T00:00:00", "1677-09-22T00:00:00"),
+        ("3000-01-01T00:00:00", "3000-01-02T00:00:00"),
+        ("9999-12-30T00:00:00", "9999-12-31T23:59:59"),
+        ("now", "today"),
+        ("2026-11-20", "2026-11-21"),
+    ],
+    ids=[
+        "year-1",
+        "year-1500",
+        "before-nanosecond-range",
+        "year-3000",
+        "year-9999",
+        "words",
+        "dates",
+    ],
+)
+def test_windows_no_dataset_can_hold_are_refused_on_every_endpoint(
+    explorer_client, path: str, start: str, end: str
+) -> None:
+    client, _ = explorer_client
+
+    response = client.get(path, params={"start": start, "end": end})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "start and end must be valid RFC 3339 timestamps"
+
+
+@pytest.mark.parametrize(
+    ("path", "parameter"),
+    [
+        ("/data/power/load", "subject"),
+        ("/data/power/load/series", "subject"),
+        ("/data/weather/forecasts", "geocode"),
+        ("/data/weather/forecasts", "dataset_id"),
+        ("/data/weather/observations", "station_id"),
+        ("/data/audits/cwa-observations", "missing_station_id"),
+        ("/data/power/load", "cursor"),
+        ("/data/power/load", "start"),
+    ],
+)
+def test_a_nul_byte_in_any_parameter_is_refused_before_database_access(
+    explorer_client, path: str, parameter: str
+) -> None:
+    client, repo = explorer_client
+    repo.engine = _UnreachableEngine()
+
+    response = client.get(path, params={parameter: "a\x00b"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == f"{parameter} must not contain control characters"
+
+
+def test_a_cursor_key_with_a_nul_byte_is_an_invalid_cursor(explorer_client) -> None:
+    client, repo = explorer_client
+    now = _now().replace(minute=0)
+    _upsert_hours(repo, [now - timedelta(hours=offset) for offset in range(3)])
+    window = {"start": rfc3339(now - timedelta(hours=3)), "end": rfc3339(now), "limit": 1}
+    cursor = client.get("/data/power/load", params=window).json()["next_cursor"]
+
+    tampered = _replace_cursor_key(cursor, {"time": rfc3339(now), "subject": "nation\x00wide"})
+    response = client.get("/data/power/load", params={**window, "cursor": tampered})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid cursor key"
+
+
+@pytest.mark.parametrize("path", LIST_PATHS)
+def test_deeply_nested_cursor_is_a_bad_request_on_every_list(explorer_client, path: str) -> None:
+    client, repo = explorer_client
+    repo.engine = _UnreachableEngine()
+    nested = urlsafe_b64encode(b"[" * 3000).decode().rstrip("=")
+    oversized = urlsafe_b64encode(b"[" * 12000).decode().rstrip("=")
+
+    for cursor in (nested, oversized):
+        response = client.get(path, params={"cursor": cursor})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid cursor"
+
+
+def _incomplete_observation_batch(repo: TimeSeriesRepository, observed: datetime) -> None:
+    from shiro_mlops.data.cwa_client import CWAObservationBatch
+
+    repo.cwa_weather_store.upsert_cwa_observation_batch(
         CWAObservationBatch(
-            fetched_at=observed_at,
-            status="incomplete",
-            missing_station_ids=(),
+            fetched_at=observed,
+            missing_station_ids=("467490",),
             raw_payload={},
             observations=(),
         )
     )
-    repo.upsert_cwa_forecast_release(
-        CWAForecastRelease(
-            dataset_id="F-D0047-089",
-            issued_at=pd.Timestamp(observed_at),
-            source_updated_at=pd.Timestamp(observed_at),
-            fetched_at=observed_at,
-            status="incomplete",
-            missing_geocodes=(),
-            raw_payload={},
-            forecasts=(),
-        )
+
+
+@pytest.mark.parametrize(
+    ("missing_station_id", "matches"),
+    [
+        ("467490", True),
+        ("%", False),
+        ("4674_0", False),
+        ("46749%", False),
+        ("_67490", False),
+        ("\\", False),
+        ("467490\\", False),
+    ],
+)
+def test_missing_member_filter_matches_the_identifier_literally(
+    explorer_client, missing_station_id: str, matches: bool
+) -> None:
+    """`%` and `_` are LIKE wildcards; unescaped they listed batches missing other stations."""
+    client, repo = explorer_client
+    observed = _now().replace(minute=0)
+    _incomplete_observation_batch(repo, observed)
+
+    response = client.get(
+        "/data/audits/cwa-observations",
+        params={
+            "start": rfc3339(observed - timedelta(hours=1)),
+            "end": rfc3339(observed),
+            "missing_station_id": missing_station_id,
+        },
     )
 
-    statuses = {item["id"]: item for item in client.get("/data/status").json()["datasets"]}
+    assert response.status_code == 200
+    assert bool(response.json()["items"]) is matches
 
-    assert statuses["cwa_observation_audits"]["completeness"] == "incomplete"
-    assert statuses["cwa_forecast_audits"]["completeness"] == "incomplete"
+
+@pytest.mark.parametrize("dataset", DATASETS.values(), ids=lambda dataset: dataset.id)
+def test_every_list_reads_its_declared_parameters_sent_empty_as_not_given(
+    explorer_client, dataset: Dataset
+) -> None:
+    client, repo = explorer_client
+    hour = _now().replace(minute=0) - timedelta(hours=2)
+    _upsert_hours(repo, [hour])
+    window = {"start": rfc3339(hour - timedelta(hours=1)), "end": rfc3339(hour)}
+    empty = dict.fromkeys(("limit", "cursor", *dataset.filter_names), "")
+
+    with_empty = client.get(dataset.api_path, params={**window, **empty})
+
+    assert with_empty.status_code == 200
+    assert with_empty.json() == client.get(dataset.api_path, params=window).json()
+
+
+@pytest.mark.parametrize("flag", ["true", "TRUE", "1", "yes", "on", "y", "t"])
+def test_every_spelling_the_series_accepts_as_true_lists_every_vintage(
+    explorer_client, flag: str
+) -> None:
+    """The series validates the flag as a boolean, so the list must read the same words as true."""
+    client, repo = explorer_client
+    issued = _now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+    repo.cwa_weather_store.upsert_cwa_forecast_releases(
+        [
+            forecast_release(
+                issued - timedelta(hours=offset),
+                (township_forecast(issued + timedelta(hours=1), 28.0 + offset),),
+            )
+            for offset in (0, 6)
+        ]
+    )
+    window = {"start": rfc3339(issued), "end": rfc3339(issued + timedelta(hours=2))}
+
+    listed = client.get("/data/weather/forecasts", params={**window, "all_vintages": flag})
+    charted = client.get("/data/weather/forecasts/series", params={**window, "all_vintages": flag})
+
+    assert listed.status_code == 200
+    assert len({item["issued_at"] for item in listed.json()["items"]}) == 2
+    assert charted.status_code == 200
+    assert len(charted.json()["series"]) == 2
+
+
+@pytest.mark.parametrize("flag", ["false", "FALSE", "0", "no", "off", "n", "f"])
+def test_every_spelling_the_series_accepts_as_false_lists_the_latest_vintage(
+    explorer_client, flag: str
+) -> None:
+    client, repo = explorer_client
+    issued = _now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+    repo.cwa_weather_store.upsert_cwa_forecast_releases(
+        [
+            forecast_release(
+                issued - timedelta(hours=offset),
+                (township_forecast(issued + timedelta(hours=1), 28.0 + offset),),
+            )
+            for offset in (0, 6)
+        ]
+    )
+    window = {"start": rfc3339(issued), "end": rfc3339(issued + timedelta(hours=2))}
+
+    listed = client.get("/data/weather/forecasts", params={**window, "all_vintages": flag})
+    charted = client.get("/data/weather/forecasts/series", params={**window, "all_vintages": flag})
+
+    assert listed.status_code == 200
+    assert [item["temperature_c"] for item in listed.json()["items"]] == [28.0]
+    assert charted.status_code == 200
+    assert len(charted.json()["series"]) == 1
+
+
+@pytest.mark.parametrize("flag", ["maybe", "2", " true"])
+@pytest.mark.parametrize("other", [{}, {"cursor": "not-a-cursor"}], ids=["alone", "bad-cursor"])
+def test_the_forecast_list_refuses_an_unreadable_all_vintages_before_database_access(
+    explorer_client, flag: str, other: dict[str, str]
+) -> None:
+    """無法辨識的開關回 422：當成沒開會讓使用者把最新版本誤認為全部版本。"""
+    client, repo = explorer_client
+    repo.engine = _UnreachableEngine()
+
+    response = client.get("/data/weather/forecasts", params={"all_vintages": flag, **other})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "all_vintages must be a boolean"
+
+
+def test_a_regional_page_reads_its_window_present_regions_once(explorer_client) -> None:
+    """The page's missing regions and the window's missing slots come from one read."""
+    from sqlalchemy import event
+
+    client, repo = explorer_client
+    distinct_reads: list[str] = []
+
+    def count(conn, cursor, statement, *_args) -> None:
+        if statement.lstrip().startswith("SELECT DISTINCT"):
+            distinct_reads.append(statement)
+
+    end = _now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    repo.regional_supply_demand_store.upsert(
+        regional_supply_demand_snapshots(end - timedelta(minutes=30))
+    )
+    event.listen(repo.engine, "before_cursor_execute", count)
+    try:
+        response = client.get(
+            "/data/power/regional",
+            params={"start": rfc3339(end - timedelta(hours=2)), "end": rfc3339(end)},
+        )
+    finally:
+        event.remove(repo.engine, "before_cursor_execute", count)
+
+    assert response.status_code == 200
+    assert response.json()["items"]
+    assert len(distinct_reads) == 1

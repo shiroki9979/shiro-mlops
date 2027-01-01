@@ -1,29 +1,30 @@
-"""Repository managing persistence and queries for Taipower unit net-generation snapshots."""
+"""Repository managing persistence and queries for Taipower unit net-generation batches."""
 
 import logging
 from datetime import datetime
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
-from shiro_mlops.data.repository_utils import (
-    deserialize_raw_payload,
-    resolve_snapshot_source_time,
-    serialize_raw_payload,
-    taiwan_instant_to_utc,
-    utc_instant_to_taiwan,
-)
+from shiro_mlops.core.storage_time import from_storage_time, to_storage_time
+from shiro_mlops.data.repository_utils import deserialize_raw_payload, serialize_raw_payload
 from shiro_mlops.data.taipower_unit_generation import (
+    TaipowerUnitGenerationBatch,
     TaipowerUnitGenerationSnapshot,
-    is_valid_unit_identity,
 )
 
 logger = logging.getLogger(__name__)
 
+_BATCH_TABLE = "raw_taipower_unit_generation_batch"
+_SNAPSHOT_TABLE = "raw_taipower_unit_generation_snapshot"
+
 
 class TaipowerUnitGenerationRepository:
-    """Repository dedicated to Taipower generator unit net-generation snapshots."""
+    """Repository dedicated to Taipower generator unit net-generation batches.
+
+    A batch is one header row holding the source response and one row per unit snapshot.
+    """
 
     def __init__(
         self,
@@ -43,14 +44,28 @@ class TaipowerUnitGenerationRepository:
         if auto_init:
             ensure_timescale_hypertables(self.engine)
 
-    def upsert(self, snapshots: list[TaipowerUnitGenerationSnapshot]) -> int:
-        """Upsert unit net-generation snapshots keyed by identity and observed_at."""
-        if not snapshots:
-            return 0
+    def upsert(self, batch: TaipowerUnitGenerationBatch) -> int:
+        """Upsert a batch's header and unit snapshots in one transaction.
 
-        upsert_stmt = text(
+        The header is keyed by ``observed_at`` and each snapshot by observed_at and unit
+        identity, so a rerun of the same slot updates both in place.
+
+        Returns
+        -------
+        int
+            Number of unit snapshots written.
+        """
+        header_stmt = text(
+            f"""
+            INSERT INTO {_BATCH_TABLE} (observed_at, raw_payload)
+            VALUES (:observed_at, :raw_payload)
+            ON CONFLICT (observed_at) DO UPDATE SET
+                raw_payload = EXCLUDED.raw_payload
             """
-            INSERT INTO raw_taipower_unit_generation_snapshot (
+        )
+        snapshot_stmt = text(
+            f"""
+            INSERT INTO {_SNAPSHOT_TABLE} (
                 observed_at,
                 unit_type,
                 unit_name,
@@ -58,8 +73,7 @@ class TaipowerUnitGenerationRepository:
                 capacity_mw,
                 net_generation_mw,
                 capacity_ratio_pct,
-                remark,
-                raw_payload
+                remark
             ) VALUES (
                 :observed_at,
                 :unit_type,
@@ -68,52 +82,58 @@ class TaipowerUnitGenerationRepository:
                 :capacity_mw,
                 :net_generation_mw,
                 :capacity_ratio_pct,
-                :remark,
-                :raw_payload
+                :remark
             )
             ON CONFLICT (observed_at, unit_type, unit_name) DO UPDATE SET
                 source_time = EXCLUDED.source_time,
                 capacity_mw = EXCLUDED.capacity_mw,
                 net_generation_mw = EXCLUDED.net_generation_mw,
                 capacity_ratio_pct = EXCLUDED.capacity_ratio_pct,
-                remark = EXCLUDED.remark,
-                raw_payload = EXCLUDED.raw_payload
+                remark = EXCLUDED.remark
             """
         )
-
-        records = []
-        for snapshot in snapshots:
-            _validate_unit_identity(snapshot.unit_type, "unit_type")
-            _validate_unit_identity(snapshot.unit_name, "unit_name")
-
-            records.append(
-                {
-                    "observed_at": taiwan_instant_to_utc(snapshot.observed_at),
-                    "unit_type": snapshot.unit_type,
-                    "unit_name": snapshot.unit_name,
-                    "source_time": taiwan_instant_to_utc(snapshot.source_time),
-                    "capacity_mw": snapshot.capacity_mw,
-                    "net_generation_mw": snapshot.net_generation_mw,
-                    "capacity_ratio_pct": snapshot.capacity_ratio_pct,
-                    "remark": snapshot.remark,
-                    "raw_payload": serialize_raw_payload(snapshot.raw_payload),
-                }
-            )
+        header = {
+            "observed_at": to_storage_time(batch.observed_at),
+            "raw_payload": serialize_raw_payload(batch.raw_payload),
+        }
+        records = [
+            {
+                "observed_at": to_storage_time(snapshot.observed_at),
+                "unit_type": snapshot.unit_type,
+                "unit_name": snapshot.unit_name,
+                "source_time": to_storage_time(snapshot.source_time),
+                "capacity_mw": snapshot.capacity_mw,
+                "net_generation_mw": snapshot.net_generation_mw,
+                "capacity_ratio_pct": snapshot.capacity_ratio_pct,
+                "remark": snapshot.remark,
+            }
+            for snapshot in batch.snapshots
+        ]
 
         with self.engine.begin() as conn:
-            conn.execute(upsert_stmt, records)
+            conn.execute(header_stmt, header)
+            conn.execute(snapshot_stmt, records)
 
         logger.info(
             "Upserted %s unit-generation snapshots for observed_at=%s",
-            len(snapshots),
-            snapshots[0].observed_at.isoformat(),
+            len(records),
+            batch.observed_at.isoformat(),
         )
-        return len(snapshots)
+        return len(records)
 
-    def fetch(self, observed_at: datetime) -> list[TaipowerUnitGenerationSnapshot]:
-        """Fetch unit net-generation snapshots for a Taiwan-local observation slot."""
-        query = text(
-            """
+    def fetch(self, observed_at: datetime) -> TaipowerUnitGenerationBatch | None:
+        """Fetch the batch of a Taiwan-local observation slot, or ``None`` if none was written.
+
+        Snapshots are sorted by unit identity. Both instants are NOT NULL in the schema; a
+        NULL one means corrupted storage and raises instead of being filled from the query
+        slot. A header without unit rows is corrupted storage too and raises ``ValueError``.
+        """
+        params = {"observed_at": to_storage_time(observed_at)}
+        header_query = text(
+            f"SELECT observed_at, raw_payload FROM {_BATCH_TABLE} WHERE observed_at = :observed_at"
+        )
+        snapshot_query = text(
+            f"""
             SELECT
                 observed_at,
                 unit_type,
@@ -122,49 +142,44 @@ class TaipowerUnitGenerationRepository:
                 capacity_mw,
                 net_generation_mw,
                 capacity_ratio_pct,
-                remark,
-                raw_payload
-            FROM raw_taipower_unit_generation_snapshot
+                remark
+            FROM {_SNAPSHOT_TABLE}
             WHERE observed_at = :observed_at
             """
         )
-        params = {"observed_at": taiwan_instant_to_utc(observed_at)}
 
         with self.engine.connect() as conn:
-            rows = conn.execute(query, params).mappings().all()
+            header = conn.execute(header_query, params).mappings().first()
+            if header is None:
+                return None
+            rows = conn.execute(snapshot_query, params).mappings().all()
 
-        snapshots: list[TaipowerUnitGenerationSnapshot] = []
-        for row in rows:
-            raw_payload = deserialize_raw_payload(row["raw_payload"])
-            snapshots.append(
-                TaipowerUnitGenerationSnapshot(
-                    observed_at=utc_instant_to_taiwan(row["observed_at"]) or observed_at,
-                    unit_type=str(row["unit_type"]),
-                    unit_name=str(row["unit_name"]),
-                    source_time=resolve_snapshot_source_time(
-                        row["source_time"], row["observed_at"], observed_at
-                    ),
-                    capacity_mw=(None if row["capacity_mw"] is None else float(row["capacity_mw"])),
-                    net_generation_mw=(
-                        None
-                        if row["net_generation_mw"] is None
-                        else float(row["net_generation_mw"])
-                    ),
-                    capacity_ratio_pct=(
-                        None
-                        if row["capacity_ratio_pct"] is None
-                        else float(row["capacity_ratio_pct"])
-                    ),
-                    remark=row["remark"],
-                    raw_payload=raw_payload,
+        return TaipowerUnitGenerationBatch(
+            observed_at=from_storage_time(
+                header["observed_at"], column=f"{_BATCH_TABLE}.observed_at"
+            ),
+            raw_payload=deserialize_raw_payload(header["raw_payload"]),
+            snapshots=tuple(
+                sorted(
+                    (_snapshot_from_row(row) for row in rows),
+                    key=lambda snapshot: (snapshot.unit_type, snapshot.unit_name),
                 )
-            )
-
-        snapshots.sort(key=lambda item: (item.unit_type, item.unit_name))
-        return snapshots
+            ),
+        )
 
 
-def _validate_unit_identity(value: str | None, field_name: str) -> None:
-    """Ensure unit identification fields are non-empty and not dummy placeholders."""
-    if not is_valid_unit_identity(value):
-        raise ValueError(f"Invalid {field_name} in snapshot: {value!r}")
+def _snapshot_from_row(row: RowMapping) -> TaipowerUnitGenerationSnapshot:
+    return TaipowerUnitGenerationSnapshot(
+        observed_at=from_storage_time(row["observed_at"], column=f"{_SNAPSHOT_TABLE}.observed_at"),
+        unit_type=str(row["unit_type"]),
+        unit_name=str(row["unit_name"]),
+        source_time=from_storage_time(row["source_time"], column=f"{_SNAPSHOT_TABLE}.source_time"),
+        capacity_mw=None if row["capacity_mw"] is None else float(row["capacity_mw"]),
+        net_generation_mw=(
+            None if row["net_generation_mw"] is None else float(row["net_generation_mw"])
+        ),
+        capacity_ratio_pct=(
+            None if row["capacity_ratio_pct"] is None else float(row["capacity_ratio_pct"])
+        ),
+        remark=row["remark"],
+    )

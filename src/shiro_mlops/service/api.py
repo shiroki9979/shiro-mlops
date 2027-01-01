@@ -1,27 +1,41 @@
 """FastAPI dynamic on-demand load forecasting service."""
 
+import asyncio
 import logging
 import operator
-from collections.abc import AsyncGenerator, Callable, Iterable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
 from functools import cache, reduce
-from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Any, Literal, assert_never
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, create_model
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import JSONResponse
 
 from shiro_mlops import __version__
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import DATETIME_COL, DEFAULT_HORIZON_HOURS, MAX_HORIZON_HOURS
 from shiro_mlops.core.datetime_utils import taiwan_now
+from shiro_mlops.core.image_dependencies import verify_image_dependencies
+from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
+from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
+from shiro_mlops.service.served_tasks import (
+    Failed,
+    Loaded,
+    LoadFailed,
+    ServedModel,
+    ServedPrediction,
+    ServedReadiness,
+    ServedTasks,
+    ServingFailedError,
+    ServingUnavailableError,
+    Untrained,
+)
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import (
     DYNAMIC_HORIZON_FORECAST,
@@ -29,33 +43,19 @@ from shiro_mlops.tasks.deployed import (
     deployed_task,
     deployed_tasks,
 )
-from shiro_mlops.tasks.model_store import load_model
-from shiro_mlops.tasks.runner import (
-    MODEL_NOT_LOADED_REASON,
-    PredictionOutcome,
-    Readiness,
-    TaskNotReady,
-    TaskRuntime,
-    TaskUnavailableError,
-    check_task_ready,
-    predict_task,
-)
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import TaskModel, WeatherEchoingItem
+from shiro_mlops.tasks.model_versions import open_model_versions
+from shiro_mlops.tasks.monitoring import read_published_report
+from shiro_mlops.tasks.output_contracts import get_output_contract
+from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
+from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 
-
-class ModelStore:
-    """In-memory models of the deployed tasks, keyed by task id; untrained tasks are absent."""
-
-    def __init__(self) -> None:
-        self.models: dict[str, TaskModel] = {}
-
-
-model_store = ModelStore()
-repository_store: TimeSeriesRepository | None = None
-request_clock: Callable[[], pd.Timestamp] = taiwan_now
 logger = logging.getLogger(__name__)
-WEATHER_SOURCES_FIELD = "weather_sources"
+INPUTS_FIELD = "inputs"
+FORECAST_MODE_DESCRIPTION = (
+    "Forecast operating mode: normal, or degraded when any weather value was filled "
+    "by an observation substitute"
+)
+MODEL_SHA256_DESCRIPTION = "sha256 of the model that made this prediction"
 
 
 def _served_task() -> TaskDefinition:
@@ -63,49 +63,29 @@ def _served_task() -> TaskDefinition:
     return deployed_task(DYNAMIC_HORIZON_FORECAST)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Ensure DB schema, fail fast on invalid task definitions, and load every task model."""
-    if settings.ENVIRONMENT != "test":
-        try:
-            from shiro_mlops.core.database import init_db
-
-            init_db()
-        except Exception:
-            logger.exception("Database initialization failed; readiness will remain unavailable.")
-
-    _load_task_models(deployed_tasks().values(), settings.models_dir)
-    yield
+def get_served_tasks(request: Request) -> ServedTasks:
+    served: ServedTasks = request.app.state.served_tasks
+    return served
 
 
-def _load_task_models(tasks: Iterable[TaskDefinition], root: Path) -> None:
-    for task in tasks:
-        model = _load_task_model(task, root)
-        if model is not None:
-            model_store.models[task.task_id] = model
-
-
-def _load_task_model(task: TaskDefinition, root: Path) -> TaskModel | None:
-    """A broken model leaves only its own task unserved; the other tasks still load."""
-    try:
-        return load_model(root, task)
-    except Exception:
-        logger.exception("Could not load the %s model from %s.", task.task_id, root)
-        return None
-
-
-app = FastAPI(
-    title="shiro-mlops Dynamic Horizon Load Forecasting API",
-    version=__version__,
-    lifespan=lifespan,
-)
-
-app.include_router(data_explorer_router)
+Served = Annotated[ServedTasks, Depends(get_served_tasks)]
+routes = APIRouter()
 
 
 class TaskModelHealth(BaseModel):
-    task_type: str
+    task_type: str | None = Field(
+        description=(
+            "Task type of the loaded model's declaration, else of the task's [training]; "
+            "null for a task without [training] while no model is loaded"
+        )
+    )
     model_loaded: bool
+    model_sha256: str | None = Field(
+        description="sha256 of the model directory version being served; null without a model"
+    )
+    reason: str | None = Field(
+        description="Why no model serves: untrained or the load failure; null when loaded"
+    )
 
 
 class HealthResponse(BaseModel):
@@ -121,9 +101,30 @@ class HealthResponse(BaseModel):
 
 class ReadyResponse(BaseModel):
     status: str
-    mode: str | None = None
+    mode: ForecastMode | None = Field(
+        default=None,
+        description=f"{FORECAST_MODE_DESCRIPTION}, of a prediction made now; null when not ready",
+    )
     model_loaded: bool
     reason: str | None = None
+    desired_sha: str | None = Field(
+        default=None,
+        description=(
+            "sha256 of the model the task's desired state names (serving/<task_id>.toml, "
+            "or the platform model when nothing is pinned); null when there is none or it "
+            "cannot be read. A desired model that does not serve does not change the status"
+        ),
+    )
+    desired_error: str | None = Field(
+        default=None,
+        description=(
+            "Why desired_sha cannot be read, e.g. an invalid serving/<task_id>.toml or "
+            "unreachable persistence; null when it was read. Does not change the status"
+        ),
+    )
+    serving_sha: str | None = Field(
+        default=None, description="sha256 of the model this process serves; null without one"
+    )
 
 
 class TaskPredictionRequest(BaseModel):
@@ -156,71 +157,208 @@ class PredictionRequest(BaseModel):
     )
 
 
-@dataclass(frozen=True)
-class _ItemSchema:
-    """What shapes one task's prediction item; hashable, so each schema is built once."""
+class InputValue(BaseModel):
+    """One weather reference point's value of one field, and where that value came from.
 
-    task_type: str
-    weather_fields: tuple[str, ...]
+    Every key is always present. The source kind decides which provenance keys hold
+    a value: forecasts (three_day, weekly) carry dataset_id, issued_at and
+    source_updated_at; station observations carry observed_at; substitutes
+    (previous_day_observation, climatology) carry none. Times are Taiwan local time
+    in ISO 8601 without an offset.
+    """
 
-    @classmethod
-    def of(cls, task: TaskDefinition) -> Self:
-        return cls(task.task_type, task.weather.fields)
+    value: float | None = Field(
+        description="The reference point's own value of the field; null when it has none"
+    )
+    source: WeatherSourceKind
+    dataset_id: str | None
+    issued_at: str | None
+    source_updated_at: str | None
+    observed_at: str | None
+
+
+Inputs = dict[str, dict[str, InputValue]]
+INPUTS_DESCRIPTION = (
+    "Weather behind this prediction: weather field → weather reference point alias → "
+    "value and source (ADR-0012). The shape stays the same whatever the inputs are."
+)
 
 
 @cache
-def _prediction_item(schema: _ItemSchema, name: str) -> type[BaseModel]:
-    """The task type's item, plus the task's own weather fields when the item echoes weather."""
-    item = get_task_type(schema.task_type).prediction_item
-    if not issubclass(item, WeatherEchoingItem):
-        return item
-    weather_fields = {field: (float, ...) for field in schema.weather_fields}
+def _prediction_item(contract_name: str, name: str) -> type[BaseModel]:
+    """The output contract's item plus the fixed-shape ``inputs`` object."""
+    item = get_output_contract(contract_name).item
     return create_model(
         name,
         __base__=item,
         __doc__=item.__doc__,
-        **weather_fields,
-        weather_sources=(dict[str, dict[str, str]], ...),
+        inputs=(Inputs, Field(description=INPUTS_DESCRIPTION)),
     )
 
 
-# /predict 的 item 即動態視界預報任務的 item，名稱沿用既有 OpenAPI 契約。
-PredictionItem = _prediction_item(_ItemSchema.of(_served_task()), "PredictionItem")
+def _pascal(snake: str) -> str:
+    return "".join(part.title() for part in snake.split("_"))
+
+
+# WHY-NOT(PredictionItem): /predict 的 item 與動態視界預報任務輸出契約的 item 同形，但名稱沿用既有
+# OpenAPI 契約，不改叫 LoadCurvePredictionItem，以免依 schema 名稱產生的用戶端失效。
+PredictionItem = _prediction_item(_served_task().output_contract, "PredictionItem")
 
 
 class PredictionResponse(BaseModel):
     status: str = "success"
     horizon_hours: int
     subject: str = Field(description="Prediction subject whose load is forecast")
-    mode: str = "normal"
-    predictions: list[PredictionItem]
+    mode: ForecastMode = Field(description=FORECAST_MODE_DESCRIPTION)
+    model_sha256: str = Field(description=MODEL_SHA256_DESCRIPTION)
+    predictions: list[PredictionItem]  # type: ignore[valid-type]  # 執行期才由任務設定建出的 model
 
 
 class TaskPredictionEnvelope(BaseModel):
-    """Fields every task prediction shares; ``predictions`` follows the task type."""
+    """Fields every task prediction shares; ``predictions`` follows the output contract."""
 
     status: str = "success"
     task_id: str
     subject: str = Field(description="Prediction subject of the task")
-    mode: str = Field(description="Weather quality behind the predictions: normal or degraded")
+    mode: ForecastMode = Field(description=FORECAST_MODE_DESCRIPTION)
+    model_sha256: str = Field(description=MODEL_SHA256_DESCRIPTION)
 
 
 @cache
-def _task_prediction_response(task_id: str, schema: _ItemSchema) -> type[TaskPredictionEnvelope]:
+def _task_prediction_response(
+    task_id: str, task_type: str | None, output_contract: str
+) -> type[TaskPredictionEnvelope]:
     """Response model of one task, told apart from the others by its ``task_id`` constant."""
-    name = "".join(part.title() for part in task_id.split("_"))
+    item = _prediction_item(output_contract, f"{_pascal(output_contract)}PredictionItem")
     return create_model(
-        f"{name}TaskPredictionResponse",
+        f"{_pascal(task_id)}TaskPredictionResponse",
         __base__=TaskPredictionEnvelope,
-        __doc__=f"Prediction of task {task_id}; items follow its task type and weather fields.",
+        __doc__=f"Prediction of task {task_id}; items follow its output contract {output_contract}.",
         task_id=(Literal[task_id], ...),
-        task_type=(Literal[schema.task_type], ...),
-        predictions=(list[_prediction_item(schema, f"{name}PredictionItem")], ...),
+        # WHY-NOT(Literal): 沒有 [training] 的任務只能靠釘選上線，任務類型由載入的成品宣告決定。
+        task_type=(str if task_type is None else Literal[task_type], ...),
+        output_contract=(Literal[output_contract], ...),
+        predictions=(list[item], ...),  # type: ignore[valid-type]  # 執行期才由輸出契約建出的 model
     )
 
 
 def _response_model(task: TaskDefinition) -> type[TaskPredictionEnvelope]:
-    return _task_prediction_response(task.task_id, _ItemSchema.of(task))
+    return _task_prediction_response(
+        task.task_id,
+        None if task.training is None else task.training.task_type,
+        task.output_contract,
+    )
+
+
+class MonitoringWarningBody(BaseModel):
+    source: Literal["health", "no_platform_win", "desired_not_in_effect", "not_loaded"] = Field(
+        description="Which of the four warning sources fired"
+    )
+    detail: str
+
+
+class ServingModelBody(BaseModel):
+    sha256: str
+    provenance: Literal["platform", "handoff"]
+    activation_id: int
+    activated_at: str
+    training_cutoff: str
+    training_cutoff_age_hours: float = Field(
+        description="Hours from the serving model's training cutoff to the report's as_of"
+    )
+    pinned: bool = Field(description="Whether the desired state pins the serving model")
+    pinned_platform: bool = Field(description="Whether the pinned model has platform provenance")
+    standby_platform_sha256: str | None = Field(
+        description="The platform model standing by while a platform model is pinned; else null"
+    )
+    standby_platform_changed: bool | None = Field(
+        description="Whether the standby platform model is no longer the pinned one; null unless pinned_platform"
+    )
+
+
+class ModelEvaluationBody(BaseModel):
+    target: Literal["serving", "platform"] = Field(description="Which model this evaluation is of")
+    sha256: str
+    provenance: Literal["platform", "handoff"]
+    training_cutoff: str
+    core_metric: str
+    core_metric_value: float | None = Field(description="null when the window cannot support it")
+    health_status: Literal["HEALTHY", "WARNING"] | None = Field(
+        description="The output contract's health rule with the task's [health]; null when inconclusive"
+    )
+    health_reason: str
+    window_start: str | None
+    window_end: str | None
+    origins: int
+    beats_serving: bool | None = Field(
+        description=(
+            "For the platform model while pinned: whether it would pass the gate against the "
+            "serving model by the platform win rule (non-inferior within [gate] tolerance); "
+            "null when inconclusive or for the serving model"
+        )
+    )
+
+
+class UnevaluatedModelBody(BaseModel):
+    target: Literal["serving", "platform"]
+    sha256: str
+    reason: str = Field(description="Why the model could not be loaded, e.g. it was cleaned up")
+
+
+class DesiredStateBody(BaseModel):
+    pinned_model: str | None
+    outcome: str = Field(description="The reconciler's planned outcome")
+    desired_sha256: str | None
+    rejection: str | None = Field(
+        description="The reconciler's rejection code; null unless rejected"
+    )
+    detail: str
+
+
+class ApiLoadBody(BaseModel):
+    activation_id: int
+    loaded: bool = Field(description="Whether the API recorded a successful load of the activation")
+    deadline: str = Field(description="When a missing load starts to warn")
+    latest_failure: str | None
+
+
+class TrackRecordBody(BaseModel):
+    sha256: str
+    core_metric: str
+    core_metric_value: float | None
+    pairs: int
+    window_start: str
+    window_end: str
+
+
+class MonitoringReportBody(BaseModel):
+    task_id: str
+    as_of: str
+    status: Literal["HEALTHY", "WARNING"]
+    warnings: list[MonitoringWarningBody]
+    serving: ServingModelBody | None = Field(description="null before the first activation")
+    evaluations: list[ModelEvaluationBody]
+    unevaluated: list[UnevaluatedModelBody] = Field(
+        default_factory=list, description="Models the report could not load and did not evaluate"
+    )
+    desired: DesiredStateBody
+    load: ApiLoadBody | None
+    platform_days_without_win: int
+    track_record: TrackRecordBody | None = Field(
+        description="The serving model's core metric on the forecasts it issued; null for tasks that issue none"
+    )
+
+
+class TaskMonitoring(BaseModel):
+    task_id: str
+    report: MonitoringReportBody | None = Field(
+        description="The latest report {task_id}__monitoring published; null before its first run or when unreadable"
+    )
+    error: str | None = Field(description="Why a published report could not be read; else null")
+
+
+class MonitoringResponse(BaseModel):
+    tasks: list[TaskMonitoring]
 
 
 # 僅供 OpenAPI 描述；各任務的回應模型建構時即已驗證，端點不再以聯集重驗。
@@ -229,132 +367,284 @@ TaskPredictionResponse = reduce(
 )
 
 
-@app.get("/health", response_model=HealthResponse)
-def health_check() -> HealthResponse:
+@routes.get("/health", response_model=HealthResponse)
+def health_check(served: Served) -> HealthResponse:
     """Check API and per-task model health status."""
-    tasks = {
-        task_id: TaskModelHealth(
-            task_type=task.task_type, model_loaded=task_id in model_store.models
-        )
-        for task_id, task in deployed_tasks().items()
-    }
+    tasks = {task_id: _model_health(model) for task_id, model in served.served_models().items()}
     return HealthResponse(
         status="ok",
         version=__version__,
         environment=settings.ENVIRONMENT,
-        model_loaded=DYNAMIC_HORIZON_FORECAST in model_store.models,
+        model_loaded=tasks[DYNAMIC_HORIZON_FORECAST].model_loaded,
         tasks=tasks,
         data_explorer_enabled=is_data_explorer_enabled(),
     )
 
 
-@app.get("/ready", response_model=ReadyResponse)
-def readiness_check() -> ReadyResponse:
+@routes.get("/ready", response_model=ReadyResponse)
+def readiness_check(served: Served) -> ReadyResponse | JSONResponse:
     """Report whether a model and full normal/degraded weather horizon are available."""
-    return _readiness(_served_task())
+    return _readiness(served, DYNAMIC_HORIZON_FORECAST)
 
 
-@app.get("/tasks/{task_id}/ready", response_model=ReadyResponse)
-def task_readiness_check(task_id: str) -> ReadyResponse:
+@routes.get("/tasks/{task_id}/ready", response_model=ReadyResponse)
+def task_readiness_check(task_id: str, served: Served) -> ReadyResponse | JSONResponse:
     """Report whether one task can serve a full-horizon prediction now."""
-    return _readiness(_deployed_task_or_404(task_id))
+    return _readiness(served, _task_or_404(served, task_id).task_id)
 
 
-@app.post("/predict", response_model=PredictionResponse)
-def predict_dynamic_horizon(request: PredictionRequest) -> PredictionResponse:
+@routes.post("/predict", response_model=PredictionResponse)
+def predict_dynamic_horizon(request: PredictionRequest, served: Served) -> PredictionResponse:
     """Predict dynamic horizon future power loads from persisted weather and load data."""
-    outcome = _predict(_served_task(), horizon_hours=request.horizon_hours)
+    served_prediction = _predict(
+        served, DYNAMIC_HORIZON_FORECAST, horizon_hours=request.horizon_hours
+    )
+    outcome = served_prediction.outcome
     rows = _prediction_rows(outcome)
     return PredictionResponse(
         status="success",
         horizon_hours=len(rows),
         subject=outcome.subject,
         mode=outcome.mode,
+        model_sha256=served_prediction.model_sha256,
         predictions=rows,
     )
 
 
-@app.post(
+@routes.post(
     "/tasks/{task_id}/predict",
     response_model=None,
     responses={200: {"model": TaskPredictionResponse}},
 )
-def predict_for_task(task_id: str, request: TaskPredictionRequest) -> TaskPredictionEnvelope:
-    """Predict with one task; the prediction item schema depends on the task."""
-    task = _deployed_task_or_404(task_id)
-    outcome = _predict(task, horizon_hours=request.horizon_hours)
+def predict_for_task(
+    task_id: str, request: TaskPredictionRequest, served: Served
+) -> TaskPredictionEnvelope:
+    """Predict with one task; the prediction item schema follows its output contract."""
+    task = _task_or_404(served, task_id)
+    served_prediction = _predict(served, task.task_id, horizon_hours=request.horizon_hours)
+    outcome = served_prediction.outcome
     return _response_model(task)(
         status="success",
         task_id=task.task_id,
-        task_type=task.task_type,
+        task_type=served.served_models()[task.task_id].task_type,
+        output_contract=task.output_contract,
         subject=outcome.subject,
         mode=outcome.mode,
+        model_sha256=served_prediction.model_sha256,
         predictions=_prediction_rows(outcome),
     )
 
 
-def _deployed_task_or_404(task_id: str) -> TaskDefinition:
+@routes.get("/monitoring", response_model=MonitoringResponse)
+def monitoring_reports(served: Served) -> MonitoringResponse:
+    """The latest monitoring report of each task, as the Dagster monitoring asset published it."""
+    return MonitoringResponse(
+        tasks=[_task_monitoring(task_id) for task_id in sorted(served.served_models())]
+    )
+
+
+def _task_monitoring(task_id: str) -> TaskMonitoring:
     try:
-        return deployed_task(task_id)
+        payload = read_published_report(settings.monitoring_dir, task_id)
+        report = None if payload is None else MonitoringReportBody.model_validate(payload)
+    except (OSError, ValueError) as error:
+        return TaskMonitoring(task_id=task_id, report=None, error=str(error))
+    return TaskMonitoring(task_id=task_id, report=report, error=None)
+
+
+def _model_health(model: ServedModel) -> TaskModelHealth:
+    match model.state:
+        case Loaded(sha256=sha256):
+            return TaskModelHealth(
+                task_type=model.task_type, model_loaded=True, model_sha256=sha256, reason=None
+            )
+        case Untrained() | LoadFailed() as missing:
+            return TaskModelHealth(
+                task_type=model.task_type,
+                model_loaded=False,
+                model_sha256=None,
+                reason=missing.reason,
+            )
+        case unprojected:
+            assert_never(unprojected)
+
+
+def _task_or_404(served: ServedTasks, task_id: str) -> TaskDefinition:
+    try:
+        return served.task(task_id)
     except UnknownTaskError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
-def _readiness(task: TaskDefinition) -> ReadyResponse:
-    model = model_store.models.get(task.task_id)
-    try:
-        readiness = check_task_ready(task, model, _runtime(), as_of=request_clock())
-    except Exception as error:
-        logger.exception("Readiness check failed for task %s", task.task_id)
-        readiness = Readiness(ready=False, reason=str(error))
-    if not readiness.ready:
-        response = ReadyResponse(
-            status="not_ready", model_loaded=model is not None, reason=readiness.reason
-        )
-        return JSONResponse(status_code=503, content=response.model_dump())
-    return ReadyResponse(status="ready", mode=readiness.mode, model_loaded=True)
+def _readiness(served: ServedTasks, task_id: str) -> ReadyResponse | JSONResponse:
+    """A failed readiness check answers 503 like any other not-ready state, never 500.
 
-
-def _predict(task: TaskDefinition, *, horizon_hours: int) -> PredictionOutcome:
-    """Run the task's prediction, mapping missing models and unavailable inputs to HTTP 503."""
-    model = model_store.models.get(task.task_id)
-    if model is None:
-        raise HTTPException(status_code=503, detail=MODEL_NOT_LOADED_REASON)
-    try:
-        return predict_task(
-            task, model, _runtime(), as_of=request_clock(), horizon_hours=horizon_hours
-        )
-    except (TaskUnavailableError, TaskNotReady) as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except SQLAlchemyError as error:
-        raise HTTPException(status_code=503, detail=f"Persistence unavailable: {error}") from error
-    except Exception as error:
-        logger.exception("Prediction failed for task %s", task.task_id)
-        raise HTTPException(status_code=500, detail=f"Prediction error: {error}") from error
-
-
-def _prediction_rows(outcome: PredictionOutcome) -> list[dict[str, object]]:
-    """Merge each prediction row with the weather row and sources at the same position.
-
-    The response model validates the rows against the task's item; fields it lacks are ignored.
+    The desired and the serving SHA-256 never change the status: a desired model that
+    has not taken effect still answers 200 when the serving one is ready.
     """
-    rows = zip(
-        outcome.predictions.to_dict("records"),
-        outcome.weather.to_dict("records"),
-        outcome.weather_sources,
-        strict=True,
+    report = served.readiness_report(task_id)
+    match report.state:
+        case Ready(mode=mode):
+            return ReadyResponse(status="ready", mode=mode, model_loaded=True, **_shas(report))
+        case Untrained() | LoadFailed() as missing:
+            return _not_ready(report, model_loaded=False, reason=missing.reason)
+        case InputsUnavailable() | Failed() as unserved:
+            return _not_ready(report, model_loaded=True, reason=unserved.reason)
+        case unprojected:
+            assert_never(unprojected)
+
+
+def _not_ready(report: ServedReadiness, *, model_loaded: bool, reason: str) -> JSONResponse:
+    response = ReadyResponse(
+        status="not_ready", model_loaded=model_loaded, reason=reason, **_shas(report)
     )
+    return JSONResponse(status_code=503, content=response.model_dump())
+
+
+def _shas(report: ServedReadiness) -> dict[str, str | None]:
+    """The report's desired and serving SHA-256 under their ``ReadyResponse`` field names."""
+    return {
+        "desired_sha": report.desired_sha256,
+        "desired_error": report.desired_error,
+        "serving_sha": report.serving_sha256,
+    }
+
+
+def _predict(served: ServedTasks, task_id: str, *, horizon_hours: int) -> ServedPrediction:
+    """Map an unavailable task to HTTP 503 and an unexpected failure to HTTP 500."""
+    try:
+        return served.predict(task_id, horizon_hours=horizon_hours)
+    except ServingUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ServingFailedError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """Rows of a frame whose column labels are field names."""
     return [
-        {
-            **weather,
-            **prediction,
-            DATETIME_COL: str(prediction[DATETIME_COL]),
-            WEATHER_SOURCES_FIELD: sources,
-        }
-        for prediction, weather, sources in rows
+        {str(column): value for column, value in row.items()} for row in frame.to_dict("records")
     ]
 
 
-def _runtime() -> TaskRuntime:
-    """Runner resources for this process, allowing tests to inject an isolated store."""
-    return TaskRuntime(repository=repository_store or TimeSeriesRepository())
+def _prediction_rows(outcome: PredictionOutcome) -> list[dict[str, object]]:
+    """Each prediction row with the inputs at the same position, as the contract's item expects."""
+    rows = zip(_records(outcome.predictions), outcome.inputs, strict=True)
+    return [
+        {
+            **prediction,
+            DATETIME_COL: str(prediction[DATETIME_COL]),
+            INPUTS_FIELD: _inputs(hour),
+        }
+        for prediction, hour in rows
+    ]
+
+
+def _inputs(hour: HourInputs) -> Inputs:
+    return {
+        field: {alias: _input_value(point) for alias, point in by_alias.items()}
+        for field, by_alias in hour.items()
+    }
+
+
+def _input_value(point: PointInput) -> InputValue:
+    provenance: dict[str, Any] = dict.fromkeys(
+        ("dataset_id", "issued_at", "source_updated_at", "observed_at")
+    )
+    return InputValue(value=point.value, **(provenance | point.source.as_dict()))
+
+
+def create_app(
+    *, repository: TimeSeriesRepository | None = None, served_tasks: ServedTasks | None = None
+) -> FastAPI:
+    """Build the API; whatever is not injected is set up at startup from settings.
+
+    Startup fails when a model the newest activation names is not servable
+    (``StartupLoadError``). Afterwards the served tasks are refreshed every
+    ``MODEL_POLL_INTERVAL_SECONDS``, so a new activation serves without a restart.
+
+    ``repository`` is the composition root: the Data Explorer reads its engine
+    and served tasks built at startup read its two task stores. Inject it
+    together with ``served_tasks``: injected alone, ``served_tasks`` reads
+    through its own stores while the Data Explorer gets the root startup
+    builds. Invalid task definitions fail startup, and so does a worktree whose
+    production dependencies differ from the ones the image installed.
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+        verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
+        root = repository or _startup_repository()
+        app.state.repository = root
+        served = served_tasks or _load_served_tasks(root)
+        app.state.served_tasks = served
+        poller = asyncio.create_task(_poll_activations(served))
+        try:
+            yield
+        finally:
+            poller.cancel()
+            with suppress(asyncio.CancelledError):
+                await poller
+
+    app = FastAPI(
+        title="shiro-mlops Dynamic Horizon Load Forecasting API",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    # WHY-NOT(repository): 注入的 repository 與 served_tasks 都在建構時放入 app.state，不等 lifespan。
+    # 未進入 lifespan 的 TestClient 也會呼叫端點；改等 lifespan 時，get_served_tasks
+    # 與營運資料檢視器的 _engine 讀 app.state 會拋 AttributeError。
+    if repository is not None:
+        app.state.repository = repository
+    if served_tasks is not None:
+        app.state.served_tasks = served_tasks
+    app.include_router(routes)
+    app.include_router(data_explorer_router)
+    return app
+
+
+def _load_served_tasks(root: TimeSeriesRepository) -> ServedTasks:
+    """Load every task's activated model; a model that is not servable stops startup."""
+    models = open_model_versions(
+        root.engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
+    )
+    return ServedTasks.load(
+        deployed_tasks(),
+        models,
+        loads=ModelLoadStore(root.engine),
+        runtime=TaskRuntime.from_composition_root(root),
+        clock=taiwan_now,
+        desired=lambda task: models.plan(task).desired_sha256,
+    )
+
+
+async def _poll_activations(served: ServedTasks) -> None:
+    """Every ``MODEL_POLL_INTERVAL_SECONDS``, swap in the models newer activations name."""
+    while True:
+        await asyncio.sleep(settings.MODEL_POLL_INTERVAL_SECONDS)
+        await asyncio.to_thread(served.refresh)
+
+
+def _startup_repository() -> TimeSeriesRepository:
+    """The schema is ensured once here, so requests do not rerun its DDL.
+
+    An unreachable database only logs: readiness then fails on its own until the
+    database is back. A database migrated by a newer program version stops startup
+    instead (ADR-0017), because that database is reachable and readiness would pass.
+    """
+    if settings.ENVIRONMENT != "test":
+        try:
+            from shiro_mlops.core.database import init_db
+
+            init_db()
+        except UnknownSchemaMigrationError:
+            raise
+        except Exception:
+            logger.exception("Database initialization failed; readiness will remain unavailable.")
+    return TimeSeriesRepository(auto_init=False)
+
+
+app = create_app()

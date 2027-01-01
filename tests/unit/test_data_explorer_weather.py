@@ -15,14 +15,15 @@ from shiro_mlops.data.cwa_client import (
 )
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.data_explorer.cursor import CursorError
-from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
-from shiro_mlops.service.data_explorer.weather import (
-    ForecastAuditReader,
-    ForecastReader,
-    ObservationAuditReader,
-    ObservationReader,
+from shiro_mlops.service.data_explorer.datasets import (
+    CWA_FORECAST_AUDITS,
+    CWA_FORECASTS,
+    CWA_OBSERVATION_AUDITS,
+    CWA_OBSERVATIONS,
+    Dataset,
 )
-from tests.helpers import TAIWAN, rfc3339
+from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
+from tests.helpers import TAIWAN, DatasetLister, explorer_pages, rfc3339
 
 
 def test_observation_pages_keep_microseconds_station_key_and_window_gaps(
@@ -30,7 +31,7 @@ def test_observation_pages_keep_microseconds_station_key_and_window_gaps(
 ) -> None:
     rows = [
         ("2026-09-20 04:00:00.900002+00:00", "467490", 4.0),
-        ("2026-09-20 04:00:00.900002", "466920", 3.0),
+        ("2026-09-20 04:00:00.900002+00:00", "466920", 3.0),
         ("2026-09-20 04:00:00.900001+00:00", "466920", 2.0),
         ("2026-09-20 02:00:00.100000+00:00", "466920", 1.0),
     ]
@@ -46,22 +47,14 @@ def test_observation_pages_keep_microseconds_station_key_and_window_gaps(
                 for observed, station, temperature in rows
             ],
         )
-    reader = ObservationReader(sqlite_engine)
+    reader = DatasetLister(sqlite_engine, CWA_OBSERVATIONS)
     params = {
         "start": "2026-09-20T10:00:00+08:00",
         "end": "2026-09-20T12:00:01+08:00",
         "limit": 1,
     }
 
-    pages = []
-    cursor = None
-    while True:
-        page = reader.list({**params, **({"cursor": cursor} if cursor else {})})
-        pages.append(page)
-        if not page.has_more:
-            break
-        assert page.next_cursor is not None
-        cursor = page.next_cursor
+    pages = explorer_pages(reader, params)
 
     assert [page.items[0]["temperature_c"] for page in pages] == [4.0, 3.0, 2.0, 1.0]
     assert [page.items[0]["observed_at"] for page in pages[:3]] == ["2026-09-20T12:00:00+08:00"] * 3
@@ -80,12 +73,12 @@ def test_observation_pages_keep_microseconds_station_key_and_window_gaps(
     )
 
 
-@pytest.mark.parametrize("reader_type", [ObservationReader, ForecastReader])
+@pytest.mark.parametrize("dataset", [CWA_OBSERVATIONS, CWA_FORECASTS])
 def test_weather_readers_answer_an_empty_last_page_without_matching_rows(
-    sqlite_engine: Engine, reader_type: type
+    sqlite_engine: Engine, dataset: Dataset
 ) -> None:
     """No matching data returns an empty last page so absence differs from a query failure."""
-    reader = reader_type(sqlite_engine)
+    reader = DatasetLister(sqlite_engine, dataset)
 
     page = reader.list({"start": "2026-09-20T10:00:00+08:00", "end": "2026-09-20T12:00:00+08:00"})
 
@@ -99,10 +92,9 @@ def test_observation_and_audit_readers_keep_station_and_missing_id_filters(
 ) -> None:
     """觀測與 audit reader 必須支援 station／missing identifier 篩選，且不回傳 raw payload。"""
     observed = datetime.now(TAIWAN).replace(tzinfo=None, minute=0, second=0, microsecond=0)
-    test_repo.upsert_cwa_observation_batch(
+    test_repo.cwa_weather_store.upsert_cwa_observation_batch(
         CWAObservationBatch(
             fetched_at=observed,
-            status="incomplete",
             missing_station_ids=("467490",),
             raw_payload={"secret": "do-not-return"},
             observations=(
@@ -126,19 +118,21 @@ def test_observation_and_audit_readers_keep_station_and_missing_id_filters(
         "end": rfc3339(observed),
     }
 
-    observations = ObservationReader(test_repo.engine).list({**window, "station_id": "466920"})
+    observations = DatasetLister(test_repo.engine, CWA_OBSERVATIONS).list(
+        {**window, "station_id": "466920"}
+    )
     assert observations.items[0]["temperature_c"] is None
     assert observations.items[0]["precipitation_mm"] == 0.0
     assert "raw_payload" not in observations.items[0]
 
-    audits = ObservationAuditReader(test_repo.engine).list(
+    audits = DatasetLister(test_repo.engine, CWA_OBSERVATION_AUDITS).list(
         {**window, "status": "incomplete", "missing_station_id": "467490"}
     )
     assert audits.items[0]["missing_station_ids"] == ["467490"]
     assert "raw_payload" not in audits.items[0]
 
     with pytest.raises(ExplorerQueryError, match="status"):
-        ObservationAuditReader(test_repo.engine).list({**window, "status": "bogus"})
+        DatasetLister(test_repo.engine, CWA_OBSERVATION_AUDITS).list({**window, "status": "bogus"})
 
 
 def test_forecast_reader_defaults_to_latest_vintage_and_keeps_explicit_filters(
@@ -157,7 +151,6 @@ def test_forecast_reader_defaults_to_latest_vintage_and_keeps_explicit_filters(
             issued_at=pd.Timestamp(issued_at),
             source_updated_at=pd.Timestamp(issued_at),
             fetched_at=issued_at,
-            status="complete",
             missing_geocodes=(),
             raw_payload={"secret": "do-not-return"},
             forecasts=(
@@ -177,13 +170,13 @@ def test_forecast_reader_defaults_to_latest_vintage_and_keeps_explicit_filters(
             ),
         )
 
-    test_repo.upsert_cwa_forecast_release(release(older, 28.0))
-    test_repo.upsert_cwa_forecast_release(release(newer, 31.0))
+    test_repo.cwa_weather_store.upsert_cwa_forecast_releases([release(older, 28.0)])
+    test_repo.cwa_weather_store.upsert_cwa_forecast_releases([release(newer, 31.0)])
     window = {
         "start": rfc3339(valid - timedelta(hours=1)),
         "end": rfc3339(valid),
     }
-    reader = ForecastReader(test_repo.engine)
+    reader = DatasetLister(test_repo.engine, CWA_FORECASTS)
 
     latest = reader.list(window)
     assert [item["temperature_c"] for item in latest.items] == [31.0]
@@ -199,45 +192,8 @@ def test_forecast_reader_defaults_to_latest_vintage_and_keeps_explicit_filters(
     by_issued = reader.list({**window, "issued_at": rfc3339(older)})
     assert [item["temperature_c"] for item in by_issued.items] == [28.0]
 
-    audits = ForecastAuditReader(test_repo.engine).list(
+    audits = DatasetLister(test_repo.engine, CWA_FORECAST_AUDITS).list(
         {"start": rfc3339(older - timedelta(hours=1)), "end": rfc3339(newer)}
     )
     assert {item["issued_at"] for item in audits.items} == {rfc3339(older), rfc3339(newer)}
     assert "raw_payload" not in audits.items[0]
-
-
-def test_forecast_reader_picks_latest_vintage_across_mixed_sqlite_time_storage(
-    sqlite_engine: Engine,
-) -> None:
-    """The latest forecast vintage still follows source_updated_at across mixed timestamp formats."""
-    releases = (
-        ("2026-09-27 04:00:00+00:00", "2026-09-27 04:10:00+00:00", 20.0),
-        ("2026-09-27 04:00:00", "2026-09-27 04:20:00", 30.0),
-    )
-    with sqlite_engine.begin() as connection:
-        for issued_at, source_updated_at, temperature in releases:
-            version = {"issued": issued_at, "source": source_updated_at}
-            connection.execute(
-                text(
-                    "INSERT INTO raw_cwa_forecast_release (dataset_id, issued_at, "
-                    "source_updated_at, fetched_at, status, missing_geocodes, raw_payload) "
-                    "VALUES ('F-D0047-089', :issued, :source, :source, 'complete', '[]', '{}')"
-                ),
-                version,
-            )
-            connection.execute(
-                text(
-                    "INSERT INTO raw_cwa_township_forecast (dataset_id, issued_at, "
-                    "source_updated_at, valid_from, valid_to, geocode, temperature_c) "
-                    "VALUES ('F-D0047-089', :issued, :source, '2026-09-27 06:00:00+00:00', "
-                    "'2026-09-27 07:00:00+00:00', '63000000', :temperature)"
-                ),
-                {**version, "temperature": temperature},
-            )
-
-    page = ForecastReader(sqlite_engine).list(
-        {"start": "2026-09-27T14:00:00+08:00", "end": "2026-09-27T14:00:00+08:00"}
-    )
-
-    assert [item["temperature_c"] for item in page.items] == [30.0]
-    assert page.items[0]["source_updated_at"] == "2026-09-27T12:20:00+08:00"

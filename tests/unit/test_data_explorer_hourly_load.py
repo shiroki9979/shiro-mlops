@@ -1,6 +1,6 @@
 """Hourly-load reader exercises the typed query seam."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -10,22 +10,29 @@ from sqlalchemy.engine import Engine
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.data_explorer.cursor import CursorError, encode_cursor
+from shiro_mlops.service.data_explorer.datasets import HOURLY_LOAD
 from shiro_mlops.service.data_explorer.errors import ExplorerQueryError
-from shiro_mlops.service.data_explorer.hourly_load import HourlyLoadReader
 from shiro_mlops.service.data_explorer.query import ExplorerQuery
-from tests.helpers import TAIWAN, rfc3339
+from tests.helpers import (
+    TAIWAN,
+    DatasetLister,
+    explorer_pages,
+    insert_legacy_load_row,
+    rfc3339,
+    write_derived_load,
+)
 
 
 def test_hourly_load_pages_keep_microseconds_composite_key_and_window_gaps(
     sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "shiro_mlops.service.data_explorer.completeness.now_taiwan",
+        "shiro_mlops.service.data_explorer.dataset_query.now_taiwan",
         lambda: datetime(2026, 9, 20, 13, 15),
     )
     rows = [
         ("2026-09-20 04:00:00.900002+00:00", "Taipei", 4.0),
-        ("2026-09-20 04:00:00.900002", "Taichung", 3.0),
+        ("2026-09-20 04:00:00.900002+00:00", "Taichung", 3.0),
         ("2026-09-20 04:00:00.900001+00:00", "Taipei", 2.0),
         ("2026-09-20 02:00:00.100000+00:00", "Taipei", 1.0),
     ]
@@ -37,22 +44,14 @@ def test_hourly_load_pages_keep_microseconds_composite_key_and_window_gaps(
             ),
             [{"time": time, "subject": subject, "load_mw": load} for time, subject, load in rows],
         )
-    reader = HourlyLoadReader(sqlite_engine)
+    reader = DatasetLister(sqlite_engine, HOURLY_LOAD)
     params = {
         "start": "2026-09-20T10:00:00+08:00",
         "end": "2026-09-20T12:00:01+08:00",
         "limit": 1,
     }
 
-    pages = []
-    cursor = None
-    while True:
-        page = reader.list({**params, **({"cursor": cursor} if cursor else {})})
-        pages.append(page)
-        if not page.has_more:
-            break
-        assert page.next_cursor is not None
-        cursor = page.next_cursor
+    pages = explorer_pages(reader, params)
 
     assert [page.items[0]["load_mw"] for page in pages] == [4.0, 3.0, 2.0, 1.0]
     assert [page.items[0]["datetime"] for page in pages[:3]] == ["2026-09-20T12:00:00+08:00"] * 3
@@ -64,23 +63,51 @@ def test_hourly_load_pages_keep_microseconds_composite_key_and_window_gaps(
     ]
 
 
+def test_hourly_load_cursor_orders_whole_second_before_fractional_rows(
+    sqlite_engine: Engine,
+) -> None:
+    """A whole-second row and its microsecond neighbours page newest-first, one by one."""
+    second = datetime(2026, 9, 20, 4, tzinfo=UTC)
+    stored = (
+        (second - timedelta(microseconds=1), 0.0),
+        (second, 1.0),
+        (second + timedelta(microseconds=1), 2.0),
+        (second + timedelta(seconds=1), 3.0),
+    )
+    with sqlite_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO raw_taipower_load (time, subject, load_mw, source) "
+                "VALUES (:time, 'Taipei', :load_mw, 'regional_snapshot_sum')"
+            ),
+            [{"time": time, "load_mw": load} for time, load in stored],
+        )
+    reader = DatasetLister(sqlite_engine, HOURLY_LOAD)
+    params = {"start": "2026-09-20T12:00:00+08:00", "end": "2026-09-20T12:00:01+08:00", "limit": 1}
+
+    pages = explorer_pages(reader, params)
+
+    assert [item["load_mw"] for page in pages for item in page.items] == [3.0, 2.0, 1.0]
+
+
 def test_hourly_load_excludes_legacy_source_from_rows_and_gaps(
     legacy_upgraded_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "shiro_mlops.service.data_explorer.completeness.now_taiwan",
+        "shiro_mlops.service.data_explorer.dataset_query.now_taiwan",
         lambda: datetime(2026, 9, 20, 13, 15),
     )
-    with legacy_upgraded_engine.begin() as conn:
-        conn.execute(
-            text(
-                "INSERT INTO raw_taipower_load (time, subject, load_mw, source) VALUES "
-                "('2026-09-20 02:00:00', 'Taipei', 10, 'regional_snapshot_sum'), "
-                "('2026-09-20 03:00:00', 'Taipei', 11, NULL), "
-                "('2026-09-20 04:00:00', 'Taipei', 12, 'regional_snapshot_sum')"
-            )
-        )
-    page = HourlyLoadReader(legacy_upgraded_engine).list(
+    derived = pd.DataFrame(
+        {
+            DATETIME_COL: [datetime(2026, 9, 20, 10), datetime(2026, 9, 20, 12)],
+            LOAD_MW_COL: [10, 12],
+        }
+    )
+    write_derived_load(legacy_upgraded_engine, derived, subject="Taipei")
+    insert_legacy_load_row(
+        legacy_upgraded_engine, datetime(2026, 9, 20, 11), 11.0, subject="Taipei"
+    )
+    page = DatasetLister(legacy_upgraded_engine, HOURLY_LOAD).list(
         {
             "start": "2026-09-20T10:00:00+08:00",
             "end": "2026-09-20T12:00:00+08:00",
@@ -95,13 +122,9 @@ def _upsert_hours(
     repo: TimeSeriesRepository, hours: list[datetime], subject: str = "nationwide"
 ) -> None:
     frame = pd.DataFrame(
-        {
-            DATETIME_COL: hours,
-            LOAD_MW_COL: [30000.0 + index for index in range(len(hours))],
-            "subject": subject,
-        }
+        {DATETIME_COL: hours, LOAD_MW_COL: [30000.0 + index for index in range(len(hours))]}
     )
-    repo.upsert_taipower_load(frame, default_subject=subject)
+    write_derived_load(repo.engine, frame, subject=subject)
 
 
 @pytest.mark.parametrize("hours, missing", [([10, 11], []), ([11], ["2026-09-20T10:00:00+08:00"])])
@@ -109,12 +132,12 @@ def test_hourly_load_gaps_only_include_completed_hours_inside_the_window(
     test_repo: TimeSeriesRepository, monkeypatch: pytest.MonkeyPatch, hours, missing
 ) -> None:
     monkeypatch.setattr(
-        "shiro_mlops.service.data_explorer.completeness.now_taiwan",
+        "shiro_mlops.service.data_explorer.dataset_query.now_taiwan",
         lambda: datetime(2026, 9, 20, 12, 15),
     )
     _upsert_hours(test_repo, [datetime(2026, 9, 20, hour) for hour in hours])
 
-    page = HourlyLoadReader(test_repo.engine).list(
+    page = DatasetLister(test_repo.engine, HOURLY_LOAD).list(
         {"start": "2026-09-20T09:15:00+08:00", "end": "2026-09-20T13:15:00+08:00"}
     )
 
@@ -129,7 +152,7 @@ def test_hourly_load_reader_filters_subject_and_traverses_next_page(
     hours = [latest - timedelta(hours=offset) for offset in (2, 1, 0)]
     _upsert_hours(test_repo, hours)
     _upsert_hours(test_repo, hours, subject="north")
-    reader = HourlyLoadReader(test_repo.engine)
+    reader = DatasetLister(test_repo.engine, HOURLY_LOAD)
     params = {
         "start": rfc3339(latest - timedelta(hours=2)),
         "end": rfc3339(latest),
@@ -156,7 +179,7 @@ def test_hourly_load_reader_rejects_invalid_window_and_cursor(
     """無效時間窗為 query 錯誤；不相容 cursor 必須拒絕。"""
     latest = datetime.now(TAIWAN).replace(tzinfo=None, minute=0, second=0, microsecond=0)
     _upsert_hours(test_repo, [latest - timedelta(hours=1), latest])
-    reader = HourlyLoadReader(test_repo.engine)
+    reader = DatasetLister(test_repo.engine, HOURLY_LOAD)
     params = {
         "start": rfc3339(latest - timedelta(hours=1)),
         "end": rfc3339(latest),
@@ -185,12 +208,12 @@ def test_hourly_load_reader_rejects_nonscalar_cursor_key(
     params = {"start": "2026-08-01T00:00:00+08:00", "end": "2026-08-02T00:00:00+08:00"}
     cursor = encode_cursor(
         dataset="hourly_load",
-        filters=ExplorerQuery.from_params("hourly_load", params).filters,
+        filters=ExplorerQuery.from_params(HOURLY_LOAD, params).filters,
         key={"time": "2026-08-01T12:00:00+08:00", "subject": subject},
     )
 
     with pytest.raises(CursorError, match="Invalid cursor key"):
-        HourlyLoadReader(test_repo.engine).list({**params, "cursor": cursor})
+        DatasetLister(test_repo.engine, HOURLY_LOAD).list({**params, "cursor": cursor})
 
 
 @pytest.mark.parametrize("time_key", [0, 1758499200.5, True])
@@ -200,9 +223,9 @@ def test_hourly_load_reader_rejects_non_string_cursor_time_key(
     params = {"start": "2026-08-01T00:00:00+08:00", "end": "2026-08-02T00:00:00+08:00"}
     cursor = encode_cursor(
         dataset="hourly_load",
-        filters=ExplorerQuery.from_params("hourly_load", params).filters,
+        filters=ExplorerQuery.from_params(HOURLY_LOAD, params).filters,
         key={"time": time_key, "subject": "nationwide"},
     )
 
     with pytest.raises(CursorError, match="Invalid cursor key"):
-        HourlyLoadReader(test_repo.engine).list({**params, "cursor": cursor})
+        DatasetLister(test_repo.engine, HOURLY_LOAD).list({**params, "cursor": cursor})

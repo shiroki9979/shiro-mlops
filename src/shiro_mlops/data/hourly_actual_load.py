@@ -1,6 +1,6 @@
 """Derive nationwide hourly actual load from Taipower regional supply-demand snapshots.
 
-See ADR-0008 and docs/SPEC.md §1.1 for the derivation contract.
+See ADR-0008 and docs/reference/data-contracts.md §1 for the derivation contract.
 """
 
 from __future__ import annotations
@@ -10,17 +10,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from statistics import fmean
+from typing import Any
 
 import pandas as pd
 
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
-from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.taipower_regional_supply_demand import (
     REGIONAL_SUPPLY_DEMAND_REGIONS,
     TaipowerRegionalSupplyDemandSnapshot,
 )
 
-REGIONAL_SNAPSHOT_SUM_SOURCE = "regional_snapshot_sum"
 SAMPLE_COUNT_COL = "sample_count"
 WAN_KW_TO_MW = 10.0
 ONE_HOUR = timedelta(hours=1)
@@ -66,11 +65,39 @@ def recent_completed_hours(now: datetime, hours: int) -> HourWindow:
     return HourWindow(start=end - hours * ONE_HOUR, end=end)
 
 
-def resolve_evaluation_time(evaluated_at: str | None = None) -> datetime:
-    """Resolve a schedule tick (Taiwan-local ISO string) or the current Taiwan-local time."""
-    if evaluated_at is None:
-        return taiwan_now().to_pydatetime()
-    return datetime.fromisoformat(evaluated_at)
+def catch_up_window(
+    now: datetime,
+    latest_derived_hour: datetime | None,
+    *,
+    recent_hours: int,
+    max_catchup_hours: int,
+) -> HourWindow:
+    """Completed hours to recompute: the recent ``recent_hours`` plus any after ``latest_derived_hour``.
+
+    Starting right after the latest derived hour recovers hours whose samples were
+    stored just before an ingestion outage. The window never reaches back more than
+    ``max_catchup_hours``; with no derived hour yet it spans that whole limit.
+    """
+    if max_catchup_hours < recent_hours:
+        raise ValueError(
+            f"max_catchup_hours ({max_catchup_hours}) must cover recent_hours ({recent_hours})"
+        )
+    recent = recent_completed_hours(now, recent_hours)
+    earliest = recent.end - max_catchup_hours * ONE_HOUR
+    if latest_derived_hour is None:
+        return HourWindow(start=earliest, end=recent.end)
+    start = min(recent.start, latest_derived_hour + ONE_HOUR)
+    return HourWindow(start=max(start, earliest), end=recent.end)
+
+
+def uncovered_gap(latest_derived_hour: datetime | None, window: HourWindow) -> HourWindow | None:
+    """Hours after ``latest_derived_hour`` that ``window`` no longer reaches, if any."""
+    if latest_derived_hour is None:
+        return None
+    gap_start = latest_derived_hour + ONE_HOUR
+    if gap_start >= window.start:
+        return None
+    return HourWindow(start=gap_start, end=window.start)
 
 
 def derive_hourly_actual_load(
@@ -103,15 +130,29 @@ def derive_hourly_actual_load(
     return _to_frame(rows)
 
 
+def complete_region_loads(
+    snapshots: Iterable[TaipowerRegionalSupplyDemandSnapshot],
+) -> dict[datetime, dict[str, float]]:
+    """Region loads (萬瓩) of every source_time that has all four regions, the valid samples.
+
+    A source_time captured in several observation slots counts once; samples missing
+    a region are dropped. Derivation and research weights share this rule.
+    """
+    loads_by_source_time = _latest_region_loads_by_source_time(snapshots)
+    return {
+        source_time: region_loads
+        for source_time, region_loads in loads_by_source_time.items()
+        if region_loads.keys() == _REQUIRED_REGIONS
+    }
+
+
 def _valid_nationwide_samples(
     snapshots: Iterable[TaipowerRegionalSupplyDemandSnapshot],
 ) -> dict[datetime, float]:
     """Map each complete source_time to its four-region load sum in MW."""
-    loads_by_source_time = _latest_region_loads_by_source_time(snapshots)
     return {
         source_time: sum(region_loads.values()) * WAN_KW_TO_MW
-        for source_time, region_loads in loads_by_source_time.items()
-        if region_loads.keys() == _REQUIRED_REGIONS
+        for source_time, region_loads in complete_region_loads(snapshots).items()
     }
 
 
@@ -129,7 +170,7 @@ def _latest_region_loads_by_source_time(
     return loads
 
 
-def _to_frame(rows: list[dict]) -> pd.DataFrame:
+def _to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     frame = pd.DataFrame(rows, columns=[DATETIME_COL, LOAD_MW_COL, SAMPLE_COUNT_COL])
     frame[DATETIME_COL] = pd.to_datetime(frame[DATETIME_COL])
     return frame

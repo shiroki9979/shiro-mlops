@@ -1,15 +1,21 @@
 """Asset factory: Dagster assets, jobs, and schedules generated per ML task (ADR-0009).
 
-Each task definition yields ``{task_id}__features`` -> ``{task_id}__model`` ->
-``{task_id}__monitoring``, a training job and a monitoring job, and their
-schedules in Asia/Taipei time. Ingestion assets stay source-centric and shared,
-so no task ever triggers an external API or reads snapshot tables. Assets only
-talk to the runner; task types never see Dagster.
+Each task definition with a ``[training]`` table yields ``{task_id}__features`` ->
+``{task_id}__model`` -> ``{task_id}__monitoring``, a training job and a monitoring
+job, and their schedules in Asia/Taipei time. A task without ``[training]`` serves
+only pinned models and yields the monitoring asset, job and schedule alone: monitoring
+replays the serving model and reads the platform records, never the training result.
+Ingestion assets stay source-centric and shared,
+so no task ever triggers an external API or reads snapshot tables. The model asset
+trains through the runner and leaves judging, storing and replacing models to
+``CandidateEvaluator``; task types never see Dagster
+(tests/unit/test_task_type_import_boundary.py).
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, TypedDict
 
 import pandas as pd
@@ -19,6 +25,7 @@ from dagster import (
     AssetKey,
     AssetsDefinition,
     AssetSelection,
+    DagsterInstance,
     Failure,
     MetadataValue,
     Output,
@@ -30,26 +37,39 @@ from dagster import (
     define_asset_job,
     schedule,
 )
+from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
-from shiro_mlops.pipelines.schedules import (
-    CWA_OBSERVATION_ASSET,
-    HOURLY_ACTUAL_LOAD_ASSET,
-    tick_run_key,
+from shiro_mlops.core.datetime_utils import TAIWAN_TZ
+from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
+from shiro_mlops.data.gate_verdict_store import (
+    GateVerdictStore,
+    RecordedGateVerdict,
 )
+from shiro_mlops.data.model_load_store import ModelLoadStore
+from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
+from shiro_mlops.pipelines.cold_start import read_training_decision
+from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
+from shiro_mlops.pipelines.schedules import CWA_OBSERVATION_ASSET, HOURLY_ACTUAL_LOAD_ASSET
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.tracking import log_training_run
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
+from shiro_mlops.tasks.artifact import platform_artifact
+from shiro_mlops.tasks.candidate_evaluation import (
+    ReplacedModel,
+    TrainingResultEvaluation,
+    open_candidate_evaluator,
+)
 from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
-from shiro_mlops.tasks.model_store import save_model
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
 from shiro_mlops.tasks.runner import (
-    MonitoringReport,
     TaskNotReady,
     TaskRuntime,
-    check_training_readiness,
     fit_task,
     load_training_data,
-    monitor_task,
     training_data_from_table,
     training_table,
 )
@@ -59,41 +79,10 @@ TIME_SERIES_REPO = "time_series_repo"
 TARGET_SOURCE_ASSETS = {HOURLY_ACTUAL_LOAD_TARGET: HOURLY_ACTUAL_LOAD_ASSET}
 # MLflow 不可用時訓練仍保存模型，run 以此標示未被追蹤。
 UNTRACKED_RUN_ID = "local_run"
-
-
-@dataclass(frozen=True)
-class TaskPipelineNames:
-    """Dagster names derived from a task id; the ``__`` separator keeps them task-scoped."""
-
-    task_id: str
-
-    @property
-    def features(self) -> str:
-        return f"{self.task_id}__features"
-
-    @property
-    def model(self) -> str:
-        return f"{self.task_id}__model"
-
-    @property
-    def monitoring(self) -> str:
-        return f"{self.task_id}__monitoring"
-
-    @property
-    def training_job(self) -> str:
-        return f"{self.task_id}__training_job"
-
-    @property
-    def monitoring_job(self) -> str:
-        return f"{self.task_id}__monitoring_job"
-
-    @property
-    def training_schedule(self) -> str:
-        return f"{self.task_id}__training_schedule"
-
-    @property
-    def monitoring_schedule(self) -> str:
-        return f"{self.task_id}__monitoring_schedule"
+# `{task}__model` materialization metadata：模型版本識別與 MLflow 版本附註（後者可為空）。
+MODEL_SHA256_METADATA = "model_sha256"
+MLFLOW_MODEL_VERSION_METADATA = "mlflow_model_version"
+GATE_VERDICT_METADATA = "gate_verdict"
 
 
 @dataclass(frozen=True)
@@ -116,17 +105,24 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
     """Generate one task's assets, jobs, and schedules from its validated definition."""
     names = TaskPipelineNames(task_id)
     task = tasks[task_id]
+    monitoring_job = define_asset_job(
+        name=names.monitoring_job,
+        selection=AssetSelection.assets(names.monitoring),
+        description=f"Replay the model {task_id} serves and report on it and the platform records",
+    )
+    if task.training is None:
+        return TaskPipeline(
+            names=names,
+            assets=(_monitoring_asset(names, task),),
+            jobs=(monitoring_job,),
+            schedules=(_monitoring_schedule(names, monitoring_job, task),),
+        )
 
     # downstream() 讓只掛在特定任務的資產（如 Feast 匯出）隨該任務訓練，不需另列。
     training_job = define_asset_job(
         name=names.training_job,
         selection=AssetSelection.assets(names.features).downstream(),
-        description=f"Read {task_id} training data, train, and report its health",
-    )
-    monitoring_job = define_asset_job(
-        name=names.monitoring_job,
-        selection=AssetSelection.assets(names.monitoring),
-        description=f"Judge the latest {task_id} model against the newest persisted target",
+        description=f"Read {task_id} training data, train, and report on the serving model",
     )
     return TaskPipeline(
         names=names,
@@ -137,7 +133,7 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
         ),
         jobs=(training_job, monitoring_job),
         schedules=(
-            _training_schedule(names, training_job, task),
+            _training_schedule(names, training_job, task.training.schedule, task),
             _monitoring_schedule(names, monitoring_job, task),
         ),
     )
@@ -157,7 +153,11 @@ def _features_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDef
     def features(context: AssetExecutionContext) -> Output[pd.DataFrame]:
         """Read and gate training data once; the model asset trains from this table."""
         try:
-            data = load_training_data(task, _runtime(context), as_of=taiwan_now())
+            data = load_training_data(
+                task,
+                _runtime(context),
+                as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
+            )
         except TaskNotReady as error:
             raise _not_ready_failure(error.readiness) from error
         table = training_table(data)
@@ -183,82 +183,264 @@ class TrainedModelRecord(TypedDict):
     metrics: dict[str, float]
     run_id: str | None
     model_version: str | None
-    model_path: str
+    model_path: str | None
+    """Where the result was installed; ``None`` unless it won the gate."""
     training_rows: int
+    gate_verdict: str
 
 
 def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefinition:
     @asset(
         name=names.model,
         group_name=names.task_id,
-        description="Train through the runner, save the native model, and track it in MLflow",
+        description=(
+            "Train through the runner, check the result is servable, and store it as the "
+            "platform model only if it wins the evaluation gate; track it in MLflow"
+        ),
         ins={"features": AssetIn(key=AssetKey(names.features))},
+        required_resource_keys={TIME_SERIES_REPO},
     )
-    def model(context: AssetExecutionContext, features: pd.DataFrame) -> Output[dict]:
-        trained = fit_task(task, training_data_from_table(task, features))
+    def model(context: AssetExecutionContext, features: pd.DataFrame) -> Output[dict[str, Any]]:
+        data = training_data_from_table(task, features)
+        trained = fit_task(task, data)
         metrics = {name: float(value) for name, value in trained.metrics.items()}
-        model_dir = save_model(settings.models_dir, task.task_id, trained.model)
-        run_id, model_version = _track(context, task, metrics, model_dir)
+        as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+        engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        candidate = platform_artifact(
+            task,
+            trained.model,
+            data,
+            as_of=as_of,
+            commit=WorktreeUpdateStore(engine).latest_commit(),
+        )
+        with TemporaryDirectory(prefix=f"{task.task_id}-candidate-") as staging:
+            directory = Path(staging)
+            evaluator = open_candidate_evaluator(engine, platform_model_versions(engine))
+            evaluated = evaluator.evaluate_training_result(
+                task, candidate, directory, _runtime(context), as_of=as_of
+            )
+            if evaluated.gate is None:
+                raise _not_servable_failure(task, evaluated)
+            recorded = evaluated.gate.recorded
+            _log_replaced(context, task.task_id, evaluated.replaced)
+            run_id, model_version = _track(context, task, metrics, recorded, directory)
         return Output(
-            value=TrainedModelRecord(
-                task_id=task.task_id,
-                metrics=metrics,
-                run_id=run_id,
-                model_version=model_version,
-                model_path=str(model_dir),
-                training_rows=len(features),
+            value=dict(
+                TrainedModelRecord(
+                    task_id=task.task_id,
+                    metrics=metrics,
+                    run_id=run_id,
+                    model_version=model_version,
+                    model_path=None if evaluated.installed is None else str(evaluated.installed),
+                    training_rows=len(features),
+                    gate_verdict=recorded.verdict.verdict.value,
+                )
             ),
-            metadata={name: MetadataValue.float(value) for name, value in metrics.items()},
+            metadata={
+                **{name: MetadataValue.float(value) for name, value in metrics.items()},
+                MODEL_SHA256_METADATA: MetadataValue.text(evaluated.sha256),
+                MLFLOW_MODEL_VERSION_METADATA: (
+                    MetadataValue.null()
+                    if model_version is None
+                    else MetadataValue.text(model_version)
+                ),
+                **_gate_metadata(recorded),
+            },
         )
 
     return model
 
 
+def platform_model_versions(engine: Engine) -> ModelVersions:
+    """The model versions on ``DATA_DIR/models`` and ``DATA_DIR/handoffs``, after adopting models of the earlier layout.
+
+    Every Dagster reader and writer of models opens them here, so the first one
+    after the upgrade adopts each deployed task's model (``ModelVersions.adopt_existing``);
+    later calls find nothing to adopt. The API mounts the models read-only and never
+    adopts.
+    """
+    models = _open_without_adopting(engine)
+    for task_id in sorted(deployed_tasks()):
+        models.adopt_existing(task_id)
+    return models
+
+
+def _open_without_adopting(engine: Engine) -> ModelVersions:
+    """The same model versions for a caller that asks only for a desired state; touches no database."""
+    return open_model_versions(
+        engine,
+        models_root=settings.models_dir,
+        handoffs_root=settings.handoffs_dir,
+        serving_dir=settings.serving_dir,
+    )
+
+
+def _not_servable_failure(task: TaskDefinition, evaluated: TrainingResultEvaluation) -> Failure:
+    """Translate a result the servability check refused into a Dagster Failure carrying the report."""
+    report = evaluated.servability
+    return Failure(
+        description=f"{task.task_id} training result is not servable:\n{report.to_text()}",
+        metadata={
+            MODEL_SHA256_METADATA: MetadataValue.text(evaluated.sha256),
+            "servability_rules": MetadataValue.text(", ".join(rule.value for rule in report.rules)),
+        },
+    )
+
+
+def _log_replaced(
+    context: AssetExecutionContext, task_id: str, replaced: ReplacedModel | None
+) -> None:
+    if replaced is None:
+        return
+    if replaced.removed:
+        context.log.info(
+            "%s: removed the replaced platform model %s, which never served",
+            task_id,
+            replaced.sha256,
+        )
+    elif replaced.kept_because is not None:
+        context.log.warning(
+            "%s: kept the replaced platform model %s for platform_model_cleanup_job: %s",
+            task_id,
+            replaced.sha256,
+            replaced.kept_because,
+        )
+
+
+def _gate_metadata(recorded: RecordedGateVerdict) -> dict[str, MetadataValue]:
+    """The verdict, both sides' and the naive baseline's core metrics, and the window."""
+    verdict = recorded.verdict
+    return {
+        GATE_VERDICT_METADATA: MetadataValue.text(verdict.verdict.value),
+        "gate_verdict_id": MetadataValue.int(recorded.id),
+        "gate_reason": MetadataValue.text(str(verdict.report.get("reason", ""))),
+        "gate_opponent_sha256": _optional_text(verdict.opponent_sha256),
+        "gate_core_metric": MetadataValue.text(verdict.core_metric),
+        "gate_candidate_core_metric": _optional_float(verdict.candidate_core_metric),
+        "gate_opponent_core_metric": _optional_float(verdict.opponent_core_metric),
+        "gate_naive_core_metric": _optional_float(verdict.naive_core_metric),
+        "gate_window_start": _optional_text(
+            None if verdict.window_start is None else verdict.window_start.isoformat()
+        ),
+        "gate_window_end": _optional_text(
+            None if verdict.window_end is None else verdict.window_end.isoformat()
+        ),
+    }
+
+
+def _optional_text(value: str | None) -> MetadataValue:
+    return MetadataValue.null() if value is None else MetadataValue.text(value)
+
+
+def _optional_float(value: float | None) -> MetadataValue:
+    return MetadataValue.null() if value is None else MetadataValue.float(value)
+
+
+@dataclass(frozen=True)
+class RecordedModel:
+    """What the latest ``{task_id}__model`` materialization recorded about the model it saved."""
+
+    sha256: str | None
+    mlflow_model_version: str | None
+
+
+def latest_recorded_model(instance: DagsterInstance, task_id: str) -> RecordedModel | None:
+    """Read the metadata the model asset wrote; ``None`` until the task has trained once.
+
+    Missing, null or empty entries read as ``None``.
+    """
+    event = instance.get_latest_materialization_event(AssetKey(TaskPipelineNames(task_id).model))
+    materialization = event.asset_materialization if event is not None else None
+    if materialization is None:
+        return None
+    metadata = materialization.metadata
+    return RecordedModel(
+        sha256=_text_metadata(metadata.get(MODEL_SHA256_METADATA)),
+        mlflow_model_version=_text_metadata(metadata.get(MLFLOW_MODEL_VERSION_METADATA)),
+    )
+
+
+def _text_metadata(entry: MetadataValue | None) -> str | None:
+    if entry is None or not isinstance(entry.value, str) or not entry.value:
+        return None
+    return entry.value
+
+
 def _monitoring_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefinition:
+    deps = [AssetKey(TARGET_SOURCE_ASSETS[task.target])]
+    if task.training is not None:
+        deps.append(AssetKey(names.model))
+
     @asset(
         name=names.monitoring,
         group_name=names.task_id,
-        description="Judge the latest model's metrics with the task type's health rule",
+        description=(
+            "Replay the serving model with the output contract's scorer and health rule, evaluate "
+            "the platform model while pinned, and publish the report for the API"
+        ),
         required_resource_keys={TIME_SERIES_REPO},
-        ins={"model": AssetIn(key=AssetKey(names.model))},
-        deps=[AssetKey(TARGET_SOURCE_ASSETS[task.target])],
+        deps=deps,
     )
-    def monitoring(context: AssetExecutionContext, model: dict) -> dict:
-        """Hourly report: bounded reads only, so the full history is never re-read."""
-        try:
-            report = monitor_task(task, _runtime(context), model["metrics"], as_of=taiwan_now())
-        except TaskNotReady as error:
-            raise _not_ready_failure(error.readiness) from error
-        context.log.info(
-            "%s health: %s (%s)", names.task_id, report.health.status, report.health.reason
+    def monitoring(context: AssetExecutionContext) -> dict[str, Any]:
+        engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        records = _platform_records(engine, task)
+        report = monitor_serving(
+            task,
+            _runtime(context),
+            records.models.desired_state(task.task_id),
+            records,
+            as_of=run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW),
         )
-        return _report_payload(report, training_rows=model["training_rows"])
+        for warning in report.warnings:
+            context.log.warning("%s %s: %s", names.task_id, warning.source, warning.detail)
+        payload = report.to_payload()
+        publish_report(settings.monitoring_dir, payload)
+        return payload
 
     return monitoring
 
 
-def _report_payload(report: MonitoringReport, *, training_rows: int) -> dict:
-    return {
-        "task_id": report.task_id,
-        "status": report.health.status.value,
-        "health_reason": report.health.reason,
-        "metrics": dict(report.metrics),
-        "training_rows": training_rows,
-        "target_hours": report.target_hours,
-        "latest_target_time": report.latest_target_time.isoformat(),
-        "latest_target_value": report.latest_target_value,
-    }
+def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
+    # SYNC(src/shiro_mlops/pipelines/issuing.py): ISSUED_FORECAST_TASK is the only task that
+    # issues forecasts; issuing imports this module, so its constant cannot be imported here.
+    issues_forecasts = task.task_id == DYNAMIC_HORIZON_FORECAST
+    return PlatformRecords(
+        models=platform_model_versions(engine),
+        verdicts=GateVerdictStore(engine),
+        loads=ModelLoadStore(engine),
+        servability=ServabilityReportStore(engine),
+        track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
+    )
 
 
 def _track(
     context: AssetExecutionContext,
     task: TaskDefinition,
     metrics: dict[str, float],
+    recorded: RecordedGateVerdict,
     model_dir: Path,
 ) -> tuple[str, str | None]:
     """MLflow outages must not discard a trained model; the gap is logged and marked."""
+    verdict = recorded.verdict
+    gate_metrics = {
+        f"gate_{side}_{verdict.core_metric}": value
+        for side, value in (
+            ("candidate", verdict.candidate_core_metric),
+            ("opponent", verdict.opponent_core_metric),
+            ("naive", verdict.naive_core_metric),
+        )
+        if value is not None
+    }
+    gate_tags = {
+        GATE_VERDICT_METADATA: verdict.verdict.value,
+        "gate_verdict_id": str(recorded.id),
+        "gate_window_start": ""
+        if verdict.window_start is None
+        else verdict.window_start.isoformat(),
+        "gate_window_end": "" if verdict.window_end is None else verdict.window_end.isoformat(),
+    }
     try:
-        tracked = log_training_run(task, metrics, model_dir)
+        tracked = log_training_run(task, {**metrics, **gate_metrics}, model_dir, tags=gate_tags)
     except Exception as error:  # MLflow 任何失敗都不應讓已保存的模型失效
         context.log.warning(f"MLflow tracking skipped for {task.task_id}: {error}")
         return UNTRACKED_RUN_ID, None
@@ -269,21 +451,28 @@ def _track(
 
 
 def _training_schedule(
-    names: TaskPipelineNames, job: Any, task: TaskDefinition
+    names: TaskPipelineNames, job: Any, cron: str, task: TaskDefinition
 ) -> ScheduleDefinition:
     @schedule(
         name=names.training_schedule,
         job=job,
-        cron_schedule=task.schedule.training,
+        cron_schedule=cron,
         execution_timezone=TAIWAN_TZ,
-        description=f"Retrain {names.task_id} once its minimum accumulation is met",
+        description=(
+            f"Retrain {names.task_id} once its minimum accumulation is met, unless "
+            f"serving/{names.task_id}.toml turns auto_train off"
+        ),
         required_resource_keys={TIME_SERIES_REPO},
     )
     def training_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-        readiness = _schedule_readiness(context, task)
-        if not readiness.ready:
-            return SkipReason(readiness.reason)
-        return RunRequest(run_key=tick_run_key(context))
+        engine = getattr(context.resources, TIME_SERIES_REPO).engine
+        if not _open_without_adopting(engine).desired_state(names.task_id).auto_train:
+            return SkipReason(
+                f"auto_train = false in serving/{names.task_id}.toml; scheduled training is "
+                f"off, and a manual {names.training_job} run still trains."
+            )
+        decision = read_training_decision(task, runtime=_runtime(context))
+        return decision.run_or_skip(tick_run_request(context))
 
     return training_schedule
 
@@ -291,26 +480,18 @@ def _training_schedule(
 def _monitoring_schedule(
     names: TaskPipelineNames, job: Any, task: TaskDefinition
 ) -> ScheduleDefinition:
-    no_model_reason = (
-        f"No {names.model} materialization yet; {names.monitoring_schedule} waits for "
-        f"the first successful {names.training_job} run."
-    )
-
     @schedule(
         name=names.monitoring_schedule,
         job=job,
         cron_schedule=task.schedule.monitoring,
         execution_timezone=TAIWAN_TZ,
-        description=f"Report {names.task_id} health once a trained model exists",
-        required_resource_keys={TIME_SERIES_REPO},
+        description=(
+            f"Report on the model {names.task_id} serves and on its platform records; "
+            "before the first activation the report evaluates nothing"
+        ),
     )
-    def monitoring_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-        readiness = _schedule_readiness(context, task)
-        if not readiness.ready:
-            return SkipReason(readiness.reason)
-        if context.instance.get_latest_materialization_event(AssetKey(names.model)) is None:
-            return SkipReason(no_model_reason)
-        return RunRequest(run_key=tick_run_key(context))
+    def monitoring_schedule(context: ScheduleEvaluationContext) -> RunRequest:
+        return tick_run_request(context)
 
     return monitoring_schedule
 
@@ -319,13 +500,7 @@ def _monitoring_schedule(
 
 
 def _runtime(context: AssetExecutionContext | ScheduleEvaluationContext) -> TaskRuntime:
-    return TaskRuntime(repository=getattr(context.resources, TIME_SERIES_REPO))
-
-
-def _schedule_readiness(
-    context: ScheduleEvaluationContext, task: TaskDefinition
-) -> TrainingLoadReadiness:
-    return check_training_readiness(task, _runtime(context))
+    return TaskRuntime.from_composition_root(getattr(context.resources, TIME_SERIES_REPO))
 
 
 def _not_ready_failure(readiness: TrainingLoadReadiness) -> Failure:

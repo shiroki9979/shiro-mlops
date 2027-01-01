@@ -9,8 +9,8 @@ import pytest
 from shiro_mlops.data.cwa_client import CWAForecastRelease
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.service.data_explorer.cursor import CursorError
-from shiro_mlops.service.data_explorer.weather import ForecastAuditReader, ForecastReader
-from tests.helpers import township_forecast
+from shiro_mlops.service.data_explorer.datasets import CWA_FORECAST_AUDITS, CWA_FORECASTS
+from tests.helpers import DatasetLister, township_forecast
 
 
 def _release(
@@ -18,7 +18,6 @@ def _release(
     issued_at: datetime,
     source_updated_at: datetime,
     *,
-    status: str = "complete",
     missing_geocodes: tuple[str, ...] = (),
     forecasts: tuple = (),
 ) -> CWAForecastRelease:
@@ -27,7 +26,6 @@ def _release(
         issued_at=pd.Timestamp(issued_at),
         source_updated_at=pd.Timestamp(source_updated_at),
         fetched_at=issued_at,
-        status=status,
         missing_geocodes=missing_geocodes,
         raw_payload={"private": dataset_id},
         forecasts=forecasts,
@@ -40,17 +38,19 @@ def assert_forecast_pages_pin_microsecond_vintage(repo: TimeSeriesRepository) ->
     issued = second.replace(microsecond=501)
     source = second.replace(microsecond=703)
     valid = second + timedelta(hours=2)
-    repo.upsert_cwa_forecast_release(
-        _release(
-            "F-D0047-089",
-            issued,
-            source,
-            forecasts=(
-                township_forecast(valid.replace(microsecond=1), 40.0),
-                township_forecast(valid, 31.0, valid_to=valid.replace(microsecond=900)),
-                township_forecast(valid, 28.0, valid_to=valid.replace(microsecond=100)),
-            ),
-        )
+    repo.cwa_weather_store.upsert_cwa_forecast_releases(
+        [
+            _release(
+                "F-D0047-089",
+                issued,
+                source,
+                forecasts=(
+                    township_forecast(valid.replace(microsecond=1), 40.0),
+                    township_forecast(valid, 31.0, valid_to=valid.replace(microsecond=900)),
+                    township_forecast(valid, 28.0, valid_to=valid.replace(microsecond=100)),
+                ),
+            )
+        ]
     )
     newer_release = _release(
         "F-D0047-089",
@@ -58,7 +58,7 @@ def assert_forecast_pages_pin_microsecond_vintage(repo: TimeSeriesRepository) ->
         source.replace(microsecond=101),
         forecasts=(township_forecast(valid, 50.0),),
     )
-    reader = ForecastReader(repo.engine)
+    reader = DatasetLister(repo.engine, CWA_FORECASTS)
     params = {
         "start": "2026-09-27T13:59:59+08:00",
         "end": "2026-09-27T14:00:01+08:00",
@@ -70,7 +70,7 @@ def assert_forecast_pages_pin_microsecond_vintage(repo: TimeSeriesRepository) ->
     }
 
     first = reader.list(params)
-    repo.upsert_cwa_forecast_release(newer_release)
+    repo.cwa_weather_store.upsert_cwa_forecast_releases([newer_release])
     with patch(
         "shiro_mlops.service.data_explorer.query.now_taiwan",
         return_value=second + timedelta(days=3),
@@ -104,16 +104,14 @@ def assert_forecast_audit_pages_keep_complete_sort_key(repo: TimeSeriesRepositor
         ("C", high, low),
         ("D", low, high),
     ):
-        repo.upsert_cwa_forecast_release(
-            _release(
-                dataset_id, issued, source, status="incomplete", missing_geocodes=("63000050",)
-            )
+        repo.cwa_weather_store.upsert_cwa_forecast_releases(
+            [_release(dataset_id, issued, source, missing_geocodes=("63000050",))]
         )
-    repo.upsert_cwa_forecast_release(_release("E", high, low, missing_geocodes=("63000050",)))
-    repo.upsert_cwa_forecast_release(
-        _release("F", high, low, status="incomplete", missing_geocodes=("other",))
+    repo.cwa_weather_store.upsert_cwa_forecast_releases([_release("E", high, low)])
+    repo.cwa_weather_store.upsert_cwa_forecast_releases(
+        [_release("F", high, low, missing_geocodes=("other",))]
     )
-    reader = ForecastAuditReader(repo.engine)
+    reader = DatasetLister(repo.engine, CWA_FORECAST_AUDITS)
     params = {
         "start": "2026-09-27T11:59:59+08:00",
         "end": "2026-09-27T12:00:01+08:00",

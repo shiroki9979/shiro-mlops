@@ -1,12 +1,18 @@
 # ADR-0007：將 CWA 外部存取隔離於排程式入庫邊界
 
 > - Created: 2026-09-07
-> - Last Updated: 2026-09-07
-> - Author: White Hunag
-> - Status: 已接受
+> - Last Updated: 2026-12-30
+> - Author: Bo-Xue Huang
+> - Status: Accepted
 > - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[Issue #30](https://github.com/shiroki9979/shiro-mlops/issues/30)
+> - Superseded by: [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)
+> - Revisions: [Notes](#5-notes)
 
 ---
+
+## Plain Language Summary
+
+訓練和線上預測原本各自直接呼叫氣象署的 API，所以外部服務的延遲、重試與資料解析散落在多處，也無法重現某次預測當時實際拿到的是哪一版天氣預報。因此決定只有定時執行的擷取工作可以呼叫氣象署，並把拿到的每一版資料都存進資料庫；訓練、監控與線上預測一律只讀資料庫，資料缺少時也不能繞過去直接呼叫。代價是資料庫與排程工具成為預測的前提，排程中斷時預測只能改用替代的天氣資料，並對外標示為降級。
 
 ## 1. Context
 
@@ -43,3 +49,4 @@ CWA 外部 API 只允許由彼此獨立的 Dagster 測站觀測與鄉鎮預報 i
 - 本 ADR 補充 [ADR-0006](0006-timescaledb-local-storage-layer.md) 的 CWA 外部整合與消費邊界，不取代其 TimescaleDB／Parquet 分層決策。
 - Issue #30 原本只涵蓋 CWA API key wiring；本次設計確認後將擴大為完整 CWA 本機 ingestion 垂直切片。
 - 已於 2026-09-07 完成第一階段實作與離線測試；後續資料庫部署與歷史資料遷移依各環境 rollout 執行。
+- 2026-12-30：部分被 [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md) 取代。§2 的外部存取邊界由「只允許地端的 Dagster jobs 呼叫」改為「只允許雲端的抓取程式呼叫」，並擴及台電；地端從 S3 匯入原始回應後解析入庫，完整回應的正本在 S3，不再存進資料庫。§4 中 CWA jobs 的排程與重試測試改由抓取程式的測試取代，`CWA_API_KEY` 改存在雲端，由抓取程式讀取。訓練、drift 與 serving 只讀 canonical tables、缺資料時不得繞過入庫邊界的規則照舊有效。

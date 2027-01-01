@@ -1,0 +1,98 @@
+import type { NonEmptyArray } from '@shiro-mlops/shared/query-view'
+import type { ForecastStep } from '@/schemas/published'
+import { Card, CardContent } from '@shiro-mlops/shared/ui/card'
+import { EMPTY_VALUE, formatDateTime, formatLoadMW } from '@shiro-mlops/shared/i18n/format'
+import { useLocale } from '@shiro-mlops/shared/i18n/locale-store'
+import { useMessages } from '@/i18n/messages'
+import { Activity, ArrowUpRight, Gauge, Zap } from 'lucide-react'
+
+interface MetricCardsProps {
+  steps: NonEmptyArray<ForecastStep>
+}
+
+export function MetricCards({ steps }: MetricCardsProps) {
+  const m = useMessages()
+  const locale = useLocale()
+  const metricsText = m.dashboard.metrics
+
+  // Computed over the steps of the selected preset only.
+  const loads = steps.map((step) => step.predicted_load_mw)
+
+  const peakLoad = Math.max(...loads)
+  const avgLoad = loads.reduce((a, b) => a + b, 0) / loads.length
+  const minLoad = Math.min(...loads)
+
+  const peakStep = steps.find((step) => step.predicted_load_mw === peakLoad)
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/* Peak Load Card */}
+      <Card className="border-cyan-500/20 bg-gradient-to-br from-slate-900 via-slate-900 to-cyan-950/30">
+        <CardContent className="p-5 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="flex items-center gap-1.5 font-medium">
+              <Zap className="h-4 w-4 text-cyan-400" />
+              {metricsText.peakTitle}
+            </span>
+            <span className="flex items-center text-cyan-400 text-[11px]">
+              {metricsText.peakTag} <ArrowUpRight className="h-3 w-3" />
+            </span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-slate-100 font-mono tracking-tight">
+              {formatLoadMW(peakLoad, locale)}
+            </span>
+            <span className="text-xs text-slate-400">MW</span>
+          </div>
+          <p className="text-[11px] text-slate-500 truncate">
+            {metricsText.peakTime(peakStep ? formatDateTime(peakStep.target_hour, locale) : EMPTY_VALUE)}
+          </p>
+        </CardContent>
+      </Card>
+
+      {/* Average Load Card */}
+      <Card className="border-slate-800 bg-slate-900/70">
+        <CardContent className="p-5 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="flex items-center gap-1.5 font-medium">
+              <Gauge className="h-4 w-4 text-indigo-400" />
+              {metricsText.averageTitle}
+            </span>
+            <span className="text-[11px] text-indigo-400 font-mono">{metricsText.averageTag}</span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-slate-100 font-mono tracking-tight">
+              {formatLoadMW(avgLoad, locale)}
+            </span>
+            <span className="text-xs text-slate-400">MW</span>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {metricsText.averageNote}
+          </p>
+        </CardContent>
+      </Card>
+
+      {/* Minimum Load (Valley) Card */}
+      <Card className="border-slate-800 bg-slate-900/70">
+        <CardContent className="p-5 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="flex items-center gap-1.5 font-medium">
+              <Activity className="h-4 w-4 text-emerald-400" />
+              {metricsText.valleyTitle}
+            </span>
+            <span className="text-[11px] text-emerald-400 font-mono">{metricsText.valleyTag}</span>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-slate-100 font-mono tracking-tight">
+              {formatLoadMW(minLoad, locale)}
+            </span>
+            <span className="text-xs text-slate-400">MW</span>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {metricsText.peakValleySpread(formatLoadMW(peakLoad - minLoad, locale))}
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

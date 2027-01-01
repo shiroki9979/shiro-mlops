@@ -41,9 +41,14 @@ src/shiro_mlops/features/data/
 
 # Data artifacts & local cache
 /data/
+/.tmp/
 *.parquet
 *.csv
 !tests/fixtures/*.csv
+
+# Jupyter / Lab
+*.ipynb
+
 
 # Testing & Linting
 .pytest_cache/
@@ -60,12 +65,18 @@ crash.log
 crash.*.log
 *.tfvars
 *.tfvars.json
+# scripts/plan_terraform.sh writes the saved plan and its JSON here by default; both hold
+# every planned value in plain text, sensitive ones included.
+tfplan
+tfplan.json
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
 .terraformrc
 terraform.rc
+# Backend settings carry the account-specific state bucket name (partial configuration).
+*.tfbackend
 
 # Environment & Secrets
 .env
@@ -85,6 +96,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Claude Code subagent worktrees
+/.claude/worktrees/
 
 # IDE & OS
 .DS_Store

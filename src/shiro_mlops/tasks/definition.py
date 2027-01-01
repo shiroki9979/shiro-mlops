@@ -1,17 +1,20 @@
 """Task definitions: ``tasks/<task_id>.toml`` read with tomllib and validated in two stages.
 
-Stage one validates the fields every task shares; stage two validates ``[params]``
-and ``[health]`` against the models of the named task type. Every failure raises
+Stage one validates the fields every task shares and the optional ``[training]``
+table; stage two validates ``[health]`` against the named output contract and
+``[training.params]`` against the task type ``[training]`` names, which must be able
+to produce that contract. Every failure raises
 ``TaskDefinitionError`` naming the file and the offending field, so a bad
 definition stops the process at startup (ADR-0009).
 """
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -22,10 +25,12 @@ from pydantic import (
     Field,
     PositiveInt,
     ValidationError,
-    field_validator,
+    model_validator,
 )
 
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
+from shiro_mlops.tasks.declaration import WEIGHT_SUM_TOLERANCE
+from shiro_mlops.tasks.output_contracts import UnknownOutputContractError, get_output_contract
 from shiro_mlops.tasks.types import UnknownTaskTypeError, get_task_type
 
 HOURLY_ACTUAL_LOAD_TARGET = "hourly_actual_load"
@@ -47,14 +52,30 @@ class TaskDefinitionError(ValueError):
         self.detail = detail
 
 
-class TaskPolicies(BaseModel):
-    """Shared-component parameters; task types must not reimplement these rules."""
+class TrainingPolicies(BaseModel):
+    """Shared-component parameters of platform training; task types must not reimplement these rules.
+
+    ``max_training_hours`` bounds the training window: training reads only that many
+    hours of target history ending at ``as_of``; omitted, it reads all history.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     min_training_hours: PositiveInt
-    stale_anchor_max_lag_hours: PositiveInt
-    validation_fraction: float = Field(gt=0.0, lt=1.0)
+    max_training_hours: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def _window_holds_the_minimum_accumulation(self) -> TrainingPolicies:
+        if (
+            self.max_training_hours is not None
+            and self.max_training_hours < self.min_training_hours
+        ):
+            raise ValueError(
+                f"max_training_hours={self.max_training_hours} is shorter than "
+                f"min_training_hours={self.min_training_hours}; the training window could "
+                "never hold the history training waits for"
+            )
+        return self
 
 
 def _validate_cron(expression: str) -> str:
@@ -86,73 +107,158 @@ CronExpression = Annotated[str, AfterValidator(_validate_cron)]
 
 
 class TaskSchedule(BaseModel):
-    """Cron expressions in Asia/Taipei time for the task's training and monitoring runs."""
+    """Cron expression in Asia/Taipei time for the task's monitoring runs."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    training: CronExpression
     monitoring: CronExpression
 
 
+DEFAULT_GATE_TOLERANCE = 0.05
+
+
+class GateSettings(BaseModel):
+    """The ``[gate]`` table: how the evaluation gate judges this task's platform training results.
+
+    ``tolerance`` is the relative margin by which a platform training result may score
+    worse than the platform model and still win (ADR-0020 §2.3).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tolerance: float = Field(default=DEFAULT_GATE_TOLERANCE, ge=0.0, lt=1.0)
+
+
 class _WeatherSection(BaseModel):
+    """Weather reference points with their weights for the task's weighted weather (ADR-0012)."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     reference_points: list[str] = Field(min_length=1)
+    # 單一代表點可省略（權重為 1）；多個代表點必須逐一給權重。
+    weights: list[float] | None = None
     fields: list[WeatherField] = Field(min_length=1)
 
-    @field_validator("reference_points")
-    @classmethod
-    def _single_reference_point(cls, value: list[str]) -> list[str]:
-        if len(value) > 1:
-            raise ValueError(
-                "multiple weather reference points are not supported yet "
-                "(weighting is deferred to M3); list exactly one"
-            )
-        return value
+    @model_validator(mode="after")
+    def _weights_combine_into_one_value(self) -> _WeatherSection:
+        points = self.reference_points
+        if len(set(points)) != len(points):
+            raise ValueError("a weather reference point is listed more than once")
+        if len(set(self.fields)) != len(self.fields):
+            raise ValueError("a weather field is listed more than once")
+        if self.weights is None:
+            if len(points) > 1:
+                raise ValueError("multiple weather reference points need weights")
+            return self
+        if len(self.weights) != len(points):
+            raise ValueError("list one weight per reference point")
+        if any(weight <= 0.0 for weight in self.weights):
+            raise ValueError("every weight must be greater than 0")
+        if not math.isclose(sum(self.weights), 1.0, abs_tol=WEIGHT_SUM_TOLERANCE):
+            raise ValueError(f"weights must sum to 1, got {sum(self.weights)}")
+        return self
+
+    @property
+    def point_weights(self) -> list[float]:
+        return list(self.weights) if self.weights is not None else [1.0]
+
+
+class _TrainingSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task_type: str
+    schedule: CronExpression
+    weather: _WeatherSection
+    policies: TrainingPolicies
+    params: dict[str, Any]
 
 
 class _TaskFile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     task_id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
-    task_type: str
     subject: str = Field(min_length=1)
     target: Literal["hourly_actual_load"]
-    weather: _WeatherSection
-    policies: TaskPolicies
-    params: dict[str, Any]
+    output_contract: str
+    # WHY-NOT(stale_anchor_max_lag_hours): serving 的規則，只能靠釘選上線的任務也需要，不移進 [training]。
+    stale_anchor_max_lag_hours: PositiveInt
     schedule: TaskSchedule
     health: dict[str, Any]
+    gate: GateSettings = GateSettings()
+    training: _TrainingSection | None = None
+
+
+@dataclass(frozen=True)
+class WeightedReferencePoint:
+    """One weather reference point and its share of the task's weighted weather."""
+
+    location: CWALocation
+    weight: float
 
 
 @dataclass(frozen=True)
 class WeatherSpec:
-    """The task's weather reference point, resolved against the ingestion catalog."""
+    """The task's weighted weather reference points, resolved against the ingestion catalog."""
 
-    reference_point: CWALocation
+    reference_points: tuple[WeightedReferencePoint, ...]
     fields: tuple[str, ...]
+
+    @property
+    def aliases(self) -> tuple[str, ...]:
+        """Catalog aliases of the reference points, in task definition order."""
+        return tuple(point.location.alias for point in self.reference_points)
+
+
+@dataclass(frozen=True)
+class TrainingSpec:
+    """The ``[training]`` table: how the platform trains the task; its task type decides how."""
+
+    task_type: str
+    schedule: str
+    weather: WeatherSpec
+    policies: TrainingPolicies
+    params: BaseModel
 
 
 @dataclass(frozen=True)
 class TaskDefinition:
-    """A validated ML task: which values to use; its task type decides how."""
+    """A validated ML task; ``training`` is ``None`` when the platform does not train it."""
 
     task_id: str
-    task_type: str
     subject: str
     target: str
-    weather: WeatherSpec
-    policies: TaskPolicies
-    params: BaseModel
+    output_contract: str
+    stale_anchor_max_lag_hours: int
     schedule: TaskSchedule
-    # 依任務類型的 health_model 驗證；判定規則見 TaskType.assess_health。
     health: BaseModel
+    """Thresholds of the output contract's ``health_model``; the contract owns the rule."""
+    training: TrainingSpec | None
+    gate: GateSettings = GateSettings()
+
+
+class TaskNotTrainedError(LookupError):
+    """The task has no ``[training]`` table, so nothing describes its inputs or task type."""
+
+
+def require_training(task: TaskDefinition) -> TrainingSpec:
+    """The task's ``[training]`` table; serving reads its inputs and task type from it."""
+    if task.training is None:
+        raise TaskNotTrainedError(f"Task {task.task_id!r} has no [training] table")
+    return task.training
+
+
+def replace_training(task: TaskDefinition, **changes: Any) -> TaskDefinition:
+    """``task`` with fields of its ``[training]`` table replaced, for trying variants in research."""
+    return replace(task, training=replace(require_training(task), **changes))
 
 
 def load_task_definitions(
     directory: Path, catalog: Mapping[str, CWALocation]
 ) -> dict[str, TaskDefinition]:
-    """Load every ``*.toml`` task definition in ``directory``, keyed by task id."""
+    """Load every ``*.toml`` task definition in ``directory``, keyed by task id.
+
+    One invalid file fails the whole set: the task set is never reloaded piecemeal.
+    """
     definitions = [load_task_definition(path, catalog) for path in sorted(directory.glob("*.toml"))]
     return {definition.task_id: definition for definition in definitions}
 
@@ -165,22 +271,75 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
             path, f"task_id: {spec.task_id!r} must match the file name {path.stem!r}"
         )
     try:
-        task_type = get_task_type(spec.task_type)
-    except UnknownTaskTypeError as error:
-        raise TaskDefinitionError(path, f"task_type: {error}") from error
+        contract = get_output_contract(spec.output_contract)
+    except UnknownOutputContractError as error:
+        raise TaskDefinitionError(path, f"output_contract: {error}") from error
+    training = (
+        None
+        if spec.training is None
+        else _training_spec(path, spec.training, contract.name, catalog)
+    )
     return TaskDefinition(
         task_id=spec.task_id,
-        task_type=spec.task_type,
         subject=spec.subject,
         target=spec.target,
-        weather=WeatherSpec(
-            reference_point=_resolve_reference_point(path, spec.weather, catalog),
-            fields=tuple(spec.weather.fields),
-        ),
-        policies=spec.policies,
-        params=_validate(path, task_type.params_model, spec.params, location="params"),
+        output_contract=contract.name,
+        stale_anchor_max_lag_hours=spec.stale_anchor_max_lag_hours,
         schedule=spec.schedule,
-        health=_validate(path, task_type.health_model, spec.health, location="health"),
+        health=_validate(path, contract.health_model, spec.health, location="health"),
+        training=training,
+        gate=spec.gate,
+    )
+
+
+def _training_spec(
+    path: Path,
+    training: _TrainingSection,
+    output_contract: str,
+    catalog: Mapping[str, CWALocation],
+) -> TrainingSpec:
+    try:
+        task_type = get_task_type(training.task_type)
+    except UnknownTaskTypeError as error:
+        raise TaskDefinitionError(path, f"training.task_type: {error}") from error
+    if output_contract not in task_type.output_contracts:
+        raise TaskDefinitionError(
+            path,
+            f"training.task_type: task type {task_type.name} cannot produce output contract "
+            f"{output_contract!r}; it produces {sorted(task_type.output_contracts)}",
+        )
+    return TrainingSpec(
+        task_type=training.task_type,
+        schedule=training.schedule,
+        weather=WeatherSpec(
+            reference_points=_resolve_reference_points(path, training.weather, catalog),
+            fields=tuple(training.weather.fields),
+        ),
+        policies=training.policies,
+        params=_validate(path, task_type.params_model, training.params, location="training.params"),
+    )
+
+
+def build_weather_spec(
+    reference_points: Sequence[str],
+    weights: Sequence[float] | None,
+    fields: Sequence[str],
+    catalog: Mapping[str, CWALocation],
+) -> WeatherSpec:
+    """Validate and resolve weighted weather outside a task file, with the TOML's rules.
+
+    Lets research tools try other reference-point combinations without editing a
+    shipped definition. Invalid weights, fields or reference points raise ``ValueError``.
+    """
+    raw: dict[str, Any] = {"reference_points": list(reference_points), "fields": list(fields)}
+    if weights is not None:
+        raw["weights"] = list(weights)
+    try:
+        section = _WeatherSection.model_validate(raw)
+    except ValidationError as error:
+        raise ValueError(_describe(error, "weather")) from error
+    return WeatherSpec(
+        reference_points=_weighted_points(section, catalog), fields=tuple(section.fields)
     )
 
 
@@ -207,10 +366,19 @@ def _describe(error: ValidationError, location: str) -> str:
     return "; ".join(problems)
 
 
-def _resolve_reference_point(
+def _resolve_reference_points(
     path: Path, weather: _WeatherSection, catalog: Mapping[str, CWALocation]
-) -> CWALocation:
+) -> tuple[WeightedReferencePoint, ...]:
     try:
-        return resolve_cwa_location(catalog, weather.reference_points[0])
+        return _weighted_points(weather, catalog)
     except ValueError as error:
-        raise TaskDefinitionError(path, f"weather.reference_points: {error}") from error
+        raise TaskDefinitionError(path, f"training.weather.reference_points: {error}") from error
+
+
+def _weighted_points(
+    weather: _WeatherSection, catalog: Mapping[str, CWALocation]
+) -> tuple[WeightedReferencePoint, ...]:
+    return tuple(
+        WeightedReferencePoint(resolve_cwa_location(catalog, name), weight)
+        for name, weight in zip(weather.reference_points, weather.point_weights, strict=True)
+    )

@@ -1,15 +1,9 @@
 # 快速上手：本地隨需用電負載預測
 
-- 建立日期：2026-08-23
-- 最後更新：2026-09-27
+> - Created: 2026-08-23
+> - Last Updated: 2026-12-29
 
-> [!NOTE]
-> **Diátaxis 象限鎖定**
->
-> - **目標象限**：Tutorial
-> - **目標讀者**：剛接觸專案的開發者
-> - **核心目標**：完成本地環境配置、資料入庫與模型訓練，取得第一次隨需負載預測結果
-> - **排除內容（Avoid）**：深入的底層架構理論、雲端 Terraform 部署參數或 API 詳細字典
+剛接觸專案的開發者可以跟著本教學完成本地環境配置、資料入庫與模型訓練，取得第一次隨需負載預測結果。本教學不深入底層架構理論，也不說明雲端 Terraform 部署參數或 API 的完整欄位。
 
 本教學將帶領您啟動本地容器化服務、將必要資料寫入 TimescaleDB、訓練模型，並發送第一個動態視界負載預測請求。
 
@@ -44,7 +38,7 @@ cp .env.example .env
 執行測試套件驗證特徵工程與遞迴預測邏輯：
 
 ```bash
-uv run pytest tests/ -v
+make test
 ```
 
 您應該會看到全部離線單元與整合測試通過。
@@ -69,10 +63,10 @@ make compose-up
 2. materialize `raw_cwa_station_observation`。
 3. materialize `raw_cwa_township_forecast`。
 4. 確認已有足夠且時間重疊的 CWA 觀測歷史後，啟動 `dynamic_horizon_forecast__training_job`；此工作會讀取已入庫的台電逐時負載、訓練模型並產生任務模型目錄 `data/models/dynamic_horizon_forecast/`。若因無可用訓練列而失敗，保留 503 狀態並繼續由排程累積正式觀測資料。
-5. 訓練完成後，重新啟動 API 以載入模型：
+5. 訓練完成後等候約一分鐘，不必重新啟動 API：reconciler 讓勝出的模型生效後，API 在下一次輪詢自行載入。確認 `serving_sha` 已出現：
 
    ```bash
-   docker compose -f docker/docker-compose.yml restart api
+   curl -s http://localhost:8000/tasks/dynamic_horizon_forecast/ready
    ```
 
 6. 確認服務已可提供預測：
@@ -95,7 +89,7 @@ curl -X POST http://localhost:8000/predict \
   -d '{"horizon_hours": 24}'
 ```
 
-您將收到包含未來 24 個小時預測用電負載（$MW$）與氣象預報數值的 JSON 回應；`subject` 為預測對象，全台負載固定為 `nationwide`：
+您將收到包含未來 24 個小時預測用電負載（$MW$）與氣象預報數值（`inputs`，各氣象代表點的值與來源）的 JSON 回應；`subject` 為預測對象，全台負載固定為 `nationwide`：
 
 ```json
 {
@@ -107,18 +101,26 @@ curl -X POST http://localhost:8000/predict \
     {
       "datetime": "2026-08-22 00:00:00",
       "predicted_load_mw": 26850.4,
-      "temperature": 28.5,
-      "relative_humidity": 82.0,
-      "weather_sources": {
+      "inputs": {
         "temperature": {
-          "source": "three_day",
-          "issued_at": "2026-08-21T23:00:00+08:00",
-          "source_updated_at": "2026-08-21T23:20:00+08:00"
+          "Taipei": {
+            "value": 28.5,
+            "source": "three_day",
+            "dataset_id": "F-D0047-089",
+            "issued_at": "2026-08-21T23:00:00",
+            "source_updated_at": "2026-08-21T23:20:00",
+            "observed_at": null
+          }
         },
         "relative_humidity": {
-          "source": "weekly",
-          "issued_at": "2026-08-21T23:00:00+08:00",
-          "source_updated_at": "2026-08-21T23:25:00+08:00"
+          "Taipei": {
+            "value": 82.0,
+            "source": "weekly",
+            "dataset_id": "F-D0047-091",
+            "issued_at": "2026-08-21T23:00:00",
+            "source_updated_at": "2026-08-21T23:25:00",
+            "observed_at": null
+          }
         }
       }
     }
@@ -132,5 +134,5 @@ curl -X POST http://localhost:8000/predict \
 
 ## 下一步
 
-- 若要了解 API 完整參數與型態，請參閱 [Reference: 系統規格 (SPEC.md)](../SPEC.md)。
+- 若要了解 API 完整參數與型態，請參閱 [Reference: REST API](../reference/rest-api.md)。
 - 若要啟動包含 Dagster 與 MLflow 的全地端容器化環境，請參閱 [How-To: 運行全地端 MLOps Stack](../how-to/run-full-local-stack.md)。

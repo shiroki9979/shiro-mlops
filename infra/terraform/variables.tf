@@ -12,24 +12,26 @@ variable "environment" {
 
 variable "s3_bucket_name" {
   type        = string
-  default     = "shiro-mlops-artifacts-prod"
-  description = "Name of the S3 bucket for artifacts"
+  default     = "shiro-mlops-forecast-view"
+  description = "Name of the S3 bucket for the Forecast View release artefacts"
 }
 
 variable "github_repo" {
-  type        = string
-  default     = "shiro/shiro-mlops"
+  type = string
+  # SYNC(infra/terraform/bootstrap/variables.tf): the site deploy role here and the plan and
+  # apply roles there must trust the same repository.
+  default     = "shiroki9979/shiro-mlops"
   description = "GitHub repository name (org/repo) for OIDC trust"
 }
 
-variable "aws_account_id" {
+variable "budget_alert_email" {
   type        = string
-  default     = "123456789012"
-  description = "AWS Account ID"
-}
+  description = "Email address that receives the AWS Budgets cost alerts"
+  # Keeps the personal address out of plan output and workflow logs.
+  sensitive = true
 
-variable "create_oidc_provider" {
-  type        = bool
-  default     = true
-  description = "Whether to create the GitHub OIDC provider in AWS"
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", var.budget_alert_email))
+    error_message = "budget_alert_email must be a valid email address."
+  }
 }

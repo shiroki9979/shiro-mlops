@@ -1,0 +1,62 @@
+name: Branch Flow
+
+# Feature and fix PRs target dev; main takes dev releases and stop-loss PRs, whose changes all sit
+# under serving/ or only delete task configs with their desired states
+# (docs/agents/issue-tracker.md#branches, ADR-0020 §2.8).
+# `edited` re-evaluates the guard when a PR is retargeted, and running on every base lets a PR
+# moved from main to dev replace its earlier failure, without re-running the full CI.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+# Fork PRs run this too (ADR-0016): a read-only token to check out, no secrets. The PR's branch
+# name and file paths are passed as data through env and a file, never spliced into a command line.
+permissions:
+  contents: read
+
+env:
+  # Must match UV_VERSION in .github/workflows/ci.yml.
+  UV_VERSION: "0.11.32"
+
+jobs:
+  pr-base-branch:
+    runs-on: ubuntu-latest
+    env:
+      # A release is this repository's dev; a fork's branch named dev is judged like any other.
+      IS_RELEASE: ${{ github.base_ref != 'main' || (github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) }}
+    steps:
+      - name: Pass PRs into dev and dev releases into main
+        if: env.IS_RELEASE == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: echo "PR ${HEAD_REF} -> ${BASE_REF} follows the branch flow"
+
+      - name: Checkout repository
+        if: env.IS_RELEASE != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        if: env.IS_RELEASE != 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # scripts/ci_branch_flow.sh reads the rule from the PR's base commit, so a PR that edits
+      # scripts/check_branch_flow.py cannot loosen the rule it is judged by by accident. That is
+      # its limit: on pull_request this file and the wrapper come from the PR's merge ref, so a PR
+      # that means to can rewrite either one and pass. The required check stops only PRs that leave
+      # them alone; the rest is maintainer review before merge (a fork PR also waits for approval
+      # to run, ADR-0016). The head is passed as its label (owner:branch), so a fork's dev is never
+      # taken for the release head.
+      - name: Allow a PR from another branch into main only as a stop-loss
+        if: env.IS_RELEASE != 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.label }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci_branch_flow.sh "$BASE_REF" "$HEAD_REF" "$BASE_SHA" "$HEAD_SHA"

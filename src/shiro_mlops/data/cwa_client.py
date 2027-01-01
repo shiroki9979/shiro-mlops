@@ -3,9 +3,9 @@
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, get_args
 from urllib.parse import urlparse
 from xml.etree.ElementTree import Element
 from zoneinfo import ZoneInfo
@@ -17,12 +17,6 @@ import pandas as pd
 # entity expansion（billion laughs）等 XML 攻擊，故以 defusedxml 解析。
 from defusedxml import ElementTree
 
-from shiro_mlops.core.constants import (
-    DATETIME_COL,
-    LOCATION_COL,
-    RELATIVE_HUMIDITY_COL,
-    TEMPERATURE_COL,
-)
 from shiro_mlops.core.datetime_utils import standardize_taiwan_datetime
 
 
@@ -45,6 +39,7 @@ def resolve_cwa_location(catalog: Mapping[str, CWALocation], alias: str) -> CWAL
     return catalog[alias]
 
 
+# SYNC(frontend/apps/engineering-console/src/lib/chart-palette.ts): STATION_COLORS station ids.
 DEFAULT_CWA_LOCATIONS: dict[str, CWALocation] = {
     "Taipei": CWALocation("Taipei", "466920", "63000000"),
     "Taichung": CWALocation("Taichung", "467490", "66000000"),
@@ -52,6 +47,25 @@ DEFAULT_CWA_LOCATIONS: dict[str, CWALocation] = {
 }
 
 CWAIngestionStatus = Literal["complete", "incomplete"]
+CWA_INGESTION_STATUSES: tuple[CWAIngestionStatus, ...] = get_args(CWAIngestionStatus)
+CWA_INGESTION_COMPLETE: CWAIngestionStatus = "complete"
+CWA_INGESTION_INCOMPLETE: CWAIngestionStatus = "incomplete"
+
+
+def cwa_ingestion_status(missing: tuple[str, ...]) -> CWAIngestionStatus:
+    """A CWA ingestion is complete exactly when its missing list is empty."""
+    return CWA_INGESTION_INCOMPLETE if missing else CWA_INGESTION_COMPLETE
+
+
+# WHY-NOT(cwa_ingestion_status_sql): an array-length function is `json_array_length` on
+# SQLite but `jsonb_array_length` on PostgreSQL; both render an empty JSON array as `[]`.
+def cwa_ingestion_status_sql(ids_column: str) -> str:
+    """`cwa_ingestion_status` as a SQL expression over a stored JSON missing-list column."""
+    return (
+        f"CASE WHEN CAST({ids_column} AS TEXT) = '[]' "
+        f"THEN '{CWA_INGESTION_COMPLETE}' ELSE '{CWA_INGESTION_INCOMPLETE}' END"
+    )
+
 
 _CWA_FORECAST_FILE_API = "https://opendata.cwa.gov.tw/fileapi/v1/opendataapi"
 _CWA_FORECAST_FILE_API_HOST = "opendata.cwa.gov.tw"
@@ -77,13 +91,19 @@ class CWAStationObservation:
 
 @dataclass(frozen=True)
 class CWAObservationBatch:
-    """One source response and its canonical observations."""
+    """One source response and its canonical observations.
+
+    `status` is not a constructor argument: it is derived from `missing_station_ids`.
+    """
 
     fetched_at: datetime
-    status: CWAIngestionStatus
+    status: CWAIngestionStatus = field(init=False)
     missing_station_ids: tuple[str, ...]
     raw_payload: Any
     observations: tuple[CWAStationObservation, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "status", cwa_ingestion_status(self.missing_station_ids))
 
 
 @dataclass(frozen=True)
@@ -105,28 +125,22 @@ class CWATownshipForecast:
 
 @dataclass(frozen=True)
 class CWAForecastRelease:
-    """One versioned CWA forecast response and its typed township rows."""
+    """One versioned CWA forecast response and its typed township rows.
+
+    `status` is not a constructor argument: it is derived from `missing_geocodes`.
+    """
 
     dataset_id: str
     issued_at: pd.Timestamp
     source_updated_at: pd.Timestamp
     fetched_at: datetime
-    status: CWAIngestionStatus
+    status: CWAIngestionStatus = field(init=False)
     missing_geocodes: tuple[str, ...]
     raw_payload: Any
     forecasts: tuple[CWATownshipForecast, ...]
 
-
-def _normalize_location_name(name: str) -> str:
-    """Normalize common Chinese station names to standard English identifiers."""
-    mapping = {
-        "臺北": "Taipei",
-        "台北": "Taipei",
-        "臺中": "Taichung",
-        "台中": "Taichung",
-        "高雄": "Kaohsiung",
-    }
-    return mapping.get(name.strip(), name.strip())
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "status", cwa_ingestion_status(self.missing_geocodes))
 
 
 def _source_value(value: Any) -> Any:
@@ -159,16 +173,20 @@ def _find_element_value(elements: Any, names: set[str]) -> Any:
     return None
 
 
-def _coerce_number(
-    value: Any, context: str, *, zero_markers: set[str] | None = None
-) -> float | None:
+_MISSING_TEXT_MARKERS = frozenset({"", "-", "X", "x"})
+_MISSING_NUMBER = -99.0
+_TRACE_PRECIPITATION_TEXT_MARKERS = frozenset({"T", "t"})
+_TRACE_PRECIPITATION_NUMBER = -98.0
+
+
+def _coerce_number(value: Any, context: str, *, trace_is_zero: bool = False) -> float | None:
     """Normalize CWA numeric values and documented missing markers."""
     if value is None:
         return None
     raw = str(_source_value(value)).strip()
-    if raw in {"", "X", "x", "-99"}:
+    if raw in _MISSING_TEXT_MARKERS:
         return None
-    if zero_markers and raw in zero_markers:
+    if trace_is_zero and raw in _TRACE_PRECIPITATION_TEXT_MARKERS:
         return 0.0
     try:
         number = float(raw)
@@ -176,13 +194,24 @@ def _coerce_number(
         raise ValueError(f"Invalid CWA numeric value for {context}: {raw!r}") from exc
     if not math.isfinite(number):
         raise ValueError(f"Non-finite CWA numeric value for {context}: {raw!r}")
+    # WHY-NOT(_MISSING_NUMBER): the markers are compared as numbers because the API sends them
+    # as JSON floats too; matching the text "-99" lets -99.0 through as a real temperature.
+    if number == _MISSING_NUMBER:
+        return None
+    if trace_is_zero and number == _TRACE_PRECIPITATION_NUMBER:
+        return 0.0
     return number
 
 
 def _observation_datetime(value: Any) -> pd.Timestamp | None:
-    """Normalize an observation timestamp to timezone-naive Taiwan local time."""
+    """Normalize an observation timestamp, bare or in its time object, to Taiwan local time."""
     if isinstance(value, dict):
         value = value.get("DateTime") or value.get("datetime") or value.get("obsTime")
+    return _taiwan_timestamp(value)
+
+
+def _taiwan_timestamp(value: Any) -> pd.Timestamp | None:
+    """Normalize a source timestamp to timezone-naive Taiwan local time; ``None`` if unreadable."""
     if value is None:
         return None
     try:
@@ -257,7 +286,7 @@ def parse_observation_batch(
                 precipitation_mm=_coerce_number(
                     precipitation,
                     f"station {station_id} precipitation_mm",
-                    zero_markers={"T", "t", "-98"},
+                    trace_is_zero=True,
                 ),
                 wind_speed_m_s=_coerce_number(
                     _find_element_value(elements, {"WindSpeed", "WDSD", "WS"}),
@@ -271,21 +300,10 @@ def parse_observation_batch(
     missing = tuple(sorted(set(stations_by_id) - seen_station_ids))
     return CWAObservationBatch(
         fetched_at=fetched_at or datetime.now(ZoneInfo("Asia/Taipei")),
-        status="complete" if not missing else "incomplete",
         missing_station_ids=missing,
         raw_payload=payload,
         observations=tuple(observations),
     )
-
-
-def _forecast_timestamp(value: Any) -> pd.Timestamp | None:
-    """Normalize a forecast timestamp to timezone-naive Taiwan local time."""
-    if value is None:
-        return None
-    try:
-        return pd.Timestamp(standardize_taiwan_datetime(pd.Series([value])).iloc[0])
-    except (TypeError, ValueError):
-        return None
 
 
 def _forecast_locations(payload: Any) -> list[dict[str, Any]]:
@@ -366,13 +384,13 @@ def _forecast_release_timestamps(payload: Any) -> tuple[pd.Timestamp, pd.Timesta
         containers[0] if isinstance(containers, list) and containers else None
     )
     payload_map = _as_mapping(payload)
-    issued_at = _forecast_timestamp(
+    issued_at = _taiwan_timestamp(
         _forecast_metadata_value(
             (records, dataset_info, first_container, payload_map),
             ("IssueTime", "issueTime"),
         )
     )
-    source_updated_at = _forecast_timestamp(
+    source_updated_at = _taiwan_timestamp(
         _forecast_metadata_value(
             (records, dataset_info, first_container, payload_map),
             ("Update", "update"),
@@ -401,14 +419,14 @@ def _forecast_element_rows(
         for time_row in times:
             if not isinstance(time_row, dict):
                 continue
-            valid_from = _forecast_timestamp(
+            valid_from = _taiwan_timestamp(
                 time_row.get("DataTime")
                 or time_row.get("dataTime")
                 or time_row.get("StartTime")
                 or time_row.get("startTime")
             )
             valid_to = (
-                _forecast_timestamp(
+                _taiwan_timestamp(
                     time_row.get("EndTime") or time_row.get("endTime") or time_row.get("endtime")
                 )
                 or valid_from
@@ -424,15 +442,15 @@ def _forecast_element_rows(
 def _forecast_numeric(values: dict[str, Any], names: set[str], context: str) -> float | None:
     """Normalize a numeric forecast element from its aliases."""
     raw = _find_element_value(values, names)
-    return _coerce_number(raw, context, zero_markers={"-98", "T", "t"})
+    return _coerce_number(raw, context, trace_is_zero=True)
 
 
 def _forecast_text(values: dict[str, Any], names: set[str]) -> str | None:
     """Read a non-numeric forecast element without interpolation."""
     for name in names:
-        if name in values and values[name] not in (None, "", "X", "-99"):
+        if name in values and values[name] not in (None, "", "-", "X", "-99"):
             value = _source_value(values[name])
-            return None if value in (None, "", "X", "-99") else str(value)
+            return None if value in (None, "", "-", "X", "-99") else str(value)
     return None
 
 
@@ -500,7 +518,6 @@ def parse_forecast_release(
         issued_at=issued_at,
         source_updated_at=source_updated_at,
         fetched_at=fetch_time,
-        status="complete" if not missing_geocodes else "incomplete",
         missing_geocodes=missing_geocodes,
         raw_payload=payload if raw_payload is None else raw_payload,
         forecasts=tuple(forecasts),
@@ -542,97 +559,35 @@ def _parse_forecast_file_payload(payload: str) -> dict[str, Any]:
     return {"records": dataset}
 
 
-def _parse_cwa_observations_payload(data: Any, fallback_location: str = "Taipei") -> pd.DataFrame:
-    """Parse flat or nested CWA observation payload into standardized DataFrame."""
-    if isinstance(data, list):
-        df = pd.DataFrame(data)
-        if LOCATION_COL not in df.columns:
-            df[LOCATION_COL] = fallback_location
-        return df
+class CWASource(Protocol):
+    """Port that fetches CWA products and parses them with this module's parsers."""
 
-    if not isinstance(data, dict):
-        return pd.DataFrame(
-            columns=[DATETIME_COL, LOCATION_COL, TEMPERATURE_COL, RELATIVE_HUMIDITY_COL]
-        )
+    def fetch_observation_batch(
+        self, locations: dict[str, CWALocation] | None = None
+    ) -> CWAObservationBatch:
+        """Return one canonical batch of the configured stations' latest observations."""
+        ...
 
-    records = data.get("records", {})
-    stations = records.get("Station") or records.get("location") or []
-
-    rows: list[dict[str, Any]] = []
-    for st in stations:
-        raw_loc = st.get("StationName") or st.get("locationName") or fallback_location
-        loc = _normalize_location_name(str(raw_loc))
-
-        # Extract observation datetime
-        obs_time = st.get("ObsTime") or st.get("obsTime") or st.get("time")
-        if isinstance(obs_time, dict):
-            dt_str = obs_time.get("DateTime") or obs_time.get("obsTime")
-        else:
-            dt_str = obs_time
-
-        temp: float | None = None
-        rh: float | None = None
-
-        we = st.get("WeatherElement") or st.get("weatherElement")
-        if isinstance(we, dict):
-            t_val = (
-                we.get("AirTemperature") if we.get("AirTemperature") is not None else we.get("TEMP")
-            )
-            if t_val is not None:
-                try:
-                    temp = float(t_val)
-                except (ValueError, TypeError):
-                    pass
-            h_val = (
-                we.get("RelativeHumidity")
-                if we.get("RelativeHumidity") is not None
-                else we.get("HUMD")
-            )
-            if h_val is not None:
-                try:
-                    rh = float(h_val)
-                except (ValueError, TypeError):
-                    pass
-        elif isinstance(we, list):
-            for elem in we:
-                elem_name = elem.get("elementName")
-                raw_val = elem.get("elementValue")
-                if isinstance(raw_val, dict):
-                    raw_val = raw_val.get("value")
-                if elem_name in {"AirTemperature", "TEMP"} and raw_val is not None:
-                    try:
-                        temp = float(raw_val)
-                    except (ValueError, TypeError):
-                        pass
-                elif elem_name in {"RelativeHumidity", "HUMD"} and raw_val is not None:
-                    try:
-                        rh = float(raw_val)
-                    except (ValueError, TypeError):
-                        pass
-
-        rows.append(
-            {
-                DATETIME_COL: dt_str,
-                LOCATION_COL: loc,
-                TEMPERATURE_COL: temp,
-                RELATIVE_HUMIDITY_COL: rh,
-            }
-        )
-
-    return pd.DataFrame(rows)
+    def fetch_forecast_release(
+        self,
+        dataset_id: str,
+        locations: dict[str, CWALocation] | None = None,
+    ) -> CWAForecastRelease:
+        """Return one versioned township forecast release of the given dataset."""
+        ...
 
 
 class CWAClient:
-    """Client for querying Central Weather Administration (CWA) OpenData API."""
+    """HTTP adapter for the Central Weather Administration (CWA) OpenData API."""
 
-    def __init__(self, api_key: str = "") -> None:
+    def __init__(self, api_key: str = "", *, transport: httpx.BaseTransport | None = None) -> None:
         self.api_key = api_key
+        self._transport = transport
         self.obs_url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0001-001"
         self.forecast_urls = {
             "F-D0047-089": f"{_CWA_FORECAST_FILE_API}/F-D0047-089",
             "F-D0047-091": f"{_CWA_FORECAST_FILE_API}/F-D0047-091",
         }
-        self.forecast_url = self.forecast_urls["F-D0047-089"]
 
     def fetch_observation_batch(
         self, locations: dict[str, CWALocation] | None = None
@@ -660,16 +615,22 @@ class CWAClient:
 
     def _fetch_json(self, url: str) -> Any:
         """Fetch one CWA source payload through the canonical ingestion boundary."""
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, transport=self._transport) as client:
             response = client.get(url, params={"Authorization": self.api_key})
-            if hasattr(response, "raise_for_status"):
-                response.raise_for_status()
+            # WHY-NOT(status_code): raise_for_status() is avoided because its message carries
+            # the request URL, and the membership key travels in that URL's query string.
+            if response.status_code != 200:
+                raise ValueError(
+                    f"CWA observation request expected HTTP 200, got {response.status_code}"
+                )
             return json.loads(response.text)
 
     def _fetch_forecast_file(self, url: str) -> str:
         """Fetch a versioned CWA forecast file without forwarding credentials to storage."""
         file_api_url = self._validated_forecast_file_api_url(url)
-        with httpx.Client(timeout=_CWA_FORECAST_FILE_TIMEOUT_SECONDS) as client:
+        with httpx.Client(
+            timeout=_CWA_FORECAST_FILE_TIMEOUT_SECONDS, transport=self._transport
+        ) as client:
             redirect = client.get(
                 file_api_url, params={"Authorization": self.api_key}, follow_redirects=False
             )

@@ -1,4 +1,4 @@
-"""Parse and fetch Taipower unit net-generation snapshots."""
+"""Parse Taipower unit net-generation payloads into batches; the HTTP adapter fetches them."""
 
 from __future__ import annotations
 
@@ -9,14 +9,9 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
-
-from shiro_mlops.data.taipower_supply_demand import (
-    floor_to_ten_minutes,
-    resolve_manual_observed_at,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +35,10 @@ class UnitGenerationFormatError(ValueError):
 
 @dataclass(frozen=True)
 class TaipowerUnitGenerationSnapshot:
-    """Typed unit net-generation snapshot ready for persistence."""
+    """Typed net generation of one unit at one observation slot.
+
+    The source response the snapshot came from belongs to its ``TaipowerUnitGenerationBatch``.
+    """
 
     observed_at: datetime
     unit_type: str
@@ -50,7 +48,6 @@ class TaipowerUnitGenerationSnapshot:
     net_generation_mw: float | None
     capacity_ratio_pct: float | None
     remark: str | None
-    raw_payload: dict[str, Any]
 
     def __post_init__(self) -> None:
         if not is_valid_unit_identity(self.unit_type):
@@ -71,6 +68,29 @@ class TaipowerUnitGenerationSnapshot:
             raise ValueError(f"Invalid capacity_ratio_pct: {self.capacity_ratio_pct!r}")
 
 
+@dataclass(frozen=True)
+class TaipowerUnitGenerationBatch:
+    """One successful source response and the unit snapshots parsed from it.
+
+    The response is kept once per observation slot, not on every snapshot. It holds every
+    ``aaData`` row as published, including rows the parser skipped.
+    """
+
+    observed_at: datetime
+    raw_payload: dict[str, Any]
+    snapshots: tuple[TaipowerUnitGenerationSnapshot, ...]
+
+    def __post_init__(self) -> None:
+        if not self.snapshots:
+            raise ValueError("A unit-generation batch needs at least one snapshot")
+        stray = [s.observed_at for s in self.snapshots if s.observed_at != self.observed_at]
+        if stray:
+            raise ValueError(
+                f"Snapshot observed_at {stray[0]!r} differs from batch observed_at "
+                f"{self.observed_at!r}"
+            )
+
+
 def _strip_noise(value: Any) -> str:
     if value is None:
         return ""
@@ -83,17 +103,11 @@ def is_valid_unit_identity(value: Any) -> bool:
     return bool(cleaned) and cleaned.lower() not in INVALID_UNIT_IDENTIFIERS
 
 
-def _normalize_unit_type(raw: Any) -> str | None:
-    # 來源偶發夾帶 HTML 殘片（如 </b>），去除後才作為機組識別鍵的一部分。
-    if raw is None:
-        return None
-    cleaned = _HTML_TAG_RE.sub("", _strip_noise(raw)).strip()
-    if not is_valid_unit_identity(cleaned):
-        return None
-    return cleaned
+def _normalize_unit_identity(raw: Any) -> str | None:
+    """A unit type or name as a snapshot key part, or ``None`` when it is not a usable identity.
 
-
-def _normalize_unit_name(raw: Any) -> str | None:
+    The source now and then carries HTML fragments such as ``</b>``; they are removed first.
+    """
     if raw is None:
         return None
     cleaned = _HTML_TAG_RE.sub("", _strip_noise(raw)).strip()
@@ -161,10 +175,9 @@ def _parse_row(
     *,
     observed_at: datetime,
     source_time: datetime,
-    source_payload: dict[str, Any],
 ) -> TaipowerUnitGenerationSnapshot | None:
-    unit_type = _normalize_unit_type(row.get("機組類型"))
-    unit_name = _normalize_unit_name(row.get("機組名稱"))
+    unit_type = _normalize_unit_identity(row.get("機組類型"))
+    unit_name = _normalize_unit_identity(row.get("機組名稱"))
     if unit_type is None or unit_name is None:
         logger.warning(
             "Skipping unit generation row due to missing or invalid unit identity: "
@@ -199,7 +212,6 @@ def _parse_row(
         net_generation_mw=net_generation_mw,
         capacity_ratio_pct=capacity_ratio_pct,
         remark=_parse_optional_remark(row.get("備註")),
-        raw_payload=deepcopy(source_payload),
     )
 
 
@@ -207,8 +219,8 @@ def parse_unit_generation_payload(
     payload: dict[str, Any],
     *,
     observed_at: datetime,
-) -> list[TaipowerUnitGenerationSnapshot]:
-    """Validate unit-generation JSON rows into typed snapshots; skip incomplete rows."""
+) -> TaipowerUnitGenerationBatch:
+    """Validate unit-generation JSON rows into a batch of typed snapshots; skip incomplete rows."""
     if not isinstance(payload, dict):
         raise UnitGenerationParseError("Payload must be a JSON object")
 
@@ -229,25 +241,40 @@ def parse_unit_generation_payload(
             row,
             observed_at=observed_at,
             source_time=source_time,
-            source_payload=payload,
         )
         if snapshot is not None:
             snapshots.append(snapshot)
 
     if not snapshots:
         raise UnitGenerationParseError("No valid unit rows")
-    return snapshots
+    return TaipowerUnitGenerationBatch(
+        observed_at=observed_at, raw_payload=deepcopy(payload), snapshots=tuple(snapshots)
+    )
+
+
+class UnitGenerationSource(Protocol):
+    """Port that fetches the raw unit-generation payload; parsing stays in this module."""
+
+    def fetch_payload(self) -> dict[str, Any]:
+        """Return the decoded JSON object exactly as the source published it."""
+        ...
 
 
 class TaipowerUnitGenerationClient:
-    """HTTP client for the Taipower unit net-generation open-data endpoint."""
+    """HTTP adapter for the Taipower unit net-generation open-data endpoint."""
 
-    def __init__(self, base_url: str = DEFAULT_UNIT_GENERATION_URL) -> None:
+    def __init__(
+        self,
+        base_url: str = DEFAULT_UNIT_GENERATION_URL,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.base_url = base_url
+        self._transport = transport
 
     def fetch_payload(self) -> dict[str, Any]:
         """Fetch and decode the raw JSON payload from Taipower."""
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, transport=self._transport) as client:
             response = client.get(self.base_url)
             response.raise_for_status()
             try:
@@ -257,14 +284,3 @@ class TaipowerUnitGenerationClient:
         if not isinstance(payload, dict):
             raise UnitGenerationParseError("Response JSON must be an object")
         return payload
-
-    def fetch_snapshots(
-        self, observed_at: datetime | None = None
-    ) -> list[TaipowerUnitGenerationSnapshot]:
-        """Fetch, validate, and return typed unit snapshots for the observation slot."""
-        slot = (
-            floor_to_ten_minutes(observed_at)
-            if observed_at is not None
-            else resolve_manual_observed_at()
-        )
-        return parse_unit_generation_payload(self.fetch_payload(), observed_at=slot)

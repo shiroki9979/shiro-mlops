@@ -1,5 +1,6 @@
 """Public-interface tests for the recursive_regression task type, fed with in-memory frames."""
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -7,15 +8,27 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from shiro_mlops.features.transformers import (
+    create_calendar_features,
+    create_lag_features,
+    create_rolling_features,
+)
+from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.tasks.output_contracts import LOAD_CURVE, HealthStatus
 from shiro_mlops.tasks.types import get_task_type
 from shiro_mlops.tasks.types.base import (
-    HealthStatus,
     PredictionData,
     TrainingData,
     WeatherInput,
 )
-from shiro_mlops.tasks.types.recursive_regression import RecursiveRegressionParams
-from tests.helpers import hourly_load_with_weather
+from shiro_mlops.tasks.types.recursive_regression import (
+    RecursiveRegressionModel,
+    RecursiveRegressionParams,
+    training_features,
+)
+from tests.helpers import OFFICIAL_2026_WEEKDAY_DAYS_OFF, hourly_load_with_weather
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)
 TRAINING_HOURS = 24 * 21
@@ -28,6 +41,7 @@ PARAMS = RecursiveRegressionParams.model_validate(
     }
 )
 task_type = get_task_type("recursive_regression")
+WEATHER_FIELDS = ("temperature", "relative_humidity")
 
 
 def _training_data(validation_start: pd.Timestamp | None = None) -> TrainingData:
@@ -101,28 +115,55 @@ def test_missing_weather_field_fails_instead_of_using_a_constant(trained) -> Non
         trained.model.predict(without_humidity)
 
 
+@pytest.mark.parametrize("field", ["temperature", "relative_humidity"])
+def test_trains_and_predicts_with_a_single_weather_field(field: str) -> None:
+    """A task may declare one weather field; the absent one must not empty the training rows."""
+    full = _training_data()
+    data = TrainingData(
+        load=full.load,
+        weather=full.weather[["datetime", field]],
+        validation_start=full.validation_start,
+    )
+
+    trained = task_type.train(PARAMS, data)
+
+    assert trained.model.weather_columns == [field]
+    assert field in trained.model.feature_names
+    absent = {"temperature", "relative_humidity"} - {field}
+    assert absent.isdisjoint(trained.model.feature_names)
+    assert trained.metrics["mape"] < 5.0
+    prediction_data = _prediction_data(full.load)
+    forecast = trained.model.predict(
+        PredictionData(
+            anchor=prediction_data.anchor,
+            load_history=prediction_data.load_history,
+            weather=prediction_data.weather[["datetime", field]],
+            horizon_hours=HORIZON_HOURS,
+        )
+    )
+    assert len(forecast) == HORIZON_HOURS
+    assert forecast["predicted_load_mw"].notna().all()
+
+
 def test_saved_model_reloads_with_identical_predictions(trained, tmp_path: Path) -> None:
     data = _prediction_data(_training_data().load)
 
-    trained.model.save(tmp_path / "model")
-    reloaded = task_type.load(tmp_path / "model")
+    directory = _save_declared(trained.model, tmp_path / "model")
+    reloaded = read_artifact(directory)
 
     pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
-    assert sorted(path.name for path in (tmp_path / "model").iterdir()) == [
-        "metadata.json",
-        "model.txt",
-    ]
+    assert sorted(path.name for path in directory.iterdir()) == [DECLARATION_FILE, "model.txt"]
 
 
 def test_validation_split_after_all_rows_reports_no_metrics_so_health_warns() -> None:
     """Without validation rows, reporting zero MAPE would make an unmeasured model appear healthy."""
     after_last_row = pd.Timestamp(LAST_HOUR) + pd.Timedelta(hours=1)
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
+    thresholds = LOAD_CURVE.health_model.model_validate({"max_mape": 10.0})
 
     result = task_type.train(PARAMS, _training_data(validation_start=after_last_row))
 
     assert result.metrics == {}
-    assert task_type.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
+    assert LOAD_CURVE.assess_health(thresholds, result.metrics).status is HealthStatus.WARNING
 
 
 def test_validation_split_before_all_rows_refuses_to_train() -> None:
@@ -147,25 +188,233 @@ def test_rows_beyond_a_two_hour_weather_gap_are_dropped_not_synthesized() -> Non
     assert result.metrics == {}
 
 
+DAY_OFF_DROP_MW = 4000.0
+# 2026-01-01 至 10-08：涵蓋 13 個落在平日的放假日，模型才看得到放假日與週末的差別。
+DAY_OFF_TRAINING_HOURS = 281 * 24
+DAY_OFF_PARAMS = RecursiveRegressionParams.model_validate({**PARAMS.model_dump(), "day_off": True})
+
+
+def _load_with_days_off(last_hour: datetime, hours: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Patterned load that is DAY_OFF_DROP_MW lower on every 2026 office-calendar day off."""
+    load, weather = hourly_load_with_weather(hours, last_hour)
+    dates = load["datetime"].dt.strftime("%Y-%m-%d")
+    is_day_off = (load["datetime"].dt.dayofweek >= 5) | dates.isin(OFFICIAL_2026_WEEKDAY_DAYS_OFF)
+    return load.assign(load_mw=load["load_mw"] - DAY_OFF_DROP_MW * is_day_off), weather
+
+
+def test_day_off_recipe_forecasts_the_drop_on_a_substitute_holiday() -> None:
+    """2026-10-09 (Fri) is the National Day substitute holiday; lag and weekday say workday."""
+    load, weather = _load_with_days_off(datetime(2026, 10, 8, 23, 0), DAY_OFF_TRAINING_HOURS)
+    trained = task_type.train(
+        DAY_OFF_PARAMS, TrainingData(load, weather, load["datetime"].iloc[-48])
+    )
+    actual, future_weather = _load_with_days_off(datetime(2026, 10, 9, 23, 0), 24)
+
+    predictions = trained.model.predict(
+        PredictionData(
+            anchor=load["datetime"].max(),
+            load_history=load,
+            weather=future_weather,
+            horizon_hours=24,
+        )
+    )
+
+    errors = predictions["predicted_load_mw"].to_numpy() - actual["load_mw"].to_numpy()
+    # 不用放假日特徵時誤差約等於整個降幅（模型照上班日預測）。
+    assert np.abs(errors).mean() < DAY_OFF_DROP_MW / 2
+
+
+def test_day_off_recipe_survives_save_and_load(tmp_path: Path) -> None:
+    load, weather = _load_with_days_off(datetime(2026, 10, 8, 23, 0), DAY_OFF_TRAINING_HOURS)
+    trained = task_type.train(
+        DAY_OFF_PARAMS, TrainingData(load, weather, load["datetime"].iloc[-48])
+    )
+    _, future_weather = _load_with_days_off(datetime(2026, 10, 9, 23, 0), 24)
+    data = PredictionData(
+        anchor=load["datetime"].max(), load_history=load, weather=future_weather, horizon_hours=24
+    )
+
+    reloaded = read_artifact(_save_declared(trained.model, tmp_path / "artifact")).model
+
+    pd.testing.assert_frame_equal(reloaded.predict(data), trained.model.predict(data))
+
+
+# --- step features against the training recipe ---------------------------------------------
+
+
+def _recompute_everything_each_step(
+    model: RecursiveRegressionModel, data: PredictionData
+) -> list[float]:
+    """The roll-forward spelled out with the training transformers over the whole buffer."""
+    buffer = data.load_history[["datetime", "load_mw"]].sort_values("datetime")
+    predictions: list[float] = []
+    for _, step in data.weather.sort_values("datetime").head(data.horizon_hours).iterrows():
+        candidate = pd.DataFrame([{"datetime": step["datetime"], "load_mw": np.nan}])
+        extended = pd.concat([buffer, candidate], ignore_index=True)
+        extended = create_calendar_features(extended, day_off=model.day_off)
+        extended = create_lag_features(extended, lags=model.lags)
+        extended = create_rolling_features(extended, windows=model.rolling_windows)
+        row = extended.iloc[[-1]].copy()
+        for column in model.weather_columns:
+            row[column] = float(step[column])
+        value = float(model.booster.predict(row[model.feature_names])[0])
+        predictions.append(value)
+        buffer = pd.concat(
+            [buffer, pd.DataFrame([{"datetime": step["datetime"], "load_mw": value}])],
+            ignore_index=True,
+        )
+    return predictions
+
+
+def _week_ahead(load: pd.DataFrame, history: pd.DataFrame) -> PredictionData:
+    anchor = load["datetime"].max()
+    future = pd.date_range(anchor + pd.Timedelta(hours=1), periods=168, freq="h")
+    _, weather = hourly_load_with_weather(168, future[-1].to_pydatetime())
+    return PredictionData(anchor=anchor, load_history=history, weather=weather, horizon_hours=168)
+
+
+def test_week_ahead_forecast_matches_recomputing_every_feature_each_step(trained) -> None:
+    load = _training_data().load
+    data = _week_ahead(load, load.tail(PARAMS.lookback_hours))
+
+    forecast = trained.model.predict(data)
+
+    assert forecast["datetime"].tolist() == data.weather["datetime"].tolist()
+    assert forecast["predicted_load_mw"].to_numpy() == pytest.approx(
+        _recompute_everything_each_step(trained.model, data), rel=1e-9
+    )
+
+
+def test_forecast_over_gappy_history_matches_recomputing_every_feature(trained) -> None:
+    """Missing hours stay missing for lags and thin out the rolling windows; nothing shifts."""
+    load = _training_data().load
+    history = load.tail(PARAMS.lookback_hours).reset_index(drop=True)
+    history = history.drop(index=[3, 4, 5, 100, 166]).sample(frac=1.0, random_state=3)
+    history.loc[history.index[10], "load_mw"] = np.nan
+    data = _week_ahead(load, history)
+
+    forecast = trained.model.predict(data)
+
+    assert forecast["predicted_load_mw"].to_numpy() == pytest.approx(
+        _recompute_everything_each_step(trained.model, data), rel=1e-9
+    )
+
+
+def test_one_step_features_equal_the_training_row_for_that_hour(trained) -> None:
+    """Train/serve parity: an hour forecast from actual history sees its own training features."""
+    data = _training_data()
+    features = training_features(PARAMS, data)
+    target = features.iloc[-1]
+    history = data.load[data.load["datetime"] < target["datetime"]]
+    weather = data.weather[data.weather["datetime"] == target["datetime"]]
+
+    forecast = trained.model.predict(
+        PredictionData(
+            anchor=history["datetime"].max(),
+            load_history=history,
+            weather=weather,
+            horizon_hours=1,
+        )
+    )
+
+    expected = trained.model.booster.predict(features.iloc[[-1]][trained.model.feature_names])
+    assert forecast["predicted_load_mw"].iloc[0] == pytest.approx(expected[0], rel=1e-9)
+
+
+def test_forecast_reads_timezone_aware_times_as_taiwan_local(trained) -> None:
+    load = _training_data().load
+    naive = _week_ahead(load, load.tail(PARAMS.lookback_hours))
+    aware = PredictionData(
+        anchor=naive.anchor,
+        load_history=naive.load_history.assign(
+            datetime=naive.load_history["datetime"].dt.tz_localize("Asia/Taipei")
+        ),
+        weather=naive.weather,
+        horizon_hours=24,
+    )
+
+    forecast = trained.model.predict(aware)
+
+    assert forecast["predicted_load_mw"].to_numpy() == pytest.approx(
+        trained.model.predict(naive)["predicted_load_mw"].to_numpy()[:24], rel=1e-9
+    )
+
+
+def test_empty_weather_yields_an_empty_forecast(trained) -> None:
+    load = _training_data().load
+    data = _prediction_data(load)
+
+    forecast = trained.model.predict(
+        PredictionData(
+            anchor=data.anchor,
+            load_history=data.load_history,
+            weather=data.weather.head(0),
+            horizon_hours=HORIZON_HOURS,
+        )
+    )
+
+    assert list(forecast.columns) == ["datetime", "predicted_load_mw"]
+    assert forecast.empty
+
+
+def _save_declared(model, directory: Path) -> Path:
+    task = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    platform_artifact(task, model, _training_data(), as_of=LAST_HOUR).save(directory)
+    return directory
+
+
+def _edit_declaration(directory: Path, edit) -> Declaration:
+    path = directory / DECLARATION_FILE
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    edit(raw)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return Declaration.from_json(path.read_text(encoding="utf-8"))
+
+
+def _feature(raw: dict, kind: str) -> dict:
+    return next(feature for feature in raw["features"] if feature["kind"] == kind)
+
+
 @pytest.mark.parametrize(
-    ("mape", "expected"),
-    [(9.99, HealthStatus.HEALTHY), (10.0, HealthStatus.WARNING), (25.0, HealthStatus.WARNING)],
+    "edit",
+    [
+        lambda raw: _feature(raw, "load_lag")["params"].update(hours=[1, 2, 24, 48]),
+        lambda raw: _feature(raw, "load_rolling")["params"].update(windows=[6]),
+        lambda raw: raw["features"].append({"kind": "day_off", "params": {}}),
+        lambda raw: _feature(raw, "weather")["params"].update(fields=["temperature"]),
+    ],
 )
-def test_health_compares_validation_mape_with_the_configured_ceiling(
-    mape: float, expected: HealthStatus
+def test_a_declaration_whose_recipe_disagrees_with_the_model_file_is_refused(
+    trained, tmp_path: Path, edit
 ) -> None:
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
+    """Lookback follows the declared recipe: a recipe without lag 168 would read a 48-hour history."""
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(directory, edit)
 
-    assessment = task_type.assess_health(thresholds, {"mape": mape, "rmse": 1.0, "mae": 1.0})
-
-    assert assessment.status is expected
-    assert "max_mape" in assessment.reason
+    with pytest.raises(ValueError, match="recipe yields"):
+        task_type.load(directory, declaration)
 
 
-def test_health_without_a_mape_metric_warns_instead_of_passing() -> None:
-    thresholds = task_type.health_model.model_validate({"max_mape": 10.0})
+def test_a_feature_kind_the_task_type_cannot_interpret_is_refused(trained, tmp_path: Path) -> None:
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(
+        directory, lambda raw: raw["features"].append({"kind": "load_rolling_v2", "params": {}})
+    )
 
-    assessment = task_type.assess_health(thresholds, {"rmse": 1.0})
+    with pytest.raises(ValueError, match="load_rolling_v2"):
+        task_type.load(directory, declaration)
 
-    assert assessment.status is HealthStatus.WARNING
-    assert "mape" in assessment.reason
+
+def test_list_order_in_the_declaration_does_not_stop_a_model_serving(
+    trained, tmp_path: Path
+) -> None:
+    directory = _save_declared(trained.model, tmp_path / "artifact")
+    declaration = _edit_declaration(
+        directory,
+        lambda raw: _feature(raw, "load_lag")["params"].update(hours=list(reversed(PARAMS.lags))),
+    )
+
+    reloaded = task_type.load(directory, declaration)
+
+    assert sorted(reloaded.lags) == sorted(PARAMS.lags)
+    assert task_type.serving_requirements(declaration).lookback_hours == 168

@@ -1,18 +1,39 @@
-FROM python:3.11-slim
+# 備份用的 pg_dump（src/shiro_mlops/backup.py）。主版本須與 docker/docker-compose.yml 的資料庫映像相同，
+# 由 tests/unit/test_backup_container.py 檢查；基底映像的 Debian（trixie）只提供 PostgreSQL 17 的 client。
+FROM postgres:15.20-trixie@sha256:5d4ebd8c2a83b1322d09de54bbc5cf9aa452dad0437209204f6410603599b538 AS postgres-client
+
+FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
 WORKDIR /workspace
 
-# LightGBM 的 native lib 依賴 OpenMP runtime
+# LightGBM 的 native lib 依賴 OpenMP runtime；pg_dump 依賴 libpq
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
+    && apt-get install -y --no-install-recommends libgomp1 libpq5 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+# 建置時就執行一次：缺少共享函式庫時建置失敗，而不是等到每日備份才失敗。
+COPY --from=postgres-client /usr/lib/postgresql/15/bin/pg_dump /usr/local/bin/pg_dump
+RUN pg_dump --version
 
-COPY pyproject.toml README.md ./
-COPY src/ ./src/
+# 固定 uv 版本，同一 commit 的映像建置結果不隨 uv 新版漂移；版本須與 .github/workflows/ci.yml 的 UV_VERSION 同步。
+COPY --from=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c /uv /bin/uv
 
-RUN uv pip install --system -e .
+# 只依 uv.lock 的鎖定版本與 hash 安裝正式相依：不含 dev extras 與 lab workspace 成員，
+# 讓映像與本機 uv sync、CI 及 lab 研究使用同一組套件版本。
+# --compile-bytecode：compose 設 PYTHONDONTWRITEBYTECODE，執行時不再寫 .pyc；相依未預先編譯時，
+# 每個 run 與 step 的子程序都要重新編譯整個 site-packages，匯入時間約多 5 秒（#466）。
+COPY pyproject.toml uv.lock README.md ./
+RUN uv export --frozen --no-dev --no-emit-workspace --package shiro-mlops -o /tmp/requirements.txt \
+    && uv pip install --system --no-cache --compile-bytecode -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
+# 映像只提供相依；程式是 docker/docker-compose.yml 掛到 /workspace 的工作樹，新增任務設定不必重建。
+# 記下裝了哪一組正式相依：載入 code location 時以工作樹重算，不一致就失敗，提示重建映像。
+COPY src/shiro_mlops/core/image_dependencies.py /tmp/image_dependencies.py
+RUN python /tmp/image_dependencies.py record /opt/shiro-mlops/dependencies.sha256 \
+    && rm /tmp/image_dependencies.py
+ENV IMAGE_DEPENDENCIES_SHA256_FILE=/opt/shiro-mlops/dependencies.sha256 \
+    PYTHONPATH=/workspace/src
 
 ENV DAGSTER_HOME=/dagster_home
 RUN mkdir -p /dagster_home

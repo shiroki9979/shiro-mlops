@@ -1,0 +1,49 @@
+# 全台逐時實際負載的高負載預警：判定未來各小時是否將超過高負載門檻（ADR-0009）。
+task_id = "high_load_alert"
+subject = "nationwide"
+target = "hourly_actual_load"
+# 標籤（高負載門檻：錨點前 28 日全台逐時實際負載的 P90）由輸出契約定義，不在本檔設定。
+output_contract = "high_load_alert"
+# 預警以最新實際負載為錨點，無替代起點；落後請求時間超過此時數即拒絕而非降級。
+stale_anchor_max_lag_hours = 3
+
+[schedule]
+# Asia/Taipei 時間：監控每小時第 5 分。
+monitoring = "5 * * * *"
+
+[gate]
+# 評估閘門：平台訓練的結果在平台模型核心指標的相對 5% 內即勝出（ADR-0020 §2.3）。
+tolerance = 0.05
+
+[health]
+# 驗證期 precision、recall、F1 皆需達到下限才為 HEALTHY，任一不足或缺少即 WARNING。
+min_precision = 0.5
+min_recall = 0.5
+min_f1 = 0.5
+
+[training]
+task_type = "direct_classification"
+# Asia/Taipei 時間：00:30 訓練，錯開動態視界預報 00:00 與用電型態異常偵測 01:00。
+schedule = "30 0 * * *"
+
+[training.weather]
+reference_points = ["Taipei"]
+fields = ["temperature", "relative_humidity"]
+
+[training.policies]
+# 每筆標籤前都需完整 28 日門檻窗（672 小時），再加 672 小時的訓練列：未滿 1344 小時不得訓練。
+min_training_hours = 1344
+# 訓練窗上限：365 日的標籤加上第一個標籤前的 28 日門檻窗（393 日）。每個錨點展開 168 列，
+# 不設上限時訓練列隨歷史無上限成長；一年的標籤仍涵蓋每個季節的尖峰。
+max_training_hours = 9432
+
+[training.params]
+lags = [1, 2, 24, 168]       # 錨點前 k 小時的實際負載；錨點當下負載恆為特徵
+rolling_windows = [6, 24]
+# 預警機率門檻（模型的操作點）：機率達此值即判定高負載；0.5 為 LightGBM 二元分類的預設決策界線。
+alert_probability = 0.5
+
+[training.params.model]
+n_estimators = 200
+learning_rate = 0.05
+num_leaves = 31

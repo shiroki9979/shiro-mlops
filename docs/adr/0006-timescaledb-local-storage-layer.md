@@ -1,9 +1,17 @@
 # ADR 0006: 地端引入 TimescaleDB 作為時序資料儲存庫與分層儲存架構
 
-- 建立日期：2026-08-26
-- 最後更新：2026-09-07
-- 狀態：已接受 (Accepted)
-- 關聯：[ADR-0001](0001-hybrid-topology-boundary.md)、[ADR-0002](0002-feast-storage-layer-strategy.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)
+> - Created: 2026-08-26
+> - Last Updated: 2026-11-27
+> - Status: Accepted
+> - Related: [ADR-0001](0001-hybrid-topology-boundary.md)、[ADR-0002](0002-feast-storage-layer-strategy.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)
+> - Superseded by: [ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md)
+> - Revisions: [Notes](#notes)
+
+---
+
+## Plain Language Summary
+
+台電與氣象的時間序列資料原本直接存成檔案（Parquet）。但台電的歷史資料偶爾會修正，這種檔案不能只改一筆，必須整個重寫；也沒有辦法直接用 SQL 查詢或接上監控圖表。因此決定在專案自有的工作站上用時序資料庫 TimescaleDB 存放原始資料，整理好的模型輸入再定期匯出成檔案，供特徵庫與雲端讀取。代價是工作站上多了一個要維護的資料庫，也多了一道從資料庫匯出檔案的步驟。其中「匯出到雲端」的部分已改由 [ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md) 決定：整理好的資料只留在工作站，不再上傳雲端。
 
 ---
 
@@ -61,7 +69,8 @@
 
 ## Notes
 
-- 實作與 [SPEC.md](../SPEC.md) / init SQL 採用之 Hypertable 名稱為 `raw_taipower_load`、`raw_cwa_weather`（本 ADR Decision 段落中的 `taipower_load_raw` / `cwa_weather_raw` 為早期命名草圖，不以歷史改寫覆寫 Decision 本文）。
+- 實作與 [資料契約](../reference/data-contracts.md) / init SQL 採用之 Hypertable 名稱為 `raw_taipower_load`、`raw_cwa_weather`（本 ADR Decision 段落中的 `taipower_load_raw` / `cwa_weather_raw` 為早期命名草圖，不以歷史改寫覆寫 Decision 本文）。
 - CWA 外部 API 的排程式入庫與 consumer 隔離邊界由 [ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md) 補充。
 - 最後更新：2026-09-04（補充實作表名對照，不變更既有決策語意）。
 - 最後更新：2026-09-07（新增 ADR-0007 關聯，不變更既有決策語意）。
+- 最後更新：2026-11-19：雲端部分由 [ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md) 取代。Gold／Feast offline 層只在地端，不再導出至 S3，`ENVIRONMENT=aws` 的 S3 分支將移除；TimescaleDB 與 Parquet 的分層決策不變。
