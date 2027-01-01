@@ -72,7 +72,7 @@
            + (len(retry_wait_seconds) + 1) × (request_timeout_seconds + download_timeout_seconds 或 0)
   ```
 
-  鄉鎮預報的一次嘗試含 file API 與下載兩段，因此兩個逾時相加。目前的值以 `terraform plan` 中 `aws_lambda_function.fetch` 的 `timeout` 為準，算式在 `infra/terraform/data/fetch.tf` 的 `fetch_worst_case_seconds`。30 秒的餘裕涵蓋逾時沒有限制的部分：urllib 的逾時作用於每一次阻塞的 socket 操作，而非整個請求，另有 S3 寫入與冷啟動。結果超過 Lambda 的上限 900 秒時 plan 失敗，要先縮短該來源的重試或逾時。
+  鄉鎮預報的一次嘗試含 file API 與下載兩段，因此兩個逾時相加。目前的值以 `terraform plan` 中 `aws_lambda_function.fetch` 的 `timeout` 為準，算式在 `infra/terraform/data/fetch.tf` 的 `fetch_worst_case_seconds`。30 秒的餘裕涵蓋逾時沒有限制的部分：urllib 的逾時作用於每一次阻塞的 socket 操作，而非整個請求，另有 S3 寫入、送出成功的 metric（第 8 節）與冷啟動。結果超過 Lambda 的上限 900 秒時 plan 失敗，要先縮短該來源的重試或逾時。
 - **冷啟動的 log**：載入 handler 模組時記一行 runtime 的 boto3 與 botocore 版本。只寫一次的寫入需要 botocore 1.35 以上。
 
 ## 4. 排程
@@ -143,7 +143,7 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 | 值與時間 | 1；時間取抓取時刻（[資料契約 §7.2](data-contracts.md#72-物件-key-與內容)） |
 
 - **送出條件**：只有 Lambda 進入點送。一次執行收到 HTTP 200、通過格式檢查並寫入 bucket 後，送一個資料點。格式不符而保存的回應、非 200、逾時、連線錯誤與寫入失敗都不送；本機進入點也不送。
-- **送不出去時**：只記一行警告，寫出來源與錯誤代碼，該次抓取仍算成功。呼叫只嘗試一次，連線 3 秒、讀取 5 秒逾時，最壞 8 秒，由第 3 節 timeout 的 30 秒餘裕涵蓋。
+- **送不出去時**：只記一行警告，寫出來源與錯誤代碼，該次抓取仍算成功。呼叫只嘗試一次，連線 3 秒、讀取 5 秒逾時，相加 8 秒；這不含 DNS 解析，端點有多個位址時每個位址也各自等待。這些都由第 3 節 timeout 的 30 秒餘裕涵蓋。
 - **名稱由測試比對**：名稱寫在 `src/shiro_mlops/raw_responses/metrics.py` 與 `notifications.tf` 兩處，不一致時 alarm 會永遠異常，由 `tests/unit/test_terraform_data_layer.py` 比對。
 - **namespace 不共用**：地端的訊號要用自己的 namespace。地端的 key 外洩時，對方只能偽造地端的訊號。
 
@@ -181,7 +181,7 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 | 記憶體、網路、並行 | 128 MB；不接 VPC；不設保留並行數 |
 | handler | `shiro_mlops.discord.lambda_handler.handler` |
 | 環境變數 | 只有 `DISCORD_WEBHOOK_URL_PARAMETER`，值為參數名稱；缺少時以例外結束，訊息指出它的名稱 |
-| timeout | 120 秒。最壞情況 68 秒：讀取參數 8 秒、三次請求各 10 秒、等待合計 30 秒 |
+| timeout | 300 秒。各逾時與等待相加為 68 秒：讀取參數 8 秒、三次請求各 10 秒、等待合計 30 秒。urllib 逐一嘗試 Discord 的每個位址，每多一個連不上的位址，三次請求合計多 30 秒，七個位址時為 248 秒；其餘留給逾時沒有限制的部分：冷啟動、DNS 解析與緩慢送達的回應 |
 | 觸發 | 只有上述 topic 能呼叫它 |
 | 非同步重送 | 最多 2 次；不設 DLQ、失敗目的地與另一個 alarm |
 | zip | `infra/terraform/data/build/notify-discord.zip`，內容只有 `shiro_mlops/__init__.py` 與 `shiro_mlops/discord/` 這一層的 `*.py`；組成方式與可重現的要求同第 3 節 |
@@ -207,4 +207,4 @@ Lambda 在第一次重送前等 1 分鐘，第二次重送前等 2 分鐘；事�
 
 Terraform 測試看不到 zip 裡實際寫了什麼，`make infra-check` 因此在 `terraform test` 之後以 `scripts/check_lambda_zip.py` 讀取它組出的 `build/fetch.zip` 與 `build/notify-discord.zip`：項目恰為第 3 節與第 8 節的檔案，沒有 bytecode、測試、其他子套件或目錄項目；每個項目都是權限 `0644` 的一般檔案，內容與 `src/` 的檔案相同。
 
-Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此原始回應 bucket 沒有 lifecycle 規則，整層沒有託管 policy 與 access key）、bucket 的 `prevent_destroy`，沒有任何建立或讀取 SSM 參數的區塊、沒有標為 sensitive 的變數，訂閱只有轉送 Lambda 一個。Terraform 與 Python 共用的名稱、轉送 Lambda 的 timeout 是否涵蓋最壞情況，以及 alarm 連結的文件與章節是否存在，也由它比對。
+Terraform 測試也無法列出設定中的資源，也讀不到 `lifecycle`，下列項目由 `tests/unit/test_terraform_data_layer.py` 讀取 `.tf` 檔確認：資料層的資源清單（因此原始回應 bucket 沒有 lifecycle 規則，整層沒有託管 policy 與 access key）、bucket 的 `prevent_destroy`，沒有任何建立或讀取 SSM 參數的區塊、沒有標為 sensitive 的變數，訂閱只有轉送 Lambda 一個。Terraform 與 Python 共用的名稱、轉送 Lambda 的 timeout 是否涵蓋重試與多個位址的等待，以及 alarm 連結的文件與章節是否存在，也由它比對。

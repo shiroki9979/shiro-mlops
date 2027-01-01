@@ -1,4 +1,5 @@
-"""What the Terraform data layer (infra/terraform/data) may contain, and what it hands the fetcher.
+"""What the Terraform data layer (infra/terraform/data) may contain, and what it shares with Python:
+what it hands the fetcher and the Discord forwarder, and the metrics its alarms watch.
 
 A Terraform test cannot list a configuration's resources, read lifecycle settings or import
 Python, so these read the blocks from the layer's .tf files; infra/terraform/data/tests/ asserts
@@ -243,13 +244,18 @@ def test_every_threshold_the_source_list_accepts_is_a_whole_number_of_alarm_peri
 
 
 def test_the_forwarder_has_time_for_every_retry_and_reading_the_parameter() -> None:
-    """A run cut off by the timeout would log no reason; 30 seconds are for the cold start."""
+    """A run cut off by the timeout would log no reason.
+
+    urllib waits for each of Discord's addresses in turn, so a request can take its time limit
+    once per address. 30 seconds are for the cold start and what no time limit bounds.
+    """
+    addresses = 5
     body = _resource_body("aws_lambda_function", "notify_discord")
     timeout = re.search(r"^\s*timeout\s*=\s*(\d+)$", body, re.MULTILINE)
     worst_case = (
         notify_handler.SSM_CONNECT_TIMEOUT_SECONDS
         + notify_handler.SSM_READ_TIMEOUT_SECONDS
-        + webhook.MAX_ATTEMPTS * webhook.REQUEST_TIMEOUT_SECONDS
+        + webhook.MAX_ATTEMPTS * addresses * webhook.REQUEST_TIMEOUT_SECONDS
         + webhook.MAX_TOTAL_WAIT_SECONDS
     )
 

@@ -24,7 +24,9 @@ locals {
   # its kind of notification, as released on main.
   notifications_guide_url = "https://github.com/shiroki9979/shiro-mlops/blob/main/docs/how-to/handle-notifications.md"
 
-  # One of the periods a wall clock window supports; notify_after_minutes is a multiple of it.
+  # SYNC(src/shiro_mlops/raw_responses/sources.py): NOTIFY_STEP_MINUTES, which every
+  # notify_after_minutes is a multiple of; checked by tests/unit/test_terraform_data_layer.py. A
+  # wall clock window supports only some periods, 5 minutes among them.
   fetch_alarm_period_seconds = 300
 
   # The forwarder imports only the standard library and the runtime's boto3 (ADR-0021 §4).
@@ -35,11 +37,9 @@ locals {
   )
 }
 
-# WHY-NOT(kms_master_key_id): CloudWatch can publish to an encrypted topic only with a customer
-# managed KMS key that grants it use, a monthly charge to protect messages that hold no secret.
-#
-# People subscribe their email with the AWS CLI (docs/how-to/deploy-aws-infrastructure.md §9), not
-# here: an address in this layer would need a secret variable and would enter the state.
+# WHY-NOT(aws_sns_topic): not encrypted. CloudWatch can publish to an encrypted topic only with a
+# customer managed KMS key that grants it use, a monthly charge to protect messages that hold no
+# secret.
 resource "aws_sns_topic" "notifications" {
   name = local.notifications_topic_name
 }
@@ -172,13 +172,16 @@ resource "aws_lambda_function" "notify_discord" {
   role          = aws_iam_role.notify_discord.arn
   # SYNC(src/shiro_mlops/discord/lambda_handler.py, src/shiro_mlops/discord/webhook.py): the
   # handler's module and name, the environment variable name, and a timeout above the time limits
-  # there: 8 seconds to read the parameter, 3 requests of 10 seconds and 30 seconds of waits are
-  # 68. Checked against the Python constants by tests/unit/test_terraform_data_layer.py.
+  # there. They add up to 68 seconds: 8 to read the parameter, 3 requests of 10 and 30 of waits.
+  # A request tries Discord's addresses in turn, so each further one that does not answer adds 30:
+  # 248 for seven. The rest is for what no time limit bounds: the cold start, resolving names and a
+  # response that trickles in. Checked against the Python constants by
+  # tests/unit/test_terraform_data_layer.py.
   handler       = "shiro_mlops.discord.lambda_handler.handler"
   runtime       = "python3.13"
   architectures = ["arm64"]
   memory_size   = 128
-  timeout       = 120
+  timeout       = 300
 
   filename         = data.archive_file.notify_discord.output_path
   source_code_hash = data.archive_file.notify_discord.output_base64sha256
@@ -216,6 +219,9 @@ resource "aws_lambda_permission" "notify_discord" {
   source_arn    = aws_sns_topic.notifications.arn
 }
 
+# WHY-NOT(aws_sns_topic_subscription): the only one here. People subscribe their email with the AWS
+# CLI (docs/how-to/deploy-aws-infrastructure.md §9): an address in this layer would need a secret
+# variable and would enter the state.
 resource "aws_sns_topic_subscription" "notify_discord" {
   topic_arn = aws_sns_topic.notifications.arn
   protocol  = "lambda"
