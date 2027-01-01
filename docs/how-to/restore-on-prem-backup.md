@@ -22,7 +22,7 @@
 - **不在備份內**：MLflow artifacts、Dagster 的執行紀錄與排程的開啟狀態，以及可重建的衍生資料。原始回應的本機鏡像也不在備份內，第 6 節會從 S3 重新下載。
 - **不遺失**：外部擷取資料，由第 6 節從 S3 補回。主機還沒有切換到 S3 匯入時例外：備份之後擷取的資料只存在原本的資料庫，會一併遺失。
 - **不補發**：遺失的已發布預報不補發（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)）。
-- **公開的預報檢視**：遺失的已發布預報會從公開的預報實績消失。實績每小時第 25 分從資料庫重新彙整，第 35 分的匯出再覆寫並上傳同一個檔案，不保留先前的版本。累積天數與準確度因此只計入還原後資料庫裡的已發布預報；最新已發布預報退回備份裡的最後一份，直到下一次發布。
+- **公開的預報檢視**：遺失的已發布預報在下一次[彙整與匯出](../reference/dagster-schedules.md#資產job-與排程)後從公開的預報實績消失，累積天數與準確度只計入還原後資料庫裡的已發布預報。最新已發布預報退回備份裡的最後一份，直到下一次發布。
 - **現役模型不在存放區**：`files/` 裡也找不到現役模型時，依[冷啟動指南 §7](recover-training-after-load-cold-start.md#7-還原不在存放區的現役模型)還原或退回。
 
 ### 事前準備
@@ -245,11 +245,15 @@ Wrote 233 hours in [2026-12-23T03:00:00, 2027-01-01T21:00:00).
    on_restored dagster schedule start --start-all -f /workspace/src/shiro_mlops/pipelines/definitions.py
    ```
 
-   預期出現 `Started all schedules for repository __repository__`。`dynamic_horizon_forecast` 還沒有現役模型時，再關閉發布排程，有現役模型後才開啟：
+   預期出現 `Started all schedules for repository __repository__`，結束碼為 `0`。可以重複執行。以 traceback 結束時排程沒有開啟，最後一行是原因，例如 `.env` 有不合法的設定或 checkout 不完整；修正後重做，成功之前不要繼續。
+
+   `dynamic_horizon_forecast` 還沒有現役模型時，再關閉發布排程，有現役模型後才開啟：
 
    ```bash
    on_restored dagster schedule stop issued_forecast_schedule -f /workspace/src/shiro_mlops/pipelines/definitions.py
    ```
+
+   預期出現 `Stopped schedule issued_forecast_schedule`。失敗時的處理同上。
 
 2. 啟動一個連到還原資料庫的 API，讓 smoke check 驗證現役模型載入得了：
 
@@ -269,25 +273,30 @@ Wrote 233 hours in [2026-12-23T03:00:00, 2027-01-01T21:00:00).
      dagster-webserver python -m shiro_mlops.pipelines.smoke_check
    ```
 
-**沒有任何 `FAIL` 才切換**。做過第 6 節時，`last import` 與六個 `import <來源>` 也要是 `PASS`。其餘的 `WAIT` 表示仍在累積或還沒有現役模型，不影響切換。
+**除了下表容許的項目，沒有任何 `FAIL` 才切換**。做過第 6 節時，`last import` 與六個 `import <來源>` 也要是 `PASS`。其餘的 `WAIT` 表示仍在累積或還沒有現役模型，不影響切換。
 
-唯一的例外是 Dagster 的執行紀錄已遺失時的 `on-prem backup`：沒有執行紀錄，它必然回報從未成功。下列兩點都成立才屬於這個例外，其餘項目都不是 `FAIL` 即可切換：
+| 容許的 `FAIL` | 只在這個情形 | 切換後何時轉為 `PASS` |
+| :--- | :--- | :--- |
+| `on-prem backup` | Dagster 的執行紀錄已遺失，它必然回報從未成功 | 第 9 節步驟 5 的備份完成後 |
+| `<task_id> load freshness` | 第 6 節的擷取模式為 `direct_ingestion`：停機期間沒有擷取，也沒有別處可以補。主機切換到 S3 匯入後，這一列即過時 | 擷取與推算恢復後，見第 9 節步驟 5 |
 
-- 訊息是 `no successful backup recorded; ...`。
-- 下列指令沒有印出任何 `Run:`，表示執行紀錄真的不在：
+下列兩點都成立，才算執行紀錄已遺失：
+
+- `on-prem backup` 的訊息是 `no successful backup recorded; ...`。
+- 下列指令沒有印出任何 `Run:`：
 
   ```bash
   on_restored dagster run list --limit 1
   ```
 
-其他 `FAIL` 都不得切換，先依下表處理再重跑：
+不在上表的 `FAIL` 都不得切換，先依下表處理再重跑：
 
 | `FAIL` 的項目 | 處理 |
 | :--- | :--- |
 | `on-prem backup`，訊息為 `last successful backup started ... (> 2 days, ...)` | 執行紀錄還在，只是停機或備份失敗超過 48 小時。先備份還原好的資料庫（見下方指令） |
 | `on-prem backup`，訊息為 `no successful backup recorded`，但查得到 `Run:` | 執行紀錄還在，不屬於例外。確認 `.env` 的 `BACKUP_S3_BUCKET` 與原本相同，再以下方指令備份 |
 | `schedule ...`，訊息含 `not running` | 做步驟 1。工作站還在時，先確認原本是不是刻意停用 |
-| `<task_id> load freshness` | 第 6 節或第 7 節沒有做完，或 S3 上最近幾小時沒有區域供需的物件。後者先依[如何處理通知](handle-notifications.md#抓取中斷)排除 |
+| `<task_id> load freshness`，擷取模式為 `s3_import` | 第 6 節或第 7 節沒有做完，或 S3 上最近幾小時沒有區域供需的物件。後者先依[如何處理通知](handle-notifications.md#抓取中斷)排除 |
 | `<task_id> model`，階段為 `SERVING_MODEL_NOT_STORED` | 模型檔案沒有放回，回到第 5 節 |
 | `<task_id> serving model` | 步驟 2 的 API 還沒啟動完成，或載入模型失敗；看 `docker logs shiro_api_restore` |
 | 其他 | 依[冷啟動指南 §6](recover-training-after-load-cold-start.md#6-預期失敗邊界與處理)處理 |
@@ -298,8 +307,6 @@ Wrote 233 hours in [2026-12-23T03:00:00, 2027-01-01T21:00:00).
 on_restored dagster job execute -f /workspace/src/shiro_mlops/pipelines/definitions.py -j on_prem_backup_job
 ```
 
-**切換到 S3 匯入之前**（第 6 節的擷取模式為 `direct_ingestion`）：停機期間沒有擷取，也沒有別處可以補，`<task_id> load freshness` 在切換前無法轉為 `PASS`。這個期間的還原容許它是 `FAIL`，切換後等擷取與推算恢復再確認。主機切換到 S3 匯入後，這一段即過時。
-
 ---
 
 ## 9. 切換並恢復服務
@@ -309,6 +316,8 @@ on_restored dagster job execute -f /workspace/src/shiro_mlops/pipelines/definiti
    ```bash
    docker rm -f shiro_api_restore
    ```
+
+   預期印出 `shiro_api_restore`。回報 `No such container` 時它已經刪除，可以繼續。其他錯誤時不要繼續：容器還連著資料庫，步驟 2 的改名會被拒絕。以 `docker ps -a --filter name=shiro_api_restore` 確認沒有列出任何容器後再做步驟 2。
 
 2. 交換兩個資料庫的名稱，再重啟資料庫，讓 TimescaleDB 的背景工作連到新的名稱。原本的資料庫保留為 `shiro_timeseries_before_restore`：
 
@@ -339,7 +348,9 @@ on_restored dagster job execute -f /workspace/src/shiro_mlops/pipelines/definiti
    make smoke-check
    ```
 
-   預期備份的輸出有 `stored dumps/daily/...`，smoke check 沒有 `FAIL`，`on-prem backup` 為 `PASS`。第 8 節以執行紀錄遺失為由切換時，這一步必須做完，還原才算完成。備份失敗時，依[如何處理通知](handle-notifications.md#備份停擺時先查什麼)排除後重做。
+   預期備份的輸出有 `stored dumps/daily/...`，`on-prem backup` 為 `PASS`，smoke check 沒有 `FAIL`。只有一個例外：擷取模式為 `direct_ingestion` 時，剛啟動後 `<task_id> load freshness` 仍是 `FAIL`，要等擷取與推算恢復才轉為 `PASS`。擷取滿一個小時、下一次第 5 分的推算寫入後再執行一次 `make smoke-check`，通常在啟動後兩小時內；屆時仍是 `FAIL` 時，依[冷啟動指南 §6](recover-training-after-load-cold-start.md#6-預期失敗邊界與處理)檢查擷取與推算的 run。
+
+   第 8 節以執行紀錄遺失為由切換時，這一步必須做完，還原才算完成。備份失敗時，依[如何處理通知](handle-notifications.md#備份停擺時先查什麼)排除後重做。
 
 ---
 
@@ -377,7 +388,6 @@ docker compose -f docker/docker-compose.yml exec postgres \
    BUCKET="$(terraform -chdir=infra/terraform/data output -raw backups_bucket_name)"
    RAW_BUCKET="$(terraform -chdir=infra/terraform/data output -raw raw_responses_bucket_name)"
    DRILL_DIR="$HOME/shiro-restore-drill"
-   DRILL_URI=postgresql+psycopg2://postgres:postgrespassword@postgres:5432
    mkdir -p "$DRILL_DIR/data"
 
    drill() {
@@ -401,9 +411,13 @@ docker compose -f docker/docker-compose.yml exec postgres \
        drill_postgres psql -U postgres -d "$1" -v ON_ERROR_STOP=1 \
          -c "SELECT timescaledb_post_restore()" -c "ANALYZE"
    }
+
+   DRILL_URI="$(drill postgres python -c \
+     "from shiro_mlops.core.config import settings; print(settings.timescale_uri.rsplit('/', 1)[0])")"
+   echo "$BUCKET" "$RAW_BUCKET" "${DRILL_URI##*@}"
    ```
 
-   預期這段設定沒有輸出，`echo "$BUCKET" "$RAW_BUCKET"` 印出兩個名稱。有空白時不要繼續，先排除 `terraform output` 的錯誤。
+   `DRILL_URI` 是容器實際使用的連線設定，不含資料庫名稱；它帶有密碼，不要貼進紀錄。預期最後一行印出兩個 bucket 名稱與 `postgres:5432`。缺少任何一個時不要繼續，先排除 `terraform output` 或容器的錯誤。
 
 2. 下載最近一份每日 dump，比對版本並記下大小。`STAMP` 與版本的比對方式同第 3 節：
 
@@ -451,22 +465,33 @@ docker compose -f docker/docker-compose.yml exec postgres \
 
    預期第一個指令印出 `Nothing was emptied.`，結束碼為 `1`；第二個指令的六個來源都是 `verified`，結束碼為 `0`。
 
-6. **確認範圍時刻**。兩次匯入之間雲端仍在寫入新物件，所以只比對 `BEFORE` 之前首次抓到的列。基準的匯入在 `BEFORE` 之後 24 小時才開始，兩邊因此都涵蓋這個範圍。24 小時是留給重抓的餘裕：同一個預報版本會重抓數小時，只有受檢看得到的較晚物件仍會改寫這些列。列出來源最新的項目首次抓到的時刻，確認餘裕足夠：
+6. **確認範圍時刻**。只比對 `BEFORE` 之前首次抓到的列，而且這些列不能再被較晚的物件改寫，理由見[資料契約 §10.1](../reference/data-contracts.md#101-逐表比對)的「範圍」。列出每個預報資料集與測站最新的項目首次抓到的時刻，以及它在 `BEFORE` 之後是否還抓得到：
 
    ```bash
    drill_postgres psql -U postgres -d drill_restored -c "
-     SELECT 'forecast ' || dataset_id AS item,
-            to_char(max(created_at) AT TIME ZONE 'Asia/Taipei', 'YYYY-MM-DD\"T\"HH24:MI:SS') AS first_fetched
-     FROM raw_cwa_forecast_release GROUP BY dataset_id
-     UNION ALL
-     SELECT 'station ' || station_id,
-            to_char(max(created_at) AT TIME ZONE 'Asia/Taipei', 'YYYY-MM-DD\"T\"HH24:MI:SS')
-     FROM raw_cwa_station_observation GROUP BY station_id
-     ORDER BY first_fetched"
+     SELECT item,
+            to_char(first_fetched AT TIME ZONE 'Asia/Taipei', 'YYYY-MM-DD\"T\"HH24:MI:SS') AS first_fetched,
+            last_fetched >= '$BEFORE+08:00' AS still_fetched
+     FROM (
+       SELECT 'forecast ' || dataset_id AS item, max(created_at) AS first_fetched,
+              max(fetched_at) AS last_fetched
+       FROM raw_cwa_forecast_release GROUP BY dataset_id
+       UNION ALL
+       SELECT 'station ' || station_id, max(created_at), max(fetched_at)
+       FROM raw_cwa_station_observation GROUP BY station_id
+     ) AS latest
+     ORDER BY still_fetched DESC, first_fetched"
    echo "$BEFORE"
    ```
 
-   預期每一列都晚於 `BEFORE`，表示 `BEFORE` 之前的版本與觀測都已經有更新的取代，不會再被重抓。第一列較早時，來源超過一天沒有更新：把 `BEFORE` 改成第一列的時刻。這一步要在比對之前決定，不得看了比對結果才調整。
+   只看 `still_fetched` 為 `t` 的列。`f` 的測站已不在來源的回應裡，它的列不會再被改寫，不影響 `BEFORE`。
+
+   - **第一列晚於 `BEFORE`**：預期的情形，`BEFORE` 不變。
+   - **第一列較早**：來源仍在重複提供舊的版本或觀測。把 `BEFORE` 改成第一列的時刻。
+   - **改過的 `BEFORE` 早於 7 天前**：停止演練。再往前比對的列會太少，通過也證明不了什麼。查出該測站或資料集為何停在舊資料，記在演練的 issue，排除後重做。
+   - **任一預報資料集，或全部測站都是 `f`**：停止演練，擷取已中斷超過一天，先依[如何處理通知](handle-notifications.md#抓取中斷)排除。
+
+   這一步要在比對之前決定，不得看了比對結果才調整。
 
 7. **比對**，記下耗時：
 
@@ -475,7 +500,21 @@ docker compose -f docker/docker-compose.yml exec postgres \
      --baseline "$DRILL_URI/drill_restored" --candidate "$DRILL_URI/drill_rebuilt" --before "$BEFORE"
    ```
 
-   **通過的定義是結束碼為 `0`**，最後一行為 `PASSED`，八張擷取資料表與匯入帳本 `raw_import_object` 都是 `same`。任何差異都是失敗，結束碼為 `1`。失敗時保留兩個資料庫與完整輸出，開一張 issue 追查，修好後重新演練。回報 `record different schema migrations` 時，演練期間更新過程式：清理後從步驟 1 重做。
+   **通過的定義是結束碼為 `0`**，最後一行為 `PASSED`，八張擷取資料表與匯入帳本 `raw_import_object` 都是 `same`。任何差異都是失敗，結束碼為 `1`。
+
+   結束碼為 `0` 時還要核對列數，確認真的比對了資料。列出基準每張表的總列數，和比對輸出的 `baseline ... rows` 對照：
+
+   ```bash
+   for table in raw_cwa_{observation_batch,station_observation,forecast_release,township_forecast} \
+     raw_taipower_{supply_demand,regional_supply_demand,unit_generation}_snapshot \
+     raw_taipower_unit_generation_batch; do
+     drill_postgres psql -U postgres -d drill_restored -Atc "SELECT '$table', count(*) FROM $table"
+   done
+   ```
+
+   預期每張表比對的列數都大於 0，只比總列數少了 `BEFORE` 之後首次抓到的列。有任何一張表是 `NO ROWS COMPARED`，或少了遠超過這段時間的列時，這次演練不算通過：核對 `BEFORE` 與步驟 4、5 的匯入輸出，找出原因後重新演練。
+
+   比對失敗時保留兩個資料庫與完整輸出，開一張 issue 追查，修好後重新演練。回報 `record different schema migrations` 時，演練期間更新過程式：清理後從步驟 1 重做。
 
 8. **收尾**。刪除兩個臨時資料庫、dump 與演練用的鏡像，再確認正式服務不受影響：
 
@@ -483,14 +522,13 @@ docker compose -f docker/docker-compose.yml exec postgres \
    for database in drill_restored drill_rebuilt; do
      drill_postgres dropdb -U postgres "$database"
    done
-   drill drill_restored rm -r /workspace/data/raw-responses
    rm -r "$DRILL_DIR"
    drill_postgres psql -U postgres -d postgres -Atc \
      "SELECT datname FROM pg_database WHERE datname LIKE 'drill%'"
    make smoke-check
    ```
 
-   鏡像由容器以 root 寫成，所以先在容器內刪除。預期查詢沒有輸出，smoke check 與步驟 1 的結果相同。`dropdb` 回報 `is being accessed by other users` 時，演練的指令還沒結束；等它結束後重跑。
+   預期查詢沒有輸出，smoke check 與步驟 1 的結果相同。容器雖以 root 執行，寫入的鏡像屬於演練目錄的擁有者（[資料契約 §9.1](../reference/data-contracts.md#91-物件來源與本機鏡像)），所以不必在容器內刪除。`rm` 回報 `Permission denied` 時，是改擁有者失敗而留下 root 的檔案：先執行 `drill drill_restored rm -r /workspace/data/raw-responses`，再重跑 `rm -r "$DRILL_DIR"`。`dropdb` 回報 `is being accessed by other users` 時，演練的指令還沒結束；等它結束後重跑。
 
 最後依第 13 節留下紀錄。
 
@@ -509,7 +547,7 @@ docker compose -f docker/docker-compose.yml exec postgres \
 | 6 | 改用下面的指令決定 `BEFORE` |
 | 7 | `--mode strict` 改成 `--mode cutover` |
 
-**範圍時刻**：雲端開始抓取後，S3 上同時有兩邊抓到的物件，重建的結果與地端的資料庫不會逐列相同；第一次回填之後地端寫入的列，S3 上則沒有對應的回填物件。`BEFORE` 因此取雲端第一個物件，與各來源最後一個回填物件，兩者中最早的抓取時刻，再往前 24 小時。這 24 小時避開並行開始前後被雲端重抓的同一個 slot、觀測與預報版本。做完步驟 5 之後，演練用的鏡像已有全部物件的中繼資料，由它算出：
+**範圍時刻**：只有雲端開始抓取之前、且已經回填的列，兩邊才會相同。`BEFORE` 取雲端第一個物件與各來源最後一個回填物件中最早的抓取時刻，再往前 24 小時作為重抓的餘裕（[資料契約 §10.1](../reference/data-contracts.md#101-逐表比對)）。做完步驟 5 之後，由演練用的鏡像算出：
 
 ```bash
 BEFORE="$(uv run python - "$DRILL_DIR/data/raw-responses" <<'PY'
@@ -535,7 +573,7 @@ echo "$BEFORE"
 
 預期 `backfill` 與 `cloud_fetch` 各列出六個來源的最早與最晚抓取時刻，最後印出帶時差的 `BEFORE`。任一組少了來源時不要比對：第一次回填還沒完成，或該來源還沒有由雲端抓取。
 
-比對通過時，結束碼同樣為 `0`。切換模式另以 `expected:` 列出五種預期差異影響的列數，它們不算失敗，意義見[資料契約 §10.1](../reference/data-contracts.md#101-逐表比對)；此外的任何差異都是失敗。
+比對通過時，結束碼同樣為 `0`，也同樣要依步驟 7 核對列數；切換模式不比匯入帳本。切換模式另以 `expected:` 列出五種預期差異影響的列數，它們不算失敗，意義見[資料契約 §10.1](../reference/data-contracts.md#101-逐表比對)；此外的任何差異都是失敗。
 
 ---
 
@@ -570,6 +608,7 @@ gh issue create --title "[還原演練] <YYYY-MM-DD>：<原因>" --label ops-acc
 - [ ] 受檢：重建的輸出（六個來源都是 `verified`）與耗時
 - [ ] 範圍時刻 `BEFORE`，以及決定它的輸出
 - [ ] 逐表比對的完整輸出與結束碼 `0`，以及耗時
+- [ ] 基準每張表的總列數，確認沒有任何一張表是 `NO ROWS COMPARED`
 - [ ] 臨時資料庫、dump 與演練目錄都已刪除，smoke check 與演練前相同
 
 年度演練另附：

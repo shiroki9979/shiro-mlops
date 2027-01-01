@@ -14,8 +14,9 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.ingestion_comparison.parallel_period import check_parallel_period
-from shiro_mlops.ingestion_comparison.reading import SchemaMigrationMismatchError, read_only
+from shiro_mlops.ingestion_comparison.reading import SchemaMigrationMismatchError
 from shiro_mlops.ingestion_comparison.tables import (
     ComparisonMode,
     ExpectedDifference,
@@ -29,11 +30,13 @@ from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.raw_import_objects import (
     FORECAST_091,
     LOCATIONS,
+    OBSERVATIONS,
     T0,
     forecasts,
     objects_holding,
     observations,
     one_object_of_every_source,
+    raw_object,
     regions,
     supply_demand,
     units,
@@ -58,7 +61,7 @@ def _import(engine: Engine, objects: Sequence[RawResponseObject]) -> None:
     assert import_raw_responses(engine, objects_holding(objects), locations=LOCATIONS).all_verified
 
 
-def _import_both(databases: Databases, objects: Sequence[RawResponseObject] | None = None) -> None:
+def import_both(databases: Databases, objects: Sequence[RawResponseObject] | None = None) -> None:
     held = one_object_of_every_source() if objects is None else objects
     _import(databases.baseline, held)
     _import(databases.candidate, held)
@@ -84,7 +87,7 @@ def _problems(report: TableReport) -> dict[tuple[str, Problem], list[str]]:
 
 
 def equal_imports_pass(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
 
     report = compare_ingestion_tables(databases.baseline, databases.candidate)
 
@@ -105,7 +108,7 @@ def equal_imports_pass(databases: Databases) -> None:
 
 
 def a_missing_and_an_extra_row_fail(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(databases.candidate, f"DELETE FROM {REGIONS_TABLE} WHERE region = '北部'")
     _change(
         databases.baseline,
@@ -117,10 +120,10 @@ def a_missing_and_an_extra_row_fail(databases: Databases) -> None:
     assert not report.passed
     assert _problems(report) == {
         (REGIONS_TABLE, Problem.ONLY_IN_BASELINE): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=北部"
+            "observed_at=2026-12-20T09:00:00+08:00 region=北部"
         ],
         ("raw_taipower_unit_generation_snapshot", Problem.ONLY_IN_CANDIDATE): [
-            "observed_at=2026-12-20 09:00:00+08:00 unit_type=燃氣 unit_name=A"
+            "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=A"
         ],
     }
     regions = _table(report, REGIONS_TABLE)
@@ -131,7 +134,7 @@ def a_missing_and_an_extra_row_fail(databases: Databases) -> None:
 def text_keys_are_aligned_in_byte_order(databases: Databases) -> None:
     """These names mix case and signs, which a language's own order puts elsewhere."""
     names = {"B#1": "1", "a 2": "2", "A-10": "3", "_c": "4", "大潭CC#1": "5", "協和": "6"}
-    _import_both(databases, [*one_object_of_every_source(), units(NEXT_SLOT, names)])
+    import_both(databases, [*one_object_of_every_source(), units(NEXT_SLOT, names)])
     _change(
         databases.candidate,
         "DELETE FROM raw_taipower_unit_generation_snapshot WHERE unit_name = 'a 2'",
@@ -141,13 +144,13 @@ def text_keys_are_aligned_in_byte_order(databases: Databases) -> None:
 
     assert _problems(report) == {
         ("raw_taipower_unit_generation_snapshot", Problem.ONLY_IN_BASELINE): [
-            "observed_at=2026-12-20 09:10:00+08:00 unit_type=燃氣 unit_name=a 2"
+            "observed_at=2026-12-20T09:10:00+08:00 unit_type=燃氣 unit_name=a 2"
         ]
     }
 
 
 def a_differing_value_fails_naming_its_columns(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.candidate,
         f"UPDATE {REGIONS_TABLE} SET load_wan_kw = 901.5, generation_wan_kw = NULL "
@@ -159,13 +162,13 @@ def a_differing_value_fails_naming_its_columns(databases: Databases) -> None:
     assert not report.passed
     assert _problems(report) == {
         (REGIONS_TABLE, Problem.VALUES): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=中部 (generation_wan_kw, load_wan_kw)"
+            "observed_at=2026-12-20T09:00:00+08:00 region=中部 (generation_wan_kw, load_wan_kw)"
         ]
     }
 
 
 def a_differing_knowledge_time_fails_apart_from_the_values(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.candidate,
         f"UPDATE {REGIONS_TABLE} SET created_at = :later WHERE region = '中部'",
@@ -176,12 +179,12 @@ def a_differing_knowledge_time_fails_apart_from_the_values(databases: Databases)
 
     assert not report.passed
     assert _problems(report) == {
-        (REGIONS_TABLE, Problem.CREATED_AT): ["observed_at=2026-12-20 09:00:00+08:00 region=中部"]
+        (REGIONS_TABLE, Problem.CREATED_AT): ["observed_at=2026-12-20T09:00:00+08:00 region=中部"]
     }
 
 
 def json_is_compared_by_content_and_null_only_equals_null(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     payload = f"UPDATE {REGIONS_TABLE} SET raw_payload = :payload"
     _change(databases.baseline, payload, payload='{"a": [1, 2.50], "b": "北"}')
     _change(databases.candidate, payload, payload='{"b":"\\u5317","a":[1.0,2.5]}')
@@ -202,7 +205,7 @@ def json_is_compared_by_content_and_null_only_equals_null(databases: Databases) 
 
 
 def a_ledger_that_lacks_a_key_or_has_another_outcome_fails(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.candidate,
         "DELETE FROM raw_import_object WHERE source_id = 'taipower_supply_demand'",
@@ -225,7 +228,7 @@ def a_ledger_that_lacks_a_key_or_has_another_outcome_fails(databases: Databases)
 
 
 def every_key_is_counted_and_only_the_first_are_listed(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(databases.candidate, "DELETE FROM raw_cwa_township_forecast")
 
     report = compare_ingestion_tables(databases.baseline, databases.candidate, keys_kept=1)
@@ -259,7 +262,7 @@ def rows_from_the_given_instant_on_are_not_compared(databases: Databases) -> Non
 
 
 def a_row_in_range_on_one_side_only_is_missing_from_the_other(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.candidate,
         f"UPDATE {REGIONS_TABLE} SET created_at = :later WHERE region = '北部'",
@@ -275,10 +278,10 @@ def a_row_in_range_on_one_side_only_is_missing_from_the_other(databases: Databas
 
     assert _problems(report) == {
         (REGIONS_TABLE, Problem.ONLY_IN_BASELINE): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=北部"
+            "observed_at=2026-12-20T09:00:00+08:00 region=北部"
         ],
         (REGIONS_TABLE, Problem.ONLY_IN_CANDIDATE): [
-            "observed_at=2026-12-20 09:00:00+08:00 region=中部"
+            "observed_at=2026-12-20T09:00:00+08:00 region=中部"
         ],
     }
 
@@ -309,7 +312,7 @@ def the_ledger_inside_the_range_still_has_to_match(databases: Databases) -> None
 
 def a_row_without_its_time_is_in_every_range(databases: Databases) -> None:
     """Nothing shows that it came later, so leaving it out would hide it."""
-    _import_both(databases)
+    import_both(databases)
     _change(databases.candidate, "DELETE FROM raw_import_object WHERE slot IS NULL")
     _change(databases.baseline, "UPDATE raw_import_object SET fetched_at = NULL")
     _change(databases.baseline, f"UPDATE {REGIONS_TABLE} SET created_at = NULL")
@@ -325,6 +328,40 @@ def a_row_without_its_time_is_in_every_range(databases: Databases) -> None:
         (REGIONS_TABLE, Problem.ONLY_IN_BASELINE): 2,
         ("raw_import_object", Problem.ONLY_IN_BASELINE): 6,
     }
+
+
+def comparing_no_row_at_all_fails(databases: Databases) -> None:
+    """A wrong range or an empty database on both sides would otherwise look like a pass."""
+    for mode in ComparisonMode:
+        empty = compare_ingestion_tables(databases.baseline, databases.candidate, mode=mode)
+        assert (empty.passed, empty.nothing_compared, _problems(empty)) == (False, True, {})
+
+    import_both(databases)
+    for mode in ComparisonMode:
+        out_of_range = compare_ingestion_tables(
+            databases.baseline, databases.candidate, mode=mode, before=T0
+        )
+        assert (out_of_range.passed, out_of_range.nothing_compared) == (False, True)
+
+
+def a_ledger_alone_is_no_comparison_of_the_data(databases: Databases) -> None:
+    """Objects nothing could be read from leave a ledger row each and no data."""
+    import_both(databases, [raw_object(OBSERVATIONS, T0, b"<html>maintenance</html>")])
+
+    report = compare_ingestion_tables(databases.baseline, databases.candidate)
+
+    assert _table(report, "raw_import_object").baseline.rows == 1
+    assert (report.passed, report.nothing_compared) == (False, True)
+
+
+def one_table_without_rows_passes_and_is_marked(databases: Databases) -> None:
+    import_both(databases, [supply_demand(T0)])
+
+    report = compare_ingestion_tables(databases.baseline, databases.candidate)
+
+    assert report.passed
+    assert not _table(report, "raw_taipower_supply_demand_snapshot").nothing_compared
+    assert _table(report, REGIONS_TABLE).nothing_compared
 
 
 UNIT_BATCHES = "raw_taipower_unit_generation_batch"
@@ -364,7 +401,7 @@ def _only_expected_in_cutover(
 
 def a_unit_header_takes_the_earliest_time_of_its_units(databases: Databases) -> None:
     """Migration 0006 stamped the headers it made with the time it ran."""
-    _import_both(databases, [*one_object_of_every_source(), units(NEXT_SLOT, {"A": "11"})])
+    import_both(databases, [*one_object_of_every_source(), units(NEXT_SLOT, {"A": "11"})])
     _change(
         databases.baseline,
         f"UPDATE {UNIT_BATCHES} SET created_at = :migrated WHERE created_at < :next_slot",
@@ -380,7 +417,7 @@ def a_unit_header_takes_the_earliest_time_of_its_units(databases: Databases) -> 
 
 
 def an_observation_batch_is_found_by_its_knowledge_time(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.baseline,
         f"UPDATE {OBSERVATION_BATCHES} SET fetched_at = :started",
@@ -398,7 +435,7 @@ def an_observation_batch_is_found_by_its_knowledge_time(databases: Databases) ->
 
 
 def the_last_fetch_of_a_release_is_not_compared(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.baseline,
         f"UPDATE {RELEASES} SET fetched_at = :later WHERE dataset_id = 'F-D0047-089'",
@@ -413,7 +450,7 @@ def the_last_fetch_of_a_release_is_not_compared(databases: Databases) -> None:
 
 
 def whole_responses_are_not_compared(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     rows = {
         OBSERVATION_BATCHES: 1,
         RELEASES: 2,
@@ -431,7 +468,7 @@ def whole_responses_are_not_compared(databases: Databases) -> None:
 
 
 def row_fetch_times_are_not_compared(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     rows = {
         "raw_cwa_station_observation": 2,
         "raw_cwa_township_forecast": 4,
@@ -467,17 +504,17 @@ def _cutover_problems(
 
 def a_rebuilt_unit_header_off_its_units_earliest_time_fails(databases: Databases) -> None:
     """Even where it equals what the baseline stores."""
-    _import_both(databases)
+    import_both(databases)
     for engine in (databases.baseline, databases.candidate):
         _change(engine, f"UPDATE {UNIT_BATCHES} SET created_at = :at", at=MIGRATED_AT)
 
     assert _cutover_problems(databases) == {
-        (UNIT_BATCHES, Problem.CREATED_AT): ["observed_at=2026-12-20 09:00:00+08:00"]
+        (UNIT_BATCHES, Problem.CREATED_AT): ["observed_at=2026-12-20T09:00:00+08:00"]
     }
 
 
 def other_differences_still_fail_in_cutover_mode(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.candidate,
         f"UPDATE {REGIONS_TABLE} SET raw_payload = '{{}}' WHERE region = '北部'",
@@ -493,20 +530,20 @@ def other_differences_still_fail_in_cutover_mode(databases: Databases) -> None:
         (OBSERVATION_BATCHES, Problem.ONLY_IN_BASELINE),
     }
     assert problems[REGIONS_TABLE, Problem.VALUES] == [
-        "observed_at=2026-12-20 09:00:00+08:00 region=北部 (raw_payload)"
+        "observed_at=2026-12-20T09:00:00+08:00 region=北部 (raw_payload)"
     ]
 
 
 def cutover_mode_leaves_out_the_ledger(databases: Databases) -> None:
     """The host's own ingestion keeps none."""
-    _import_both(databases)
+    import_both(databases)
     _change(databases.baseline, "DELETE FROM raw_import_object")
 
     assert _cutover_problems(databases) == {}
 
 
 def a_unit_headers_range_follows_its_converted_time(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(databases.baseline, f"UPDATE {UNIT_BATCHES} SET created_at = :at", at=MIGRATED_AT)
 
     assert _cutover_problems(databases, before=NEXT_SLOT) == {}
@@ -518,7 +555,7 @@ def a_unit_headers_range_follows_its_converted_time(databases: Databases) -> Non
 
 
 def databases_with_other_migrations_are_refused(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(
         databases.candidate,
         "DELETE FROM schema_migration WHERE id = '0015_add_issued_forecast_import_state'",
@@ -538,7 +575,7 @@ def databases_with_other_migrations_are_refused(databases: Databases) -> None:
 
 
 def neither_check_changes_a_database(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     _change(databases.candidate, f"DELETE FROM {REGIONS_TABLE} WHERE region = '北部'")
     before = [_everything(databases.baseline), _everything(databases.candidate)]
 
@@ -558,7 +595,7 @@ def _everything(engine: Engine) -> dict[str, list[str]]:
 
 
 def the_databases_are_read_on_connections_that_refuse_writes(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
 
     with (
         pytest.raises(DBAPIError, match="read-?only"),
@@ -570,7 +607,7 @@ def the_databases_are_read_on_connections_that_refuse_writes(databases: Database
 
 
 def the_cloud_holding_everything_passes(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
 
     report = check_parallel_period(databases.baseline, databases.candidate, T0, NEXT_SLOT)
 
@@ -604,15 +641,15 @@ def what_the_cloud_lacks_is_listed_by_source(databases: Databases) -> None:
     report = check_parallel_period(databases.baseline, databases.candidate, T0, NEXT_SLOT)
 
     assert not report.passed
-    slot = ["observed_at=2026-12-20 09:00:00+08:00"]
+    slot = ["observed_at=2026-12-20T09:00:00+08:00"]
     assert {source.source_id: source.missing.keys for source in report.coverage} == {
         "taipower_supply_demand": slot,
         "taipower_regional_supply_demand": slot,
         "taipower_unit_generation": slot,
-        "cwa_observation": ["observed_at=2026-12-20 09:00:00+08:00 station_id=467490"],
+        "cwa_observation": ["observed_at=2026-12-20T09:00:00+08:00 station_id=467490"],
         "cwa_forecast_f_d0047_089": [
-            "dataset_id=F-D0047-089 issued_at=2026-12-20 05:00:00+08:00 "
-            "source_updated_at=2026-12-20 05:00:00+08:00"
+            "dataset_id=F-D0047-089 issued_at=2026-12-20T05:00:00+08:00 "
+            "source_updated_at=2026-12-20T05:00:00+08:00"
         ],
         "cwa_forecast_f_d0047_091": [],
     }
@@ -627,7 +664,7 @@ def _different(databases: Databases) -> dict[str, list[str]]:
 
 
 def other_values_at_the_same_source_time_fail(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     for statement in (
         f"UPDATE {REGIONS_TABLE} SET load_wan_kw = 1.5 WHERE region = '北部'",
         "UPDATE raw_taipower_unit_generation_snapshot SET remark = '歲修' WHERE unit_name = 'A'",
@@ -638,20 +675,20 @@ def other_values_at_the_same_source_time_fail(databases: Databases) -> None:
         _change(databases.candidate, statement)
 
     version = (
-        "dataset_id=F-D0047-089 issued_at=2026-12-20 05:00:00+08:00 "
-        "source_updated_at=2026-12-20 05:00:00+08:00"
+        "dataset_id=F-D0047-089 issued_at=2026-12-20T05:00:00+08:00 "
+        "source_updated_at=2026-12-20T05:00:00+08:00"
     )
     assert _different(databases) == {
-        REGIONS_TABLE: ["source_time=2026-12-20 09:00:00+08:00 region=北部 (load_wan_kw)"],
+        REGIONS_TABLE: ["source_time=2026-12-20T09:00:00+08:00 region=北部 (load_wan_kw)"],
         "raw_taipower_unit_generation_snapshot": [
-            "source_time=2026-12-20 09:00:00+08:00 unit_type=燃氣 unit_name=A (remark)"
+            "source_time=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=A (remark)"
         ],
         "raw_cwa_station_observation": [
-            "observed_at=2026-12-20 09:00:00+08:00 station_id=466920 (temperature_c)"
+            "observed_at=2026-12-20T09:00:00+08:00 station_id=466920 (temperature_c)"
         ],
         "raw_cwa_township_forecast": [
-            f"{version} valid_from=2026-12-20 12:00:00+08:00 "
-            "valid_to=2026-12-20 12:00:00+08:00 geocode=63000000 (temperature_c)"
+            f"{version} valid_from=2026-12-20T12:00:00+08:00 "
+            "valid_to=2026-12-20T12:00:00+08:00 geocode=63000000 (temperature_c)"
         ],
     }
 
@@ -671,12 +708,12 @@ def regional_values_are_matched_by_source_time_not_by_slot(databases: Databases)
         [regions(other_slot, {"北部": "1101.0"}, measured=T0)],
     )
     assert _different(databases) == {
-        REGIONS_TABLE: ["source_time=2026-12-20 09:00:00+08:00 region=北部 (load_wan_kw)"]
+        REGIONS_TABLE: ["source_time=2026-12-20T09:00:00+08:00 region=北部 (load_wan_kw)"]
     }
 
 
 def what_has_no_source_time_or_is_only_provenance_is_not_compared(databases: Databases) -> None:
-    _import_both(databases)
+    import_both(databases)
     later = T0 + timedelta(seconds=30)
     _change(
         databases.candidate,
@@ -730,7 +767,8 @@ def only_what_was_first_stored_in_the_period_is_checked(databases: Databases) ->
 
     def missing(start: datetime, end: datetime) -> int:
         report = check_parallel_period(databases.baseline, databases.candidate, start, end)
-        assert report.passed is (sum(source.missing.count for source in report.coverage) == 0)
+        assert not report.passed
+        assert report.nothing_checked is (end == NEXT_SLOT and start > T0)
         return sum(source.missing.count for source in report.coverage)
 
     assert missing(T0, NEXT_SLOT) == 7
@@ -740,7 +778,9 @@ def only_what_was_first_stored_in_the_period_is_checked(databases: Databases) ->
 
 def a_slot_counts_from_the_first_of_its_rows(databases: Databases) -> None:
     """A region that joined the slot inside the period does not bring the slot into it."""
-    _import(databases.baseline, [regions(T0, {"北部": "1100.0", "中部": "900.0"})])
+    in_the_period = supply_demand(T0 + timedelta(minutes=2))
+    _import(databases.baseline, [regions(T0, {"北部": "1100.0", "中部": "900.0"}), in_the_period])
+    _import(databases.candidate, [in_the_period])
     _change(
         databases.baseline,
         f"UPDATE {REGIONS_TABLE} SET created_at = :later WHERE region = '中部'",
@@ -753,7 +793,22 @@ def a_slot_counts_from_the_first_of_its_rows(databases: Databases) -> None:
     )
 
     assert report.passed
-    assert all(source.checked == 0 for source in report.coverage)
+    assert {source.source_id for source in report.coverage if not source.nothing_checked} == {
+        "taipower_supply_demand"
+    }
+
+
+def a_period_in_which_nothing_was_stored_fails(databases: Databases) -> None:
+    """A wrong period or an empty baseline would otherwise look like a pass."""
+    import_both(databases)
+
+    report = check_parallel_period(
+        databases.baseline, databases.candidate, NEXT_SLOT, NEXT_SLOT + timedelta(days=7)
+    )
+
+    assert (report.passed, report.nothing_checked) == (False, True)
+    assert all(source.missing.count == 0 for source in report.coverage)
+    assert all(table.nothing_compared for table in report.values)
 
 
 SCENARIOS: dict[str, Callable[[Databases], None]] = {
@@ -771,6 +826,9 @@ SCENARIOS: dict[str, Callable[[Databases], None]] = {
         a_row_in_range_on_one_side_only_is_missing_from_the_other,
         the_ledger_inside_the_range_still_has_to_match,
         a_row_without_its_time_is_in_every_range,
+        comparing_no_row_at_all_fails,
+        a_ledger_alone_is_no_comparison_of_the_data,
+        one_table_without_rows_passes_and_is_marked,
         a_unit_header_takes_the_earliest_time_of_its_units,
         an_observation_batch_is_found_by_its_knowledge_time,
         the_last_fetch_of_a_release_is_not_compared,
@@ -791,5 +849,6 @@ SCENARIOS: dict[str, Callable[[Databases], None]] = {
         what_only_the_cloud_has_is_counted_and_passes,
         only_what_was_first_stored_in_the_period_is_checked,
         a_slot_counts_from_the_first_of_its_rows,
+        a_period_in_which_nothing_was_stored_fails,
     )
 }

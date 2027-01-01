@@ -5,13 +5,13 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from pathlib import Path
 
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from shiro_mlops.core.database_argument import engine_of_argument, shown_database
-from shiro_mlops.core.storage_time import to_storage_time
+from shiro_mlops.core.database_argument import existing_database_of_argument, shown_database
+from shiro_mlops.core.read_only import read_only
+from shiro_mlops.core.storage_time import to_storage_time, written_instant
 from shiro_mlops.ingestion_comparison.parallel_period import (
     ParallelReport,
     SourceCoverage,
@@ -22,8 +22,6 @@ from shiro_mlops.ingestion_comparison.reading import (
     DEFAULT_KEYS_KEPT,
     ListedKeys,
     SchemaMigrationMismatchError,
-    read_only,
-    written_value,
 )
 from shiro_mlops.ingestion_comparison.tables import (
     ComparisonMode,
@@ -44,8 +42,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = parser.parse_args(argv)
     if options.check == "parallel" and options.end <= options.start:
         parser.error("--end must be later than --start")
-    baseline = _existing_database(parser, "--baseline", options.baseline)
-    candidate = _existing_database(parser, "--candidate", options.candidate)
+    baseline = existing_database_of_argument(parser, "--baseline", options.baseline)
+    candidate = existing_database_of_argument(parser, "--candidate", options.candidate)
     if _location(baseline) == _location(candidate):
         parser.error("--baseline and --candidate are the same database")
     print(f"Baseline: {shown_database(baseline)}\nCandidate: {shown_database(candidate)}")
@@ -66,6 +64,9 @@ def _check(baseline: Engine, candidate: Engine, options: argparse.Namespace) -> 
     except SchemaMigrationMismatchError as error:
         print(error, file=sys.stderr)
         return 1
+    except SQLAlchemyError as error:
+        print(f"Cannot compare the databases: {type(error).__name__}", file=sys.stderr)
+        return 1
     print("PASSED" if passed else "FAILED")
     return 0 if passed else 1
 
@@ -79,15 +80,6 @@ def _unreadable(engine: Engine) -> str | None:
         return type(error).__name__
 
 
-def _existing_database(parser: argparse.ArgumentParser, option: str, uri: str) -> Engine:
-    engine = engine_of_argument(parser, option, uri)
-    file = engine.url.database
-    # WHY-NOT(is_file): connecting would create a missing SQLite file, a write to what is compared.
-    if engine.dialect.name == "sqlite" and not (file and Path(file).is_file()):
-        parser.error(f"{option} names no existing SQLite file")
-    return engine
-
-
 def _location(engine: Engine) -> tuple[object, ...]:
     url = engine.url
     return url.get_backend_name(), url.host, url.port, url.database, url.query
@@ -96,7 +88,7 @@ def _location(engine: Engine) -> tuple[object, ...]:
 def _compare_tables(baseline: Engine, candidate: Engine, options: argparse.Namespace) -> bool:
     print(f"Mode: {options.mode.value}")
     if options.before is not None:
-        print(f"Range: before {written_value(options.before)}")
+        print(f"Range: before {written_instant(options.before)}")
     report = compare_ingestion_tables(
         baseline,
         candidate,
@@ -105,15 +97,27 @@ def _compare_tables(baseline: Engine, candidate: Engine, options: argparse.Names
         keys_kept=options.keys_shown,
     )
     _print_tables(report)
+    if report.nothing_compared:
+        print(
+            "Nothing was compared: no data row of either database is in the range. "
+            "Check --before and that both databases were filled.",
+            file=sys.stderr,
+        )
     return report.passed
 
 
 def _check_parallel(baseline: Engine, candidate: Engine, options: argparse.Namespace) -> bool:
-    print(f"Period: {written_value(options.start)} until {written_value(options.end)}")
+    print(f"Period: {written_instant(options.start)} until {written_instant(options.end)}")
     report = check_parallel_period(
         baseline, candidate, options.start, options.end, keys_kept=options.keys_shown
     )
     _print_parallel(report)
+    if report.nothing_checked:
+        print(
+            "Nothing was checked: the baseline first stored nothing in the period. "
+            "Check --start, --end and which database is the baseline.",
+            file=sys.stderr,
+        )
     return report.passed
 
 
@@ -124,7 +128,7 @@ def _print_tables(report: TableReport) -> None:
 
 def _table_lines(table: TableComparison) -> list[str]:
     lines = [
-        f"{table.table}: {'same' if table.passed else 'DIFFERENT'}",
+        f"{table.table}: {_verdict(table)}",
         f"  baseline {table.baseline.rows} rows, sha256 {table.baseline.sha256}",
         f"  candidate {table.candidate.rows} rows, sha256 {table.candidate.sha256}",
     ]
@@ -139,6 +143,12 @@ def _table_lines(table: TableComparison) -> list[str]:
     return lines
 
 
+def _verdict(table: TableComparison) -> str:
+    if table.nothing_compared:
+        return "NO ROWS COMPARED"
+    return "same" if table.passed else "DIFFERENT"
+
+
 def _print_parallel(report: ParallelReport) -> None:
     print("Coverage, by source:")
     for source in report.coverage:
@@ -149,16 +159,18 @@ def _print_parallel(report: ParallelReport) -> None:
 
 
 def _coverage_lines(source: SourceCoverage) -> list[str]:
+    marked = "NOTHING CHECKED, " if source.nothing_checked else ""
     return [
-        f"{source.source_id}: {source.checked} checked, {source.missing.count} missing, "
+        f"{source.source_id}: {marked}{source.checked} checked, {source.missing.count} missing, "
         f"{source.only_in_candidate} only in the candidate",
         *_key_lines(source.missing),
     ]
 
 
 def _value_lines(table: SourceTimeValues) -> list[str]:
+    marked = "NOTHING COMPARED, " if table.nothing_compared else ""
     return [
-        f"{table.table}: {table.compared} compared, {table.different.count} different",
+        f"{table.table}: {marked}{table.compared} compared, {table.different.count} different",
         *_key_lines(table.different),
     ]
 

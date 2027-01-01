@@ -6,17 +6,16 @@ floats, and JSON as text with sorted keys.
 
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple, Protocol, TypeVar
 
 from sqlalchemy import inspect, text, types
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import Connection
 
 from shiro_mlops.core.schema_migrations import SCHEMA_MIGRATION_TABLE
-from shiro_mlops.core.storage_time import TAIWAN
+from shiro_mlops.core.storage_time import written_instant
 
 ROWS_PER_FETCH = 2000
 DEFAULT_KEYS_KEPT = 20
@@ -27,23 +26,6 @@ _JSON_COLUMNS = frozenset({"raw_payload", "missing_station_ids", "missing_geocod
 
 class SchemaMigrationMismatchError(RuntimeError):
     """The two databases record different schema migrations, so their rows do not compare."""
-
-
-@contextmanager
-def read_only(engine: Engine) -> Iterator[Connection]:
-    """One consistent snapshot of the database, on a connection that refuses every write."""
-    with engine.connect() as connection:
-        if connection.dialect.name != "sqlite":
-            connection.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-            yield connection
-            return
-        connection.exec_driver_sql("PRAGMA query_only = ON")
-        try:
-            connection.exec_driver_sql("BEGIN")
-            yield connection
-        finally:
-            connection.rollback()
-            connection.exec_driver_sql("PRAGMA query_only = OFF")
 
 
 def require_same_migrations(baseline: Connection, candidate: Connection) -> None:
@@ -249,13 +231,10 @@ class ListedKeys:
         self.count += 1
         if len(self.keys) < self.kept:
             written = " ".join(
-                f"{name}={written_value(value)}" for name, value in zip(names, key, strict=True)
+                f"{name}={_written(value)}" for name, value in zip(names, key, strict=True)
             )
             self.keys.append(f"{written} ({', '.join(differing)})" if differing else written)
 
 
-def written_value(value: Any) -> str:
-    """Instants are written in Taiwan-local time with their offset."""
-    return (
-        value.astimezone(TAIWAN).isoformat(sep=" ") if isinstance(value, datetime) else str(value)
-    )
+def _written(value: Any) -> str:
+    return written_instant(value) if isinstance(value, datetime) else str(value)

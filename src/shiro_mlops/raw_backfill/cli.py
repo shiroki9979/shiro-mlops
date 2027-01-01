@@ -7,12 +7,13 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
-from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
 
-from shiro_mlops.core.database import get_timescale_engine
+from shiro_mlops.core.database_argument import existing_database_of_argument
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.raw_backfill.audit import Audit, audit_rows
-from shiro_mlops.raw_backfill.rebuild import AuditItem, Problem, reading
+from shiro_mlops.raw_backfill.rebuild import AuditItem, Problem
 from shiro_mlops.raw_backfill.targets import (
     Target,
     TargetError,
@@ -39,14 +40,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Audit the rows, preview the objects or upload them."""
     parser = _parser()
     options = parser.parse_args(argv)
-    engine = _engine(parser, options.database)
+    engine = existing_database_of_argument(parser, "--database", options.database)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
-        target = _target(options) if options.action == "upload" else None
-        with reading(engine) as conn:
-            if target is not None:
-                return _upload(conn, target, options)
-            return _report(conn, options)
+        with read_only(engine) as conn:
+            return int(options.run(conn, options))
     except TargetError as error:
         print(f"{error}. Objects already written stay; run again to go on.", file=sys.stderr)
         return 1
@@ -57,21 +55,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         engine.dispose()
 
 
-def _report(conn: Connection, options: argparse.Namespace) -> int:
-    """The audit, or the preview of an upload; neither writes anything."""
+def _audit(conn: Connection, options: argparse.Namespace) -> int:
     audit = audit_rows(conn)
-    if options.action == "audit":
-        _print_audit(audit, all_rows=options.all_rows)
-    else:
-        _print_selection(audit, _selection(audit, options))
-        _print_problems(audit, all_rows=options.all_rows)
+    _print_audit(audit, all_rows=options.all_rows)
     return 0 if audit.passed else 1
 
 
-def _upload(conn: Connection, target: Target, options: argparse.Namespace) -> int:
+def _preview(conn: Connection, options: argparse.Namespace) -> int:
+    audit = audit_rows(conn)
+    _print_selection(audit, _selection(audit, options))
+    _print_problems(audit, all_rows=options.all_rows)
+    return 0 if audit.passed else 1
+
+
+def _upload(conn: Connection, options: argparse.Namespace) -> int:
     try:
         report = upload(
-            conn, target, include_refetched_forecasts=options.include_refetched_forecasts
+            conn,
+            _target(options),
+            include_refetched_forecasts=options.include_refetched_forecasts,
         )
     except AuditNotPassedError as error:
         _print_problems(error.audit, all_rows=options.all_rows)
@@ -84,17 +86,6 @@ def _upload(conn: Connection, target: Target, options: argparse.Namespace) -> in
         return 1
     print(f"written {report.written}, skipped {report.skipped}, left out {report.excluded}")
     return 0
-
-
-def _engine(parser: argparse.ArgumentParser, uri: str | None) -> Engine:
-    if uri == "":
-        parser.error("--database is empty")
-    try:
-        return get_timescale_engine(uri)
-    # WHY-NOT(ValueError): with an unescaped "@" and ":" in the password SQLAlchemy takes part of it
-    # for the port. Neither error's message is printed; both may quote the password.
-    except (ArgumentError, ValueError):
-        parser.error("--database is not a database URI")
 
 
 def _target(options: argparse.Namespace) -> Target:
@@ -170,20 +161,21 @@ def _parser() -> argparse.ArgumentParser:
         help="include each dataset's forecast version fetched last; only once the host has "
         "stopped ingesting, which may still change it",
     )
-    actions = parser.add_subparsers(dest="action", required=True)
+    actions = parser.add_subparsers(required=True)
     actions.add_parser(
         "audit",
         parents=[source],
         help="count the objects and everything that would stop an upload or the switch",
-    )
+    ).set_defaults(run=_audit)
     actions.add_parser(
         "preview",
         parents=[source, chosen],
         help="count the objects an upload would write, and their size; write nothing",
-    )
+    ).set_defaults(run=_preview)
     uploading = actions.add_parser(
         "upload", parents=[source, chosen], help="check everything, then write what is missing"
     )
+    uploading.set_defaults(run=_upload)
     destination = uploading.add_mutually_exclusive_group(required=True)
     destination.add_argument(
         "--bucket",

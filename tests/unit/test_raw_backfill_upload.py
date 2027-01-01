@@ -12,7 +12,7 @@ import pytest
 from botocore.stub import ANY, Stubber
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.raw_backfill.rebuild import RebuiltObject, reading
+from shiro_mlops.core.read_only import read_only
 from shiro_mlops.raw_backfill.targets import Target, TargetError, directory_target, s3_target
 from shiro_mlops.raw_backfill.upload import (
     AuditNotPassedError,
@@ -27,16 +27,32 @@ from shiro_mlops.raw_responses.destinations import (
 )
 from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.backfill_rows import BROKEN_ROWS, execute, ingest, ingest_history
-from tests.raw_import_objects import FORECAST_091, SOURCES, T0, forecasts
+from tests.raw_import_objects import SOURCES, T0, forecasts
 from tests.scenarios.raw_backfill import rebuilt
 
 BUCKET = "raw-responses-test"
+SETTLED_KEYS = (
+    "source=taipower_supply_demand/date=2026-12-20/20261220T011005.000000Z.json.gz",
+    "source=taipower_supply_demand/date=2026-12-20/20261220T010005.000000Z.json.gz",
+    "source=taipower_regional_supply_demand/date=2026-12-20/20261220T011005.000000Z.csv.gz",
+    "source=taipower_regional_supply_demand/date=2026-12-20/20261220T010005.000000Z.csv.gz",
+    "source=taipower_unit_generation/date=2026-12-20/20261220T011005.000000Z.json.gz",
+    "source=taipower_unit_generation/date=2026-12-20/20261220T010005.000000Z.json.gz",
+    "source=cwa_observation/date=2026-12-20/20261220T010006.250000Z.json.gz",
+    "source=cwa_observation/date=2026-12-20/20261220T020005.000000Z.json.gz",
+    "source=cwa_forecast_f_d0047_089/date=2026-12-20/20261220T010005.000000Z.xml.gz",
+)
+"""The objects of ``ingest_history`` in the order they are written, without the versions below."""
+LATEST_VERSION_KEYS = (
+    "source=cwa_forecast_f_d0047_089/date=2026-12-20/20261220T020105.000000Z.xml.gz",
+    "source=cwa_forecast_f_d0047_091/date=2026-12-20/20261220T010005.000000Z.xml.gz",
+)
 HISTORY_OBJECTS = 11
 LATEST_VERSIONS = 2
 
 
 def _upload(engine: Engine, target: Target, **options: Any) -> UploadReport:
-    with reading(engine) as conn:
+    with read_only(engine) as conn:
         return upload(conn, target, **options)
 
 
@@ -58,32 +74,22 @@ def history(sqlite_engine: Engine) -> Engine:
     return sqlite_engine
 
 
-def _latest_versions(engine: Engine) -> set[str]:
-    return {item.obj.key for item in rebuilt(engine) if item.still_refetched}
-
-
 def test_the_version_each_dataset_fetched_last_is_left_out_unless_asked_for(
     history: Engine, tmp_path: Path
 ) -> None:
-    latest = {
-        forecasts(T0 + timedelta(hours=1, minutes=1), {"63000000": "25"}).key,
-        forecasts(T0, {"63000000": "18"}, source_id=FORECAST_091).key,
-    }
-
     first = _upload(history, directory_target(tmp_path))
 
-    every_key = {item.obj.key for item in rebuilt(history)}
     assert first == UploadReport(
         written=HISTORY_OBJECTS - LATEST_VERSIONS, skipped=0, excluded=LATEST_VERSIONS
     )
-    assert _keys(tmp_path) == every_key - latest
+    assert _keys(tmp_path) == set(SETTLED_KEYS)
 
     second = _upload(history, directory_target(tmp_path), include_refetched_forecasts=True)
 
     assert second == UploadReport(
         written=LATEST_VERSIONS, skipped=HISTORY_OBJECTS - LATEST_VERSIONS, excluded=0
     )
-    assert _keys(tmp_path) == every_key
+    assert _keys(tmp_path) == {*SETTLED_KEYS, *LATEST_VERSION_KEYS}
 
 
 def test_the_version_fetched_last_is_not_the_one_issued_last(
@@ -230,24 +236,20 @@ def _expect_head(stubber: Stubber, obj: RawResponseObject) -> None:
     )
 
 
-def _uploaded(engine: Engine) -> list[RebuiltObject]:
-    return [item for item in rebuilt(engine) if not item.still_refetched]
-
-
 def test_every_s3_write_is_conditional_on_its_key_being_free(
     history: Engine, s3: tuple[Target, Stubber]
 ) -> None:
     target, stubber = s3
     _expect_listings(stubber, [])
-    for item in _uploaded(history):
+    for key in SETTLED_KEYS:
         stubber.add_response(
             "put_object",
             {},
             {
                 "Bucket": BUCKET,
-                "Key": item.obj.key,
-                "Body": item.obj.body,
-                "Metadata": item.obj.metadata.to_mapping(),
+                "Key": key,
+                "Body": ANY,
+                "Metadata": ANY,
                 "ContentType": "application/gzip",
                 "IfNoneMatch": "*",
             },
@@ -263,7 +265,7 @@ def test_objects_already_in_the_bucket_are_compared_and_not_sent_again(
     history: Engine, s3: tuple[Target, Stubber]
 ) -> None:
     target, stubber = s3
-    stored = [item.obj for item in _uploaded(history)]
+    stored = [item.obj for item in rebuilt(history) if not item.still_refetched]
     _expect_listings(stubber, stored)
     for obj in stored:
         _expect_head(stubber, obj)
@@ -293,4 +295,4 @@ def test_a_refused_write_names_the_key_and_code_but_not_the_account(
     with pytest.raises(TargetError) as raised:
         _upload(history, target)
 
-    assert str(raised.value) == (f"cannot write {_uploaded(history)[0].obj.key}: AccessDenied")
+    assert str(raised.value) == f"cannot write {SETTLED_KEYS[0]}: AccessDenied"

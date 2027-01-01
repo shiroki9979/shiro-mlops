@@ -71,7 +71,7 @@ def upload(
 ) -> UploadReport:
     """Write every selected object the target lacks.
 
-    ``conn`` comes from ``shiro_mlops.raw_backfill.rebuild.reading``, so the rows written are the
+    ``conn`` comes from ``shiro_mlops.core.read_only.read_only``, so the rows written are the
     rows checked.
 
     Raises

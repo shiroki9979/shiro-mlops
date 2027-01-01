@@ -86,7 +86,7 @@ class S3Objects:
                 for entry in page.get("Contents", []):
                     yield ListedObject(entry["Key"], entry["ETag"].strip('"'), entry["Size"])
         except (BotoCoreError, ClientError) as error:
-            raise ListingFailedError(f"ListObjectsV2 {_failure(error)}") from error
+            raise ListingFailedError(f"ListObjectsV2 failed: {error_kind(error)}") from error
 
     def read(self, listed: ListedObject) -> StoredObject:
         """Download the object and its user metadata."""
@@ -94,11 +94,11 @@ class S3Objects:
             response = self._client.get_object(Bucket=self._bucket, Key=listed.key)
             return StoredObject(response["Body"].read(), response["Metadata"])
         except (BotoCoreError, ClientError) as error:
-            raise ReadFailedError(f"GetObject {listed.key} {_failure(error)}") from error
+            raise ReadFailedError(f"GetObject {listed.key} failed: {error_kind(error)}") from error
 
 
-def _failure(error: BotoCoreError | ClientError) -> str:
-    """The error's code or kind alone: AWS's own text can name the account and the user."""
+def error_kind(error: Exception) -> str:
+    """The AWS error's code or the error's type alone: AWS's own text can name the account."""
     if isinstance(error, ClientError):
-        return f"failed: {error.response.get('Error', {}).get('Code', 'unknown error')}"
-    return f"failed: {type(error).__name__}"
+        return error.response.get("Error", {}).get("Code", "unknown error")
+    return type(error).__name__

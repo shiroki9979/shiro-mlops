@@ -1,6 +1,8 @@
 """The backfill command, run against a SQLite database and a local directory or an offline S3."""
 
+import gzip
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +14,12 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.raw_backfill import cli
+from shiro_mlops.raw_backfill.audit import CHECKS
+from shiro_mlops.raw_backfill.rebuild import AuditItem
 from shiro_mlops.raw_import import cli as import_cli
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
-from tests.backfill_rows import BROKEN_ROWS, execute, ingest_history
+from tests.backfill_rows import BROKEN_ROWS, execute, ingest, ingest_history
 from tests.raw_import_objects import SUPPLY_DEMAND, T0, supply_demand
-from tests.scenarios.raw_backfill import rebuilt
 
 
 @pytest.fixture
@@ -68,18 +71,33 @@ def test_an_audit_that_finds_problems_names_their_rows_and_exits_non_zero(
     assert _files(history, tmp_path) == before
 
 
-def test_only_the_first_rows_of_an_item_are_named_unless_all_are_asked_for(
+def test_a_problem_its_source_is_not_listed_as_checked_for_is_printed_all_the_same(
     history: Engine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "_ROWS_SHOWN", 1)
-    execute(history, BROKEN_ROWS["a township row without release"].statement)
+    broken = BROKEN_ROWS["a township row without release"]
+    monkeypatch.setitem(CHECKS, broken.source_id, (AuditItem.KEY_COLLISION,))
+    execute(history, broken.statement)
 
-    cli.main(_command("audit", history))
-    assert "    and 1 more" in capsys.readouterr().out
+    assert cli.main(_command("audit", history)) == 1
 
-    cli.main(_command("audit", history, "--all-rows"))
+    assert f"  {broken.item}: 2\n    {broken.row}\n" in capsys.readouterr().out
+
+
+def test_only_the_first_rows_of_an_item_are_named_unless_all_are_asked_for(
+    sqlite_engine: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ingest(sqlite_engine, *(supply_demand(T0 + timedelta(minutes=10 * at)) for at in range(12)))
+    execute(sqlite_engine, "UPDATE raw_taipower_supply_demand_snapshot SET raw_payload = NULL")
+
+    cli.main(_command("audit", sqlite_engine))
     printed = capsys.readouterr().out
-    assert "geocode=63000000" in printed and "geocode=66000000" in printed
+    assert "  unusable_payload: 12\n" in printed
+    assert printed.count("observed_at=") == 10
+    assert "    and 2 more; --all-rows names them" in printed
+
+    cli.main(_command("audit", sqlite_engine, "--all-rows"))
+    printed = capsys.readouterr().out
+    assert printed.count("observed_at=") == 12
     assert "more" not in printed
 
 
@@ -87,9 +105,11 @@ def test_a_preview_prints_counts_and_sizes_and_writes_nothing(
     history: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     before = _files(history, tmp_path)
-    size = sum(
-        len(item.obj.body) for item in rebuilt(history) if item.obj.metadata.source == SUPPLY_DEMAND
-    )
+    contents = [
+        b'{"records":[{"curr_load":"3000.0","curr_util_rate":"80.5"}]}',
+        b'{"records":[{"curr_load":"3100.5","curr_util_rate":"80.5"}]}',
+    ]
+    size = sum(len(gzip.compress(content, mtime=0)) for content in contents)
 
     assert cli.main(_command("preview", history)) == 0
 
@@ -252,7 +272,9 @@ def test_a_database_that_cannot_be_read_is_reported_without_its_password(
     assert "s3cr3t" not in output.out + output.err
 
 
-@pytest.mark.parametrize("uri", ["", "not a uri", "postgresql://u:p@ss:word@host/db"])
+@pytest.mark.parametrize(
+    "uri", ["", "not a uri", "postgresql://u:p@s3cr:et@host/db", "postgresql://u:p@s3cret@host/db"]
+)
 def test_a_malformed_database_uri_is_refused_without_quoting_it(
     uri: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -260,4 +282,19 @@ def test_a_malformed_database_uri_is_refused_without_quoting_it(
         cli.main(["audit", "--database", uri])
 
     assert raised.value.code == 2
-    assert "word" not in capsys.readouterr().err
+    assert "s3cr" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("action", ["audit", "preview", "upload"])
+def test_a_missing_sqlite_file_is_refused_and_not_created(
+    action: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    destination = ["--output-dir", str(tmp_path / "raw")] if action == "upload" else []
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main([action, "--database", f"sqlite:///{tmp_path / 'missing.db'}", *destination])
+
+    assert raised.value.code == 2
+    assert "--database names no existing SQLite file" in capsys.readouterr().err
+    assert not (tmp_path / "missing.db").exists()
+    assert not (tmp_path / "raw").exists()

@@ -77,10 +77,15 @@ def regions(
 
 
 def units(
-    fetched_at: datetime, generation_mw: Mapping[str, str], *, remark: str = ""
+    fetched_at: datetime,
+    generation_mw: Mapping[str, str],
+    *,
+    remark: str = "",
+    measured: datetime | None = None,
 ) -> RawResponseObject:
+    """The unit response fetched at ``fetched_at``; ``measured`` is its own (source) time."""
     document = {
-        "DateTime": f"{fetched_at + timedelta(hours=8):%Y-%m-%dT%H:%M}:00",
+        "DateTime": f"{(measured or fetched_at) + timedelta(hours=8):%Y-%m-%dT%H:%M}:00",
         "aaData": [
             {
                 "機組類型": "燃氣",

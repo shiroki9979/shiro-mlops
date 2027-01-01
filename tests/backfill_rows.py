@@ -208,6 +208,20 @@ BROKEN_ROWS = {
         UNITS,
         "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=B",
     ),
+    "a unit row fetched before its header": BrokenRows(
+        "UPDATE raw_taipower_unit_generation_snapshot SET fetched_at = '2026-12-20 01:00:04+00:00'"
+        f" WHERE observed_at = {_FIRST_SLOT} AND unit_name = 'B'",
+        AuditItem.UNIT_ROW_FROM_EARLIER_RESPONSE,
+        UNITS,
+        "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=B",
+    ),
+    "a unit row added after its slot's first": BrokenRows(
+        "UPDATE raw_taipower_unit_generation_snapshot SET created_at = '2026-12-20 01:02:05+00:00'"
+        f" WHERE observed_at = {_FIRST_SLOT} AND unit_name = 'B'",
+        AuditItem.UNIT_ROW_ADDED_LATER,
+        UNITS,
+        "observed_at=2026-12-20T09:00:00+08:00 unit_type=燃氣 unit_name=B",
+    ),
     "a unit slot without header": BrokenRows(
         f"DELETE FROM raw_taipower_unit_generation_batch WHERE observed_at = {_FIRST_SLOT}",
         AuditItem.UNIT_SLOT_WITHOUT_HEADER,
@@ -264,6 +278,13 @@ BROKEN_ROWS = {
         AuditItem.UNUSABLE_PAYLOAD,
         REGIONS,
         "observed_at=2026-12-20T09:00:00+08:00",
+    ),
+    "a township row fetched before its release": BrokenRows(
+        "UPDATE raw_cwa_township_forecast SET fetched_at = '2026-12-20 01:00:05+00:00' "
+        f"WHERE {_FIRST_VERSION_ROWS}",
+        AuditItem.FORECAST_ROW_FROM_EARLIER_RESPONSE,
+        FORECAST_089,
+        _FIRST_VERSION_ROW,
     ),
     "a township row added after its release": BrokenRows(
         "UPDATE raw_cwa_township_forecast SET created_at = '2026-12-20 02:00:05+00:00' "
