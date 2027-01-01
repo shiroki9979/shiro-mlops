@@ -103,7 +103,7 @@ def issue_forecast(
     ``import_first`` runs once, before anything ingested is read, and not at all for an issue
     time on record.
     """
-    if store.exists(issued_at):
+    if store.exists(ISSUED_FORECAST_TASK, issued_at):
         return AlreadyIssued()
     imported = import_first()
     outcome = _forecast_and_keep(
@@ -158,7 +158,7 @@ def _forecast_and_keep(
         predictions=prediction.predictions,
         import_state=import_state,
     )
-    if not store.insert(forecast):
+    if not store.insert(ISSUED_FORECAST_TASK, forecast):
         return AlreadyIssued()
     return Issued(forecast)
 

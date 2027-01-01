@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from shiro_mlops.data.issued_forecast import IssuedForecast
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.ml_tasks.model_store import SavedModel
 from shiro_mlops.pipelines.issued_forecast import (
     ISSUED_FORECAST_ASSET,
@@ -118,7 +119,7 @@ def _metadata(result: Any) -> dict[str, Any]:
 
 
 def _issued(repo: TimeSeriesRepository) -> IssuedForecast:
-    issued = repo.issued_forecast_store.fetch(ISSUED_AT)
+    issued = repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT)
     assert issued is not None
     return issued
 
@@ -308,4 +309,4 @@ def test_an_issue_that_cannot_forecast_fails_with_the_import_states(
     metadata = {key: value.value for key, value in failure.metadata.items()}
     assert states(metadata)[OBSERVATIONS] == "unreachable"
     assert metadata["raw_import_attempt_count"] == 4
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None

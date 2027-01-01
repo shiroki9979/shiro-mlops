@@ -20,7 +20,7 @@
 - **凍結時刻**：執行當下的台灣時間，取到秒；匯入結束之後、讀取交易開始前取得。PostgreSQL 上在一個 `REPEATABLE READ READ ONLY` 交易內讀完所有表，只取 `created_at <= 凍結時刻` 的列（`schema_migration` 全取）。
 - **存放**：一律寫進主機主 checkout 的 `DATA_DIR/lab/freezes/`（主 checkout 由 `git rev-parse --git-common-dir` 求得），在連結工作樹執行也一樣：連結工作樹在 PR 合併後會被移除。檔名為 `<凍結時刻>.sqlite`（例：`2026-12-02T10:15:30.sqlite`），清單為同名的 `.json`。
 - **不可覆寫**：同一凍結時刻的檔案已存在時拋 `FileExistsError`，原檔與清單不變。先寫同目錄的暫存檔，再以 hard link 放到定位，中斷不會在目標路徑留下殘缺檔。
-- **schema**：凍結檔取執行程式的 schema（基線 DDL 加全部遷移）。資料庫記錄的遷移與程式不同時拋 `FreezeSchemaError`，不寫任何檔案；請在與部署版本一致的工作樹執行。
+- **schema**：凍結檔取執行程式的 schema（基線 DDL 加全部遷移）。資料庫記錄的遷移與程式不同時拋 `FreezeSchemaError`，不寫任何檔案；請在與部署版本一致的工作樹執行。`issued_forecast` 與 `issued_forecast_step` 的形狀以清單的 `schema_migrations` 分辨：含 `0016_add_issued_forecast_task_id` 的凍結帶 `task_id`，此前的凍結沒有這一欄，檔案與身分都不改。
 - 執行後印出凍結檔路徑與 SHA-256。
 
 **範圍**（`FROZEN_TABLES`，擴充以修改這份清單的 PR 進行）：

@@ -1,7 +1,7 @@
 # 如何在逐時負載冷啟動後恢復訓練與監控排程
 
 > - Created: 2026-09-26
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 負責地端 Docker Compose Stack 的操作人員可依本指南，從空的 `raw_taipower_load` 開始累積全台逐時實際負載並確認累積進度，在門檻達成後讓 `dynamic_horizon_forecast__training_job` 恢復訓練；監控排程不等待累積，從冷啟動當天就每個 tick 執行。有現役模型後開啟 `issued_forecast_schedule` 每小時發布預報；`forecast_track_record_schedule` 每小時彙整預報實績，`forecast_view_export_schedule` 每小時匯出預報檢視的公開 JSON，這兩個排程從冷啟動當天就開啟。推算規則與 28 日門檻的設計理由見 [ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)，排程與失敗政策契約見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。
 

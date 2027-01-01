@@ -30,6 +30,9 @@ from shiro_mlops.data.taipower_unit_generation_repository import (
 )
 from tests.helpers import MIGRATIONS_BEFORE_UNIT_BATCH
 from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
+from tests.scenarios.issued_forecast_task import (
+    existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_record,
+)
 from tests.scenarios.issued_import_state import (
     earlier_issues_have_no_import_state_and_new_ones_read_back_as_written,
 )
@@ -270,6 +273,14 @@ def test_the_import_state_is_added_to_issued_forecasts_without_touching_earlier_
     isolated_baseline_engine: Engine,
 ) -> None:
     earlier_issues_have_no_import_state_and_new_ones_read_back_as_written(isolated_baseline_engine)
+
+
+def test_existing_issued_forecasts_belong_to_the_dynamic_horizon_forecast(
+    isolated_baseline_engine: Engine,
+) -> None:
+    existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_record(
+        isolated_baseline_engine
+    )
 
 
 def test_unit_rows_carrying_the_payload_move_it_to_the_batch_by_migration(

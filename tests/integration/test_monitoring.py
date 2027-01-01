@@ -628,6 +628,7 @@ def test_the_track_record_scores_only_forecasts_issued_by_the_serving_model(
     ):
         targets = [issued_at.replace(minute=0) + timedelta(hours=h) for h in (1, 2, 3)]
         test_repo.issued_forecast_store.insert(
+            DYNAMIC_HORIZON_FORECAST,
             IssuedForecast(
                 issued_at=issued_at,
                 load_anchor=issued_at.replace(minute=0) - timedelta(hours=1),
@@ -638,7 +639,7 @@ def test_the_track_record_scores_only_forecasts_issued_by_the_serving_model(
                     IssuedForecastStep(hour, float(series[pd.Timestamp(hour)]) * factor)
                     for hour in targets
                 ),
-            )
+            ),
         )
 
     report = _monitor(runtime, records, models)

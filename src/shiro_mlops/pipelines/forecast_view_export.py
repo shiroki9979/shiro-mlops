@@ -48,6 +48,7 @@ from shiro_mlops.data.forecast_view import (
     forecast_track_record_document,
     latest_issued_forecast_document,
 )
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_key
 from shiro_mlops.pipelines.forecast_track_record import FORECAST_TRACK_RECORD_ASSET
 from shiro_mlops.pipelines.issued_forecast import ISSUED_FORECAST_ASSET
@@ -82,7 +83,7 @@ def forecast_view_export(
     """Before the first issue or the first compilation, the export still writes both files."""
     store = getattr(context.resources, TIME_SERIES_REPO).issued_forecast_store
     publisher: ForecastViewPublisher = getattr(context.resources, FORECAST_VIEW_PUBLISHER)
-    forecast = latest_issued_forecast_document(store.fetch_latest())
+    forecast = latest_issued_forecast_document(store.fetch_latest(DYNAMIC_HORIZON_FORECAST))
     compiled = (
         uncompiled_track_record(run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW))
         if track_record is None

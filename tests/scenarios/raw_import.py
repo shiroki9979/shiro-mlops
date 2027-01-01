@@ -479,9 +479,10 @@ _KEPT_ROWS = {
         "('2026-12-20 01:00:00+00:00', 'rebuild-check', 30000.0, 'kept', '2026-12-20 01:30:00+00:00')"
     ),
     "issued_forecast": (
-        "INSERT INTO issued_forecast (issued_at, load_anchor, status, model_sha256, created_at) "
-        "VALUES ('2026-12-20 01:10:00+00:00', '2026-12-20 00:00:00+00:00', 'normal', 'abc', "
-        "'2026-12-20 01:10:00+00:00')"
+        "INSERT INTO issued_forecast "
+        "(task_id, issued_at, load_anchor, status, model_sha256, created_at) "
+        "VALUES ('dynamic_horizon_forecast', '2026-12-20 01:10:00+00:00', "
+        "'2026-12-20 00:00:00+00:00', 'normal', 'abc', '2026-12-20 01:10:00+00:00')"
     ),
     "worktree_update": (
         "INSERT INTO worktree_update (updated_at, from_commit, to_commit, outcome, forced, detail) "

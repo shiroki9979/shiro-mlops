@@ -230,13 +230,15 @@ def _issued_forecasts(freeze: Path) -> IssuedForecastRepository:
 def test_a_freeze_carries_the_import_state_and_one_made_before_it_reads_as_none(
     source: TimeSeriesRepository, tmp_path: Path
 ) -> None:
-    source.issued_forecast_store.insert(FORECAST)
+    source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
 
     frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
 
-    assert _issued_forecasts(frozen).fetch_latest() == FORECAST
+    assert _issued_forecasts(frozen).fetch_latest(DYNAMIC_HORIZON_FORECAST) == FORECAST
     old = _as_frozen_before_row_fetch_times(frozen)
-    assert _issued_forecasts(old).fetch_latest() == replace(FORECAST, import_state=None)
+    assert _issued_forecasts(old).fetch_latest(DYNAMIC_HORIZON_FORECAST) == replace(
+        FORECAST, import_state=None
+    )
 
 
 def test_the_late_rows_change_what_is_known_so_the_round_trip_compares_both_views(
@@ -327,6 +329,7 @@ def source_with_every_dataset(source: TimeSeriesRepository) -> TimeSeriesReposit
     source.supply_demand_store.upsert(supply_demand_snapshot(), fetched_at=FIXTURE_FETCHED_AT)
     source.unit_generation_store.upsert(unit_generation_batch(), fetched_at=FIXTURE_FETCHED_AT)
     source.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
         IssuedForecast(
             issued_at=datetime(2026, 9, 20, 22, 10),
             load_anchor=datetime(2026, 9, 20, 21, 0),
@@ -334,7 +337,7 @@ def source_with_every_dataset(source: TimeSeriesRepository) -> TimeSeriesReposit
             model_sha256="a" * 64,
             mlflow_model_version=None,
             steps=(IssuedForecastStep(datetime(2026, 9, 20, 22, 0), 30000.0),),
-        )
+        ),
     )
     return source
 

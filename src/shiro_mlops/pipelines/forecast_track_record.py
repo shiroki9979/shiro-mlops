@@ -34,6 +34,7 @@ from shiro_mlops.data.forecast_track_record import (
     track_record_cutoff,
     track_record_window,
 )
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.issued_forecast import ISSUED_FORECAST_ASSET
 from shiro_mlops.pipelines.schedules import HOURLY_ACTUAL_LOAD_ASSET
@@ -59,7 +60,7 @@ def forecast_track_record(context: AssetExecutionContext) -> Output[Any]:
     """Recompile from scratch; with no issued forecast yet, the record has 0 accumulated days."""
     cutoff = track_record_cutoff(run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW))
     store = getattr(context.resources, TIME_SERIES_REPO).forecast_track_record_store
-    pairs = store.fetch_pairs(track_record_window(cutoff))
+    pairs = store.fetch_pairs(DYNAMIC_HORIZON_FORECAST, track_record_window(cutoff))
     record = compile_forecast_track_record(cutoff, pairs)
     return Output(
         record,

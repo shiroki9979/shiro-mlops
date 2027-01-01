@@ -157,11 +157,16 @@ class ForecastTrackRecordStore:
         self._engine = engine
 
     def fetch_pairs(
-        self, window: TrackRecordWindow, *, model_sha256: str | None = None
+        self,
+        task_id: str,
+        window: TrackRecordWindow,
+        *,
+        model_sha256: str | None = None,
     ) -> tuple[TrackRecordPair, ...]:
-        """Pair issued steps targeting the window with valid hourly observations.
+        """Pair this ML task's issued steps targeting the window with valid hourly observations.
 
-        ``model_sha256`` keeps only forecasts that model issued; ``None`` keeps every one.
+        ``model_sha256`` keeps only forecasts that model issued; ``None`` keeps every one
+        of this task.
 
         Only steps whose target hour is after their issue time count, and only
         target hours with a nationwide ``regional_snapshot_sum`` load row. One SQL
@@ -181,13 +186,15 @@ class ForecastTrackRecordStore:
             "latest_issued_at": to_storage_time(window.end),
             "subject": NATIONWIDE_SUBJECT,
             "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
+            "task_id": task_id,
         }
         model_filter = ""
         if model_sha256 is not None:
             params["model_sha256"] = model_sha256
             model_filter = (
                 "AND step.issued_at IN (SELECT issued_at FROM issued_forecast "
-                "WHERE model_sha256 = :model_sha256 AND issued_at > :earliest_issued_at "
+                "WHERE task_id = :task_id AND model_sha256 = :model_sha256 "
+                "AND issued_at > :earliest_issued_at "
                 "AND issued_at < :latest_issued_at)"
             )
         query = text(
@@ -195,7 +202,8 @@ class ForecastTrackRecordStore:
             SELECT step.issued_at, step.target_hour, step.predicted_load_mw, actual.load_mw
             FROM issued_forecast_step AS step
             JOIN raw_taipower_load AS actual ON actual.time = step.target_hour
-            WHERE step.issued_at > :earliest_issued_at
+            WHERE step.task_id = :task_id
+              AND step.issued_at > :earliest_issued_at
               AND step.issued_at < :latest_issued_at
               AND {target_hour.sql}
               AND step.target_hour > step.issued_at
@@ -217,7 +225,7 @@ class ForecastTrackRecordStore:
             )
             for row in rows
         )
-        # SQL drops hours not after the issue time; this keeps the same rule if that clause is gone.
+        # WHY-NOT(lead_time_hours): SQL drops hours not after the issue time; this keeps the same rule if that clause is gone.
         return tuple(
             pair for pair in pairs if lead_time_hours(pair.issued_at, pair.target_hour) is not None
         )

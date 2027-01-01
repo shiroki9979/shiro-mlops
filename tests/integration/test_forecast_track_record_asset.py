@@ -15,6 +15,7 @@ from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.forecast_track_record import TrackRecordWindow
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.forecast_track_record import (
     FORECAST_TRACK_RECORD_ASSET,
@@ -37,6 +38,7 @@ CUTOFF = datetime(2026, 11, 20, 10, 0)
 
 def _issue(repo: TimeSeriesRepository, issued_at: datetime, target_hours: list[datetime]) -> None:
     repo.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
         IssuedForecast(
             issued_at=issued_at,
             load_anchor=issued_at.replace(minute=0) - timedelta(hours=1),
@@ -47,7 +49,7 @@ def _issue(repo: TimeSeriesRepository, issued_at: datetime, target_hours: list[d
                 IssuedForecastStep(target_hour=hour, predicted_load_mw=30000.0)
                 for hour in target_hours
             ),
-        )
+        ),
     )
 
 
@@ -156,11 +158,11 @@ class _FirstFetchFails:
     def forecast_track_record_store(self) -> "_FirstFetchFails":
         return self
 
-    def fetch_pairs(self, window: TrackRecordWindow):
+    def fetch_pairs(self, task_id: str, window: TrackRecordWindow):
         self.windows.append(window)
         if len(self.windows) == 1:
             raise ConnectionError("database briefly unreachable")
-        return self._store.fetch_pairs(window)
+        return self._store.fetch_pairs(task_id, window)
 
 
 @pytest.mark.parametrize(

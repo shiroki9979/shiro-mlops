@@ -28,6 +28,9 @@ from tests.helpers import (
     create_location_keyed_load_table,
 )
 from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
+from tests.scenarios.issued_forecast_task import (
+    existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_record,
+)
 from tests.scenarios.issued_import_state import (
     earlier_issues_have_no_import_state_and_new_ones_read_back_as_written,
 )
@@ -50,6 +53,7 @@ RECORDED_IDS = [
     "0013_add_row_fetch_times",
     "0014_allow_null_whole_responses",
     "0015_add_issued_forecast_import_state",
+    "0016_add_issued_forecast_task_id",
 ]
 
 
@@ -417,3 +421,11 @@ def test_the_import_state_is_added_to_issued_forecasts_without_touching_earlier_
     baseline_engine: Engine,
 ) -> None:
     earlier_issues_have_no_import_state_and_new_ones_read_back_as_written(baseline_engine)
+
+
+def test_existing_issued_forecasts_belong_to_the_dynamic_horizon_forecast(
+    baseline_engine: Engine,
+) -> None:
+    existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_record(
+        baseline_engine
+    )

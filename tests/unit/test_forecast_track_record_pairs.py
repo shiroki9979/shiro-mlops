@@ -9,6 +9,7 @@ from sqlalchemy import text
 from shiro_mlops.data.forecast_track_record import TrackRecordWindow
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from tests.helpers import insert_other_source_load_row, write_derived_load
 
 WINDOW_START = datetime(2026, 11, 18, 0, 0)
@@ -25,6 +26,7 @@ def _issue(
 ) -> None:
     """Issue a forecast whose step for each target hour predicts 30000 MW plus its index."""
     repo.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
         IssuedForecast(
             issued_at=issued_at,
             load_anchor=issued_at.replace(minute=0) - timedelta(hours=1),
@@ -35,7 +37,7 @@ def _issue(
                 IssuedForecastStep(target_hour=hour, predicted_load_mw=30000.0 + index)
                 for index, hour in enumerate(target_hours)
             ),
-        )
+        ),
     )
 
 
@@ -53,7 +55,7 @@ def _observe(
 def _pairs(repo: TimeSeriesRepository) -> list[tuple[datetime, datetime, int]]:
     return [
         (pair.issued_at, pair.target_hour, pair.lead_time_hours)
-        for pair in repo.forecast_track_record_store.fetch_pairs(WINDOW)
+        for pair in repo.forecast_track_record_store.fetch_pairs(DYNAMIC_HORIZON_FORECAST, WINDOW)
     ]
 
 
@@ -68,6 +70,7 @@ def test_load_origin_behind_the_issue_time_pairs_only_hours_after_it(
         datetime(2026, 11, 19, 11, 0),
     ]
     test_repo.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
         IssuedForecast(
             issued_at=issued_at,
             load_anchor=datetime(2026, 11, 19, 8, 0),
@@ -77,7 +80,7 @@ def test_load_origin_behind_the_issue_time_pairs_only_hours_after_it(
             steps=tuple(
                 IssuedForecastStep(target_hour=hour, predicted_load_mw=30000.0) for hour in targets
             ),
-        )
+        ),
     )
     _observe(test_repo, targets)
 
@@ -149,7 +152,10 @@ def test_target_hour_without_a_valid_hourly_observation_is_not_paired(
     observe_other(test_repo, unobserved)
 
     assert [
-        pair.target_hour for pair in test_repo.forecast_track_record_store.fetch_pairs(WINDOW)
+        pair.target_hour
+        for pair in test_repo.forecast_track_record_store.fetch_pairs(
+            DYNAMIC_HORIZON_FORECAST, WINDOW
+        )
     ] == [observed]
 
 
@@ -159,7 +165,7 @@ def test_degraded_forecast_pairs_like_a_normal_one(test_repo: TimeSeriesReposito
     _issue(test_repo, datetime(2026, 11, 19, 11, 15), [target], status="normal")
     _observe(test_repo, [target])
 
-    pairs = test_repo.forecast_track_record_store.fetch_pairs(WINDOW)
+    pairs = test_repo.forecast_track_record_store.fetch_pairs(DYNAMIC_HORIZON_FORECAST, WINDOW)
 
     assert [
         (pair.lead_time_hours, pair.predicted_load_mw, pair.actual_load_mw) for pair in pairs
