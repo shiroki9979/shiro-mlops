@@ -10,21 +10,20 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-UNRECOGNISED_MESSAGE = "收到無法辨識的通知，請查看 email。"
 _STATES = {"ALARM": "異常", "OK": "恢復"}
 # WHY-NOT(_TAIWAN): a fixed offset, since the Lambda runtime may lack a time zone database; Taiwan
 # has no daylight saving.
 _TAIWAN = timezone(timedelta(hours=8))
 
 
-def discord_text(sns_message: str) -> str:
-    """The text for ``sns_message``; ``UNRECOGNISED_MESSAGE`` unless it is a full alarm change."""
+def discord_text(sns_message: str) -> str | None:
+    """The text for ``sns_message``, or None unless it is a complete alarm change."""
     alarm = _json_object(sns_message)
     description = alarm.get("AlarmDescription")
     state = _state(alarm.get("NewStateValue"))
     changed_at = _taiwan_time(alarm.get("StateChangeTime"))
     if not isinstance(description, str) or not description or not state or not changed_at:
-        return UNRECOGNISED_MESSAGE
+        return None
     return f"【{state}】{description}\n狀態改變時刻：{changed_at}（台灣時間，UTC+08:00）"
 
 

@@ -9,7 +9,6 @@ import pytest
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
-from shiro_mlops.discord.alarm_message import UNRECOGNISED_MESSAGE
 from shiro_mlops.discord.lambda_handler import (
     WEBHOOK_PARAMETER_ENV,
     ConfigurationError,
@@ -55,17 +54,18 @@ def test_an_alarm_notification_is_posted_to_the_webhook_in_the_parameter() -> No
     "event",
     [
         sns_event("Budget exceeded for account 111122223333"),
+        sns_event(alarm_message(NewStateValue="INSUFFICIENT_DATA")),
         {"Records": []},
         {"Records": [{"Sns": {}}]},
         {"source": "taipower_supply_demand", "account": ACCOUNT_ID},
         None,
     ],
-    ids=["other-message", "no-records", "no-message", "other-event", "nothing"],
+    ids=["other-message", "other-state", "no-records", "no-message", "other-event", "nothing"],
 )
 def test_an_unrecognised_event_posts_the_fixed_text_and_logs_one_bare_warning(
     event: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert _run(event, [reply(200)]) == [UNRECOGNISED_MESSAGE]
+    assert _run(event, [reply(200)]) == ["收到無法辨識的通知，請查看 email。"]
 
     warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1

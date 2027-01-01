@@ -14,7 +14,7 @@ from typing import Any, Protocol
 import boto3
 from botocore.config import Config
 
-from shiro_mlops.discord.alarm_message import UNRECOGNISED_MESSAGE, discord_text
+from shiro_mlops.discord.alarm_message import discord_text
 from shiro_mlops.discord.webhook import Transport, UrllibTransport, send_message
 
 # SYNC(infra/terraform/data/notifications.tf): the Lambda's handler path, this environment variable
@@ -23,6 +23,7 @@ from shiro_mlops.discord.webhook import Transport, UrllibTransport, send_message
 WEBHOOK_PARAMETER_ENV = "DISCORD_WEBHOOK_URL_PARAMETER"
 SSM_CONNECT_TIMEOUT_SECONDS = 3
 SSM_READ_TIMEOUT_SECONDS = 5
+UNRECOGNISED_MESSAGE = "收到無法辨識的通知，請查看 email。"
 _PACKAGE_LOGGER = "shiro_mlops.discord"
 
 logging.getLogger(_PACKAGE_LOGGER).setLevel(logging.INFO)
@@ -76,8 +77,9 @@ def run(
     if not parameter:
         raise ConfigurationError(f"missing environment variable: {WEBHOOK_PARAMETER_ENV}")
     text = discord_text(_sns_message(event))
-    if text == UNRECOGNISED_MESSAGE:
+    if text is None:
         logger.warning("unrecognised notification; forwarding the fixed message")
+        text = UNRECOGNISED_MESSAGE
     send_message(_webhook_url(ssm, parameter), text, transport=transport, sleep=sleep)
     logger.info("notification forwarded to Discord")
 

@@ -1,11 +1,10 @@
 """Turning a CloudWatch alarm notification into the text Discord shows."""
 
 import json
-from typing import Any
 
 import pytest
 
-from shiro_mlops.discord.alarm_message import UNRECOGNISED_MESSAGE, discord_text
+from shiro_mlops.discord.alarm_message import discord_text
 from tests.discord_alarm_fixtures import ACCOUNT_ID, GUIDE_URL, alarm_message
 
 
@@ -33,6 +32,7 @@ def test_a_recovery_is_reported_as_one() -> None:
 def test_account_details_and_the_reason_stay_out_of_the_text(state: str) -> None:
     text = discord_text(json.dumps(alarm_message(NewStateValue=state)))
 
+    assert text
     for kept_out in (ACCOUNT_ID, "arn:", "Tokyo", "ap-northeast-1", "Threshold Crossed"):
         assert kept_out not in text
 
@@ -63,5 +63,6 @@ def test_account_details_and_the_reason_stay_out_of_the_text(state: str) -> None
         ),
     ],
 )
-def test_anything_but_a_complete_alarm_change_becomes_a_fixed_text(message: Any) -> None:
-    assert discord_text(message) == UNRECOGNISED_MESSAGE == ("收到無法辨識的通知，請查看 email。")
+def test_anything_but_a_complete_alarm_change_has_no_text(message: str) -> None:
+    """The handler then posts its fixed text (test_discord_lambda_handler.py)."""
+    assert discord_text(message) is None
