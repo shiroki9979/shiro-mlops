@@ -68,6 +68,21 @@ Checks:
              To fix: point the comment at the renamed path, or rewrite or delete it with the
              removed file. A path-like word that is really a name (an MLflow experiment, say)
              should refer to the constant holding it, not be reworded to dodge the check.
+  doc-signatures
+             A Python signature restated in backticks in docs/reference/*.md must match a
+             definition of that name in src/shiro_mlops/ or lab/ (outside lab/tests/): parameter
+             names, their order and the place of `*`, without self or cls. A code span is a
+             signature when it starts with a call that has a bare `*` before other parameters,
+             a parameter written `name=` with no value, or a `->` after it; any other call is
+             taken for an example and not compared. `Name(...)` after `->` is compared with the
+             fields of Name. `...` or `…` as a parameter stands for any number left out. When
+             several definitions share the name, one match is enough; `Class.method` looks only
+             in that class and its bases. A default is compared only when both sides are
+             literals, and a parameter given one must have one in the code. Not checked: types,
+             other return values, a default the doc leaves out, code blocks, and calls without
+             a signature mark, such as `f(task, as_of)`.
+             To fix: copy the parameters from the signature the message gives, or write `...`
+             for the ones the doc leaves out on purpose; drop or rename what no longer exists.
   comment-kinds
              Comment blocks in src/ and scripts/ Python files that --base..--head adds or
              modifies must start with an allowed kind. A block is full-line comments on
@@ -161,6 +176,15 @@ LAB_ARTIFACT_WRITE_MODULE = "shiro_mlops.tasks.declaration"
 LAB_ARTIFACT_WRITE_NAMES = frozenset({"save_model", "store_directory", "DECLARATION_FILE"})
 LAB_ARTIFACT_WRITE_METHOD = "save"
 LAB_DECLARATION_FILE = "declaration.json"
+
+REFERENCE_DOC_GLOBS = ("docs/reference/*.md",)
+SIGNATURE_SOURCE_GLOBS = ("src/shiro_mlops/**/*.py",)
+LAB_SOURCE_GLOBS = ("lab/**/*.py",)
+CODE_SPAN = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)(?P<code>.+?)(?<!`)(?P=ticks)(?!`)")
+CALL_START = re.compile(r"(?P<name>[A-Za-z_][\w.]*)\(")
+KEYWORD_ONLY = "*"
+OMITTED_PARAMETERS = frozenset({"...", "…"})
+RETURNS = "->"
 
 # Single source for terminology: banned term -> preferred replacement.
 BANNED_TERMS = {
@@ -1491,6 +1515,303 @@ class TrackedTree:
         return stripped in self.dirs or (stripped == path and path in self.files)
 
 
+def check_doc_signatures(repo_root: Path) -> list[Violation]:
+    lab_sources = [
+        path
+        for path in globbed(repo_root, LAB_SOURCE_GLOBS)
+        if is_lab_data_access_source(relative(path, repo_root))
+    ]
+    definitions = PythonDefinitions(
+        {
+            relative(path, repo_root): path.read_text(encoding="utf-8")
+            for path in [*globbed(repo_root, SIGNATURE_SOURCE_GLOBS), *lab_sources]
+        }
+    )
+    return [
+        Violation(relative(path, repo_root), hit.line, hit.text)
+        for path in globbed(repo_root, REFERENCE_DOC_GLOBS)
+        for hit in find_signature_drift(path.read_text(encoding="utf-8"), definitions)
+    ]
+
+
+def find_signature_drift(text: str, definitions: PythonDefinitions) -> list[SourceLine]:
+    """Each signature a Markdown text restates that no definition of its name matches."""
+    return [
+        SourceLine(number, problem)
+        for number, line in enumerate(text.splitlines(), start=1)
+        for span in CODE_SPAN.finditer(line)
+        for signature in restated_signatures(span["code"].strip().replace("\\|", "|"))
+        if (problem := definitions.problem(signature)) is not None
+    ]
+
+
+@dataclass(frozen=True)
+class Parameter:
+    """One parameter as written: `*`, `...`, or a name with its stars and its default's source."""
+
+    name: str
+    default: str | None = None
+
+    def __str__(self) -> str:
+        return self.name if self.default is None else f"{self.name}={self.default}"
+
+
+@dataclass(frozen=True)
+class Signature:
+    name: str
+    parameters: tuple[Parameter, ...]
+
+    def __str__(self) -> str:
+        return f"{self.name}({', '.join(map(str, self.parameters))})"
+
+    @property
+    def names(self) -> list[str]:
+        return [parameter.name for parameter in self.parameters]
+
+    @property
+    def omits_parameters(self) -> bool:
+        return not OMITTED_PARAMETERS.isdisjoint(self.names)
+
+
+def restated_signatures(code: str) -> list[Signature]:
+    """The signature a code span opens with and the constructors it returns; none for an example."""
+    call = CALL_START.match(code)
+    if call is None or (end := matching_parenthesis(code, call.end() - 1)) == len(code):
+        return []
+    signature = written_signature(code, call, end)
+    returned = code[end + 1 :].lstrip()
+    if not returned.startswith(RETURNS) and not has_signature_mark(signature):
+        return []
+    constructors = [
+        written_signature(returned, match, matching_parenthesis(returned, match.end() - 1))
+        for match in CALL_START.finditer(returned)
+    ]
+    return [signature, *constructors]
+
+
+def has_signature_mark(signature: Signature) -> bool:
+    return KEYWORD_ONLY in signature.names[:-1] or any(
+        parameter.default == "" for parameter in signature.parameters
+    )
+
+
+def written_signature(code: str, call: re.Match[str], end: int) -> Signature:
+    parameters = []
+    for argument in top_level_arguments(code[call.end() : end]):
+        declared, equals, default = argument.partition("=")
+        name = declared.partition(":")[0].strip()
+        parameters.append(Parameter(name, default.strip() if equals else None))
+    return Signature(call["name"], tuple(parameters))
+
+
+def top_level_arguments(text: str) -> list[str]:
+    """Split on the commas outside brackets, so a default such as `f(a, b)` stays whole."""
+    arguments = [""]
+    depth = 0
+    for char in text:
+        depth += (char in "([{") - (char in ")]}")
+        if char == "," and depth == 0:
+            arguments.append("")
+        else:
+            arguments[-1] += char
+    return [argument.strip() for argument in arguments if argument.strip()]
+
+
+@dataclass(frozen=True)
+class Definition:
+    """A function, method or constructor in the code; `owner` is the class it belongs to."""
+
+    signature: Signature
+    owner: str | None
+    where: str
+
+
+class PythonDefinitions:
+    """The module-level functions, classes and their methods of Python sources, by name."""
+
+    def __init__(self, sources: dict[str, str]) -> None:
+        self.by_name: dict[str, list[Definition]] = {}
+        self.classes: dict[str, ast.ClassDef] = {}
+        trees = {path: ast.parse(source, filename=path) for path, source in sources.items()}
+        for tree in trees.values():
+            self.classes |= {
+                node.name: node for node in tree.body if isinstance(node, ast.ClassDef)
+            }
+        for path, tree in trees.items():
+            for node in tree.body:
+                self._add(path, node)
+
+    def _add(self, path: str, node: ast.stmt, owner: str | None = None) -> None:
+        if isinstance(node, ast.ClassDef):
+            self._record(path, node, node.name, self.constructor_parameters(node))
+            for member in node.body:
+                self._add(path, member, owner=node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self._record(path, node, owner, function_parameters(node, is_method=owner is not None))
+
+    def _record(
+        self,
+        path: str,
+        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+        owner: str | None,
+        parameters: list[Parameter],
+    ) -> None:
+        definition = Definition(
+            Signature(node.name, tuple(parameters)), owner, f"{path}:{node.lineno}"
+        )
+        self.by_name.setdefault(node.name, []).append(definition)
+
+    def constructor_parameters(self, node: ast.ClassDef) -> list[Parameter]:
+        """Parameters of the class's own `__init__`, or its dataclass fields after its bases'."""
+        for member in node.body:
+            if isinstance(member, ast.FunctionDef) and member.name == "__init__":
+                return function_parameters(member, is_method=True)
+        parameters = {
+            parameter.name: parameter
+            for base in base_names(node)
+            if base in self.classes and self.classes[base] is not node
+            for parameter in self.constructor_parameters(self.classes[base])
+        }
+        parameters |= {parameter.name: parameter for parameter in class_fields(node)}
+        return list(parameters.values())
+
+    def lineage(self, class_name: str) -> set[str]:
+        """The class and every base of it that the sources define."""
+        found: set[str] = set()
+        pending = [class_name]
+        while pending:
+            name = pending.pop()
+            if name in self.classes and name not in found:
+                found.add(name)
+                pending.extend(base_names(self.classes[name]))
+        return found
+
+    def problem(self, written: Signature) -> str | None:
+        """Why no definition of its name matches a written signature, or None if one does."""
+        qualifier, _, name = written.name.rpartition(".")
+        owners = self.lineage(qualifier.rpartition(".")[2])
+        candidates = [
+            definition
+            for definition in self.by_name.get(name, [])
+            if not owners or definition.owner in owners
+        ]
+        if not candidates:
+            return (
+                f"signature `{written}`: no definition of {written.name} in src/shiro_mlops/ or "
+                "lab/; correct the name, or drop the signature with the code that was removed"
+            )
+        problems = {
+            definition: signature_problem(written, definition.signature)
+            for definition in candidates
+        }
+        if None in problems.values():
+            return None
+        nearest = min(
+            candidates,
+            key=lambda definition: len({*written.names} ^ {*definition.signature.names}),
+        )
+        return (
+            f"signature of {written.name} {problems[nearest]}; {nearest.where} has "
+            f"`{nearest.signature}` (write `...` for parameters left out on purpose)"
+        )
+
+
+def function_parameters(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, is_method: bool
+) -> list[Parameter]:
+    """Parameters in order, `*` included, without `self` or `cls`."""
+    arguments = node.args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(arguments.defaults))
+    defaults += arguments.defaults
+    parameters = [code_parameter(*pair) for pair in zip(positional, defaults, strict=True)]
+    is_static = any(
+        isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
+        for decorator in node.decorator_list
+    )
+    if is_method and not is_static:
+        parameters = parameters[1:]
+    if arguments.vararg is not None:
+        parameters.append(Parameter(f"*{arguments.vararg.arg}"))
+    elif arguments.kwonlyargs:
+        parameters.append(Parameter(KEYWORD_ONLY))
+    keyword_only = zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True)
+    parameters += [code_parameter(*pair) for pair in keyword_only]
+    if arguments.kwarg is not None:
+        parameters.append(Parameter(f"**{arguments.kwarg.arg}"))
+    return parameters
+
+
+def code_parameter(argument: ast.arg, default: ast.expr | None) -> Parameter:
+    return Parameter(argument.arg, None if default is None else ast.unparse(default))
+
+
+def class_fields(node: ast.ClassDef) -> list[Parameter]:
+    return [
+        Parameter(member.target.id, None if member.value is None else ast.unparse(member.value))
+        for member in node.body
+        if isinstance(member, ast.AnnAssign)
+        and isinstance(member.target, ast.Name)
+        and "ClassVar" not in ast.unparse(member.annotation)
+    ]
+
+
+def base_names(node: ast.ClassDef) -> list[str]:
+    """The last name of each base class, without its type arguments."""
+    return [ast.unparse(base).partition("[")[0].rpartition(".")[2] for base in node.bases]
+
+
+def signature_problem(written: Signature, actual: Signature) -> str | None:
+    """How a written signature differs from the code's, or None if it matches."""
+    if not names_match(written.names, actual.names):
+        return parameter_problem(written, actual)
+    defaults = {parameter.name: parameter.default for parameter in actual.parameters}
+    stale = [
+        parameter.name
+        for parameter in written.parameters
+        if parameter.default is not None
+        and default_differs(parameter.default, defaults[parameter.name])
+    ]
+    return f"gives {', '.join(stale)} a default the code does not have" if stale else None
+
+
+def names_match(written: list[str], actual: list[str]) -> bool:
+    """Compare names in order; `...` in `written` matches any run of names."""
+    if not written:
+        return not actual
+    if written[0] in OMITTED_PARAMETERS:
+        return any(names_match(written[1:], actual[start:]) for start in range(len(actual) + 1))
+    return actual[:1] == written[:1] and names_match(written[1:], actual[1:])
+
+
+def parameter_problem(written: Signature, actual: Signature) -> str:
+    unchecked = {KEYWORD_ONLY, *OMITTED_PARAMETERS}
+    names = [name for name in written.names if name not in unchecked]
+    actual_names = [name for name in actual.names if name not in unchecked]
+    missing = [name for name in actual_names if name not in names]
+    unknown = [name for name in names if name not in actual_names]
+    problems = []
+    if missing and not written.omits_parameters:
+        problems.append(f"missing {', '.join(missing)}")
+    if unknown:
+        problems.append(f"unknown {', '.join(unknown)}")
+    if problems:
+        return f"has drifted: {'; '.join(problems)}"
+    in_order = [name for name in actual_names if name in names] == names
+    return "misplaces `*`" if in_order else "has parameters out of order"
+
+
+def default_differs(written: str, actual: str | None) -> bool:
+    """Whether two defaults differ for certain; a name, a call or `...` is never evaluated."""
+    if actual is None:
+        return True
+    try:
+        pair = ast.literal_eval(written), ast.literal_eval(actual)
+    except (ValueError, SyntaxError):
+        return False
+    return Ellipsis not in pair and pair[0] != pair[1]
+
+
 def check_comment_kinds(revisions: GitRange) -> list[Violation]:
     return [
         violation
@@ -2337,6 +2658,7 @@ CHECKS: dict[str, RepoCheck | RangeCheck] = {
     "debt-markers": RepoCheck(check_debt_markers),
     "ticket-refs": RepoCheck(check_ticket_refs),
     "comment-refs": RepoCheck(check_comment_refs),
+    "doc-signatures": RepoCheck(check_doc_signatures),
     "comment-kinds": RangeCheck(check_comment_kinds),
     "lab-data-access": RepoCheck(check_lab_data_access),
     "lab-artifact-writes": RepoCheck(check_lab_artifact_writes),

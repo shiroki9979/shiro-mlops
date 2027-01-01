@@ -7,12 +7,16 @@ non-whitespace text around a URL stored inside backticks, so the link no longer 
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
 from tracker_links import (
     FOOTER,
+    add_blockers,
     deleted_branch_links,
+    gh_api,
     main,
     named_blockers,
     repo_slug,
@@ -157,20 +161,53 @@ def test_the_repository_is_read_from_the_origin_url(remote: str) -> None:
 
 
 class FakeGitHub:
-    """Answers `gh api` calls from canned pages and records every write."""
+    """Answers `gh api` calls from canned pages and issues, and records every write."""
 
-    def __init__(self, *, stored: str | None = None, pages: dict[str, list[Any]] | None = None):
+    def __init__(
+        self,
+        *,
+        stored: str | None = None,
+        pages: dict[str, list[Any]] | None = None,
+        issues: list[dict[str, Any]] | None = None,
+    ):
         self.stored = stored
         self.pages = pages or {}
+        self.issues = {f"repos/acme/widgets/issues/{i['number']}": i for i in issues or []}
         self.writes: list[tuple[str, str, str, str]] = []
+        self.others: dict[str, Any] = {}
+        self.failing: set[tuple[str, str] | tuple[str, str, int]] = set()
         self.rewrite = lambda text: text
 
-    def __call__(self, method: str, path: str, field: str | None = None, text: str = "") -> Any:
+    def __call__(
+        self,
+        method: str,
+        path: str,
+        field: str | None = None,
+        text: str = "",
+        others: dict[str, Any] | None = None,
+    ) -> Any:
+        issue_id = (others or {}).get("issue_id", 0)
+        if self.failing & {(method, path), (method, path, issue_id)}:
+            raise SystemExit(f"gh api {method} {path} failed: HTTP 502")
         if method != "GET":
-            assert field is not None
+            self.others = others or {}
+            if field is None:
+                [(field, value)] = self.others.items()
+                self.writes.append((method, path, field, str(value)))
+                return {}
             self.writes.append((method, path, field, text))
             self.stored = self.rewrite(text)
-            return {"id": 77, "number": 7, "body": self.stored, "description": self.stored}
+            if path in self.issues:
+                self.issues[path]["body"] = self.stored
+            return {
+                "id": 77,
+                "number": 7,
+                "html_url": f"{ISSUE}/7",
+                "body": self.stored,
+                "description": self.stored,
+            }
+        if path in self.issues:
+            return self.issues[path]
         route, _, query = path.partition("?")
         if route in self.pages:
             page = int(query.rpartition("page=")[2])
@@ -625,3 +662,321 @@ def test_prepare_prints_the_spaced_text_for_writes_the_script_does_not_make(
     assert main(["prepare", str(draft)], api=FakeGitHub()) == 0
 
     assert capsys.readouterr().out == f"[命名留言]({ISSUE}/590) {LONG_SENTENCE}\n"
+
+
+def test_gh_api_sends_text_from_a_file_and_types_the_other_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    gh_api("POST", "p", "body", "text", {"title": "@T", "milestone": 7, "labels": ["a", "b"]})
+
+    [command] = calls
+    assert command[:6] == ["gh", "api", "-X", "POST", "p", "-F"]
+    assert command[6].startswith("body=@")
+    assert command[7:] == [
+        *("-f", "title=@T"),
+        *("-F", "milestone=7"),
+        *("-f", "labels[]=a"),
+        *("-f", "labels[]=b"),
+    ]
+
+
+def creation_pages() -> dict[str, list[Any]]:
+    return scan_pages(
+        labels=[[{"name": "enhancement"}, {"name": "ops-acceptance"}]],
+        milestones=[
+            [
+                {"number": 1, "title": "M1: 基礎"},
+                {"number": 7, "title": "M12: 雲端擷取"},
+                {"number": 8, "title": "M13: 候選一"},
+                {"number": 9, "title": "M13: 候選二"},
+            ]
+        ],
+    )
+
+
+@pytest.mark.usefixtures("local_session")
+@pytest.mark.parametrize(
+    ("milestone", "number"), [("M12", 7), ("M1", 1), ("M12: 雲端擷取", 7), ("8", 8)]
+)
+def test_create_opens_the_issue_and_prints_its_number(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], milestone: str, number: int
+) -> None:
+    draft = tmp_path / "body.md"
+    draft.write_text(f"[命名留言]({ISSUE}/590){LONG_SENTENCE}\n", encoding="utf-8")
+    github = FakeGitHub(pages=creation_pages())
+    options = ("--label", "Enhancement", "--label", "ops-acceptance", "--milestone", milestone)
+
+    assert run(github, "create", "--title", "標題", *options, str(draft)) == 0
+
+    assert github.writes == [
+        (
+            "POST",
+            "repos/acme/widgets/issues",
+            "body",
+            f"[命名留言]({ISSUE}/590) {LONG_SENTENCE}\n",
+        )
+    ]
+    assert github.others == {
+        "title": "標題",
+        "labels": ["Enhancement", "ops-acceptance"],
+        "milestone": number,
+    }
+    assert f"created #7: {ISSUE}/7\n" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("local_session")
+@pytest.mark.parametrize(
+    ("options", "body", "problem"),
+    [
+        (("--milestone", "M99"), "本文。", "no open milestone matches 'M99'"),
+        (("--milestone", "M13"), "本文。", "2 open milestones match 'M13'"),
+        (("--label", "enhancment"), "本文。", "no such label: enhancment"),
+        ((), f"[候選 3]({padded_to(196)})", "150 bytes"),
+    ],
+    ids=["unknown-milestone", "ambiguous-milestone", "unknown-label", "long-url"],
+)
+def test_create_refuses_before_opening_anything(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    options: tuple[str, ...],
+    body: str,
+    problem: str,
+) -> None:
+    draft = tmp_path / "body.md"
+    draft.write_text(body, encoding="utf-8")
+    github = FakeGitHub(pages=creation_pages())
+
+    assert run(github, "create", "--title", "標題", *options, str(draft)) == 1
+
+    assert github.writes == []
+    assert problem in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("cloud_session")
+def test_create_in_a_cloud_session_needs_the_footer_to_be_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    draft = tmp_path / "body.md"
+    draft.write_text("維護者親手寫的本文。\n", encoding="utf-8")
+    github = FakeGitHub(pages=creation_pages())
+
+    assert run(github, "create", "--title", "標題", str(draft)) == 1
+    assert github.writes == []
+    assert "--accept-footer" in capsys.readouterr().err
+
+    assert run(github, "create", "--title", "標題", "--accept-footer", str(draft)) == 0
+    assert len(github.writes) == 1
+
+
+@pytest.mark.usefixtures("local_session")
+def test_create_prints_the_number_when_github_stored_a_wrapped_link(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    draft = tmp_path / "body.md"
+    draft.write_text(f"[a]({ISSUE}/1)\n", encoding="utf-8")
+    github = FakeGitHub(pages=creation_pages())
+    github.rewrite = lambda text: text.replace(f"({ISSUE}/1)", f"(`` {ISSUE}/1 ``)")
+
+    assert run(github, "create", "--title", "標題", str(draft)) == 1
+
+    captured = capsys.readouterr()
+    assert f"created #7: {ISSUE}/7" in captured.out
+    assert "1 wrapped link(s)" in captured.err
+
+
+@pytest.mark.usefixtures("local_session")
+def test_create_prints_the_number_when_reading_back_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    draft = tmp_path / "body.md"
+    draft.write_text("本文。\n", encoding="utf-8")
+    github = FakeGitHub(pages=creation_pages())
+    github.failing = {("GET", "repos/acme/widgets/issues/7")}
+
+    with pytest.raises(SystemExit, match="HTTP 502"):
+        run(github, "create", "--title", "標題", str(draft))
+
+    assert f"created #7: {ISSUE}/7" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("Blocked by: #1, #2\n\n本文。", "Blocked by: #1, #2, #5, #6\n\n本文。"),
+        ("Blocked by:\n\n本文。", "Blocked by: #5, #6\n\n本文。"),
+        (
+            "## Blocked by\n\n- #1（先完成）\n- #2\n\n---\n_footer_",
+            "## Blocked by\n\n- #1（先完成）\n- #2\n- #5\n- #6\n\n---\n_footer_",
+        ),
+        (
+            f"## Blocked by\n\n- [一]({ISSUE}/1)\n\n後記。\n\n## 範圍\n\n- 甲\n",
+            f"## Blocked by\n\n- [一]({ISSUE}/1)\n- [[營運驗收] 五]({ISSUE}/5)\n- #6\n\n"
+            "後記。\n\n## 範圍\n\n- 甲\n",
+        ),
+        (
+            "## Blocked by\n\n* #1\n  * 說明\n\n  第二段\n\n後記。\n",
+            "## Blocked by\n\n* #1\n  * 說明\n\n  第二段\n* #5\n* #6\n\n後記。\n",
+        ),
+        (
+            "## Blocked by\n無，可立即開始\n",
+            f"## Blocked by\n\n- [[營運驗收] 五]({ISSUE}/5)\n- #6\n\n無，可立即開始\n",
+        ),
+    ],
+    ids=["line", "empty-line", "references", "links", "nested", "no-list"],
+)
+def test_blockers_are_added_in_the_form_the_body_uses(body: str, expected: str) -> None:
+    blockers = [ticket(5, title="[營運驗收] 五"), ticket(6, title="還原 #428 的修正")]
+
+    added = add_blockers(body, blockers, "acme/widgets")
+
+    assert added == expected
+    assert (named_blockers(added, "acme/widgets") or set()) >= {5, 6}
+
+
+DEPENDENCIES = "repos/acme/widgets/issues/595/dependencies/blocked_by"
+
+
+def blocking_github(body: str | None, native: tuple[int, ...] = ()) -> FakeGitHub:
+    return FakeGitHub(
+        pages={DEPENDENCIES: [[{"number": number, "state": "open"} for number in native]]},
+        issues=[
+            ticket(595, body=body),
+            ticket(593, id=9593, title="匯入"),
+            ticket(594, id=9594, title="排程"),
+            ticket(590, id=9590, title="部署", state="closed"),
+            ticket(644, id=9644, title="一個 PR", pull_request={}),
+        ],
+    )
+
+
+@pytest.mark.usefixtures("local_session")
+def test_block_sets_the_dependency_and_lists_it_in_the_body(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = blocking_github("## Blocked by\n\n- #593\n", native=(593,))
+
+    assert run(github, "block", "595", "--by", "593", "594") == 0
+
+    assert github.writes == [
+        ("POST", DEPENDENCIES, "issue_id", "9594"),
+        ("PATCH", "repos/acme/widgets/issues/595", "body", "## Blocked by\n\n- #593\n- #594\n"),
+    ]
+    out = capsys.readouterr().out
+    assert "native dependencies: set #594; already set #593\n" in out
+    assert "Blocked by in the body: added #594; already added #593\n" in out
+
+
+@pytest.mark.usefixtures("local_session")
+def test_block_repeated_changes_nothing() -> None:
+    github = blocking_github("Blocked by: #593, #594", native=(593, 594))
+
+    assert run(github, "block", "595", "--by", "593", "594", "594") == 0
+
+    assert github.writes == []
+
+
+@pytest.mark.usefixtures("cloud_session")
+def test_block_leaves_a_body_that_does_not_list_blockers_alone(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = blocking_github("等 #593 合併。")
+
+    assert run(github, "block", "595", "--by", "593") == 0
+
+    assert github.writes == [("POST", DEPENDENCIES, "issue_id", "9593")]
+    assert "the body has no Blocked by" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("local_session")
+def test_block_points_out_text_that_says_nothing_blocks(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = blocking_github("## Blocked by\n\n- 無，可立即開始\n")
+
+    assert run(github, "block", "595", "--by", "593") == 0
+
+    assert github.issues["repos/acme/widgets/issues/595"]["body"] == (
+        f"## Blocked by\n\n- 無，可立即開始\n- [匯入]({ISSUE}/593)\n"
+    )
+    assert "still says '- 無，可立即開始'" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("local_session")
+@pytest.mark.parametrize(
+    ("blocker", "body", "problem"),
+    [
+        ("590", "Blocked by: #1", "#590 is closed"),
+        ("595", "Blocked by: #1", "#595 cannot block itself"),
+        ("644", "Blocked by: #1", "#644 is a pull request"),
+        ("594", f"[a](`` {ISSUE}/1 ``)\n\nBlocked by: #1", "1 wrapped link(s)"),
+    ],
+    ids=["closed", "itself", "pull-request", "wrapped-body"],
+)
+def test_block_refuses_before_writing_anything(
+    capsys: pytest.CaptureFixture[str], blocker: str, body: str, problem: str
+) -> None:
+    github = blocking_github(body)
+
+    assert run(github, "block", "595", "--by", "593", blocker) == 1
+
+    assert github.writes == []
+    assert problem in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("cloud_session")
+def test_block_in_a_cloud_session_needs_the_footer_to_be_accepted(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = blocking_github("Blocked by: #593", native=(593,))
+
+    assert run(github, "block", "595", "--by", "594") == 1
+    assert github.writes == []
+    assert "--accept-footer" in capsys.readouterr().err
+
+    assert run(github, "block", "595", "--by", "594", "--accept-footer") == 0
+    assert len(github.writes) == 2
+
+
+@pytest.mark.usefixtures("local_session")
+@pytest.mark.parametrize(
+    ("failing", "native"),
+    [
+        (("POST", DEPENDENCIES, 9594), "set #593; NOT set #594"),
+        (("PATCH", "repos/acme/widgets/issues/595"), "set #593, #594"),
+    ],
+    ids=["dependency", "body"],
+)
+def test_block_says_what_was_done_when_a_write_fails(
+    capsys: pytest.CaptureFixture[str], failing: Any, native: str
+) -> None:
+    github = blocking_github("Blocked by: #1")
+    github.failing = {failing}
+
+    assert run(github, "block", "595", "--by", "593", "594") == 1
+
+    captured = capsys.readouterr()
+    assert "HTTP 502" in captured.err
+    assert f"native dependencies: {native}\n" in captured.out
+    assert "Blocked by in the body: NOT added #593, #594\n" in captured.out
+
+
+@pytest.mark.usefixtures("local_session")
+def test_block_fails_when_github_stored_a_wrapped_link(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    github = blocking_github("## Blocked by\n")
+    github.rewrite = lambda text: text.replace(f"({ISSUE}/593)", f"(`` {ISSUE}/593 ``)")
+
+    assert run(github, "block", "595", "--by", "593") == 1
+
+    captured = capsys.readouterr()
+    assert "1 wrapped link(s)" in captured.err
+    assert "Blocked by in the body: added #593\n" in captured.out

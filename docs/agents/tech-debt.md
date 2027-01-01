@@ -1,7 +1,7 @@
 # Tech Debt
 
 > - Created: 2026-11-16
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 
 How this repo records, triages, and pays down tech debt. The registry is the GitHub issue tracker (see [issue-tracker.md](issue-tracker.md)); there is no separate Markdown list to drift out of date.
 
@@ -51,5 +51,5 @@ Priority comes from the **Trigger**, not from a separate priority label: debt is
 
 ## Paying debt down
 
-- Before changing an area, search open `tech-debt` issues for it (`gh issue list --label tech-debt --state open`). If its trigger has fired, pay it in the same PR when the change stays small; otherwise open a dedicated PR.
+- Before opening a PR, and again when reviewing one, run `uv run python scripts/tech_debt_for_changes.py`: it lists the open `tech-debt` issues that name a file the branch changes, each with its Trigger section. A listed issue has not necessarily fired: judge its trigger against the change. If it has fired, pay it in the same PR when the change stays small; otherwise open a dedicated PR.
 - Close the issue with `Closes #<n>` in the PR that pays it, and in that PR remove every `(#<n>)` marker in code and update the ADR that linked it.
