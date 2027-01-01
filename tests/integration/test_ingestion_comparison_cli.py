@@ -199,6 +199,19 @@ def test_an_unreachable_database_is_named_without_its_password(
     assert "s3cr3t" not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("check", [["tables"], ["parallel", *PERIOD]], ids=["tables", "parallel"])
+def test_a_database_that_fails_midway_is_reported_by_its_kind_alone(
+    check: list[str], sides: list[str], candidate: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _change(candidate, "DROP TABLE schema_migration")
+
+    assert cli.main([*check, *sides]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == "Cannot compare the databases: OperationalError\n"
+    assert "PASSED" not in captured.out
+
+
 @pytest.mark.parametrize(
     "arguments",
     [

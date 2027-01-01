@@ -65,6 +65,9 @@ def _check(baseline: Engine, candidate: Engine, options: argparse.Namespace) -> 
     except SchemaMigrationMismatchError as error:
         print(error, file=sys.stderr)
         return 1
+    except SQLAlchemyError as error:
+        print(f"Cannot compare the databases: {type(error).__name__}", file=sys.stderr)
+        return 1
     print("PASSED" if passed else "FAILED")
     return 0 if passed else 1
 
