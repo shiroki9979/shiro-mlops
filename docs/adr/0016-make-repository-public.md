@@ -1,7 +1,7 @@
 # ADR-0016：儲存庫改為公開，不升級付費方案
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-11-27
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md)、[GitHub Rulesets](../reference/github-rulesets.md)、[GitHub 儲存庫設定](../reference/github-repository-settings.md)、[Terraform state 與部署權責](../reference/terraform-state-and-deployment.md)
@@ -54,7 +54,7 @@
   - repository variables 的值在 log 中不會被遮蔽，必須當作公開資訊處理，包括角色 ARN、state bucket 名稱，以及其中的 AWS 帳號 ID。
 - **workflow 必須假設會有 fork PR**：
   - 不得以 `pull_request_target` 或 `workflow_run` 執行未信任的程式碼。
-  - fork PR 拿不到 secrets，也拿不到 `id-token: write`，因此 plan 角色的 `sub` 雖然是 `repo:shiroki9979/shiro-mlops:pull_request`，只有本儲存庫分支開的 PR 能 assume。
+  - fork PR 拿不到 secrets，也拿不到 `id-token: write`，因此 plan 角色的 `sub` 雖然是 `repo:shiroki9979@92085403/shiro-mlops@1343924879:pull_request`，只有本儲存庫分支開的 PR 能 assume。
 
 ### Rationale & Alternatives Considered
 
