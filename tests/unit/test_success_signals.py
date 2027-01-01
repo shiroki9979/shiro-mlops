@@ -4,6 +4,7 @@ import logging
 import threading
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from botocore.awsrequest import AWSResponse
@@ -149,7 +150,7 @@ def test_the_request_is_signed_with_the_data_layer_key_in_the_configured_region(
 
     [request] = sent
     headers = {name: str(value) for name, value in request.headers.items()}
-    assert request.url.startswith("https://monitoring.us-west-2.amazonaws.com")
+    assert urlsplit(request.url)[:2] == ("https", "monitoring.us-west-2.amazonaws.com")
     assert "Credential=AKIADATALAYER/" in str(headers)
     assert "AKIAFORECASTVIEW" not in str(headers) and "forecast-view-token" not in str(headers)
     assert _warnings(caplog) == []
