@@ -303,12 +303,12 @@ def test_a_database_lost_midway_is_recorded_by_its_kind_alone_and_still_raised(
     "earlier", [EARLIER_FAILURE, EARLIER_COMPLETION], ids=["failed", "completed"]
 )
 @pytest.mark.parametrize(
-    "options",
-    [["--rebuild"], ["--rebuild", "--confirm-rebuild"], ["--priority", "nonsense"]],
+    ("options", "exit_code"),
+    [(["--rebuild"], 1), (["--rebuild", "--confirm-rebuild"], 1), (["--priority", "nonsense"], 2)],
     ids=["not confirmed", "refused", "usage error"],
 )
 def test_a_command_that_imports_nothing_leaves_the_record_alone(
-    sqlite_engine: Engine, tmp_path: Path, options: list[str], earlier: LastImport
+    sqlite_engine: Engine, tmp_path: Path, options: list[str], exit_code: int, earlier: LastImport
 ) -> None:
     """The empty directory holds nothing to rebuild from."""
     keep_last_import(sqlite_engine, earlier)
@@ -320,7 +320,7 @@ def test_a_command_that_imports_nothing_leaves_the_record_alone(
     except SystemExit as exit_info:
         code = exit_info.code
 
-    assert code == (2 if "--priority" in options else 1)
+    assert code == exit_code
     assert read_last_import(sqlite_engine) == earlier
 
 

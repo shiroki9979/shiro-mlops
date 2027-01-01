@@ -251,8 +251,9 @@ def read_last_import(engine: Engine) -> LastImport | None:
     )
 
 
-def described(error: Exception) -> str:
-    """What failed an import, in words; a database error by its kind alone: it can quote values."""
+def failure_reason(error: Exception) -> str:
+    """What may be kept and shown of what failed an import: a database error's kind alone, as its
+    text can quote the values and the connection it was given."""
     return type(error).__name__ if isinstance(error, SQLAlchemyError) else str(error)
 
 

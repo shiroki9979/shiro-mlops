@@ -30,7 +30,7 @@ from shiro_mlops.raw_import.status import (
     ImportState,
     LastImport,
     SourceImportRecord,
-    described,
+    failure_reason,
     keep_last_import,
     read_import_records,
 )
@@ -193,7 +193,7 @@ def import_at_run_start(
             )
         except (_NoObjectSourceError, SQLAlchemyError) as error:
             logger.warning("The import could not run: %s", type(error).__name__)
-            return ImportAttempt(AttemptOutcome.FAILED, error=described(error))
+            return ImportAttempt(AttemptOutcome.FAILED, error=failure_reason(error))
         return _completed(report)
 
     attempts = [attempt()]

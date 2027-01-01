@@ -146,6 +146,27 @@ def test_a_source_that_recovers_between_attempts_counts_as_verified(
     assert read_last_import(sqlite_engine) == LastImport(AttemptOutcome.COMPLETED, NOW, None)
 
 
+def test_only_the_last_attempt_is_kept(
+    sqlite_engine: Engine, objects: FakeObjects, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first attempt completes with a source unreachable; the second loses the database."""
+    _import(sqlite_engine, objects)
+    objects.failing_listings.add(OBSERVATIONS)
+    refuse_rows(monkeypatch, _another(objects, REGIONS))
+    objects.failing_listings.add(REGIONS)
+    waiting = Waiting(then=lambda count: objects.failing_listings.clear())
+
+    with connection_lost_at_an_error(sqlite_engine):
+        imported = _import(sqlite_engine, objects, waiting)
+
+    assert [attempt.outcome for attempt in imported.attempts] == [
+        AttemptOutcome.COMPLETED,
+        AttemptOutcome.FAILED,
+    ]
+    last = read_last_import(sqlite_engine)
+    assert last is not None and last.outcome is AttemptOutcome.FAILED
+
+
 def test_an_inconsistent_source_is_not_tried_again(
     sqlite_engine: Engine, objects: FakeObjects
 ) -> None:

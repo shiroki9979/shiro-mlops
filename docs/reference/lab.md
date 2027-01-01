@@ -31,7 +31,7 @@
 | `raw_cwa_forecast_release` | 以 NULL 表示 |
 | `raw_taipower_regional_supply_demand_snapshot` | 保留 |
 
-其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、匯入帳本、匯入狀態與推算記號、`legacy_cwa_weather`、`worktree_update` 等平台紀錄表）在凍結檔中存在但為空。
+其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、匯入帳本、匯入狀態、最近一次匯入的結局與推算記號、`legacy_cwa_weather`、`worktree_update` 等平台紀錄表）在凍結檔中存在但為空。
 
 **清單**（`FreezeManifest`，`read_freeze_manifest(path)` 讀取）：
 

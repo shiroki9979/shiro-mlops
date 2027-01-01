@@ -25,7 +25,7 @@ from shiro_mlops.raw_import.s3 import object_source_from_settings
 from shiro_mlops.raw_import.status import (
     AttemptOutcome,
     LastImport,
-    described,
+    failure_reason,
     keep_last_import,
 )
 from shiro_mlops.raw_responses.sources import load_sources
@@ -57,33 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Nothing was emptied. Add --confirm-rebuild to empty these tables and import.")
             return 1
     try:
-        report = import_raw_responses(
-            engine,
-            object_source_from_settings(
-                settings, directory=options.mirror_dir, offline=options.offline
-            ),
-            locations=settings.cwa_locations,
-            priority=options.priority,
-            full_comparison=options.full_comparison,
-            reparse=options.reparse,
-            rebuild=options.rebuild,
-            look_back=timedelta(hours=options.look_back_hours),
-            time_limit=(
-                None
-                if options.time_limit_seconds is None
-                else timedelta(seconds=options.time_limit_seconds)
-            ),
-        )
-        if report.lock_acquired:
-            keep_last_import(engine, LastImport(AttemptOutcome.COMPLETED, taiwan_now(), None))
-    except MissingDataLayerKeyError as error:
-        print(error, file=sys.stderr)
-        _keep_failure(engine, error)
-        return 1
-    except SQLAlchemyError as error:
-        _keep_failure(engine, error)
-        raise
-    except RebuildRefusedError as error:
+        report = _import_and_keep_outcome(engine, options)
+    except (MissingDataLayerKeyError, RebuildRefusedError) as error:
         print(error, file=sys.stderr)
         return 1
     finally:
@@ -92,8 +67,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0 if report.all_verified else 1
 
 
-def _keep_failure(engine: Engine, error: Exception) -> None:
-    keep_last_import(engine, LastImport(AttemptOutcome.FAILED, taiwan_now(), described(error)))
+def _import_and_keep_outcome(engine: Engine, options: argparse.Namespace) -> ImportReport:
+    """Import once and keep how it ended; one that never ran, refused or without the lock, is not."""
+    try:
+        report = _import(engine, options)
+    except (MissingDataLayerKeyError, SQLAlchemyError) as error:
+        failed = LastImport(AttemptOutcome.FAILED, taiwan_now(), failure_reason(error))
+        keep_last_import(engine, failed)
+        raise
+    if report.lock_acquired:
+        keep_last_import(engine, LastImport(AttemptOutcome.COMPLETED, taiwan_now(), None))
+    return report
+
+
+def _import(engine: Engine, options: argparse.Namespace) -> ImportReport:
+    return import_raw_responses(
+        engine,
+        object_source_from_settings(
+            settings, directory=options.mirror_dir, offline=options.offline
+        ),
+        locations=settings.cwa_locations,
+        priority=options.priority,
+        full_comparison=options.full_comparison,
+        reparse=options.reparse,
+        rebuild=options.rebuild,
+        look_back=timedelta(hours=options.look_back_hours),
+        time_limit=(
+            None
+            if options.time_limit_seconds is None
+            else timedelta(seconds=options.time_limit_seconds)
+        ),
+    )
 
 
 def _holds_part_of_the_password(url: URL) -> bool:
