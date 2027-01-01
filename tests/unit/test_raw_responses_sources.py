@@ -94,9 +94,43 @@ def test_waits_add_up_to_the_agreed_offsets_from_the_first_attempt() -> None:
         assert source.max_attempts == 4
 
 
+def test_each_source_says_after_how_long_without_a_success_to_notify() -> None:
+    assert {id_: source.notify_after_minutes for id_, source in load_sources().items()} == {
+        "taipower_supply_demand": 60,
+        "taipower_regional_supply_demand": 60,
+        "taipower_unit_generation": 60,
+        "cwa_observation": 180,
+        "cwa_forecast_f_d0047_089": 180,
+        "cwa_forecast_f_d0047_091": 180,
+    }
+
+
+@pytest.mark.parametrize("minutes", [5, 1440])
+def test_a_notification_threshold_may_be_five_minutes_to_one_day(
+    tmp_path: Path, minutes: int
+) -> None:
+    sources = load_sources(_write_list(tmp_path, _with_source_change(notify_after_minutes=minutes)))
+
+    assert sources["taipower_supply_demand"].notify_after_minutes == minutes
+
+
+@pytest.mark.parametrize("minutes", [0, -5, 7, 61, 1445, 60.0, "60", True, None])
+def test_an_invalid_notification_threshold_fails_to_load(tmp_path: Path, minutes: Any) -> None:
+    with pytest.raises(SourceListError, match="notify_after_minutes"):
+        load_sources(_write_list(tmp_path, _with_source_change(notify_after_minutes=minutes)))
+
+
 @pytest.mark.parametrize(
     "missing",
-    ["id", "url", "format", "cron_minute", "retry_wait_seconds", "download_timeout_seconds"],
+    [
+        "id",
+        "url",
+        "format",
+        "cron_minute",
+        "retry_wait_seconds",
+        "download_timeout_seconds",
+        "notify_after_minutes",
+    ],
 )
 def test_a_source_missing_a_field_fails_to_load(tmp_path: Path, missing: str) -> None:
     document = _shipped_document()

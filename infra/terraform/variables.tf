@@ -20,8 +20,16 @@ variable "github_repo" {
   type = string
   # SYNC(infra/terraform/bootstrap/variables.tf): the site deploy role here and the plan and
   # apply roles there must trust the same repository.
-  default     = "shiroki9979/shiro-mlops"
-  description = "GitHub repository name (org/repo) for OIDC trust"
+  #
+  # This repository's tokens carry both IDs in sub, and the roles compare sub as a whole string:
+  # shortened to owner/repo, the value would make AWS refuse every AssumeRoleWithWebIdentity call.
+  default     = "shiroki9979@92085403/shiro-mlops@1343924879"
+  description = <<-EOT
+    The part of the GitHub OIDC token's sub claim after "repo:" and before the event or ref, here
+    <owner>@<owner ID>/<repo>@<repo ID>. To look it up, run
+    `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` and drop the leading "repo:" from
+    sub_claim_prefix. Change this default rather than overriding it: CI passes no value.
+  EOT
 }
 
 variable "budget_alert_email" {

@@ -18,12 +18,17 @@ OLD = "a" * 40
 NEW = "b" * 40
 
 
-def _update(from_commit: str, to_commit: str, outcome: UpdateOutcome) -> WorktreeUpdate:
+def _update(
+    from_commit: str,
+    to_commit: str,
+    outcome: UpdateOutcome,
+    method: UpdateMethod | None = UpdateMethod.FULL,
+) -> WorktreeUpdate:
     return WorktreeUpdate(
         from_commit=from_commit,
         to_commit=to_commit,
         target_commit=to_commit,
-        method=UpdateMethod.FULL,
+        method=method,
         outcome=outcome,
         forced=False,
         detail="",
@@ -48,6 +53,35 @@ def test_latest_commit_is_the_commit_after_the_newest_record(sqlite_engine: Engi
 
     assert store.latest() == second
     assert store.latest_commit() == NEW
+
+
+FAILED = _update(OLD, NEW, UpdateOutcome.FAILED)
+REPAIRED = _update(NEW, NEW, UpdateOutcome.SUCCEEDED)
+SERVING_ONLY = _update(NEW, NEW, UpdateOutcome.SUCCEEDED, UpdateMethod.SERVING_ONLY)
+UP_TO_DATE = _update(NEW, NEW, UpdateOutcome.UP_TO_DATE, method=None)
+ABORTED = _update(NEW, NEW, UpdateOutcome.ABORTED)
+
+
+@pytest.mark.parametrize(
+    ("records", "unresolved"),
+    [
+        pytest.param([], False, id="no_record"),
+        pytest.param([REPAIRED, UP_TO_DATE], False, id="never_failed"),
+        pytest.param([REPAIRED, FAILED], True, id="failed_after_a_full_update"),
+        pytest.param([FAILED, UP_TO_DATE], True, id="up_to_date_does_not_resolve"),
+        pytest.param([FAILED, ABORTED], True, id="aborted_does_not_resolve"),
+        pytest.param([FAILED, SERVING_ONLY], True, id="serving_only_does_not_resolve"),
+        pytest.param([FAILED, REPAIRED, SERVING_ONLY], False, id="full_success_resolves"),
+    ],
+)
+def test_failure_stays_unresolved_until_a_full_update_succeeds(
+    sqlite_engine: Engine, records: list[WorktreeUpdate], unresolved: bool
+) -> None:
+    store = WorktreeUpdateStore(sqlite_engine)
+    for record in records:
+        store.append(record)
+
+    assert store.has_unresolved_failure() is unresolved
 
 
 @pytest.mark.parametrize(

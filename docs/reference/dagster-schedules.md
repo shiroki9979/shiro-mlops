@@ -57,7 +57,7 @@
 - **共用入口**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start`；Dagster 這一側的包裝是 `pipelines/run_start_import.py` 的 `import_before_reading`。各操作不直接呼叫匯入函式。凍結資料的指令不在 Dagster 裡執行，直接呼叫 `import_at_run_start`（[`lab/` 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy)）。
 - **重試**：讀的來源有任何一個連不到時，依序等待 10、20、40 秒再匯入，第一次之後最多三次；重試中恢復即視為已驗證。交付包評估在重試與 metadata 裡，除了任務讀的來源也計入交付包宣告的輸入；能不能進閘門只看候選與對手宣告的輸入。讀不出宣告的交付包以任務讀的來源計，由可服務檢查記錄原因。不一致、拿不到鎖與匯入無法執行都不重試。剩下的期限不夠下一次等待時不再等。
 - **每日全量比對**：任一來源沒有全量比對的紀錄，或最近一次早於 run 的 as_of 所在的台灣日期時，這次匯入列出全部物件。因此每天第一個非發布的匯入會做，不綁定某一種操作。當天已做過而沒有通過時，只有操作讀的來源會讓下一次匯入再做，因為它在通過之前都擋著這個操作；操作不讀的來源等到隔天。判斷在取得匯入鎖之後才做，同時啟動的 run 只有第一個會做。發布有期限，從不要求。
-- **未驗證的四種原因**：各操作對它們的反應相同，在 metadata、log 與訊息裡分開標示。前兩種就是該來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)），只影響讀它的操作；後兩種表示這次匯入沒有判定完每個來源，還沒判定的來源持久化的狀態不變，操作讀的來源一律視為未驗證。只看狀態分不出這種情形，所以已發布預報的 `import_state` 與監控報告另以結局（`outcome`、`import_outcome`）標明這次匯入有沒有做完（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)）。
+- **未驗證的四種原因**：各操作對它們的反應相同，在 metadata、log 與訊息裡分開標示。前兩種就是該來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)），只影響讀它的操作；後兩種表示這次匯入沒有判定完每個來源，還沒判定的來源持久化的狀態不變，操作讀的來源一律視為未驗證。只看狀態分不出這種情形，所以已發布預報的 `import_state` 與監控報告另以結局（`outcome`、`import_outcome`）標明這次匯入有沒有做完（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)）；最近一次的結局也存進資料庫，由檢視器與 smoke check 顯示（[§3.15](data-contracts.md#315-最近一次匯入的結局-raw_import_last_outcome)）。
 
   | 標示 | 情形 |
   | :--- | :--- |
@@ -67,8 +67,28 @@
   | `import_failed` | 匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯。資料庫隨後仍可用時，操作照上表反應；仍不可用時 run 以錯誤結束 |
 
 - **run metadata**：`raw_import_result`（`verified`，或讀的來源中未驗證者與原因）、`raw_import_attempt_count`、`raw_import_attempts`（逐次的結局、是否列出全部物件、未驗證的來源與狀態）、`raw_import_sources`（六個來源各自的狀態、最後驗證時刻、最後錯誤的種類與無法解析的數量）。run 以 `Failure` 結束時也帶。
+- **成功訊號**：六個來源都已驗證的每一次匯入向 CloudWatch 送一個訊號，條件見[成功訊號](#成功訊號)。
 - **不匯入的 run**：預報實績彙整（第 7 項）、預報檢視匯出（第 8 項）、reconciler、平台模型清理與所有 REST 請求（`/predict`、`/ready` 等）。
 - **不繞過資料庫**：操作與服務請求都不直接讀 S3，由 `tests/unit/test_raw_response_access_boundary.py` 檢查。
+
+## 成功訊號
+
+主機在匯入與備份成功時各送一個 CloudWatch 資料點，訊號中斷太久時由雲端的 alarm 通知（[Terraform state 與部署權責](terraform-state-and-deployment.md#地端停擺的通知)）。唯一的入口是 `shiro_mlops.core.success_signals` 的 `send_success_signal`。
+
+| | 匯入 | 備份 |
+| :--- | :--- | :--- |
+| metric（namespace `ShiroMlops/OnPrem`，值 1，沒有 dimension） | `ImportSucceeded` | `BackupSucceeded` |
+| 送出的時機 | 符合下列全部條件的每一次匯入，在放開匯入鎖之後 | `on_prem_backup_job` 的每一次成功 run，在備份完成之後 |
+| 條件 | 物件來源是 S3；目標是這個 stack 設定的資料庫；匯入結束時六個來源都已驗證 | 設定了 `BACKUP_S3_BUCKET`，每一步都成功 |
+
+- **開關**：`SUCCESS_SIGNALS_ENABLED`，預設 `false`，只有主機開啟；另一個 stack 的訊號會蓋掉主機停擺的事實。關閉時不建立 CloudWatch client，不送，也不記警告。Compose 只把它傳給 Dagster 容器。
+- **不分由誰發起**：排程、手動執行、匯入的指令與凍結資料觸發的匯入，以及 `make backup`，條件相同。
+- **不送的匯入**：任何一個來源連不到或不一致、因期限中止、未取得鎖、以本機目錄為正本、`--offline`，以及以 `--database` 指定其他資料庫。資料庫以主機、port、名稱與連線參數比對，不看帳號與 driver；同一個資料庫寫成另一個位址時視為不同，不送。以環境變數（例如 `-e TIMESCALE_DB=…`）改用其他資料庫時，它就成了這個 stack 設定的資料庫，匯入會照送；演練要同時帶 `-e SUCCESS_SIGNALS_ENABLED=false`。判斷只在 `shiro_mlops.raw_import.success_report`，各操作不各自判斷。
+- **送不出去只記一則警告**：連不到、被拒絕、逾時、缺 `DATA_AWS_*` 的 key、無法建立執行緒都一樣，匯入與備份的結果與 run 的狀態不變。警告只含缺少的變數名稱、AWS 的錯誤代碼或例外的型別。
+- **時間上限**：一次送出最多等 10 秒，只嘗試一次；匯入設有期限時，也不超過剩下的期限，所以不會拖過發布的 5 分鐘。時限到了仍未完成的請求留在背景，之後仍可能送達。
+- **憑證與區域**：資料層使用者的 `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` 與 `AWS_DEFAULT_REGION`，不使用上傳預報檢視的 key，也不退回 boto3 的預設憑證鏈。
+
+---
 
 ## 資產、job 與排程
 
@@ -194,16 +214,19 @@
     - 空資料庫啟動後，台電即時快照排程須先累積區域快照，且 `hourly_actual_load_job` 產出的有效逐時觀測達訓練最低累積；之後由操作人員依序 materialize CWA 觀測資產、CWA 預報資產與訓練工作；完成前 `/ready` 回傳 HTTP 503。
     - 不新增一次性 bootstrap sensor，也不等待每日訓練排程自然觸發。
     - 操作人員以 `python -m shiro_mlops.pipelines.smoke_check`（`make smoke-check`）在 Dagster 容器內檢查擷取模式（`ingestion mode`）、排程註冊與啟用狀態（期望哪些擷取排程由[擷取模式](#擷取模式)決定，任務排程的期望 cron 由任務設定推導）、各任務訓練與監控 job 的 selection 邊界，以及每個任務的累積進度（`{task_id} load accumulation`）、新鮮度（`{task_id} load freshness`）、冷啟動階段（`{task_id} model`）與兩個任務排程下一次 tick 的結果、期望狀態是否生效（`{task_id} desired state`，見第 11 項）、API 是否服務最新一筆生效紀錄的模型（`{task_id} serving model`，見第 11 項），並檢查 `issued_forecast_schedule`（第 6 項）的註冊、啟用狀態、期望 cron 與下一次 tick 的結果（例如尚無現役模型時的略過原因）；此檢查唯讀，只評估排程函式，不啟動 run。發布排程未註冊或 cron 不符為 `FAIL`；已註冊但未開啟為 `WAIT`，因冷啟動期間有現役模型後才開啟。另檢查 `forecast_track_record_schedule`（第 7 項）的註冊、啟用狀態與期望 cron；未註冊、cron 不符或未開啟皆為 `FAIL`，比照擷取排程而非發布排程，因彙整不依賴模型，冷啟動時就與擷取排程一起開啟。`forecast_view_export_schedule`（第 8 項）、`platform_model_cleanup_schedule`（第 13 項）與 `on_prem_backup_schedule`（第 14 項）比照預報實績排程：未註冊、cron 不符或未開啟皆為 `FAIL`。`{task_id} model` 回報第 1 項的冷啟動階段，訊息為階段名稱加上階段原因：「服務中」為 `PASS`；「現役模型不在存放區」為 `FAIL`（不需 `--require-ready` 即讓結束碼為 `1`）；其餘五個階段都是正常的等待，為 `WAIT`，所以 `make host-update` 不因任務還沒有勝出者而記為失敗。沒有 `[training]` 的任務（只服務釘選模型）沒有累積門檻、冷啟動階段與訓練 job，只檢查新鮮度、監控 job 的 selection 邊界與監控排程的 tick。讀不到 TimescaleDB 時，該任務的累積、新鮮度、冷啟動階段與各 tick 皆為 `FAIL`；只讀不到平台紀錄或存放區時，這幾行之中只有冷啟動階段那一行為 `FAIL`，訊息附讀取失敗的原因（`desired state` 等同樣讀平台紀錄的檢查另依各自的規則回報）；兩者都不中斷其餘檢查。另有一行共用檢查 `raw_taipower_load source constraint`，回報負載表 `source` 是否已與全新資料庫一樣為 `NOT NULL`：已是 `NOT NULL` 為 `PASS`；仍可為 `NULL` 且還有 `source IS NULL` 舊列為 `WAIT`，表示升級途中尚未依[移除 d015046 時期舊負載資料列](../how-to/remove-legacy-d015046-load-rows.md)清除；仍可為 `NULL` 但已無舊列為 `FAIL`，表示舊列已刪卻漏了補上約束，訊息附上要執行的 `ALTER TABLE`；讀不到 TimescaleDB 時也為 `FAIL`，不中斷其餘檢查。各來源的匯入狀態也是共用檢查，見下一項。最後一行共用檢查 `on-prem backup` 回報最近一次成功的備份（第 14 項）。`--require-ready` 讓任一 `WAIT` 也回傳結束碼 `1`；`--task <task_id>` 保留擷取模式、匯入狀態、擷取、發布、預報實績與匯出排程檢查、`source` 約束檢查與備份檢查，任務相關檢查只涵蓋該任務，未知任務為用法錯誤（結束碼 `2`）並列出已部署任務。操作步驟見 [冷啟動恢復指南](../how-to/recover-training-after-load-cold-start.md)。`make smoke-check` 在容器內的檢查之前，先在主機上執行主要 checkout 的主機端檢查（[資料契約 §3.5](data-contracts.md#35-工作樹更新紀錄-worktree_update)），任一邊有 `FAIL` 即回傳非零。
-    - **smoke check 的匯入狀態**：讀資料庫裡各來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)），不觸發匯入，也不連 S3。已啟用時每個來源一行 `import {source_id}`，訊息含狀態、最後驗證時刻、最後錯誤的種類與時刻、無法解析的物件數；不判定「太久沒有驗證」。
+    - **smoke check 的匯入狀態**：讀資料庫裡各來源的匯入狀態（[資料契約 §3.12](data-contracts.md#312-匯入狀態-raw_import_status)），不觸發匯入，也不連 S3。已啟用時先有一行 `last import`，回報最近一次匯入的結局（[資料契約 §3.15](data-contracts.md#315-最近一次匯入的結局-raw_import_last_outcome)）；接著每個來源一行 `import {source_id}`，訊息含狀態、最後驗證時刻、最後錯誤的種類與時刻、無法解析的物件數。不判定「太久沒有匯入」或「太久沒有驗證」，也不檢查 key 是否設定：剛改完設定就執行時，`last import` 仍是上一次匯入的結局與時刻。
 
       | 情形 | 檢查行 | 結果 |
       | :--- | :--- | :--- |
       | 未啟用匯入 | 只有一行 `import states`，訊息以 `not enabled` 開頭 | `PASS` |
+      | 最近一次匯入有做完 | `last import`：`completed`，附結束時刻 | `PASS` |
+      | 最近一次匯入無法執行 | `last import`：`failed`，附結束時刻與原因，並說明各來源的狀態可能是先前的匯入留下的 | `WAIT` |
+      | 已啟用，還沒有匯入紀錄 | `last import`：`no import recorded` | `WAIT` |
       | 已驗證 | `import {source_id}`：`verified` | `PASS` |
       | 連不到 | `import {source_id}`：`unreachable` | `WAIT` |
       | 不一致 | `import {source_id}`：`inconsistent` | `WAIT` |
       | 尚未匯入 | `import {source_id}`：`never imported` | `WAIT` |
-      | 讀不到狀態 | 只有一行 `import states`，附讀取失敗的原因 | `FAIL`，不中斷其餘檢查 |
+      | 讀不到狀態或最近一次匯入 | 只有一行 `import states`，附讀取失敗的原因 | `FAIL`，不中斷其餘檢查 |
 
 11. **reconciler（`serving_reconciler` sensor，`pipelines/serving_reconciler.py`）**：
     - **觸發**：sensor，`minimum_interval_seconds = 30`，預設開啟（`DefaultSensorStatus.RUNNING`），需要 `time_series_repo`。不啟動 run：每次 tick 對每個已部署的 ML 任務（依 `task_id` 排序）重讀 `serving/<task_id>.toml`，以 `ModelVersions.reconcile` 核對，驗證通過而且目標還不是現役模型時直接寫一筆生效紀錄（規則與拒絕理由的代碼見 [ML 任務設定 §9](ml-tasks.md#9-期望狀態與核對tasksserving_statepytasksreconcilerpy)）。
@@ -231,5 +254,6 @@
       2. 上傳每日的 dump；當月（台灣時間）還沒有每月的 dump 時，把同一份再上傳一次。
       3. 上傳 bucket 還沒有的模型、交付包與凍結資料。
     - **成功與失敗**：這個 job 的一次成功 run 就是一次成功的備份。任何一步失敗，run 就失敗；dump 沒有存好時不上傳檔案。沒有自動重試，下一次執行會重新匯出，並補上缺少的檔案。
+    - **成功訊號**：每一次成功的備份送一個訊號（[成功訊號](#成功訊號)），送不出去不影響 run。
     - **沒有設定或缺 key**：`BACKUP_S3_BUCKET` 為空時手動執行的 run 成功但不備份，也不帶標籤 `shiro_mlops/backup_bucket`；有備份的 run 以這個標籤記下 bucket 名稱。設定了 bucket 卻缺 `DATA_AWS_ACCESS_KEY_ID` 或 `DATA_AWS_SECRET_ACCESS_KEY` 時 run 失敗並指出缺哪一個，不改用上傳預報檢視的 key 或 boto3 的預設憑證鏈。
     - **smoke check 的 `on-prem backup`**：依 Dagster 的執行紀錄判定，不連 AWS。沒有設定 bucket 為 `PASS`，訊息為 `not configured`；最近一次成功備份（標籤為目前的 bucket）的 run 在 48 小時內開始為 `PASS`；超過 48 小時或從未成功為 `FAIL`。

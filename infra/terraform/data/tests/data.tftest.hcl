@@ -4,7 +4,8 @@
 # fetcher's zip from src/. What the layer may contain beyond these assertions (its resource
 # inventory, prevent_destroy, no data source reading the key parameter) is checked by
 # tests/unit/test_terraform_data_layer.py, since a Terraform test cannot list a configuration's
-# resources or read lifecycle settings.
+# resources or read lifecycle settings. infra/terraform/data/tests/notifications.tftest.hcl covers
+# infra/terraform/data/notifications.tf and infra/terraform/data/onprem_notifications.tf.
 mock_provider "aws" {
   override_during = plan
 
@@ -283,7 +284,7 @@ run "fetch_log_group_keeps_30_days_under_the_denied_prefix" {
   }
 }
 
-run "fetch_role_only_writes_objects_reads_the_key_and_writes_its_logs" {
+run "fetch_role_only_writes_objects_reads_the_key_reports_successes_and_writes_its_logs" {
   command = plan
 
   assert {
@@ -324,13 +325,24 @@ run "fetch_role_only_writes_objects_reads_the_key_and_writes_its_logs" {
         Resource = "arn:aws:ssm:ap-northeast-1:111122223333:parameter/shiro-mlops/data/cwa-api-key"
       },
       {
+        Sid      = "ReportFetchSuccess"
+        Effect   = "Allow"
+        Action   = "cloudwatch:PutMetricData"
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "cloudwatch:namespace" = "ShiroMlops/CloudFetch"
+          }
+        }
+      },
+      {
         Sid      = "WriteOwnLogs"
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = "arn:aws:logs:ap-northeast-1:111122223333:log-group:/aws/lambda/shiro-mlops-data-fetch:*"
       },
     ]
-    error_message = "The fetch role may only put raw-response objects, get the CWA key parameter and write streams of its own log group."
+    error_message = "The fetch role may only put raw-response objects, get the CWA key parameter, send metrics to the cloud fetch's namespace and write streams of its own log group."
   }
 }
 

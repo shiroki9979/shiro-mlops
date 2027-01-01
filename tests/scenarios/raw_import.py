@@ -37,10 +37,14 @@ from shiro_mlops.raw_import.ledger import ImportLedger, ImportOutcome, LedgerEnt
 from shiro_mlops.raw_import.lock import Deadline, import_lock
 from shiro_mlops.raw_import.object_sources import StoredObject
 from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
     ImportErrorKind,
     ImportState,
+    LastImport,
     SourceImportRecord,
+    keep_last_import,
     read_import_records,
+    read_last_import,
 )
 from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.raw_import_objects import (
@@ -466,6 +470,10 @@ def the_full_comparison_is_decided_from_the_records(engine: Engine) -> None:
 
 
 _KEPT_ROWS = {
+    "raw_import_last_outcome": (
+        "INSERT INTO raw_import_last_outcome (id, outcome, ended_at, error) "
+        "VALUES (1, 'failed', '2026-12-20 01:10:00+00:00', 'kept')"
+    ),
     "raw_taipower_load": (
         "INSERT INTO raw_taipower_load (time, subject, load_mw, source, created_at) VALUES "
         "('2026-12-20 01:00:00+00:00', 'rebuild-check', 30000.0, 'kept', '2026-12-20 01:30:00+00:00')"
@@ -998,6 +1006,38 @@ def every_raw_table_is_emptied_or_kept_on_purpose(engine: Engine) -> None:
     assert not set(INGESTION_TABLES) & RAW_TABLES_A_REBUILD_KEEPS
 
 
+def the_last_import_is_replaced_and_reads_back_as_kept(engine: Engine) -> None:
+    """Each end falls on one Taiwan day and another UTC day, so a lost offset would show."""
+    ensure_timescale_hypertables(engine)
+    assert read_last_import(engine) is None
+    failed = LastImport(
+        AttemptOutcome.FAILED, datetime(2026, 12, 21, 0, 5, 7, 123456), "OperationalError"
+    )
+    completed = LastImport(AttemptOutcome.COMPLETED, datetime(2026, 12, 22, 7, 59), None)
+
+    for last in (failed, completed, failed):
+        keep_last_import(engine, last)
+        assert read_last_import(engine) == last
+
+    assert len(stored_rows(engine, "raw_import_last_outcome")) == 1
+
+
+def a_database_without_the_last_import_gains_it_and_keeps_its_rows(engine: Engine) -> None:
+    database = _empty(engine)
+    database.run(objects_holding(one_object_of_every_source()))
+    before = database.everything()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE raw_import_last_outcome")
+
+    ensure_timescale_hypertables(engine)
+
+    assert read_last_import(engine) is None
+    last = LastImport(AttemptOutcome.COMPLETED, NOW, None)
+    keep_last_import(engine, last)
+    assert read_last_import(engine) == last
+    assert database.everything() == before
+
+
 SCENARIOS: dict[str, Callable[[Engine], None]] = {
     scenario.__name__: scenario
     for scenario in (
@@ -1041,5 +1081,7 @@ SCENARIOS: dict[str, Callable[[Engine], None]] = {
         an_unknown_priority_source_changes_nothing,
         objects_of_a_source_are_committed_in_fetch_order,
         every_raw_table_is_emptied_or_kept_on_purpose,
+        the_last_import_is_replaced_and_reads_back_as_kept,
+        a_database_without_the_last_import_gains_it_and_keeps_its_rows,
     )
 }

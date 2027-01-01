@@ -1,4 +1,4 @@
-.PHONY: help install dev test lint format clean compose-up compose-down host-update smoke-check backup frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
+.PHONY: help install dev test timescaledb-test lint format clean compose-up compose-down host-update smoke-check backup frontend-smoke frontend-smoke-ci backend-smoke-ci cloud-smoke infra-check dagster mlflow api frontend frontend-test frontend-build frontend-bundle-check published-compat-check branch-flow-check tracker-links-check compare-reports rc-start rc-stop rc-status rc-attach
 
 FRONTEND_SMOKE_IMAGE ?= shiro-frontend-smoke
 FRONTEND_SMOKE_PORT ?= 8080
@@ -7,6 +7,7 @@ RC_ARGS ?=
 RC_STOP_TIMEOUT ?= 10
 # 同一台機器上的所有 worktree 共用這把鎖，第二個 make test 會等第一個跑完。
 TEST_LOCK ?= $(or $(TMPDIR),/tmp)/shiro-mlops-make-test.lock
+TEST_WORKERS ?= auto
 
 # 正式環境只由主要 checkout（data/ 所在處）啟停與更新；開發在 git worktree 的連結工作樹（ADR-0020 §2.8）。
 # 連結工作樹的 git dir 不等於共用的 git dir。compose 的 container_name 固定，在連結工作樹執行會換掉正式環境的容器。
@@ -28,7 +29,8 @@ help:
 	@echo "  make compare-reports BASE=<commit> Run the gate scenarios with the code and task configs of <commit> and of the working tree, and list every report value that differs (ARGS=\"--every-hour | --only <scenario>\")"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
-	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core"
+	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core (TEST_WORKERS=logical for every logical core); the summary lists failures, errors and skip reasons"
+	@echo "  make timescaledb-test Run the TimescaleDB tests make test skips, in a throwaway container (needs Docker; ARGS=\"-k <expression>\")"
 	@echo "  make lint          Check code style and lint with ruff"
 	@echo "  make format        Format code with ruff"
 	@echo "  make compose-up    Rebuild images from current source and start full local stack"
@@ -40,7 +42,7 @@ help:
 	@echo "  make frontend-smoke-ci Build the frontend image and run the CI Nginx smoke (FRONTEND_SMOKE_PORT=$(FRONTEND_SMOKE_PORT))"
 	@echo "  make backend-smoke-ci Build the backend images, start the API and MLflow, and run the CI backend smoke"
 	@echo "  make cloud-smoke   Verify the deployed Forecast View URL (ARGS=\"--base-url <forecast_view_url>\")"
-	@echo "  make infra-check   Test CloudFront Functions and the interim Cloudflare Worker, then check formatting and validity and run Terraform tests offline for all three Terraform layers, then check the fetcher zip's entries"
+	@echo "  make infra-check   Test CloudFront Functions and the interim Cloudflare Worker, then check formatting and validity and run Terraform tests offline for all three Terraform layers, then check the two Lambda zips' entries"
 	@echo "  make rc-start      Start Claude Remote Control in a detached tmux session (no-op if running; RC_ARGS=\"...\")"
 	@echo "  make rc-stop       Stop Claude Remote Control: Ctrl-C first, kill after RC_STOP_TIMEOUT=$(RC_STOP_TIMEOUT)s (no-op if stopped)"
 	@echo "  make rc-status     Show whether the Remote Control tmux session ($(RC_SESSION)) is running"
@@ -48,19 +50,21 @@ help:
 	@echo "  make clean         Clean temporary files and caches"
 
 install:
-	uv sync --all-extras
+	uv sync --all-packages --all-extras
 
 dev:
 	uv run uvicorn shiro_mlops.service.api:app --reload --host 0.0.0.0 --port 8000
 
+# 先 cd 再執行 pnpm，不用 --dir：corepack 只從目前目錄往上找 package.json 的 packageManager，
+# 在根目錄找不到就改用自己的預設版本，pnpm 會因版本不符而停止。
 frontend:
-	pnpm --dir frontend run dev
+	cd frontend && pnpm run dev
 
 frontend-test:
-	pnpm --dir frontend run test
+	cd frontend && pnpm run test
 
 frontend-build:
-	pnpm --dir frontend run build
+	cd frontend && pnpm run build
 
 frontend-bundle-check:
 	node scripts/check_forecast_view_bundle.mjs
@@ -83,11 +87,16 @@ dagster:
 mlflow:
 	uv run mlflow server --backend-store-uri sqlite:///mlflow.db --default-artifact-root ./mlruns --port 5001
 
-# -n auto 依實體核心數開 worker，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
+# worker 數預設 auto，依實體核心數，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
+# CI 的機器不與別人共用，以 TEST_WORKERS=logical 用滿邏輯核心。
 # 每個 worker 的數學函式庫只開一條執行緒，由 tests/conftest.py 設定。
+# -q 也會縮短斷言失敗的差異，verbosity_assertions=1 保留與 -v 相同的內容；寫進 pyproject.toml 會讓 -vv 失效。
 test:
 	uv run --no-project python scripts/run_exclusive.py "$(TEST_LOCK)" -- \
-		uv run pytest tests/ -v -n auto --dist worksteal
+		uv run pytest tests/ -q -o verbosity_assertions=1 -n "$(TEST_WORKERS)" --dist worksteal
+
+timescaledb-test:
+	scripts/run_timescaledb_tests.sh $(ARGS)
 
 lint:
 	uv run ruff check .

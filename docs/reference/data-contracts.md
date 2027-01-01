@@ -254,7 +254,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 
 ### 3.5 工作樹更新紀錄 `worktree_update`
 
-主機更新指令（`make host-update`，`shiro_mlops.deployment.host_update`）每次在主要 checkout 執行都寫一列；最新一列的 `to_commit` 是「主機目前在哪個 commit」的權威來源（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。在連結工作樹執行時指令拒絕執行，不寫任何列。操作步驟見 [如何更新地端主機的部署](../how-to/update-host-deployment.md)。
+主機更新指令（`make host-update`，`shiro_mlops.deployment.host_update`）每次在主要 checkout 執行都寫一列，被拒絕的執行除外；最新一列的 `to_commit` 是「主機目前在哪個 commit」的權威來源（[ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)）。在連結工作樹執行，或另一次更新還在執行時，指令拒絕執行，不套用 schema、不寫任何列；結束碼分別為 `2` 與 `3`。同一時間只有一次更新，以 git 目錄裡的 `shiro-host-update.lock` 上的 `flock` 保證，process 結束時鎖隨之釋放，檔案留著。操作步驟見 [如何更新地端主機的部署](../how-to/update-host-deployment.md)。
 
 - **資料表**：一般資料表，非 hypertable，由遷移 `0007_create_worktree_update` 建立（§3.4）。
   - `id`（TimescaleDB 為 `BIGINT GENERATED ALWAYS AS IDENTITY`，SQLite 為 `INTEGER`，NOT NULL）：寫入順序。
@@ -262,13 +262,14 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
   - `from_commit` (VARCHAR(64), NOT NULL)：執行前的 HEAD。
   - `to_commit` (VARCHAR(64), NOT NULL)：執行結束時的 HEAD，不論結果；中止時等於 `from_commit`。
   - `target_commit` (VARCHAR(64))：這次要移到的 commit，預設為 `origin/main` 的最新 commit，`--to` 指定時為該 commit；還沒解析出目標就中止時為 `NULL`。
-  - `method` (VARCHAR(16))：`serving_only`（變更全部在 `serving/` 底下，不停服務）或 `full`（停 API 與 Dagster、移動、重建並啟動、smoke check）；還沒選定做法就結束時為 `NULL`。
-  - `outcome` (VARCHAR(32), NOT NULL)：`succeeded`、`up_to_date`（已在目標，什麼都沒動）、`aborted`（工作樹沒有移動，原因在 `detail`）、`failed`（工作樹已移動，但重建、啟動或 smoke check 失敗；不自動退回）。資料庫不設 CHECK 約束，讀回時以 `UpdateOutcome` 驗證。
+  - `method` (VARCHAR(16))：`serving_only`（變更全部在 `serving/` 底下，不停服務）或 `full`（停 API 與 Dagster、移動、重建並啟動、smoke check；已在目標時不移動）；有未解決的失敗時一律為 `full`；還沒選定做法就結束時為 `NULL`。
+  - `outcome` (VARCHAR(32), NOT NULL)：`succeeded`、`up_to_date`（已在目標且沒有未解決的失敗，什麼都沒動）、`aborted`（工作樹沒有移動，原因在 `detail`）、`failed`（工作樹在目標 commit，但重建、啟動或 smoke check 失敗；不自動退回）。資料庫不設 CHECK 約束，讀回時以 `UpdateOutcome` 驗證。
   - `forced` (BOOLEAN, NOT NULL)：是否以 `--force` 略過等待 run 與避開快照擷取。
-  - `detail` (TEXT, NOT NULL)：中止或失敗的原因；`failed` 附上退回用的 `--to <from_commit>`。成功時為空字串。
+  - `detail` (TEXT, NOT NULL)：中止或失敗的原因；`failed` 附上退回用的 `--to <from_commit>`；執行前已有未解決的失敗時，`from_commit` 本身也沒有通過，改為指向最新一筆 `succeeded` 的 `to_commit`。成功時為空字串。
   - **Constraint**: `PRIMARY KEY (id)`。
 - **只能新增**：TimescaleDB 以 statement 層級的 trigger 拒絕 `UPDATE`、`DELETE` 與 `TRUNCATE`（函式 `reject_append_only_change`），SQLite 以 trigger 拒絕 `UPDATE` 與 `DELETE`，錯誤訊息為 `worktree_update is append-only`。永久保留。
-- **讀取**：`shiro_mlops.data.worktree_update_store.WorktreeUpdateStore`。`append` 寫一列；`latest()` 回傳 `id` 最大的一列，沒有任何列時為 `None`；`latest_commit()` 回傳該列的 `to_commit`。平台出處的 commit 取自 `latest_commit()`，不取映像建置時注入的 revision。
+- **未解決的失敗**：一列 `failed` 之後，還沒有 `method` 為 `full` 的 `succeeded`。`up_to_date`、`aborted` 與 `serving_only` 的列沒有重啟並檢查服務，不算解決。這段期間 Dagster 拒絕連線視為沒有執行中的 run；其他查詢失敗，或沒有未解決的失敗時拒絕連線，都記為 `aborted`。
+- **讀取**：`shiro_mlops.data.worktree_update_store.WorktreeUpdateStore`。`append` 寫一列；`latest()` 回傳 `id` 最大的一列，沒有任何列時為 `None`；`latest_commit()` 回傳該列的 `to_commit`；`has_unresolved_failure()` 回傳是否有未解決的失敗。平台出處的 commit 取自 `latest_commit()`，不取映像建置時注入的 revision。
 - **smoke check 的主機端檢查**：`make smoke-check` 先在主機上執行 `shiro_mlops.deployment.host_check`，再在 Dagster 容器內執行既有的 smoke check，任一邊有 `FAIL` 即回傳非零。主機端檢查一律看 repo 的主要 checkout，只回報、不修正：
 
 | 檢查 | `FAIL` | `WARNING` |
@@ -370,7 +371,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
   - `submitted_at` (TIMESTAMPTZ, NOT NULL)：交付時刻。
   - **Constraint**: `PRIMARY KEY (id)`；索引 `(model_sha256, id)`。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `model_handoff is append-only`。全部保留：`delete` 只刪成品，紀錄留著。
-- **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
+- **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, *, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
 - **寫入者**：只有 `python -m shiro_mlops.handoff submit`。
 
 ### 3.11 匯入帳本 `raw_import_object`
@@ -411,13 +412,13 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | 不一致 `inconsistent` | 因期限中止而沒有處理完（包括還沒輪到、連清單都沒列的來源）、有物件寫不進資料庫或鏡像（§9.2）、同一個 key 的 ETag 或大小與帳本不同，或最近一次全量比對沒有通過或不曾完成 | `time_limit`、`write_failed`、`object_changed`、`full_comparison_not_passed` |
 
 - **還沒有紀錄**：來源沒有列時代表從未完成過一次匯入。`read_import_records` 對來源清單上的每個來源各回傳一筆 `SourceImportRecord`，沒有列時 `status` 為 `None`，不代填任何狀態。對外輸出的狀態一律取自 `SourceImportRecord.state`，沒有列時為 `never_imported`：監控報告、`GET /data/status`、run metadata 與 `issued_forecast.import_state` 用同一種寫法。
-- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。單一來源的物件寫不進去不算 `failed`：它是該來源的 `inconsistent`，其餘來源照常處理。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`issued_forecast.import_state` 與監控報告另記它。
+- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表；最近一次的結局另存在 `raw_import_last_outcome`（§3.15）。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。單一來源的物件寫不進去不算 `failed`：它是該來源的 `inconsistent`，其餘來源照常處理。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`raw_import_last_outcome`、`issued_forecast.import_state` 與監控報告另記它。
 - **匯入水位**：`SourceImportRecord.watermark` 是帳本裡該來源最晚的抓取時刻，讀取時由帳本算出，不另存；帳本沒有該來源時為 `None`。
 - **不影響狀態的情形**：無法解析的物件在帳本裡有著落，不擋驗證。全量比對發現帳本有、清單沒有的 key 時，只列在回報裡。
 
 ### 3.13 擷取資料表
 
-重建（§9.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§3 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生，列在 `RAW_TABLES_A_REBUILD_KEEPS`）、推算記號 `hourly_load_import_marker`、`issued_forecast`、平台紀錄表與 `schema_migration`。新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
+重建（§9.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§3 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生）、最近一次匯入的結局 `raw_import_last_outcome`（§3.15）、推算記號 `hourly_load_import_marker`、`issued_forecast`、平台紀錄表與 `schema_migration`。重建不動的 `raw_*` 表列在 `RAW_TABLES_A_REBUILD_KEEPS`；新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
 
 ### 3.14 推算記號 `hourly_load_import_marker`
 
@@ -432,11 +433,27 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 - **重建不清空它**：重建後的匯入時刻必定晚於清空前的（§3.11），全部歷史因此重算一次。
 - 凍結資料不含這張表的列。
 
+### 3.15 最近一次匯入的結局 `raw_import_last_outcome`
+
+這個資料庫最近一次匯入怎麼結束，至多一列。匯入無法執行時，逐來源的匯入狀態（§3.12）停在先前的匯入，要靠這一列才看得出來。營運資料檢視器與 smoke check 讀它；寫入與讀取經 `shiro_mlops.raw_import.status` 的 `keep_last_import` 與 `read_last_import`。
+
+- **資料表**：一般資料表，非 hypertable，由基線 DDL 建立。
+  - `id` (SMALLINT, NOT NULL)：恆為 1，資料庫以 CHECK 約束。
+  - `outcome` (VARCHAR(16), NOT NULL)：`completed` 或 `failed`（§3.12 的匯入結局）；資料庫以 CHECK 約束。有來源未驗證，但每個來源都判定過，仍是 `completed`。
+  - `ended_at` (TIMESTAMPTZ, NOT NULL)：這次匯入結束的時刻。
+  - `error` (TEXT)：失敗的原因，`failed` 時必有，`completed` 時為 `NULL`，資料庫以 CHECK 約束。缺 key 時指出變數名稱，資料庫錯誤只記例外型別；不含金鑰、資料庫密碼、SQL 與寫入的值。
+  - **Constraint**: `PRIMARY KEY (id)`。
+- **哪些匯入會寫**：五種操作、凍結資料的指令與手動指令（§9.6），寫進該次匯入的目標資料庫，覆寫前一次。run 開頭的匯入有重試時只記最後一次嘗試。手動指令在匯入未啟用時也寫；檢視器與 smoke check 在未啟用時不讀它。
+- **不寫的情形**：拿不到匯入鎖（另一個匯入正在執行，會留下自己的結局）、拒絕重建、沒有確認重建、用法錯誤，以及缺 key 與資料庫錯誤以外的例外（run 或指令直接以該例外結束）。原有的列不變。
+- **寫不進去時**只記一則警告，匯入的結局與各操作的反應不變。資料庫連不上時因此可能留著舊的一列。表還不存在時也寫不進去：缺 key 的匯入在建立 schema 之前就失敗，所以對尚未初始化的資料庫執行手動指令時，失敗不會留下紀錄。
+- **沒有列**代表還沒有記過任何匯入。
+- **重建不清空它**：它記的是匯入本身，由原始回應重建不出來。凍結資料不含這張表的列。
+
 ---
 
 ## 4. 訓練特徵的時間正確性
 
-專案不使用特徵庫（[ADR-0022](../adr/0022-compute-features-on-read-without-a-feature-store.md)）：特徵在讀取資料時由任務類型依配方計算，不另外保存。本節是這些計算共同遵守的規則；特徵種類與參數見 [ML 任務設定 §6.3](ml-tasks.md#63-三份清單)。
+專案不使用特徵庫（[ADR-0023](../adr/0023-compute-features-on-read-without-a-feature-store.md)）：特徵在讀取資料時由任務類型依配方計算，不另外保存。本節是這些計算共同遵守的規則；特徵種類與參數見 [ML 任務設定 §6.3](ml-tasks.md#63-三份清單)。
 
 - **時間正確性**：訓練資料由 runner 以明確 `as_of` 讀取 `as_of` 以前的目標序列，時間窗由已累積的目標列推導，任務設定訓練窗上限（`training.policies.max_training_hours`）時只讀該窗內的列；serving 只讀負載起點往前 `lookback_hours`（[ML 任務設定 §3](ml-tasks.md#3-runnertasksrunnerpy)）的歷史，禁止無界歷史掃描。lag 依時間戳取前 `L` 小時的負載，rolling 只統計前 `W` 小時內已有的觀測；缺漏小時不得由相鄰資料列冒充。lag / rolling 缺值不得以未來用電負載（`bfill`）填補，warm-up 列使用非洩漏哨兵值 `0.0`。
 - **訓練氣象缺口**：氣溫與相對濕度只能由較早觀測 forward-fill 最多兩小時；補值後仍缺少任一必要氣象欄位的 load row 必須移除。禁止 `bfill` 與固定氣象常數。
@@ -574,17 +591,18 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | `has_slot` | 布林 | 物件是否帶 slot（§7.3） |
 | `requires_cwa_api_key` | 布林 | 是否以查詢參數 `Authorization` 送出氣象署金鑰；為真時 `url` 必須在 `https://opendata.cwa.gov.tw/` 且不帶查詢字串 |
 | `redirect_host` | 字串或 `null` | 只用於氣象署 file API：第一個請求回 302 後，只跟隨到這個 HTTPS 主機，且不帶金鑰；其他來源為 `null`，不跟隨轉址 |
+| `notify_after_minutes` | 正整數 | 雲端抓取多久沒有格式正確的新回應就通知，單位為分鐘；必須是 5 的倍數，且不超過 1440（一天）。Terraform 由它產生這個來源的 alarm（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)） |
 
 六個來源：
 
-| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 |
-| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
-| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 |
+| `id` | 格式 | 排程 | 重試前等待（累計） | 逾時 | slot | 金鑰 | 通知門檻 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `taipower_supply_demand` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `taipower_regional_supply_demand` | CSV | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `taipower_unit_generation` | JSON | `*/10` | 10／20／40 秒（10／30／70） | 10 秒 | 有 | 無 | 60 分鐘 |
+| `cwa_observation` | JSON | `10` | 30／60／120 秒（30／90／210） | 10 秒 | 無 | 有 | 180 分鐘 |
+| `cwa_forecast_f_d0047_089` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 | 180 分鐘 |
+| `cwa_forecast_f_d0047_091` | XML | `40` | 30／60／120 秒（30／90／210） | file API 10 秒，下載 60 秒 | 無 | 有 | 180 分鐘 |
 
 - **排程只有一個欄位**：每個排程都由 `cron_minute` 組出自己的 cron 運算式，不另存一份：EventBridge Scheduler 取 `cron(<cron_minute> * * * ? *)`（`infra/terraform/data/fetch.tf`）；之後在地端以 Dagster 排程抓取時，取五欄的 `<cron_minute> * * * *`。台灣沒有日光節約且與 UTC 相差整數小時，同一個分鐘欄位在 UTC 與 `Asia/Taipei` 代表相同的時刻。
 - **兩段式抓取**：`redirect_host` 不為 `null` 的來源，每次嘗試送出兩個請求：file API 套用 `request_timeout_seconds`，下載套用 `download_timeout_seconds`。與現行 client 的差別：現行 client 兩個請求都以 60 秒為限。
@@ -634,7 +652,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 ### 7.6 進入點
 
-- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
+- **Lambda**：handler 為 `shiro_mlops.raw_responses.lambda_handler.handler`，事件為 `{"source": "<id>"}`。環境變數 `RAW_RESPONSES_BUCKET`（bucket 名稱）、`CWA_API_KEY_PARAMETER`（存放氣象署金鑰的 SSM SecureString 參數名稱）與 `CODE_VERSION`（程式版本）缺一即失敗，訊息列出缺漏的名稱；事件的來源不在清單上時同樣失敗。一次執行成功後送一個 CloudWatch 資料點，送不出去時只記警告（[雲端抓取的資源 §8](cloud-fetch.md#8-通知)）。金鑰在執行時以 `GetParameter`（`WithDecryption`）讀取，只有氣象署來源會讀。
 - **本機**：`python -m shiro_mlops.raw_responses --source <id> --output-dir <目錄>`，逐行印出寫入的 key，`origin` 為 `local_fetch`。氣象署來源的金鑰讀環境變數 `CWA_API_KEY`，缺少時以結束碼 2 失敗；重試用盡時結束碼為 1。
 
 ---
@@ -701,7 +719,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 - **交易**：每個交易含至多 20 個連續的物件，資料列與帳本列一起提交。帳本已有的 key 不再處理，中斷後再執行一次匯入即接著做。
 - **清單範圍**：增量列出從匯入水位往前回看一段時間（預設 24 小時）開始；帳本沒有該來源時，列出的就是全部，並視為一次全量比對。更早才寫入的物件由全量比對找出。全量比對以選項要求；匯入函式的這個選項也接受一個函式，在取得鎖之後以當時的狀態決定，同時啟動的匯入因此不會各做一次。
 - **鎖**：同一個資料庫同時只有一個匯入或重建。TimescaleDB 用 session 層級的 advisory lock（鍵值與 schema 遷移的不同），所有寫入都走持有鎖的那條連線；SQLite 用資料庫檔案旁 `<檔名>.import.lock` 的 `flock`。
-- **期限**：選用，自呼叫起算，等鎖的時間計入，在物件之間檢查；單一 S3 請求有自己的逾時與重試上限，所以可能超過期限數十秒。到期時提交手上的物件後停止，還沒處理完的來源記為不一致。期限內拿不到鎖時不匯入，已持久化的狀態不變。
+- **期限**：選用，自呼叫起算，等鎖的時間計入，在物件之間檢查；單一 S3 請求有自己的逾時與重試上限，所以可能超過期限數十秒。送出成功訊號的時間也計入期限。到期時提交手上的物件後停止，還沒處理完的來源記為不一致。期限內拿不到鎖時不匯入，已持久化的狀態不變。
 
 ### 9.4 重建
 
@@ -722,9 +740,10 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `RAW_RESPONSES_S3_BUCKET` | 原始回應 bucket；留空代表不使用 S3 |
 | `DATA_AWS_ACCESS_KEY_ID`、`DATA_AWS_SECRET_ACCESS_KEY` | 資料層使用者的 key。設定了 bucket 而缺任一把時，在建立 client 之前以 `MissingDataLayerKeyError` 失敗並指出變數；不讀 `AWS_ACCESS_KEY_ID`，也不退回 boto3 的預設憑證鏈 |
 | `AWS_DEFAULT_REGION` | bucket 的區域 |
+| `SUCCESS_SIGNALS_ENABLED` | 匯入成功時是否送訊號到 CloudWatch，預設 `false`；條件見 [Dagster 排程](dagster-schedules.md#成功訊號) |
 
-- **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把三個變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
-- **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None)`，由呼叫端先以 `raw_import_enabled` 判斷。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
+- **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把這些變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
+- **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None, ...)`（`...` 是測試用來替換物件來源、時鐘與等待的參數），由呼叫端先以 `raw_import_enabled` 判斷。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
 - **指令**：`python -m shiro_mlops.raw_import`，逐來源印出狀態、數量與涵蓋範圍。
 
 | 選項 | 說明 |

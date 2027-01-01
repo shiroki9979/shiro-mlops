@@ -8,12 +8,12 @@ Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Dagste
 ## Architecture
 
 - **Orchestration**: Dagster (Software-Defined Assets for ingestion, feature materialization, training, evaluation, and model health monitoring)
-- **Features**: computed on read from TimescaleDB by transformers that training, serving and research share; each model carries its feature recipe, and there is no feature store (ADR-0022)
+- **Features**: computed on read from TimescaleDB by transformers that training, serving and research share; each model carries its feature recipe, and there is no feature store (ADR-0023)
 - **Tracking & Registry**: MLflow (Self-hosted on PostgreSQL + local artifact storage)
 - **Forecasting Model**: LightGBM (Recursive multi-step forecasting with dynamic exogenous weather forecasts from CWA)
 - **Serving & API**: FastAPI (Dynamic horizon load predictions)
 - **Monitoring**: per-task monitoring assets check each model's validation metrics against the health thresholds in its task config; feature drift monitoring is not implemented yet ([Rules of ML](docs/explanation/rules-of-ml.md))
-- **Infrastructure**: AWS + Terraform (S3, CloudFront, Lambda, EventBridge Scheduler, IAM OIDC). The cloud serves the precomputed Forecast View, its only public surface (ADR-0015), and in the separately applied data layer fetches the external sources on a schedule into a write-once raw-responses bucket (ADR-0021, [cloud fetch](docs/reference/cloud-fetch.md)); until the M12 cutover the host still fetches and ingests on its own.
+- **Infrastructure**: AWS + Terraform (S3, CloudFront, Lambda, EventBridge Scheduler, CloudWatch alarms, SNS, IAM OIDC). The cloud serves the precomputed Forecast View, its only public surface (ADR-0015), and in the separately applied data layer fetches the external sources on a schedule into a write-once raw-responses bucket and notifies by email and Discord when a source, the on-prem import or the on-prem backup goes silent (the two on-prem alarms stay off until enabled; ADR-0021, [cloud fetch](docs/reference/cloud-fetch.md), [handling notifications](docs/how-to/handle-notifications.md)); until the M12 cutover the host still fetches and ingests on its own.
 - **Frontend**: `frontend/` pnpm workspace (React 19 + TypeScript + Vite + TanStack): the Forecast View app, the local-only Engineering Console app under `/console/`, and a shared package (ADR-0014)
 
 ---

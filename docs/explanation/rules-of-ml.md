@@ -120,7 +120,7 @@
 原文：*Be careful about dropped data when copying pipelines.*
 
 - **要點**：新管線常複製自舊管線，而舊管線為自己的目的丟掉的資料，正是新管線需要的。原文的例子包括只保留新貼文、只記錄使用者看過的內容（負樣本因此全被丟掉），以及混入來源不同、卻沒有特徵可以區分的樣本。
-- **對照（已落實）**：專案遇過同類問題並已收斂：特徵配方曾有三套不一致的 lag 設定，已收斂為任務設定單一來源（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）；全台逐時實際負載的舊口徑列（`source IS NULL`）會阻擋訓練而不會混入（[ML 任務設定 §3](../reference/ml-tasks.md)）；隨需請求不記為已發布預報，避免樣本取決於誰在何時請求（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 候選方案 D）；自行計算另一套特徵、沒有讀取者的 Feast 匯出已移除（[ADR-0022](../adr/0022-compute-features-on-read-without-a-feature-store.md)）。
+- **對照（已落實）**：專案遇過同類問題並已收斂：特徵配方曾有三套不一致的 lag 設定，已收斂為任務設定單一來源（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）；全台逐時實際負載的舊口徑列（`source IS NULL`）會阻擋訓練而不會混入（[ML 任務設定 §3](../reference/ml-tasks.md)）；隨需請求不記為已發布預報，避免樣本取決於誰在何時請求（[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md) 候選方案 D）；自行計算另一套特徵、沒有讀取者的 Feast 匯出已移除（[ADR-0023](../adr/0023-compute-features-on-read-without-a-feature-store.md)）。
 
 #### Rule 7：把啟發式轉為特徵，或在模型外處理
 
@@ -248,7 +248,7 @@
 原文：*Clean up features you are no longer using.*
 
 - **要點**：未使用的特徵是技術債，會拖慢嘗試新特徵的速度；需要時隨時可以加回來。考慮特徵去留時看涵蓋率：只涵蓋少數樣本的特徵通常沒用，但涵蓋率低而判別力極強的特徵例外。
-- **對照（已落實）**：特徵配方收斂到任務設定後，從未進入訓練的 lag 3 已在 [ADR-0003](../adr/0003-recursive-multi-step-forecasting.md) 註記，舊版資產與排程已移除（[Dagster 排程](../reference/dagster-schedules.md)），沒有讀取者的 Feast 匯出也已連同 Feast 移除（[ADR-0022](../adr/0022-compute-features-on-read-without-a-feature-store.md)）。
+- **對照（已落實）**：特徵配方收斂到任務設定後，從未進入訓練的 lag 3 已在 [ADR-0003](../adr/0003-recursive-multi-step-forecasting.md) 註記，舊版資產與排程已移除（[Dagster 排程](../reference/dagster-schedules.md)），沒有讀取者的 Feast 匯出也已連同 Feast 移除（[ADR-0023](../adr/0023-compute-features-on-read-without-a-feature-store.md)）。
 
 ### 4.6 Phase II：人工分析系統（Rule 23–28）
 

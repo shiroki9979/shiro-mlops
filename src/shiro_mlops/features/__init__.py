@@ -1,4 +1,4 @@
-"""Feature engineering transformers, shared by training and serving (ADR-0022)."""
+"""Feature engineering transformers, shared by training and serving (ADR-0023)."""
 
 from shiro_mlops.features.transformers import (
     build_feature_pipeline,

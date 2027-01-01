@@ -1,4 +1,4 @@
-"""Production make targets run only in the main checkout, never in a linked worktree."""
+"""Where make targets run: production ones only in the main checkout, pnpm ones inside frontend/."""
 
 import os
 import shutil
@@ -81,3 +81,20 @@ def test_main_checkout_runs_production_targets(
 
     assert result.returncode == 0, result.stderr
     assert tool_log.read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize(
+    ("target", "script"),
+    [("frontend", "dev"), ("frontend-test", "test"), ("frontend-build", "build")],
+)
+def test_frontend_targets_start_pnpm_where_corepack_reads_the_pinned_version(
+    tool_log: Path, target: str, script: str
+) -> None:
+    pnpm = tool_log.parent / "bin" / "pnpm"
+    pnpm.write_text(f'#!/bin/sh\necho "$(pwd -P) $*" >> "{tool_log}"\n', encoding="utf-8")
+    pnpm.chmod(0o755)
+
+    result = _make(REPO_ROOT, target, tool_log)
+
+    assert result.returncode == 0, result.stderr
+    assert tool_log.read_text(encoding="utf-8") == f"{REPO_ROOT / 'frontend'} run {script}\n"

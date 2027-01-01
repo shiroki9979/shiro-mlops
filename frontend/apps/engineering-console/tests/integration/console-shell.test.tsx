@@ -112,7 +112,7 @@ describe('Engineering Console shell', () => {
     server.use(
       http.get('*/data/status', () => {
         statusReads += 1
-        return HttpResponse.json({ timezone: 'Asia/Taipei', datasets: [], imports: null })
+        return HttpResponse.json({ timezone: 'Asia/Taipei', datasets: [], imports: null, last_import: null })
       }),
     )
     renderAppAt('/console/monitoring')
@@ -129,7 +129,7 @@ describe('Engineering Console shell', () => {
     server.use(
       http.get('*/data/status', () => {
         statusReads += 1
-        return HttpResponse.json({ timezone: 'Asia/Taipei', datasets: [], imports: null })
+        return HttpResponse.json({ timezone: 'Asia/Taipei', datasets: [], imports: null, last_import: null })
       }),
     )
     renderAppAt('/console/settings')
