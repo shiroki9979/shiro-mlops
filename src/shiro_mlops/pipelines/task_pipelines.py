@@ -5,11 +5,13 @@ Each task definition with a ``[training]`` table yields ``{task_id}__features`` 
 job, and their schedules in Asia/Taipei time. A task without ``[training]`` serves
 only pinned models and yields the monitoring asset, job and schedule alone: monitoring
 replays the serving model and reads the platform records, never the training result.
-Ingestion assets stay source-centric and shared,
-so no task ever triggers an external API or reads snapshot tables. The model asset
-trains through the runner and leaves judging, storing and replacing models to
-``CandidateEvaluator``; task types never see Dagster
-(tests/unit/test_task_type_import_boundary.py).
+Ingestion assets stay source-centric and shared: a task's jobs never run them, and its
+assets neither call an external data source nor read the Taipower snapshot tables. Where
+this stack imports raw responses, the features asset, or the monitoring asset in a run
+without it, first imports every source from S3, which writes the ingestion tables
+(``shiro_mlops.pipelines.run_start_import``). The model asset trains through the runner
+and leaves judging, storing and replacing models to ``CandidateEvaluator``; task types
+never see Dagster (tests/unit/test_task_type_import_boundary.py).
 """
 
 from collections.abc import Mapping

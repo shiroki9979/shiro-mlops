@@ -1,9 +1,12 @@
 """The raw-response import as a Dagster run uses it: called once, logged, and kept as metadata.
 
-Every asset and op that reads ingested tables calls ``import_before_reading`` before its first
-read (ADR-0021 §2.4); waiting and retrying stay in ``shiro_mlops.raw_import.run_start``. The
-runs that read derived results alone, the forecast track record and the Forecast View export,
-do not import. Where this stack does not import, a run is left exactly as it was.
+An asset or op that reads ingested tables calls ``import_before_reading`` before its first read
+(ADR-0021 §2.4); waiting and retrying stay in ``shiro_mlops.raw_import.run_start``. Within a
+training run only ``{task_id}__features`` imports: ``{task_id}__model``, whose evaluation gate
+reads the tables again, and ``{task_id}__monitoring`` rely on that import. Re-executed without
+the features, monitoring imports for itself but the model asset does not: it reads the tables as
+they stand. The runs that read derived results alone, the forecast track record and the Forecast
+View export, do not import. Where this stack does not import, a run is left exactly as it was.
 """
 
 from collections.abc import Mapping, Sequence

@@ -1,7 +1,7 @@
 # 營運資料檢視器 (Data Explorer)
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -53,7 +53,10 @@
 
 ## 6. 交互與診斷行為
 
-- **Freshness 維度**：分別顯示 ingestion age 與 source age。前者表示距上次成功入庫所經時間，後者表示最新來源事件或發布時間距今時間；不得以其中一者取代另一者。逐時負載是例外：它的 `ingested_at`、`latest_ingested_at` 與 `ingestion_age_seconds` 取自推算出的知悉時間（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），通常等於該小時結束，有晚到的樣本時才更晚，不是推算寫入的時刻；停機後補推的小時因此不會顯示為剛入庫。
+- **Freshness 維度**：分別顯示 ingestion age 與 source age。前者表示最新一筆資料的入庫時間距今時間，後者表示最新來源事件或發布時間距今時間；不得以其中一者取代另一者。入庫時間（`ingested_at`、`latest_ingested_at`）取知悉時間或抓取時刻（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），不是寫入資料庫的時刻：
+  - **擷取資料**：該列最早的抓取時刻。鄉鎮預報與預報版本審計的 `latest_ingested_at` 例外，取最新版本的最晚抓取時刻，重抓同一版本也會更新；兩者列表的 `ingested_at` 仍是最早的抓取時刻。
+  - **逐時負載**：推算出的知悉時間，通常等於該小時結束，有晚到的樣本時才更晚。
+  - **停機後補匯入或補推的資料**：依上述時刻顯示，不會顯示為剛入庫。匯入是否跟上，看各來源的匯入狀態（§7「匯入狀態的顯示」）。
 - **資料表與明細**：列表只顯示核心營運欄位；點擊資料列後以 drawer 顯示該筆所有 typed fields。Data Explorer 表格採緊湊列距（列高約為共用表格預設的 60%），表格區塊高度受限並於內部捲動，表頭固定在上方；緊湊列距與固定表頭只套用於 Data Explorer，共用表格元件預設值與 Forecast View 表格外觀不變。數值欄靠右對齊並使用 tabular-nums；等寬字體只用於數值與識別碼（測站編號、geocode、鄉鎮代碼），時間與文字欄位使用一般字體；單位只寫在欄標題。`slot_complete` 與 audit `status` 以沿用資料集狀態配色的徽章呈現（完整為綠、不完整為琥珀），`region`、`unit_type`、`dataset_id` 以中性 chip 呈現；徽章與 chip 內文與明細 drawer 相同。相鄰兩列首欄時間的台北日期不同時，中間插入日期分隔列（標示下方資料列的日期）；分隔列不可點選，不影響明細 drawer 與 CSV 匯出內容。
 - **缺口清單**：有缺口時，列表上方顯示缺口時段數，展開後列出缺口區間。連續缺口依資料集節奏合併：逐時負載與測站觀測為 1 小時，全台與區域供需為 10 分鐘。每個區間標示起訖時段與長度（缺口時段數 × 節奏，如「11/20 03:00–05:00（3 小時）」）；測站觀測依測站編號分組。清單只供閱讀，點擊不改變窗口。
 - **篩選條件**：所有 datasets 皆提供時間區間篩選；逐時負載另提供預測對象（`subject`，如 `nationwide`），區域供需提供 region 與完整度，機組發電提供 unit type 與 unit name，測站觀測提供 station，鄉鎮預報提供有效時間、dataset、geocode 與發布／更新版本，audits 提供 audit type、status 與 missing identifier。
