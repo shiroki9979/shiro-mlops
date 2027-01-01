@@ -807,6 +807,14 @@ def issued_forecast_definitions(task_id: str = DYNAMIC_HORIZON_FORECAST):
     return build_issued_forecast_pipeline(deployed_task(task_id))
 
 
+def forecast_track_record_definitions(task_id: str = DYNAMIC_HORIZON_FORECAST):
+    """The track-record asset, job and schedule the factory generates for ``task_id``."""
+    from shiro_mlops.ml_tasks.deployed import deployed_task
+    from shiro_mlops.pipelines.forecast_track_record import build_forecast_track_record_pipeline
+
+    return build_forecast_track_record_pipeline(deployed_task(task_id))
+
+
 def hourly_load_with_weather(hours: int, last_hour: datetime) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build daily patterned nationwide load and correlated observed weather for model tests."""
     times = pd.date_range(end=last_hour, periods=hours, freq="h")

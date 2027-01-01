@@ -3,7 +3,7 @@
 > - Created: 2026-09-26
 > - Last Updated: 2027-01-01
 
-負責地端 Docker Compose Stack 的操作人員可依本指南，從空的 `raw_taipower_load` 開始累積全台逐時實際負載並確認累積進度，在門檻達成後讓 `dynamic_horizon_forecast__training_job` 恢復訓練；監控排程不等待累積，從冷啟動當天就每個 tick 執行。有現役模型後開啟 `dynamic_horizon_forecast__issued_forecast_schedule` 每小時發布預報；`forecast_track_record_schedule` 每小時彙整預報實績，`forecast_view_export_schedule` 每小時匯出預報檢視的公開 JSON，這兩個排程從冷啟動當天就開啟。推算規則與 28 日門檻的設計理由見 [ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)，排程與失敗政策契約見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。
+負責地端 Docker Compose Stack 的操作人員可依本指南，從空的 `raw_taipower_load` 開始累積全台逐時實際負載並確認累積進度，在門檻達成後讓 `dynamic_horizon_forecast__training_job` 恢復訓練；監控排程不等待累積，從冷啟動當天就每個 tick 執行。有現役模型後開啟 `dynamic_horizon_forecast__issued_forecast_schedule` 每小時發布預報；`dynamic_horizon_forecast__forecast_track_record_schedule` 每小時彙整預報實績，`forecast_view_export_schedule` 每小時匯出預報檢視的公開 JSON，這兩個排程從冷啟動當天就開啟。推算規則與 28 日門檻的設計理由見 [ADR-0008](../adr/0008-derive-hourly-actual-load-from-regional-snapshots.md)，排程與失敗政策契約見 [Dagster 排程](../reference/dagster-schedules.md)，本指南不重複說明。
 
 全台逐時實際負載只能由區域供需快照往後累積，無法回補歷史。有效逐時觀測未達任務設定 `tasks/dynamic_horizon_forecast.toml` 的 `training.policies.min_training_hours`（預設 `672`，連續無缺漏時約 28 日）前，訓練排程每次 tick 都會略過並揭露原因，這是預期行為。現役模型的成品遺失時，直接看第 7 節。
 
@@ -26,7 +26,7 @@
 | `hourly_actual_load_schedule` | 每小時第 5 分鐘推算最近已結束小時並寫入 `raw_taipower_load` |
 | `cwa_observation_ingestion_job_schedule` | 每小時第 10 分鐘保存 CWA 測站觀測 |
 | `cwa_forecast_ingestion_job_schedule` | 每小時第 40 分鐘保存 CWA 鄉鎮預報版本 |
-| `forecast_track_record_schedule` | 每小時第 25 分鐘彙整預報實績；尚無已發布預報時照常成功，累積天數為 0 |
+| `dynamic_horizon_forecast__forecast_track_record_schedule` | 每小時第 25 分鐘彙整預報實績；尚無已發布預報時照常成功，累積天數為 0 |
 | `forecast_view_export_schedule` | 每小時第 35 分鐘把最新已發布預報與預報實績匯出到 `data/published/`，有設定 S3 時再上傳；尚無已發布預報時輸出空狀態 |
 | `platform_model_cleanup_schedule` | 每日 03:50 刪除保留規則不再保留的平台模型；沒有平台模型時什麼都不刪 |
 | `on_prem_backup_schedule` | 每日 04:45 把資料庫與模型檔案備份到 S3；沒有設定 `BACKUP_S3_BUCKET` 時每次略過 |
@@ -37,7 +37,7 @@
 | `load_pattern_anomaly__training_schedule` | 台灣時間 01:00 訓練用電型態異常偵測模型；門檻未達時略過 |
 | `load_pattern_anomaly__monitoring_schedule` | 每小時整點產生監控報告；尚無現役模型時報告不評估任何模型 |
 
-任務的訓練與監控排程可以在冷啟動當天就開啟，不需等待累積完成。預報實績排程 `forecast_track_record_schedule` 與擷取排程一起開啟：發布開始前，每次彙整的 materialization metadata 皆為 `accumulated_days = 0`，這是預期結果；發布開始後逐日增加。匯出排程 `forecast_view_export_schedule` 同時開啟；它讀取最近一次彙整的結果，因此第一次匯出要等第一次彙整完成，排程本身已排在彙整之後。發布排程 `dynamic_horizon_forecast__issued_forecast_schedule` 此時保持停用，待第 5 節有現役模型後才開啟。
+任務的訓練與監控排程可以在冷啟動當天就開啟，不需等待累積完成。預報實績排程 `dynamic_horizon_forecast__forecast_track_record_schedule` 與擷取排程一起開啟：發布開始前，每次彙整的 materialization metadata 皆為 `accumulated_days = 0`，這是預期結果；發布開始後逐日增加。匯出排程 `forecast_view_export_schedule` 同時開啟；它讀取最近一次彙整的結果。新名稱的預報實績尚未產生時，匯出改從資料庫彙整，公開文件不會退回累積不足、0 天。發布排程 `dynamic_horizon_forecast__issued_forecast_schedule` 此時保持停用，待第 5 節有現役模型後才開啟。
 
 ---
 
@@ -65,7 +65,7 @@ docker compose -f docker/docker-compose.yml exec dagster-webserver \
 [PASS] schedule taipower_supply_demand_snapshot_schedule: ... running
 ...（其餘三個擷取排程皆為 PASS）
 [WAIT] schedule dynamic_horizon_forecast__issued_forecast_schedule: dynamic_horizon_forecast__issued_forecast_job at '15 * * * *' (Asia/Taipei) is registered but not running; turn it on in the Dagster UI after a model serves
-[PASS] schedule forecast_track_record_schedule: forecast_track_record_job at '25 * * * *' (Asia/Taipei), running
+[PASS] schedule dynamic_horizon_forecast__forecast_track_record_schedule: dynamic_horizon_forecast__forecast_track_record_job at '25 * * * *' (Asia/Taipei), running
 [PASS] schedule forecast_view_export_schedule: forecast_view_export_job at '35 * * * *' (Asia/Taipei), running
 ...（平台模型清理與備份排程、六個任務排程與六個任務 job 皆為 PASS）
 [WAIT] dynamic_horizon_forecast load accumulation: Insufficient hourly actual load for training: 130 valid hourly observations; 672 required (training.policies.min_training_hours). 542 more hours needed (at least 22.6 days of accumulation).
@@ -143,8 +143,8 @@ Summary: 29 pass, 17 wait, 0 fail
 | 逐時負載缺過小時，之後的小時已恢復推算 | `/tasks/{task_id}/ready`、`/tasks/{task_id}/predict` 回 HTTP 503，訊息為 `Only {n} nationwide load hours in the {W}-hour window ending at anchor ...; {W} required.`；Dagster `dynamic_horizon_forecast__issued_forecast_job` run 失敗，原因相同。smoke check 不檢查這一項，`load freshness` 與 `tick dynamic_horizon_forecast__issued_forecast_schedule` 仍為 `PASS` | 缺值小時移出窗之前無法產出預報，缺漏的已發布預報無法回補：`dynamic_horizon_forecast`（`W` 為 168）自最後一個缺值小時起 7 日，`high_load_alert`（`W` 為 672）28 日（[負載缺口的影響時間](../reference/ml-tasks.md#負載缺口的影響時間)） | 以[重算腳本](migrate-load-subject-to-nationwide.md#6-停機超過補算上限時補算缺口)的 `--dry-run` 檢查缺口區間：列出缺值小時表示快照已入庫，去掉 `--dry-run` 補算，窗內缺值全部補上後立即恢復；沒有列出表示快照沒抓到或樣本不足，無法回補，只能等待。區間內仍有 `source IS NULL` 舊列時，該小時同樣不會列出，先依[舊列清除指南](remove-legacy-d015046-load-rows.md)清除再檢查 |
 | 擷取、預報實績、匯出、清理、備份或任務排程未開啟 | smoke check `schedule ...` `FAIL` | 該排程不會 tick；預報實績排程未開啟時，彙整停在最後一次執行的統計截至時刻；匯出排程未開啟時，`/published/` 停在最後一次匯出的內容 | 依第 2 節開啟；預報實績排程開啟後，下一個 tick 即計入期間的已發布預報 |
 | 匯出排程未註冊或 cron 不符 | smoke check `schedule forecast_view_export_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
-| 匯出失敗 | Dagster `forecast_view_export_job` run 失敗 | 從未彙整過預報實績時 input 讀取失敗；有設定 S3 時上傳失敗，但地端目錄已更新 | 先確認 `forecast_track_record_schedule` 已有成功 run；上傳失敗時檢查 `.env` 的 `FORECAST_VIEW_S3_BUCKET` 與 access key（[預報檢視託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限)） |
-| 預報實績排程未註冊或 cron 不符 | smoke check `schedule forecast_track_record_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
+| 匯出失敗 | Dagster `forecast_view_export_job` run 失敗 | 從未彙整過預報實績時 input 讀取失敗；有設定 S3 時上傳失敗，但地端目錄已更新 | 先確認 `dynamic_horizon_forecast__forecast_track_record_schedule` 已有成功 run；上傳失敗時檢查 `.env` 的 `FORECAST_VIEW_S3_BUCKET` 與 access key（[預報檢視託管 §1](../reference/forecast-view-hosting.md#1-s3-配置與寫入權限)） |
+| 預報實績排程未註冊或 cron 不符 | smoke check `schedule dynamic_horizon_forecast__forecast_track_record_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
 | 發布排程未開啟 | smoke check `schedule dynamic_horizon_forecast__issued_forecast_schedule` `WAIT`；`--require-ready` 結束碼為 `1` | 不寫入已發布預報，缺漏的小時無法回補 | 有現役模型後依第 5 節步驟 4 開啟 |
 | 發布排程未註冊或 cron 不符 | smoke check `schedule dynamic_horizon_forecast__issued_forecast_schedule` `FAIL` | 部署的程式碼與 [Dagster 排程](../reference/dagster-schedules.md) 契約不符 | 確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |
 | smoke check 回報 job 邊界 `FAIL` | `job dynamic_horizon_forecast__training_job`／`job dynamic_horizon_forecast__monitoring_job` | 部署的程式碼會讓訓練或監控執行擷取資產 | 停用這兩個排程，確認 `/workspace` 掛載的程式碼版本後執行 `docker compose -f docker/docker-compose.yml restart dagster-webserver` |

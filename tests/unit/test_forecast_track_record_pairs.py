@@ -55,7 +55,9 @@ def _observe(
 def _pairs(repo: TimeSeriesRepository) -> list[tuple[datetime, datetime, int]]:
     return [
         (pair.issued_at, pair.target_hour, pair.lead_time_hours)
-        for pair in repo.forecast_track_record_store.fetch_pairs(DYNAMIC_HORIZON_FORECAST, WINDOW)
+        for pair in repo.forecast_track_record_store.fetch_pairs(
+            DYNAMIC_HORIZON_FORECAST, WINDOW, subject="nationwide"
+        )
     ]
 
 
@@ -154,7 +156,7 @@ def test_target_hour_without_a_valid_hourly_observation_is_not_paired(
     assert [
         pair.target_hour
         for pair in test_repo.forecast_track_record_store.fetch_pairs(
-            DYNAMIC_HORIZON_FORECAST, WINDOW
+            DYNAMIC_HORIZON_FORECAST, WINDOW, subject="nationwide"
         )
     ] == [observed]
 
@@ -165,7 +167,9 @@ def test_degraded_forecast_pairs_like_a_normal_one(test_repo: TimeSeriesReposito
     _issue(test_repo, datetime(2026, 11, 19, 11, 15), [target], status="normal")
     _observe(test_repo, [target])
 
-    pairs = test_repo.forecast_track_record_store.fetch_pairs(DYNAMIC_HORIZON_FORECAST, WINDOW)
+    pairs = test_repo.forecast_track_record_store.fetch_pairs(
+        DYNAMIC_HORIZON_FORECAST, WINDOW, subject="nationwide"
+    )
 
     assert [
         (pair.lead_time_hours, pair.predicted_load_mw, pair.actual_load_mw) for pair in pairs
@@ -190,3 +194,46 @@ def test_window_counts_its_first_target_hour_and_excludes_its_end_whatever_the_i
         (early_issue, WINDOW_START, 167),
         (last_in_window - timedelta(minutes=45), last_in_window, 1),
     ]
+
+
+def test_pairs_keep_only_this_ml_task_and_this_prediction_subject(
+    test_repo: TimeSeriesRepository,
+) -> None:
+    """Two tasks may issue at the same hour; pairing never mixes their steps or another subject's load."""
+    issued_at = datetime(2026, 11, 19, 10, 15)
+    target = datetime(2026, 11, 19, 11, 0)
+    other_task = "evening_peak_forecast"
+    test_repo.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
+        IssuedForecast(
+            issued_at=issued_at,
+            load_anchor=datetime(2026, 11, 19, 9, 0),
+            status="normal",
+            model_sha256="a" * 64,
+            mlflow_model_version=None,
+            steps=(IssuedForecastStep(target_hour=target, predicted_load_mw=30000.0),),
+        ),
+    )
+    test_repo.issued_forecast_store.insert(
+        other_task,
+        IssuedForecast(
+            issued_at=issued_at,
+            load_anchor=datetime(2026, 11, 19, 9, 0),
+            status="normal",
+            model_sha256="b" * 64,
+            mlflow_model_version=None,
+            steps=(IssuedForecastStep(target_hour=target, predicted_load_mw=18000.0),),
+        ),
+    )
+    _observe(test_repo, [target], subject="nationwide")
+    _observe(test_repo, [target], subject="north")
+
+    nationwide = test_repo.forecast_track_record_store.fetch_pairs(
+        DYNAMIC_HORIZON_FORECAST, WINDOW, subject="nationwide"
+    )
+    north = test_repo.forecast_track_record_store.fetch_pairs(other_task, WINDOW, subject="north")
+
+    assert [(pair.predicted_load_mw, pair.actual_load_mw) for pair in nationwide] == [
+        (30000.0, 25000.0)
+    ]
+    assert [(pair.predicted_load_mw, pair.actual_load_mw) for pair in north] == [(18000.0, 25000.0)]

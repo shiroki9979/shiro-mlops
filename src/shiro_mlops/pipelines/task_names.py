@@ -48,3 +48,15 @@ class TaskPipelineNames:
     @property
     def issued_forecast_schedule(self) -> str:
         return f"{self.task_id}__issued_forecast_schedule"
+
+    @property
+    def forecast_track_record(self) -> str:
+        return f"{self.task_id}__forecast_track_record"
+
+    @property
+    def forecast_track_record_job(self) -> str:
+        return f"{self.task_id}__forecast_track_record_job"
+
+    @property
+    def forecast_track_record_schedule(self) -> str:
+        return f"{self.task_id}__forecast_track_record_schedule"

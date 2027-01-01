@@ -61,7 +61,10 @@ def existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_re
     ]
     store = TimeSeriesRepository(engine=engine, auto_init=False).forecast_track_record_store
     after = compile_forecast_track_record(
-        CUTOFF, store.fetch_pairs(DYNAMIC_HORIZON_FORECAST, track_record_window(CUTOFF))
+        CUTOFF,
+        store.fetch_pairs(
+            DYNAMIC_HORIZON_FORECAST, track_record_window(CUTOFF), subject="nationwide"
+        ),
     )
     assert after == before
     fetched = IssuedForecastRepository(engine, auto_init=False).fetch(

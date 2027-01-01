@@ -24,7 +24,6 @@ from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tas
 from shiro_mlops.pipelines.definitions import all_assets, build_definitions, defs
 from shiro_mlops.pipelines.smoke_check import (
     EXPECTED_SCHEDULES,
-    FORECAST_TRACK_RECORD_SCHEDULES,
     FORECAST_VIEW_EXPORT_SCHEDULES,
     ON_PREM_BACKUP_SCHEDULES,
     PLATFORM_MODEL_CLEANUP_SCHEDULES,
@@ -38,6 +37,7 @@ from shiro_mlops.pipelines.smoke_check import (
     check_schedule_configuration,
     exit_code,
     expected_schedules,
+    forecast_track_record_schedules,
     format_report,
     issued_forecast_schedules,
     main,
@@ -90,12 +90,12 @@ NOW = datetime(2026, 9, 27, 0, 30)
 ISSUED_SCHEDULE = "dynamic_horizon_forecast__issued_forecast_schedule"
 # 全新部署上發布排程停用（WAIT）且 tick 因尚無模型略過（WAIT）。
 ISSUED_WAITS = 2
-TRACK_RECORD_SCHEDULE = "forecast_track_record_schedule"
+TRACK_RECORD_SCHEDULE = "dynamic_horizon_forecast__forecast_track_record_schedule"
 EXPORT_SCHEDULE = "forecast_view_export_schedule"
 # 擷取、預報實績、匯出、平台模型清理與備份排程停用時皆為 FAIL；冷啟動時一起開啟。
 ALWAYS_ON_SCHEDULES = (
     len(EXPECTED_SCHEDULES)
-    + len(FORECAST_TRACK_RECORD_SCHEDULES)
+    + len(forecast_track_record_schedules())
     + len(FORECAST_VIEW_EXPORT_SCHEDULES)
     + len(PLATFORM_MODEL_CLEANUP_SCHEDULES)
     + len(ON_PREM_BACKUP_SCHEDULES)
@@ -335,6 +335,12 @@ def _scoped_definitions(*, issuing: bool = True) -> Definitions:
             for schedule in schedules
             if not schedule.name.endswith("__issued_forecast_schedule")
         ]
+    jobs = [job for job in jobs if not job.name.endswith("__forecast_track_record_job")]
+    schedules = [
+        schedule
+        for schedule in schedules
+        if not schedule.name.endswith("__forecast_track_record_schedule")
+    ]
     return Definitions(
         assets=all_assets,
         jobs=jobs,
@@ -379,7 +385,7 @@ def test_task_scope_keeps_ingestion_schedules_and_drops_other_tasks() -> None:
     assert [result.name for result in schedules] == [
         *(f"schedule {name}" for name in EXPECTED_SCHEDULES),
         *(f"schedule {name}" for name in issued_forecast_schedules()),
-        *(f"schedule {name}" for name in FORECAST_TRACK_RECORD_SCHEDULES),
+        *(f"schedule {name}" for name in forecast_track_record_schedules()),
         *(f"schedule {name}" for name in FORECAST_VIEW_EXPORT_SCHEDULES),
         *(f"schedule {name}" for name in PLATFORM_MODEL_CLEANUP_SCHEDULES),
         *(f"schedule {name}" for name in ON_PREM_BACKUP_SCHEDULES),
@@ -734,7 +740,7 @@ def test_stopped_track_record_schedule_fails_because_it_needs_no_model() -> None
 
 
 def test_unregistered_or_drifted_track_record_schedule_fails() -> None:
-    track_record_job = defs.resolve_job_def("forecast_track_record_job")
+    track_record_job = defs.resolve_job_def("dynamic_horizon_forecast__forecast_track_record_job")
     drifted = Definitions(
         assets=all_assets,
         jobs=[track_record_job],

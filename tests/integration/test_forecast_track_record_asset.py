@@ -17,13 +17,10 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
-from shiro_mlops.pipelines.forecast_track_record import (
-    FORECAST_TRACK_RECORD_ASSET,
-    forecast_track_record,
-    forecast_track_record_schedule,
-)
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from tests.helpers import (
     REEXECUTION,
+    forecast_track_record_definitions,
     job_retrying_once_at_once,
     run_creation_time,
     scheduled_run_tags,
@@ -34,6 +31,8 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 # 排程 tick 為 10:25，統計截至時刻取整點 10:00。
 TICK = datetime(2026, 11, 20, 10, 25, tzinfo=TAIPEI)
 CUTOFF = datetime(2026, 11, 20, 10, 0)
+FORECAST_TRACK_RECORD_ASSET = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).forecast_track_record
+forecast_track_record, _, forecast_track_record_schedule = forecast_track_record_definitions()
 
 
 def _issue(repo: TimeSeriesRepository, issued_at: datetime, target_hours: list[datetime]) -> None:
@@ -158,11 +157,11 @@ class _FirstFetchFails:
     def forecast_track_record_store(self) -> "_FirstFetchFails":
         return self
 
-    def fetch_pairs(self, task_id: str, window: TrackRecordWindow):
+    def fetch_pairs(self, task_id: str, window: TrackRecordWindow, *, subject: str):
         self.windows.append(window)
         if len(self.windows) == 1:
             raise ConnectionError("database briefly unreachable")
-        return self._store.fetch_pairs(task_id, window)
+        return self._store.fetch_pairs(task_id, window, subject=subject)
 
 
 @pytest.mark.parametrize(

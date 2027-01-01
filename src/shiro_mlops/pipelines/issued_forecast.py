@@ -193,7 +193,6 @@ def _issued_forecast_schedule(
     @schedule(
         name=names.issued_forecast_schedule,
         job=job,
-        # 排在逐時負載推算（:05）與觀測擷取（:10）之後。
         cron_schedule=f"{ISSUE_MINUTE} * * * *",
         execution_timezone=TAIWAN_TZ,
         description=f"Issue the {task.task_id} forecast at fifteen minutes past each hour",

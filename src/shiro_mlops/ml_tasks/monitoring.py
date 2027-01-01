@@ -396,7 +396,13 @@ def _with_serving_model(
         load=api_load,
         track_record=None
         if records.track_record is None
-        else _track_record(task_id, activation.model_sha256, records.track_record, as_of),
+        else _track_record(
+            task_id,
+            replay.task.subject,
+            activation.model_sha256,
+            records.track_record,
+            as_of,
+        ),
     )
 
 
@@ -599,12 +605,16 @@ def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStor
 
 
 def _track_record(
-    task_id: str, sha256: str, store: ForecastTrackRecordStore, as_of: datetime
+    task_id: str,
+    subject: str,
+    sha256: str,
+    store: ForecastTrackRecordStore,
+    as_of: datetime,
 ) -> TrackRecordScore:
     """Issued forecasts are load curves, so the load curve contract scores them."""
     end = floor_to_hour(as_of)
     window = TrackRecordWindow(start=end - GATE_WINDOW, end=end)
-    pairs = store.fetch_pairs(task_id, window, model_sha256=sha256)
+    pairs = store.fetch_pairs(task_id, window, subject=subject, model_sha256=sha256)
     predictions = pd.DataFrame(
         {
             ORIGIN_COL: [floor_to_hour(pair.issued_at) for pair in pairs],

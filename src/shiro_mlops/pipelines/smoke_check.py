@@ -67,6 +67,7 @@ from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versio
 from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome
 from shiro_mlops.ml_tasks.runner import TaskRuntime, check_training_readiness
 from shiro_mlops.pipelines.cold_start import ColdStartStage, read_cold_start
+from shiro_mlops.pipelines.forecast_track_record import FORECAST_TRACK_RECORD_CRON
 from shiro_mlops.pipelines.on_prem_backup import BACKUP_BUCKET_TAG, ON_PREM_BACKUP_JOB
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
@@ -172,18 +173,24 @@ def issued_forecast_schedules(
     return expected
 
 
-# SYNC(src/shiro_mlops/pipelines/forecast_track_record.py, docs/reference/dagster-schedules.md): 排程名稱、
-# job 與 cron 三處一起修改（文件第 7 項）
-FORECAST_TRACK_RECORD_SCHEDULES: dict[str, ExpectedSchedule] = {
-    "forecast_track_record_schedule": ExpectedSchedule(
-        "forecast_track_record_job",
-        "25 * * * *",
-        TAIWAN_TZ,
-        # WHY-NOT(status_when_stopped): 彙整不依賴模型，尚無已發布預報時照常產出 0 天，
-        # 冷啟動時就與擷取排程一起開啟，所以停用是部署錯誤，不比照發布排程回報 WAIT。
-        status_when_stopped=CheckStatus.FAIL,
-    ),
-}
+def forecast_track_record_schedules(
+    tasks: Tasks | None = None,
+) -> dict[str, ExpectedSchedule]:
+    """Track-record schedules of every opted-in task; names follow the task asset factory."""
+    expected: dict[str, ExpectedSchedule] = {}
+    for task in (tasks or deployed_tasks()).values():
+        if not task.downstream.issued_forecast:
+            continue
+        names = TaskPipelineNames(task.task_id)
+        expected[names.forecast_track_record_schedule] = ExpectedSchedule(
+            names.forecast_track_record_job,
+            FORECAST_TRACK_RECORD_CRON,
+            TAIWAN_TZ,
+            # WHY-NOT(status_when_stopped): 彙整不依賴模型，尚無已發布預報時照常產出 0 天，
+            # 冷啟動時就與擷取排程一起開啟，所以停用是部署錯誤，不比照發布排程回報 WAIT。
+            status_when_stopped=CheckStatus.FAIL,
+        )
+    return expected
 
 
 # SYNC(src/shiro_mlops/pipelines/forecast_view_export.py, docs/reference/dagster-schedules.md): 排程名稱、
@@ -361,7 +368,7 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
     expected = {
         **EXPECTED_SCHEDULES,
         **issued_forecast_schedules(),
-        **FORECAST_TRACK_RECORD_SCHEDULES,
+        **forecast_track_record_schedules(),
         **FORECAST_VIEW_EXPORT_SCHEDULES,
         **PLATFORM_MODEL_CLEANUP_SCHEDULES,
         **ON_PREM_BACKUP_SCHEDULES,

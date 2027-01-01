@@ -7,10 +7,6 @@ from dagster import AssetKey, DefaultScheduleStatus, build_schedule_context
 
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.definitions import defs
-from shiro_mlops.pipelines.forecast_track_record import (
-    FORECAST_TRACK_RECORD_ASSET,
-    forecast_track_record_job,
-)
 from shiro_mlops.pipelines.forecast_view_export import (
     FORECAST_VIEW_EXPORT_ASSET,
     forecast_view_export_job,
@@ -22,10 +18,17 @@ from shiro_mlops.pipelines.schedules import (
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
-from tests.helpers import issued_forecast_definitions, selected_asset_names, task_jobs
+from tests.helpers import (
+    forecast_track_record_definitions,
+    issued_forecast_definitions,
+    selected_asset_names,
+    task_jobs,
+)
 
-ISSUED_FORECAST_ASSET = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).issued_forecast
+NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+ISSUED_FORECAST_ASSET = NAMES.issued_forecast
 _, issued_forecast_job, _ = issued_forecast_definitions()
+_, forecast_track_record_job, _ = forecast_track_record_definitions()
 
 # 2026-11-20 02:35 UTC 即台灣 10:35，排在發布（:15）與預報實績彙整（:25）之後。
 TICK = datetime(2026, 11, 20, 2, 35, tzinfo=ZoneInfo("UTC"))
@@ -36,7 +39,7 @@ def test_export_lineage_follows_issued_forecasts_and_the_track_record() -> None:
 
     assert {key.to_user_string() for key in node.parent_keys} == {
         ISSUED_FORECAST_ASSET,
-        FORECAST_TRACK_RECORD_ASSET,
+        NAMES.forecast_track_record,
     }
 
 

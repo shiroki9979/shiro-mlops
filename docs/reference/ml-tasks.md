@@ -50,7 +50,7 @@
 
 | 欄位 | 型別 | 規則 |
 | :--- | :--- | :--- |
-| `downstream.issued_forecast` | 布林，選填 | 這個 ML 任務加入已發布預報，預設 `false`。只有 `output_contract` 為 `load_curve` 的任務可以設為 `true`；其他契約設為 `true` 時驗證失敗，並指出契約不符。加入的任務由任務資產工廠產生 `{task_id}__issued_forecast`、`{task_id}__issued_forecast_job` 與 `{task_id}__issued_forecast_schedule`（[Dagster 排程](dagster-schedules.md)） |
+| `downstream.issued_forecast` | 布林，選填 | 這個 ML 任務加入已發布預報，預設 `false`。只有 `output_contract` 為 `load_curve` 的任務可以設為 `true`；其他契約設為 `true` 時驗證失敗，並指出契約不符。加入的任務由任務資產工廠產生 `{task_id}__issued_forecast`、`{task_id}__issued_forecast_job`、`{task_id}__issued_forecast_schedule`，以及 `{task_id}__forecast_track_record`、`{task_id}__forecast_track_record_job` 與 `{task_id}__forecast_track_record_schedule`（[Dagster 排程](dagster-schedules.md)） |
 
 `[training]`：
 

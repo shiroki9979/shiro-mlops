@@ -11,6 +11,7 @@ from botocore.stub import ANY, Stubber
 from dagster import materialize
 
 from shiro_mlops.core.config import Settings
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
 from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.forecast_view import (
@@ -20,16 +21,17 @@ from shiro_mlops.data.forecast_view import (
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.pipelines.forecast_track_record import (
-    forecast_track_record,
-    forecast_track_record_schedule,
-)
 from shiro_mlops.pipelines.forecast_view_export import (
     FORECAST_VIEW_EXPORT_ASSET,
     forecast_view_export,
     forecast_view_export_schedule,
 )
-from tests.helpers import run_creation_time, scheduled_run_tags, write_derived_load
+from tests.helpers import (
+    forecast_track_record_definitions,
+    run_creation_time,
+    scheduled_run_tags,
+    write_derived_load,
+)
 
 # 預報實績在 10:25 彙整（統計截至 10:00），匯出排在其後。
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -38,6 +40,7 @@ ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 # 匯出排程的 tick 只用於去重複，不進 run 標籤；統計截至時刻與它無關。
 EXPORT_TICK = datetime(2026, 11, 20, 10, 35, tzinfo=TAIPEI)
 BUCKET = "shiro-mlops-forecast-view"
+forecast_track_record, _, forecast_track_record_schedule = forecast_track_record_definitions()
 
 
 def _issued_forecast(issued_at: datetime = ISSUED_AT, *, steps: int = 4) -> IssuedForecast:
@@ -229,6 +232,53 @@ def test_before_the_first_issue_both_documents_are_empty_states(
         "accumulated_days": 0,
         "metrics": None,
     }
+
+
+def test_export_before_the_renamed_track_record_first_compiles_does_not_reset_to_zero_days(
+    test_repo: TimeSeriesRepository, tmp_path: Path, dagster_instance
+) -> None:
+    """Host update: the new asset name has no materialization, but issued forecasts already exist.
+
+    Export has no tick, so the compilation cutoff is the run's creation hour. The
+    issued forecasts and observations sit in the 30 days before that hour.
+    """
+    cutoff = taiwan_now().floor("h").to_pydatetime()
+    for day in range(8):
+        issued_at = (cutoff - timedelta(days=8 - day)).replace(hour=9, minute=15)
+        anchor = issued_at.replace(minute=0) - timedelta(hours=1)
+        test_repo.issued_forecast_store.insert(
+            DYNAMIC_HORIZON_FORECAST,
+            IssuedForecast(
+                issued_at=issued_at,
+                load_anchor=anchor,
+                status="normal",
+                model_sha256="b" * 64,
+                mlflow_model_version=None,
+                steps=tuple(
+                    IssuedForecastStep(anchor + timedelta(hours=k), 30000.0) for k in range(1, 169)
+                ),
+            ),
+        )
+    hours = [cutoff - timedelta(hours=offset) for offset in range(1, 200)]
+    write_derived_load(
+        test_repo.engine, pd.DataFrame({"datetime": hours, "load_mw": [25000.0] * len(hours)})
+    )
+
+    result = materialize(
+        [forecast_track_record, forecast_view_export],
+        selection=[FORECAST_VIEW_EXPORT_ASSET],
+        resources={
+            "time_series_repo": test_repo,
+            "io_manager": get_parquet_io_manager(data_dir=tmp_path),
+            "forecast_view_publisher": _local_publisher(tmp_path),
+        },
+        instance=dagster_instance,
+    )
+
+    document = _published(tmp_path, FORECAST_TRACK_RECORD_FILE)
+    assert result.success
+    assert document["accumulated_days"] == 9
+    assert document["metrics"] is not None
 
 
 @pytest.mark.parametrize(

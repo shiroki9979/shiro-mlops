@@ -481,7 +481,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ### 5.1 預報實績 `forecast_track_record`
 
-資產 `forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)）回傳 `data/forecast_track_record.py` 的具名狀態：累積天數未滿 7 為 `InsufficientTrackRecord`（累積不足，`metrics` 為 `null`），滿 7 為帶誤差指標的 `ForecastTrackRecord`。滿 7 天卻無指標、未滿 7 天卻有指標，這兩種組合都建構不出來。`io_manager` 以 `SHIRO-JSON-V1` 保存為 JSON 物件；讀回與從未 materialize 時的空狀態（累積不足、0 天）由同一 module 的 `track_record_from_artifact` 與 `uncompiled_track_record` 負責。下游的 `forecast_view_export` 以 input 讀取並投影為公開的預報實績 JSON（第 6 節）。累積天數未滿 7 時：
+每個 `[downstream] issued_forecast = true` 的 ML 任務有自己的資產 `{task_id}__forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)、[ADR-0022 §2.2](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)）。配對只取同一個 ML 任務的已發布預報，並以該任務的預測對象讀取逐時實際負載。資產回傳 `data/forecast_track_record.py` 的具名狀態：累積天數未滿 7 為 `InsufficientTrackRecord`（累積不足，`metrics` 為 `null`），滿 7 為帶誤差指標的 `ForecastTrackRecord`。滿 7 天卻無指標、未滿 7 天卻有指標，這兩種組合都建構不出來。`io_manager` 以 `SHIRO-JSON-V1` 保存為 JSON 物件；讀回由同一 module 的 `track_record_from_artifact` 負責。`uncompiled_track_record` 仍表示從未彙整時的空狀態（累積不足、0 天）。下游的 `forecast_view_export` 以 input 讀取動態視界預報那一份並投影為公開的預報實績 JSON（第 6 節）；該資產尚未 materialize 時，匯出改從資料庫彙整同一份紀錄。累積天數未滿 7 時：
 
 ```json
 {"cutoff": "2026-11-20T10:00:00", "accumulated_days": 3, "metrics": null}
@@ -550,7 +550,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ### 6.2 預報實績 `forecast_track_record.json`
 
-最近一次 `forecast_track_record` materialization（§5.1）的公開欄位，即 [ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容) 的公開欄位加上統計截至時刻。結構與 §5.1 相同，差別只在時刻帶 `+08:00`：
+最近一次 `dynamic_horizon_forecast__forecast_track_record` materialization（§5.1）的公開欄位，即 [ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容) 的公開欄位加上統計截至時刻。結構與 §5.1 相同，差別只在時刻帶 `+08:00`：
 
 ```json
 {
@@ -571,7 +571,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 - `cutoff`：統計截至時刻；`accumulated_days`：累積天數；`metrics`：未滿 7 天時為 `null`。各欄位的計算規則見 §5.1，數值原樣輸出、不另行四捨五入。
 - 還沒有已發布預報時為 `{"cutoff": "<統計截至時刻>", "accumulated_days": 0, "metrics": null}`。
-- `forecast_track_record` 從未 materialize 過時（全新環境）同為此空狀態，`cutoff` 取匯出 run 建立時刻的整點（同一 run 內的重試不變），即該時刻彙整在首次發布前會得到的結果。
+- `dynamic_horizon_forecast__forecast_track_record` 從未 materialize 過時（全新環境，或資產改名後第一次匯出），匯出從資料庫彙整動態視界預報的預報實績，`cutoff` 取匯出 run 建立時刻的整點（同一 run 內的重試不變）。資料庫已有該任務的已發布預報與有效逐時觀測時，公開文件不是累積不足、0 天。尚無配對時仍為此空狀態。
 - 窗內配對數與提前 24 配對數不輸出（只在 §5.1 的 materialization metadata）。
 
 ### 6.3 跨版相容

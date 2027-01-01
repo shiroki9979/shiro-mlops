@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from shiro_mlops.core.constants import MAX_HORIZON_HOURS, NATIONWIDE_SUBJECT
+from shiro_mlops.core.constants import MAX_HORIZON_HOURS
 from shiro_mlops.core.storage_time import from_storage_time, half_open_window, to_storage_time
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.hourly_actual_load_store import REGIONAL_SNAPSHOT_SUM_SOURCE
@@ -161,15 +161,16 @@ class ForecastTrackRecordStore:
         task_id: str,
         window: TrackRecordWindow,
         *,
+        subject: str,
         model_sha256: str | None = None,
     ) -> tuple[TrackRecordPair, ...]:
         """Pair this ML task's issued steps targeting the window with valid hourly observations.
 
-        ``model_sha256`` keeps only forecasts that model issued; ``None`` keeps every one
-        of this task.
+        ``subject`` is the task's prediction subject. ``model_sha256`` keeps only
+        forecasts that model issued; ``None`` keeps every one of this task.
 
         Only steps whose target hour is after their issue time count, and only
-        target hours with a nationwide ``regional_snapshot_sum`` load row. One SQL
+        target hours with a ``regional_snapshot_sum`` load row of ``subject``. One SQL
         join returns only the paired rows. Pairs are ordered by target hour, then
         issue time.
 
@@ -184,7 +185,7 @@ class ForecastTrackRecordStore:
             **load_time.params,
             "earliest_issued_at": to_storage_time(window.start - _MAX_HORIZON),
             "latest_issued_at": to_storage_time(window.end),
-            "subject": NATIONWIDE_SUBJECT,
+            "subject": subject,
             "source": REGIONAL_SNAPSHOT_SUM_SOURCE,
             "task_id": task_id,
         }

@@ -14,11 +14,6 @@ from shiro_mlops.data.taipower_supply_demand import TaipowerSupplyDemandClient
 from shiro_mlops.data.taipower_unit_generation import TaipowerUnitGenerationClient
 from shiro_mlops.ml_tasks.deployed import deployed_tasks
 from shiro_mlops.pipelines import assets
-from shiro_mlops.pipelines.forecast_track_record import (
-    forecast_track_record,
-    forecast_track_record_job,
-    forecast_track_record_schedule,
-)
 from shiro_mlops.pipelines.forecast_view_export import (
     FORECAST_VIEW_PUBLISHER,
     forecast_view_export,
@@ -56,7 +51,6 @@ task_pipelines = build_task_pipelines(deployed_tasks())
 all_assets = [
     *load_assets_from_modules([assets]),
     *(asset for pipeline in task_pipelines for asset in pipeline.assets),
-    forecast_track_record,
     forecast_view_export,
 ]
 
@@ -139,7 +133,6 @@ def build_definitions(mode: IngestionMode) -> Definitions:
             *(schedule for pipeline in task_pipelines for schedule in pipeline.schedules),
             *(DIRECT_INGESTION_SCHEDULES if direct else ()),
             hourly_actual_load_schedule,
-            forecast_track_record_schedule,
             forecast_view_export_schedule,
             platform_model_cleanup_schedule,
             on_prem_backup_schedule,
@@ -149,7 +142,6 @@ def build_definitions(mode: IngestionMode) -> Definitions:
             *(job for pipeline in task_pipelines for job in pipeline.jobs),
             *(DIRECT_INGESTION_JOBS if direct else ()),
             hourly_actual_load_job,
-            forecast_track_record_job,
             forecast_view_export_job,
             handoff_evaluation_job,
             platform_model_cleanup_job,
