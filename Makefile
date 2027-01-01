@@ -7,6 +7,7 @@ RC_ARGS ?=
 RC_STOP_TIMEOUT ?= 10
 # 同一台機器上的所有 worktree 共用這把鎖，第二個 make test 會等第一個跑完。
 TEST_LOCK ?= $(or $(TMPDIR),/tmp)/shiro-mlops-make-test.lock
+TEST_WORKERS ?= auto
 
 # 正式環境只由主要 checkout（data/ 所在處）啟停與更新；開發在 git worktree 的連結工作樹（ADR-0020 §2.8）。
 # 連結工作樹的 git dir 不等於共用的 git dir。compose 的 container_name 固定，在連結工作樹執行會換掉正式環境的容器。
@@ -28,7 +29,7 @@ help:
 	@echo "  make compare-reports BASE=<commit> Run the gate scenarios with the code and task configs of <commit> and of the working tree, and list every report value that differs (ARGS=\"--every-hour | --only <scenario>\")"
 	@echo "  make dagster       Run Dagster webserver locally"
 	@echo "  make mlflow        Run MLflow UI locally"
-	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core; the summary lists failures, errors and skip reasons"
+	@echo "  make test          Run the whole Python test suite in parallel, one pytest worker per physical core (TEST_WORKERS=logical for every logical core); the summary lists failures, errors and skip reasons"
 	@echo "  make timescaledb-test Run the TimescaleDB tests make test skips, in a throwaway container (needs Docker; ARGS=\"-k <expression>\")"
 	@echo "  make lint          Check code style and lint with ruff"
 	@echo "  make format        Format code with ruff"
@@ -86,12 +87,13 @@ dagster:
 mlflow:
 	uv run mlflow server --backend-store-uri sqlite:///mlflow.db --default-artifact-root ./mlruns --port 5001
 
-# -n auto 依實體核心數開 worker，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
+# worker 數預設 auto，依實體核心數，不佔滿邏輯核心：開發用的 worktree 可能與正式環境在同一台主機。
+# CI 的機器不與別人共用，以 TEST_WORKERS=logical 用滿邏輯核心。
 # 每個 worker 的數學函式庫只開一條執行緒，由 tests/conftest.py 設定。
 # -q 也會縮短斷言失敗的差異，verbosity_assertions=1 保留與 -v 相同的內容；寫進 pyproject.toml 會讓 -vv 失效。
 test:
 	uv run --no-project python scripts/run_exclusive.py "$(TEST_LOCK)" -- \
-		uv run pytest tests/ -q -o verbosity_assertions=1 -n auto --dist worksteal
+		uv run pytest tests/ -q -o verbosity_assertions=1 -n "$(TEST_WORKERS)" --dist worksteal
 
 timescaledb-test:
 	scripts/run_timescaledb_tests.sh $(ARGS)
