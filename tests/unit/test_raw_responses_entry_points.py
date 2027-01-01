@@ -28,6 +28,7 @@ from shiro_mlops.raw_responses.lambda_handler import (
 from shiro_mlops.raw_responses.metrics import cloudwatch_client
 from shiro_mlops.raw_responses.objects import Origin
 from shiro_mlops.raw_responses.sources import load_sources
+from tests.cloudwatch_fakes import FakeCloudWatch
 from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect, status
 from tests.source_scan import SRC_DIR
 
@@ -49,20 +50,6 @@ def _client(service: str) -> Any:
     )
 
 
-class RecordingCloudWatch:
-    """Keeps each PutMetricData request, or fails it with ``error``."""
-
-    def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
-        self.requests: list[dict[str, Any]] = []
-
-    def put_metric_data(self, **request: Any) -> dict[str, Any]:
-        self.requests.append(request)
-        if self.error is not None:
-            raise self.error
-        return {}
-
-
 def _run(
     event: Any,
     environ: dict[str, str],
@@ -76,7 +63,7 @@ def _run(
         environ,
         s3_client=s3,
         ssm_client=ssm,
-        metric_client=cloudwatch or RecordingCloudWatch(),
+        metric_client=cloudwatch or FakeCloudWatch(),
         transport=transport,
         clock=transport.clock,
         sleep=Sleeps(),
@@ -173,7 +160,7 @@ def test_a_successful_run_sends_one_data_point_at_the_fetch_time() -> None:
 
 def test_only_the_response_that_passes_the_format_check_is_reported() -> None:
     """A maintenance page and an error come first; both are retried and neither is reported."""
-    s3, cloudwatch = _client("s3"), RecordingCloudWatch()
+    s3, cloudwatch = _client("s3"), FakeCloudWatch()
     transport = FakeTransport(
         FakeClock(FETCHED_AT), [ok(b"<html>"), status(503), ok(b"{}")], timedelta(seconds=7)
     )
@@ -203,7 +190,7 @@ def test_only_the_response_that_passes_the_format_check_is_reported() -> None:
 def test_a_run_without_a_well_formed_response_reports_nothing(
     replies: list[Any], saved: int
 ) -> None:
-    s3, cloudwatch = _client("s3"), RecordingCloudWatch()
+    s3, cloudwatch = _client("s3"), FakeCloudWatch()
     transport = FakeTransport(FakeClock(FETCHED_AT), replies, timedelta(seconds=1))
     with Stubber(s3) as s3_stub:
         for _ in range(saved):
@@ -223,7 +210,7 @@ def test_a_run_without_a_well_formed_response_reports_nothing(
 
 
 def test_a_response_that_could_not_be_written_reports_nothing() -> None:
-    s3, cloudwatch = _client("s3"), RecordingCloudWatch()
+    s3, cloudwatch = _client("s3"), FakeCloudWatch()
     transport = FakeTransport(FakeClock(FETCHED_AT), [ok(b"{}")])
     with Stubber(s3) as s3_stub:
         s3_stub.add_client_error("put_object", "AccessDenied", http_status_code=403)
@@ -264,7 +251,7 @@ def test_a_run_still_succeeds_with_one_warning_when_the_data_point_is_not_sent(
         s3_stub.add_response("put_object", {}, None)
 
         result = _run(
-            {"source": "cwa_observation"}, ENVIRON, transport, s3, ssm, RecordingCloudWatch(error)
+            {"source": "cwa_observation"}, ENVIRON, transport, s3, ssm, FakeCloudWatch(error)
         )
 
     assert len(result["keys"]) == 1
@@ -274,9 +261,13 @@ def test_a_run_still_succeeds_with_one_warning_when_the_data_point_is_not_sent(
     assert "content" not in warning
 
 
-def test_sending_a_data_point_takes_at_most_ten_seconds() -> None:
-    """One attempt, so no backoff: only the connection and the response can take time."""
-    config = cloudwatch_client(region_name="ap-northeast-1").meta.config
+def test_a_data_point_is_sent_once_with_timeouts_of_ten_seconds_at_most_in_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One attempt, so no backoff. More than one address, or a slow name, can take longer; the
+    Lambda's margin allows for it (infra/terraform/data/fetch.tf)."""
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
+    config = cloudwatch_client().meta.config
 
     assert config.retries["total_max_attempts"] == 1
     assert config.connect_timeout + config.read_timeout <= 10

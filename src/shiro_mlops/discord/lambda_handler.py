@@ -51,11 +51,10 @@ def handler(event: Any, context: Any) -> None:
     run(event, os.environ, ssm=ssm_client(), transport=UrllibTransport())
 
 
-def ssm_client(region_name: str | None = None) -> Any:
-    """An SSM client that tries once within its time limit; Lambda's resend is the retry."""
+def ssm_client() -> Any:
+    """An SSM client that tries once; Lambda's resend is the retry."""
     return boto3.client(
         "ssm",
-        region_name=region_name,
         config=Config(
             connect_timeout=SSM_CONNECT_TIMEOUT_SECONDS,
             read_timeout=SSM_READ_TIMEOUT_SECONDS,

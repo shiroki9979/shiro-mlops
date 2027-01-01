@@ -39,15 +39,17 @@ class PutMetricDataClient(Protocol):
         ...
 
 
-def cloudwatch_client(region_name: str | None = None) -> Any:
-    """A CloudWatch client whose call ends within 10 seconds, so a run is never held up.
+def cloudwatch_client() -> Any:
+    """A CloudWatch client that makes one attempt per call, its timeouts adding up to 8 seconds.
+
+    They cover neither resolving the name nor more than one address, each of which may wait again;
+    the margin in the Lambda's timeout allows for those (infra/terraform/data/fetch.tf).
 
     One attempt: a retry's backoff can follow a server-sent wait of several seconds, and one lost
     data point matters little when an alarm needs every period of its window to be empty.
     """
     return boto3.client(
         "cloudwatch",
-        region_name=region_name,
         config=Config(
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             read_timeout=READ_TIMEOUT_SECONDS,

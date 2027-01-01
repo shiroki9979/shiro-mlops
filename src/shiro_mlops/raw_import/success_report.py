@@ -1,7 +1,7 @@
 """Which imports count as the on-prem host importing successfully (ADR-0021 §2.9).
 
-The importer reports every import here, so no caller decides for itself whether its import is
-one the alarm should hear about.
+The importer reports every import that ran under the lock here, so no caller decides for itself
+whether its import is one the alarm should hear about.
 """
 
 from __future__ import annotations
@@ -30,9 +30,9 @@ def report_import(
 ) -> None:
     """Signal the import's success if it verified every source, from S3, into this stack's database.
 
-    An import stopped by its time limit or without the lock has verified nothing it can vouch
-    for, and a rehearsal into another database must not pass for the host. Sending takes no
-    longer than what is left before ``deadline``.
+    An import stopped by its time limit has not verified every source, and a rehearsal into
+    another database must not pass for the host. Sending takes no longer than what is left before
+    ``deadline``.
     """
     from_s3 = settings.raw_import_enabled and not objects.offline
     if (

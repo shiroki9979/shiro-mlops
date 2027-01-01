@@ -15,6 +15,8 @@ from urllib.parse import SplitResult, urlsplit
 SOURCE_LIST_PATH = Path(__file__).with_name("sources.json")
 CWA_API_HOST = "opendata.cwa.gov.tw"
 MAX_RETRIES = 3
+# SYNC(infra/terraform/data/notifications.tf): the fetch alarms' period, fetch_alarm_period_seconds;
+# tests/unit/test_terraform_data_layer.py checks they agree.
 NOTIFY_STEP_MINUTES = 5
 MAX_NOTIFY_AFTER_MINUTES = 24 * 60
 

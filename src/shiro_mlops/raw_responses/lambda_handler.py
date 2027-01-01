@@ -3,8 +3,9 @@
 The event is ``{"source": "<source id>"}``. The bucket, the SSM parameter holding the CWA key
 and the code version come from the environment; the key itself is read and decrypted at run
 time, and only for CWA sources. A run that saves a well-formed response reports it to CloudWatch
-(``metrics``), whose alarms notify when a source stays silent too long. A cold start logs the runtime's boto3 and botocore versions: the
-zip carries no SDK, and the conditional writes need botocore 1.35 or later.
+(``metrics``), whose alarms notify when a source stays silent too long. A cold start logs the
+runtime's boto3 and botocore versions: the zip carries no SDK, and the conditional writes need
+botocore 1.35 or later.
 """
 
 import logging

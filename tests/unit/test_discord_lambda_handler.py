@@ -117,9 +117,12 @@ def test_an_unreadable_parameter_ends_the_run_with_an_error() -> None:
         run(sns_event(alarm_message()), ENVIRON, ssm=Denied(), transport=FakeTransport([]))
 
 
-def test_reading_the_parameter_is_tried_once_within_its_time_limit() -> None:
-    """The function's timeout allows for exactly this much (test_terraform_data_layer.py)."""
-    config = ssm_client(region_name="ap-northeast-1").meta.config
+def test_the_parameter_is_read_once_with_timeouts_of_ten_seconds_at_most_in_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The function's timeout counts them once, for one address (test_terraform_data_layer.py)."""
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
+    config = ssm_client().meta.config
 
     assert config.retries["total_max_attempts"] == 1
     assert config.connect_timeout + config.read_timeout <= 10

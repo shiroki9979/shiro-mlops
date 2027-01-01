@@ -139,7 +139,8 @@ def import_raw_responses(
 ) -> ImportReport:
     """Import every source of the source list into ``engine``'s database under its import lock.
 
-    An import that verified every source is then reported (``shiro_mlops.raw_import.success_report``).
+    The import is then reported to ``shiro_mlops.raw_import.success_report``, which decides
+    whether to send the success signal. Without the lock there is nothing to report.
 
     Parameters
     ----------

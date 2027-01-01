@@ -18,6 +18,7 @@ from shiro_mlops.raw_import.run_start import RunStartImport, import_at_run_start
 from shiro_mlops.raw_import.status import AttemptOutcome
 from shiro_mlops.raw_import.success_report import is_same_database
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
+from tests.cloudwatch_fakes import FakeCloudWatch
 from tests.raw_import_objects import (
     OBSERVATIONS,
     SUPPLY_DEMAND,
@@ -28,7 +29,7 @@ from tests.raw_import_objects import (
     refuse_rows,
 )
 from tests.run_start_imports import Waiting
-from tests.success_signal_fakes import FakeCloudWatch, enable_signals, replace_cloudwatch
+from tests.success_signal_fakes import enable_signals, replace_cloudwatch
 
 ONE_SIGNAL = ["ImportSucceeded"]
 REAL_CLIENT = success_signals.cloudwatch_client

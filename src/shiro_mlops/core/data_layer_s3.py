@@ -2,8 +2,8 @@
 
 Every client the platform opens on a data-layer bucket is built here (the cloud fetcher runs
 under its own role), and the success signals' client (src/shiro_mlops/core/success_signals.py)
-takes its key from here, so a missing key fails in one way:
-naming the variable, instead of signing with whatever boto3 finds in the environment.
+takes its key from here, so a missing key fails in one way: naming the variable, instead of
+signing with whatever boto3 finds in the environment.
 """
 
 from __future__ import annotations
