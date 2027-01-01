@@ -1,4 +1,4 @@
-"""Shared fixtures for opt-in integration acceptance."""
+"""Shared fixtures for the TimescaleDB tests, which scripts/run_timescaledb_tests.sh runs."""
 
 import os
 from collections.abc import Generator, Iterator

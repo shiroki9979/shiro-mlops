@@ -1,7 +1,7 @@
 # Coding Standards
 
 > - Created: 2026-10-25
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 
 本檔列出本 repo 特有、需由審查者判斷的規則。可機械判定的規則由 CI 執行（ruff、markdownlint、`scripts/check_conventions.py`），不在此重述。
 
@@ -35,7 +35,7 @@
 ## 技術債
 
 - **刻意妥協須登記**：變更若明知採取捷徑（暫時繞過、已知限制、延後的清理），合併前須有 `tech-debt` issue，並於 PR 說明連結；ADR 的延後範圍或後果若會持續產生成本，同樣在該項旁連結 issue。登記格式與償還方式見 [docs/agents/tech-debt.md](docs/agents/tech-debt.md)。
-- **順手償還**：變更觸及的區域若有觸發條件已成立的 `tech-debt` issue，於同一 PR 償還或說明延後原因。
+- **順手償還**：變更觸及的區域若有觸發條件已成立的 `tech-debt` issue，於同一 PR 償還或說明延後原因。執行 `uv run python scripts/tech_debt_for_changes.py` 列出提到變更檔案的 issue 與其觸發條件，是否成立由作者與審查者判斷。
 
 ## 程式碼註解
 

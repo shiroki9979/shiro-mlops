@@ -109,8 +109,15 @@ export const zhTW = {
   // Keys mirror the API's source ids, states and error kinds.
   importStatus: {
     title: '原始回應匯入狀態',
-    description: '各來源最近一次匯入後的狀態；最後錯誤在之後驗證通過時仍保留，請連同時間一起看。',
+    description: '各來源最後一次判定的狀態；最後錯誤在之後驗證通過時仍保留，請連同時間一起看。',
     notEnabled: '這個環境沒有啟用原始回應匯入，因此沒有匯入狀態。',
+    lastImport: {
+      none: '最近一次匯入：尚無紀錄',
+      completed: (time: string) => `最近一次匯入於 ${time} 完成`,
+      failed: (time: string) => `最近一次匯入於 ${time} 失敗`,
+      reason: (error: string) => `原因：${error}`,
+      statesMayBeOlder: '下表的狀態可能是先前的匯入留下的。',
+    },
     columns: {
       source: '來源',
       state: '匯入狀態',

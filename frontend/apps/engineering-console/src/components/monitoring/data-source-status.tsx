@@ -50,7 +50,7 @@ export function DataSourceStatus() {
             </p>
           </div>
         ))}
-        {view.kind === 'content' && <ImportStatus imports={view.content.imports} />}
+        {view.kind === 'content' && <ImportStatus imports={view.content.imports} lastImport={view.content.last_import} />}
       </CardContent>
     </Card>
   )

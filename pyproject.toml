@@ -89,6 +89,8 @@ follow_imports = "silent"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "scripts"]
+# -r replaces pytest's default of fE: -rs alone would drop failures and errors from the summary.
+addopts = "-rfEs"
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]

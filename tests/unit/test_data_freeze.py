@@ -182,7 +182,12 @@ def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
         for table, column in added:
             if table not in headers_that_always_had_one:
                 connection.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
-        for table in ("raw_import_object", "raw_import_status", "hourly_load_import_marker"):
+        for table in (
+            "raw_import_object",
+            "raw_import_status",
+            "raw_import_last_outcome",
+            "hourly_load_import_marker",
+        ):
             connection.execute(f"DROP TABLE {table}")
         connection.execute("ALTER TABLE issued_forecast DROP COLUMN import_state")
         connection.execute("DELETE FROM schema_migration WHERE id >= '0013'")
@@ -430,6 +435,7 @@ def test_the_manifest_records_what_the_freeze_holds_and_leaves_out(
         "model_handoff",
         "model_load",
         "raw_cwa_observation_batch",
+        "raw_import_last_outcome",
         "raw_import_object",
         "raw_import_status",
         "raw_taipower_supply_demand_snapshot",

@@ -31,9 +31,9 @@
 | `raw_cwa_forecast_release` | 以 NULL 表示 |
 | `raw_taipower_regional_supply_demand_snapshot` | 保留 |
 
-其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、匯入帳本、匯入狀態與推算記號、`legacy_cwa_weather`、`worktree_update` 等平台紀錄表）在凍結檔中存在但為空。
+其餘資料表（`raw_cwa_observation_batch`、台電電力供需與機組快照、匯入帳本、匯入狀態、最近一次匯入的結局與推算記號、`legacy_cwa_weather`、`worktree_update` 等平台紀錄表）在凍結檔中存在但為空。
 
-**清單**（`FreezeManifest`，`read_freeze_manifest(path)` 讀取）：
+**清單**（`FreezeManifest`，`read_freeze_manifest(freeze)` 讀取）：
 
 | 鍵 | 內容 |
 | :--- | :--- |
@@ -48,9 +48,9 @@
 
 `open_freeze`、回測與其他讀法不看 `unverified_sources`，未驗證的凍結照常可讀。
 
-**讀取**：`open_freeze(path) -> TaskRuntime` 先依清單驗證檔案的 SHA-256，不符時拋 `FreezeChecksumError`；再以 SQLite `mode=ro` 開啟，回傳包著同一個 `TimeSeriesRepository` 的 `TaskRuntime`，寫入時拋錯。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
+**讀取**：`open_freeze(freeze) -> TaskRuntime` 先依清單驗證檔案的 SHA-256，不符時拋 `FreezeChecksumError`；再以 SQLite `mode=ro` 開啟，回傳包著同一個 `TimeSeriesRepository` 的 `TaskRuntime`，寫入時拋錯。對同一組 `(as_of, known_by)`，`load_training_data`、`check_task_ready`、`predict_task` 讀凍結資料與讀原庫的結果相等。
 
-**區域供需快照**：`open_freeze_regional_supply_demand(path) -> TaipowerRegionalSupplyDemandRepository` 以與 `open_freeze` 相同的驗證與唯讀方式開啟，供 §1.1 推算權重；ML 任務不讀區域供需快照，所以它不在 `TaskRuntime` 裡。
+**區域供需快照**：`open_freeze_regional_supply_demand(freeze) -> TaipowerRegionalSupplyDemandRepository` 以與 `open_freeze` 相同的驗證與唯讀方式開啟，供 §1.1 推算權重；ML 任務不讀區域供需快照，所以它不在 `TaskRuntime` 裡。
 
 **研究的讀法**：研究以 `open_freeze` 取得 runtime，再以 `load_training_data(task, runtime, as_of=訓練截止)` 取得訓練資料；訓練截止通常取清單的 `frozen_at`。訓練資料照平台規則：負載與觀測天氣取最終值，任務設定 `training.policies.max_training_hours` 時只含訓練窗內的歷史。研究需要更長的歷史時，以 `replace_training` 移除上限後再讀，報告須註明。
 

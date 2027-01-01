@@ -62,6 +62,7 @@ describe('Data Explorer routes', () => {
         missing_identifiers: [], latest_release_stale: null,
       }],
       imports: null,
+      last_import: null,
     })))
 
     // The header has its own refresh button for the health check; this one lives in the page.
@@ -449,6 +450,7 @@ describe('CWA observation explorer', () => {
         { kind: 'empty', id: 'cwa_observation_audits', label: 'audits', overall: 'warning', href: '/data/audits?type=observations' },
       ],
       imports: null,
+      last_import: null,
     })))
 
     renderPath('/data/weather/observations')

@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -69,8 +69,8 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 - `name`、`params_model`：registry 名稱與 `[training.params]` 的 Pydantic model。
 - `output_contracts`：任務類型能產出的輸出契約名稱（§5）；`TaskModel.predict` 的輸出欄位即契約 item 的欄位。回應的 item 型別由輸出契約建立，不由任務類型提供（[REST API §4](rest-api.md#4-通用任務推論)）。
 - `requirements(params) -> InputRequirements(weather, lookback_hours, history_coverage)`：預測時使用預報（`FORECAST`）或觀測（`OBSERVED`）天氣，以及 runner 有界讀取歷史所需的小時數。`history_coverage`（必填、無預設值，型別為 `HistoryCoverage(window_hours, min_valid_hours) | None`；漏寫時建構 `InputRequirements` 即拋出 `TypeError`，不會靜默跳過檢查）要求錨點往前 `window_hours`（`(anchor - window_hours, anchor]`）內至少 `min_valid_hours` 個有實際負載的小時（`HistoryCoverage.complete(window_hours)` 表示每小時都要有）；不足時預測輸入關卡拋出 `InsufficientLoadHistoryError`，`/tasks/{task_id}/ready` 與 predict 皆回 503，任務類型不會收到歷史不足的 `PredictionData`（見下方預測輸入關卡）。明寫 `history_coverage=None` 表示刻意不檢查負載 lookback 完整性，任務類型須在旁以註解說明原因（例如容許缺口、自行跳過受影響的時間窗）。
-- `train(params, TrainingData) -> Trained(model, metrics)`：負責特徵、標籤、fit 與評估；`metrics` 是診斷，輸出契約的健康判定依名稱讀取（§5）。`TrainingData` 含 `load`（`datetime`、`subject`、`load_mw`）、`weather`（`datetime` 與 `training.weather.fields`，一律為觀測天氣）與 `validation_start`；target 時間 `>= validation_start` 者為驗證列，任務類型不得自行切分。
-- `load(directory, declaration) -> TaskModel`：每個已註冊的任務類型都寫出成品格式（§6），推論端的行為完全由宣告決定；另提供 `feature_kinds`（能解譯的特徵種類）、`task_type_params_model`（宣告 `task_type_params` 的 schema）與 `serving_requirements(declaration) -> InputRequirements`（由宣告的特徵配方與最大時程推出 lookback 與 `history_coverage`），其模型提供 `recipe() -> ModelRecipe`（任務類型、特徵配方、天氣模式與欄位、日曆、任務類型參數）供寫入函式組成宣告。`requirements(params)` 只用於平台訓練與研究空間試驗 `[training.params]` 的配方。載入時原生檔的特徵須恰為宣告配方推出的欄位（LightGBM 依 Booster 的特徵名稱、AutoEncoder 依 `model.npz` 的 `feature_names` 與其順序），否則拋 `ValueError` 並列出兩邊的欄位；配方或天氣欄位的清單順序只在決定輸入列排列時有意義（`unsupervised_reconstruction`）。`TaskModel.predict(PredictionData) -> DataFrame`、`TaskModel.save(directory)`。`PredictionData` 含 `anchor`、`load_history`、`weather`、`horizon_hours`，一律經預測輸入關卡交付：負載 lookback 完整性（依 `history_coverage`）與 `FORECAST` 任務目標時段的天氣欄位完整由關卡保證；負載起點新鮮則是 serving 的 runner 依請求時刻挑選起點時的規則，不在關卡內（滾動起點回測的起點由研究指定）。任務類型不得以常數補值；`load_history` 只含 `(anchor - lookback_hours, anchor]` 的列。`FORECAST` 任務的 `weather` 為錨點之後的預報（或降級來源）；`OBSERVED` 任務的 `weather` 為 `[anchor - lookback_hours, anchor]` 內的測站觀測，`horizon_hours` 表示評分最近幾個結束小時（[REST API §4](rest-api.md#4-通用任務推論)），`None` 表示評分 `load_history` 內所有完整時間窗。
+- `train(params, data: TrainingData) -> Trained(model, metrics)`：負責特徵、標籤、fit 與評估；`metrics` 是診斷，輸出契約的健康判定依名稱讀取（§5）。`TrainingData` 含 `load`（`datetime`、`subject`、`load_mw`）、`weather`（`datetime` 與 `training.weather.fields`，一律為觀測天氣）與 `validation_start`；target 時間 `>= validation_start` 者為驗證列，任務類型不得自行切分。
+- `load(directory, declaration) -> TaskModel`：每個已註冊的任務類型都寫出成品格式（§6），推論端的行為完全由宣告決定；另提供 `feature_kinds`（能解譯的特徵種類）、`task_type_params_model`（宣告 `task_type_params` 的 schema）與 `serving_requirements(declaration) -> InputRequirements`（由宣告的特徵配方與最大時程推出 lookback 與 `history_coverage`），其模型提供 `recipe() -> ModelRecipe`（任務類型、特徵配方、天氣模式與欄位、日曆、任務類型參數）供寫入函式組成宣告。`requirements(params)` 只用於平台訓練與研究空間試驗 `[training.params]` 的配方。載入時原生檔的特徵須恰為宣告配方推出的欄位（LightGBM 依 Booster 的特徵名稱、AutoEncoder 依 `model.npz` 的 `feature_names` 與其順序），否則拋 `ValueError` 並列出兩邊的欄位；配方或天氣欄位的清單順序只在決定輸入列排列時有意義（`unsupervised_reconstruction`）。`TaskModel.predict(data: PredictionData) -> DataFrame`、`TaskModel.save(directory)`。`PredictionData` 含 `anchor`、`load_history`、`weather`、`horizon_hours`，一律經預測輸入關卡交付：負載 lookback 完整性（依 `history_coverage`）與 `FORECAST` 任務目標時段的天氣欄位完整由關卡保證；負載起點新鮮則是 serving 的 runner 依請求時刻挑選起點時的規則，不在關卡內（滾動起點回測的起點由研究指定）。任務類型不得以常數補值；`load_history` 只含 `(anchor - lookback_hours, anchor]` 的列。`FORECAST` 任務的 `weather` 為錨點之後的預報（或降級來源）；`OBSERVED` 任務的 `weather` 為 `[anchor - lookback_hours, anchor]` 內的測站觀測，`horizon_hours` 表示評分最近幾個結束小時（[REST API §4](rest-api.md#4-通用任務推論)），`None` 表示評分 `load_history` 內所有完整時間窗。
 
 已註冊任務類型：
 

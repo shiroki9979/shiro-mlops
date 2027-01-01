@@ -9,7 +9,7 @@
     },
     {
       "name": "frontend",
-      "command": "pnpm --dir frontend run dev",
+      "command": "cd frontend && pnpm run dev",
       "description": "React 19 + Vite dashboard on :5173 (proxies /api to the API on :8000)"
     },
     {

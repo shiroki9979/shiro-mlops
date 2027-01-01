@@ -44,7 +44,14 @@ from shiro_mlops.pipelines.smoke_check import (
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
 from shiro_mlops.raw_import.run_start import import_at_run_start
-from shiro_mlops.raw_import.status import ImportState, ImportStatus
+from shiro_mlops.raw_import.status import (
+    LAST_OUTCOME_TABLE,
+    AttemptOutcome,
+    ImportState,
+    ImportStatus,
+    LastImport,
+    keep_last_import,
+)
 from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from tests.conftest import TEST_MIN_LOAD_HOURS
 from tests.helpers import (
@@ -57,7 +64,14 @@ from tests.helpers import (
     unactivated_model_double,
     write_derived_load,
 )
-from tests.import_states import EVERY_STATE, import_status, record_states
+from tests.import_states import (
+    EVERY_STATE,
+    FAILING_IMPORTS,
+    SECRETS,
+    import_every_source,
+    import_status,
+    record_states,
+)
 from tests.raw_import_objects import (
     OBSERVATIONS,
     SOURCES,
@@ -419,6 +433,7 @@ def test_each_source_reports_its_import_state(
     results = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
 
     assert format_report(results).splitlines() == [
+        "[WAIT] last import: no import recorded",
         "[WAIT] import taipower_supply_demand: never imported",
         "[PASS] import taipower_regional_supply_demand: verified; "
         "last verified 2026-12-20T09:05:00; no error recorded; 2 unparseable object(s)",
@@ -433,7 +448,7 @@ def test_each_source_reports_its_import_state(
         "0 unparseable object(s)",
         "[WAIT] import cwa_forecast_f_d0047_091: unreachable; "
         "never verified; last error read_failed at 2026-12-20T10:05:00; 0 unparseable object(s)",
-        "Summary: 2 pass, 4 wait, 0 fail",
+        "Summary: 2 pass, 5 wait, 0 fail",
     ]
 
 
@@ -452,11 +467,44 @@ def test_an_unverified_source_waits_so_only_require_ready_fails(
 ) -> None:
     verified = {} if not states else dict.fromkeys(SOURCES, import_status())
     record_states(test_repo.engine, verified | states)
+    keep_last_import(test_repo.engine, LastImport(AttemptOutcome.COMPLETED, NOW, None))
 
     results = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
 
     assert exit_code(results, require_ready=False) == 0
     assert exit_code(results, require_ready=True) == 1
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+@pytest.mark.parametrize("how", FAILING_IMPORTS)
+def test_a_failed_import_waits_until_one_completes_though_every_source_reads_verified(
+    how: str, test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    fail, reason = FAILING_IMPORTS[how]
+    deployment = Deployment(defs, test_repo, dagster_instance, NOW)
+    import_every_source(test_repo.engine, datetime(2026, 12, 20, 9, 5))
+    assert format_report(check_import_states(deployment)).startswith(
+        "[PASS] last import: completed; ended 2026-12-20T09:05:00\n"
+    )
+
+    fail(test_repo.engine, datetime(2026, 12, 20, 10, 5))
+    last, *sources = results = check_import_states(deployment)
+
+    assert (last.name, last.status) == ("last import", CheckStatus.WAIT)
+    assert last.detail.startswith("failed; ended 2026-12-20T10:05:00; ")
+    assert reason in last.detail
+    assert "the source states may be what earlier imports left" in last.detail
+    assert [source.name for source in sources] == [f"import {source_id}" for source_id in SOURCES]
+    assert {source.status for source in sources} == {CheckStatus.PASS}
+    assert exit_code(results, require_ready=False) == 0
+    assert exit_code(results, require_ready=True) == 1
+    assert not [secret for secret in SECRETS if secret in format_report(results)]
+
+    import_every_source(test_repo.engine, datetime(2026, 12, 20, 11, 5))
+    last, *_ = results = check_import_states(deployment)
+
+    assert last.detail == "completed; ended 2026-12-20T11:05:00"
+    assert exit_code(results, require_ready=True) == 0
 
 
 @pytest.mark.usefixtures("s3_import_mode")
@@ -492,6 +540,7 @@ def test_a_stack_that_does_not_import_passes_with_one_line(
     test_repo: TimeSeriesRepository, dagster_instance
 ) -> None:
     record_states(test_repo.engine, EVERY_STATE)
+    keep_last_import(test_repo.engine, LastImport(AttemptOutcome.FAILED, NOW, "why it failed"))
 
     [result] = check_import_states(Deployment(defs, test_repo, dagster_instance, NOW))
 
@@ -515,6 +564,20 @@ def test_unreadable_import_states_fail_instead_of_raising(dagster_instance, tmp_
 
 
 @pytest.mark.usefixtures("s3_import_mode")
+def test_an_unreadable_last_import_fails_the_same_line(
+    test_repo: TimeSeriesRepository, dagster_instance
+) -> None:
+    deployment = Deployment(defs, test_repo, dagster_instance, NOW)
+    record_states(test_repo.engine, EVERY_STATE)
+    with test_repo.engine.begin() as conn:
+        conn.execute(text(f"DROP TABLE {LAST_OUTCOME_TABLE}"))
+
+    [result] = check_import_states(deployment)
+
+    assert (result.name, result.status) == ("import states", CheckStatus.FAIL)
+
+
+@pytest.mark.usefixtures("s3_import_mode")
 def test_every_run_reports_the_import_states_even_for_one_task(
     test_repo: TimeSeriesRepository, dagster_instance
 ) -> None:
@@ -524,9 +587,11 @@ def test_every_run_reports_the_import_states_even_for_one_task(
 
     for task_id in (None, DYNAMIC_HORIZON_FORECAST):
         names = [result.name for result in run_smoke_check(deployment, task_id=task_id)]
-        assert [name for name in names if name.startswith("import ")] == [
+        first = names.index("last import")
+        assert names[first + 1 : first + 1 + len(SOURCES)] == [
             f"import {source_id}" for source_id in SOURCES
         ]
+        assert sum(name.startswith("import ") for name in names) == len(SOURCES)
 
 
 def test_unknown_task_is_a_usage_error_listing_deployed_tasks(

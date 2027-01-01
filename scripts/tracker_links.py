@@ -15,6 +15,12 @@ The same write path appends FOOTER to text that does not end with it, whoever wr
            (.github/workflows/tracker-links.yml)
   write    space the links of a draft file, write it to one target, read it back and fail if
            GitHub stored a wrapped link
+  create   open an issue from a draft file, print its number and URL, then read it back as write
+           does; an unknown label, or a milestone that is not one open milestone, is refused.
+           Once the number is printed the issue exists: fix it with repair, never create it again
+  block    make issues native blockers of another and, when its body has a Blocked by, add the
+           ones it does not name there; what is already set is left alone, so run it again after
+           a failure
   repair   unwrap and space the links of what one target already stores, then write as above
   prepare  print a draft with its links spaced, for a write this script does not make (a new
            pull request's body)
@@ -35,8 +41,8 @@ A ticket has one comment headed `## Agent Brief`: fold a supplement into it and 
 supplement with a line that points there.
 
 Every call goes through `gh api`, so it needs `gh` and a token (GH_TOKEN in CI).
-Exit code: 0 when clean or written, 1 when scan finds something or a write is refused, 2 for
-invalid arguments.
+Exit code: 0 when clean or written, 1 when scan finds something or a write is refused or fails,
+2 for invalid arguments.
 """
 
 from __future__ import annotations
@@ -85,6 +91,9 @@ _BLOCKED_BY_SECTION = re.compile(
 _BLOCKED_BY_LINE = re.compile(r"^Blocked by:(.*)$", re.I | re.M)
 _BRIEF_HEADING = re.compile(r"^## Agent Brief\b", re.M)
 _LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+(.*)$", re.M)
+_REST_OF_LIST_ITEM = re.compile(r"(?:(?:\n[ \t]*)*\n[ \t]+\S.*|\n(?!-{3,}[ \t]*$)\S.*)*", re.M)
+_SAYS_UNBLOCKED = re.compile(r"^[ \t]*((?:[-*+][ \t]+)?(?:None|無)\b.*)$", re.I | re.M)
+_BREAKS_LINK_TEXT = re.compile(r"[\\<]|https?://|\]\(")
 
 Api = Callable[..., Any]
 Finding = tuple[str, str, str]
@@ -149,6 +158,30 @@ def named_blockers(body: str | None, repo: str) -> set[int] | None:
     return None if line is None else set(_issue_numbers(line.group(1), repo))
 
 
+def add_blockers(body: str, blockers: Sequence[dict[str, Any]], repo: str) -> str:
+    """Add issues to the Blocked by of a body, in the form it uses; other text stays as it is."""
+    section = _BLOCKED_BY_SECTION.search(body)
+    if section is None:
+        return _extend_blocked_by_line(body, blockers)
+    listed = section.group(1)
+    bare = bool(_issue_numbers(listed, repo)) and "](" not in listed
+    entries = [
+        f"#{blocker['number']}" if bare else _issue_link(blocker, repo) for blocker in blockers
+    ]
+    items = list(_LIST_ITEM.finditer(listed))
+    if not items:
+        start = section.start(1)
+        added = "\n" + "".join(f"- {entry}\n" for entry in entries)
+        gap = "" if body[start:].startswith("\n") or start == len(body) else "\n"
+        return body[:start] + added + gap + body[start:]
+    markers = [listed[item.start() : item.start(1)] for item in items]
+    top = markers[0]
+    last = max(index for index, marker in enumerate(markers) if _indent(marker) == _indent(top))
+    rest = _REST_OF_LIST_ITEM.match(listed, items[last].end())
+    end = section.start(1) + (rest.end() if rest else items[last].end())
+    return body[:end] + "".join(f"\n{top}{entry}" for entry in entries) + body[end:]
+
+
 def repo_slug(remote_url: str) -> str:
     """Read owner/name from a git remote URL."""
     match = re.search(r"([^/:]+/[^/]+?)(?:\.git)?/?$", remote_url.strip())
@@ -157,14 +190,22 @@ def repo_slug(remote_url: str) -> str:
     return match.group(1)
 
 
-def gh_api(method: str, path: str, field: str | None = None, text: str = "") -> Any:
-    """Call `gh api`, sending `text` as one form field read from a file."""
+def gh_api(
+    method: str,
+    path: str,
+    field: str | None = None,
+    text: str = "",
+    others: dict[str, Any] | None = None,
+) -> Any:
+    """Call `gh api`, sending `text` as one form field read from a file, and `others` beside it."""
     command = ["gh", "api", "-X", method, path]
     with tempfile.TemporaryDirectory() as folder:
         if field is not None:
             payload = Path(folder) / "payload.md"
             payload.write_text(text, encoding="utf-8")
             command += ["-F", f"{field}=@{payload}"]
+        for name, value in (others or {}).items():
+            command += _form_field(name, value)
         result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
@@ -179,6 +220,10 @@ def main(argv: Sequence[str] | None = None, api: Api = gh_api) -> int:
     repo = args.repo or os.environ.get("GITHUB_REPOSITORY") or _origin_repo()
     if args.command == "scan":
         return _scan(repo, api)
+    if args.command == "create":
+        return _create(repo, args, api)
+    if args.command == "block":
+        return _block(repo, args, api)
     target = _Target.from_args(repo, args)
     if args.command == "repair":
         stored = target.read(api)
@@ -217,7 +262,7 @@ class _Target:
         )
 
     def read(self, api: Api, written: Any = None) -> str:
-        path = self.path if self.read_path is None else self.read_path.format(id=written["id"])
+        path = self.path if self.read_path is None else self.read_path.format_map(written)
         return api("GET", path).get(self.field) or ""
 
 
@@ -237,7 +282,10 @@ def _write(target: _Target, draft: str, api: Api, *, accept_footer: bool) -> int
         return 1
     sent = space_links(draft)
     written = api(target.method, target.path, target.field, sent)
-    stored = target.read(api, written)
+    return _verify(target, sent, target.read(api, written))
+
+
+def _verify(target: _Target, sent: str, stored: str) -> int:
     wrapped = wrapped_links(stored)
     if wrapped:
         print(f"{target.path}: GitHub stored {len(wrapped)} wrapped link(s):", file=sys.stderr)
@@ -246,6 +294,119 @@ def _write(target: _Target, draft: str, api: Api, *, accept_footer: bool) -> int
         return 1
     print(f"{target.path}: written, every link renders{_difference(sent, stored)}")
     return 0
+
+
+def _create(repo: str, args: argparse.Namespace, api: Api) -> int:
+    draft = Path(args.file).read_text(encoding="utf-8")
+    others: dict[str, Any] = {"title": args.title}
+    problem = _refusal(draft, accept_footer=args.accept_footer)
+    if problem is None and args.label:
+        others["labels"] = args.label
+        problem = _unknown_labels(repo, args.label, api)
+    if problem is None and args.milestone is not None:
+        milestones = _pages(api, f"repos/{repo}/milestones?state=open&per_page={PAGE_SIZE}")
+        matches = _matching_milestones(milestones, args.milestone)
+        if len(matches) == 1:
+            others["milestone"] = matches[0]["number"]
+        else:
+            count = (
+                f"{len(matches)} open milestones match" if matches else "no open milestone matches"
+            )
+            problem = f"{count} {args.milestone!r}; pass M<n> or GitHub's milestone number"
+    if problem is not None:
+        print(problem, file=sys.stderr)
+        return 1
+    target = _Target("POST", f"repos/{repo}/issues", "body", f"repos/{repo}/issues/{{number}}")
+    sent = space_links(draft)
+    created = api(target.method, target.path, target.field, sent, others)
+    print(f"created #{created['number']}: {created['html_url']}")
+    return _verify(target, sent, target.read(api, created))
+
+
+def _unknown_labels(repo: str, wanted: list[str], api: Api) -> str | None:
+    """Name the labels the repository lacks: GitHub would create them without a word."""
+    labels = _pages(api, f"repos/{repo}/labels?per_page={PAGE_SIZE}")
+    known = {label["name"].casefold() for label in labels}
+    unknown = [name for name in wanted if name.casefold() not in known]
+    return f"no such label: {', '.join(unknown)}" if unknown else None
+
+
+def _matching_milestones(milestones: Iterator[dict[str, Any]], wanted: str) -> list[dict[str, Any]]:
+    return [
+        milestone
+        for milestone in milestones
+        if wanted in (str(milestone["number"]), milestone["title"])
+        or milestone["title"].startswith(f"{wanted}:")
+    ]
+
+
+def _block(repo: str, args: argparse.Namespace, api: Api) -> int:
+    target = _Target("PATCH", f"repos/{repo}/issues/{args.blocked}", "body", None)
+    dependencies = f"{target.path}/dependencies/blocked_by"
+    numbers = list(dict.fromkeys(args.by))
+    blockers = [api("GET", f"repos/{repo}/issues/{number}") for number in numbers]
+    body = target.read(api)
+    named = named_blockers(body, repo)
+    unnamed = [] if named is None else [b for b in blockers if b["number"] not in named]
+    sent = space_links(add_blockers(body, unnamed, repo)) if unnamed else body
+    problem = _blocker_refusal(args.blocked, blockers)
+    if problem is None and unnamed:
+        problem = _refusal(sent, accept_footer=args.accept_footer)
+    if problem is not None:
+        print(problem, file=sys.stderr)
+        return 1
+
+    native = {b["number"] for b in _pages(api, f"{dependencies}?per_page={PAGE_SIZE}")}
+    unset = [blocker for blocker in blockers if blocker["number"] not in native]
+    created: list[int] = []
+    body_written = False
+    status = 0
+    try:
+        for blocker in unset:
+            api("POST", dependencies, others={"issue_id": blocker["id"]})
+            created.append(blocker["number"])
+        if unnamed:
+            api(target.method, target.path, target.field, sent)
+            body_written = True
+            status = _verify(target, sent, target.read(api))
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+        status = 1
+
+    left = [blocker["number"] for blocker in unset if blocker["number"] not in created]
+    print(f"native dependencies: {_outcome('set', numbers, created, left)}")
+    if named is None:
+        print("the body has no Blocked by, so it was left alone")
+        return status
+    missing = [blocker["number"] for blocker in unnamed]
+    added, left = (missing, []) if body_written else ([], missing)
+    print(f"Blocked by in the body: {_outcome('added', numbers, added, left)}")
+    unblocked = _SAYS_UNBLOCKED.search(_blocked_by_text(body) or "") if added else None
+    if unblocked is not None:
+        print(f"Blocked by still says {unblocked.group(1)!r}: remove that from the body")
+    return status
+
+
+def _blocker_refusal(blocked: int, blockers: list[dict[str, Any]]) -> str | None:
+    for blocker in blockers:
+        name = f"#{blocker['number']}"
+        if blocker["number"] == blocked:
+            return f"{name} cannot block itself"
+        if "pull_request" in blocker:
+            return f"{name} is a pull request; only an issue can be a blocker"
+        if blocker["state"] == "closed":
+            return f"{name} is closed, so it blocks nothing"
+    return None
+
+
+def _outcome(done: str, asked: list[int], now: list[int], left: list[int]) -> str:
+    """Say which of the issues asked for were handled now, were there before, and are left."""
+    before = [number for number in asked if number not in now and number not in left]
+    return "; ".join(
+        f"{label} {', '.join(f'#{number}' for number in numbers)}"
+        for label, numbers in ((done, now), (f"already {done}", before), (f"NOT {done}", left))
+        if numbers
+    )
 
 
 def _difference(sent: str, stored: str) -> str:
@@ -390,6 +551,39 @@ def _brief_findings(
             yield FINDING_KINDS[4], issue["html_url"], problem
 
 
+def _extend_blocked_by_line(body: str, blockers: Sequence[dict[str, Any]]) -> str:
+    line = _BLOCKED_BY_LINE.search(body)
+    if line is None:
+        return body
+    listed = line.group(1).rstrip()
+    end = line.start(1) + len(listed)
+    added = ", ".join(f"#{blocker['number']}" for blocker in blockers)
+    return body[:end] + (", " if listed else " ") + added + body[end:]
+
+
+def _issue_link(issue: dict[str, Any], repo: str) -> str:
+    """Link an issue by its title, or by number when the title would not survive as link text."""
+    title = issue["title"]
+    unpaired = re.sub(r"\[[^\[\]]*\]", "", title)
+    if (
+        _BREAKS_LINK_TEXT.search(title)
+        or re.search(r"[\[\]]", unpaired)
+        or title.count("`") % 2
+        or _issue_numbers(title, repo)
+    ):
+        return f"#{issue['number']}"
+    return f"[{title}]({issue['html_url']})"
+
+
+def _indent(marker: str) -> int:
+    return len(marker) - len(marker.lstrip())
+
+
+def _blocked_by_text(body: str) -> str | None:
+    match = _BLOCKED_BY_SECTION.search(body) or _BLOCKED_BY_LINE.search(body)
+    return None if match is None else match.group(1)
+
+
 def _issue_numbers(text: str, repo: str) -> list[int]:
     """Return the issues and pull requests of `repo` that `text` refers to, in order."""
     reference = rf"(?<![\w/])#(\d+)|github\.com/{re.escape(repo)}/(?:issues|pull)/(\d+)"
@@ -484,6 +678,13 @@ def _excerpt(link: str) -> str:
     return flat if len(flat) <= 160 else f"{flat[:157]}..."
 
 
+def _form_field(name: str, value: Any) -> list[str]:
+    """Return the `gh api` flags of one field: -F keeps a number a number, -f keeps text text."""
+    if isinstance(value, list):
+        return [flag for item in value for flag in _form_field(f"{name}[]", item)]
+    return ["-F" if isinstance(value, int) else "-f", f"{name}={value}"]
+
+
 def _origin_repo() -> str:
     result = subprocess.run(
         ["git", "remote", "get-url", "origin"], capture_output=True, text=True, check=False
@@ -505,6 +706,16 @@ def _parser() -> argparse.ArgumentParser:
     write = commands.add_parser("write", help="write a draft to one target and verify it")
     _add_target(write, new_comment=True)
     write.add_argument("file", help="the draft, as Markdown")
+    create = commands.add_parser("create", help="open an issue from a draft and verify it")
+    create.add_argument("--title", required=True)
+    create.add_argument("--label", action="append", help="an existing label; repeat for more")
+    create.add_argument("--milestone", help="M<n>, or GitHub's milestone number")
+    _add_accept_footer(create)
+    create.add_argument("file", help="the draft, as Markdown")
+    block = commands.add_parser("block", help="set an issue's blockers, in its body as well")
+    block.add_argument("blocked", metavar="issue", type=int, help="the issue that is blocked")
+    block.add_argument("--by", metavar="N", type=int, nargs="+", required=True, help="its blockers")
+    _add_accept_footer(block)
     repair = commands.add_parser("repair", help="unwrap the links one target already stores")
     _add_target(repair, new_comment=False)
     return parser
@@ -519,6 +730,10 @@ def _add_target(command: argparse.ArgumentParser, *, new_comment: bool) -> None:
         target.add_argument("--new-comment-on", type=int, help="issue or PR number to comment on")
     else:
         command.set_defaults(new_comment_on=None)
+    _add_accept_footer(command)
+
+
+def _add_accept_footer(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--accept-footer",
         action="store_true",

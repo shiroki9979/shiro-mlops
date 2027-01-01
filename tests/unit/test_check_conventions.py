@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 from check_conventions import (
+    PythonDefinitions,
     Violation,
     check_action_pins,
+    check_doc_signatures,
     check_docker_pins,
     check_pin_sync,
     check_python_uv,
@@ -18,6 +20,7 @@ from check_conventions import (
     find_lab_artifact_writes,
     find_lab_data_access,
     find_last_updated,
+    find_signature_drift,
     find_ticket_references,
     find_unlinked_debt_markers,
     find_unpinned_actions,
@@ -1438,3 +1441,144 @@ def test_lab_writing_an_artifact_through_write_handoff_artifact_is_allowed() -> 
     )
 
     assert find_lab_artifact_writes(source) == []
+
+
+_MONITORING = """
+def monitor_serving(task, records, *, as_of, import_records=None, import_outcome=None):
+    def task_scope(task): ...
+"""
+_STORES = """
+class Store:
+    def __init__(self, engine, *, clock=now): ...
+    def record(self, sha256, *, reason): ...
+    @classmethod
+    def opened(cls, root, *, clock=now): ...
+    @staticmethod
+    def digest(directory, *, limit=5): ...
+
+class CachedStore(Store):
+    def evict(self, *, before): ...
+
+class Journal:
+    def record(self, entry, *, now): ...
+
+@dataclass(frozen=True)
+class Loaded:
+    kind: ClassVar[str]
+    model: object
+    sha256: str = field(default="")
+
+@dataclass(frozen=True)
+class LoadedServing(Loaded):
+    activation: object = None
+
+def load(task, *paths, root, **options): ...
+"""
+
+
+def _drift(markdown: str) -> list[tuple[int, str]]:
+    definitions = PythonDefinitions(
+        {"src/shiro_mlops/monitoring.py": _MONITORING, "src/shiro_mlops/stores.py": _STORES}
+    )
+    return [(hit.line, hit.text) for hit in find_signature_drift(markdown, definitions)]
+
+
+def test_signature_missing_a_parameter_the_code_gained_is_reported_with_the_codes_signature() -> (
+    None
+):
+    markdown = "# Jobs\n\n- `monitor_serving(task, records, *, as_of, import_records=None)`：報告\n"
+
+    [(line, message)] = _drift(markdown)
+
+    assert line == 3
+    assert "missing import_outcome;" in message
+    assert "src/shiro_mlops/monitoring.py:2" in message
+    assert (
+        "`monitor_serving(task, records, *, as_of, import_records=None, import_outcome=None)`"
+        in message
+    )
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "monitor_serving(task, records, *, as_of, import_records=None, import_outcome=None)",
+        "monitor_serving(task: Task, records, *, as_of, import_records=, import_outcome=...)",
+        "monitor_serving(task, ..., *, as_of, …) -> Report",
+        "Store(engine, *, clock=)",
+        "shiro_mlops.stores.Store(engine, *, clock=system_clock)",
+        "Store.record(sha256, *, reason)",
+        "CachedStore.record(sha256, *, reason)",
+        "store.record(entry, *, now)",
+        "Store.opened(root, *, clock=now) -> Store",
+        "Store.digest(directory, *, limit=5) -> str",
+        r"load(task, *paths, root, **options) -> Loaded(model, sha256) \| None",
+        "load(...) -> LoadedServing(model, sha256, activation)",
+    ],
+)
+def test_signature_matching_a_definition_of_its_name_is_allowed(signature: str) -> None:
+    assert _drift(f"| `{signature}` | 說明 |\n") == []
+
+
+@pytest.mark.parametrize(
+    ("signature", "problem"),
+    [
+        ("Store(engine, clock=)", "misplaces `*`"),
+        ("monitor_serving(records, task, *, as_of, ...)", "parameters out of order"),
+        ("Store.opened(path, *, clock=)", "missing root; unknown path"),
+        ("Store.record(entry, *, now)", "missing sha256, reason; unknown entry, now"),
+        ("monitor_serving(task, ..., import_result=)", "unknown import_result"),
+        ("Store.digest(directory, *, limit=6)", "gives limit a default"),
+        ("Store.record(sha256, *, reason=None)", "gives reason a default"),
+        ("load(...) -> Loaded(model, digest)", "missing sha256; unknown digest"),
+        ("Store.replace(sha256, *, reason)", "no definition of Store.replace"),
+        ("retired(task, *, as_of)", "no definition of retired"),
+        ("task_scope(task) -> str", "no definition of task_scope"),
+    ],
+)
+def test_signature_that_no_definition_matches_is_reported(signature: str, problem: str) -> None:
+    [(_, message)] = _drift(f"`{signature}`\n")
+
+    assert problem in message
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "monitor_serving(task, records, as_of=now)",
+        "Store.record(digest)",
+        "monitor_serving()",
+        "RunRequest(tags=...)",
+        "SELECT count(*) FROM runs",
+        "count(*)",
+        "cron(0 * * * ? *)",
+    ],
+)
+def test_call_without_a_signature_marker_is_an_example_and_not_compared(code: str) -> None:
+    assert _drift(f"`{code}`\n") == []
+
+
+def test_signatures_after_a_double_backtick_span_are_still_read() -> None:
+    assert [line for line, _ in _drift("``a `b` c`` 之後 `retired(task, *, as_of)`\n")] == [1]
+
+
+def test_doc_signatures_reads_reference_docs_against_src_and_lab_but_not_lab_tests(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "docs/reference/lab.md": "`train(task, *, seed)`\n`screen(task, *, hours)`\n`stub(*, a)`\n",
+        "docs/adr/0001-old.md": "`gone(task, *, seed)`\n",
+        "src/shiro_mlops/train.py": "def train(task, *, seed, rounds): ...\n",
+        "lab/backtest.py": "def screen(task, *, hours): ...\n",
+        "lab/tests/test_backtest.py": "def stub(*, a): ...\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+
+    violations = check_doc_signatures(tmp_path)
+
+    assert [(violation.path, violation.line) for violation in violations] == [
+        ("docs/reference/lab.md", 1),
+        ("docs/reference/lab.md", 3),
+    ]

@@ -53,11 +53,13 @@ GitHub Free 方案只在 public 儲存庫強制執行 rulesets；儲存庫依 [A
 - **照跑的步驟**：ruff（`ruff format` 會檢查 Markdown 裡的 Python 程式碼區塊）、mypy、儲存庫慣例檢查與檔案大小檢查。
 - **規則的版本**：`scripts/ci_docs_only.sh` 從 PR 的 base commit 取出 `scripts/check_docs_only.py` 來跑。改到這條規則的 PR 由舊規則判定，舊規則看到的是程式碼變更，測試照跑；base 還沒有這條規則時也照跑。
 - **合併之後**：推送到 `dev` 與 `main` 的 run 一律跑完整的測試，`deploy` 等的是那一次。
+- **`timescaledb`**：以同一條規則跳過安裝與測試兩個步驟。
 
 `ci.yml` 中不在必要檢查內的 job：
 
 | Job | 執行時機 | 不通過時 |
 | :--- | :--- | :--- |
+| `timescaledb` | 每個 PR，以及推送到 `dev` 與 `main` | 不阻擋合併，`deploy` 也不等它。它以 `make timescaledb-test` 在真實的 TimescaleDB 上執行 `lint-and-test` 略過的測試，不通過時應在合併前查明 |
 | `terraform-plan` | 只在進入 `main` 的 PR | 不阻擋合併；只供審查雲端變更 |
 | `deploy` | 只在推送到 `main` | 合併後才執行，不屬於合併門禁 |
 
