@@ -11,6 +11,7 @@ import { zhTW } from '@/i18n/zh-TW'
 
 const text = zhTW.importStatus
 const sources = text.sources
+const WARNING_COLOUR = '[class*="text-amber"], [class*="text-rose"]'
 
 const source = (source_id: string, state: string, rest: object = {}) => ({
   source_id,
@@ -50,8 +51,15 @@ const everyState = [
   }),
 ]
 
-function respondWith(imports: unknown) {
-  server.use(http.get('*/data/status', () => HttpResponse.json({ timezone: 'Asia/Taipei', datasets: [], imports })))
+const completed = { outcome: 'completed', ended_at: '2026-12-20T10:05:00+08:00', error: null }
+const failed = { outcome: 'failed', ended_at: '2026-12-20T10:05:00+08:00', error: 'OperationalError' }
+
+function respondWith(imports: unknown, lastImport: unknown) {
+  server.use(
+    http.get('*/data/status', () =>
+      HttpResponse.json({ timezone: 'Asia/Taipei', datasets: [], imports, last_import: lastImport }),
+    ),
+  )
 }
 
 function renderPath(path: string) {
@@ -76,7 +84,7 @@ afterEach(() => {
 
 describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
   it('tells the states apart, with the last verification, last error and unparseable count', async () => {
-    respondWith(everyState)
+    respondWith(everyState, completed)
 
     renderPath(path)
 
@@ -116,25 +124,63 @@ describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
   })
 
   it('shows an error kind and a source it has no text for as the API sent them', async () => {
-    respondWith([source('a_source_added_later', 'unreachable', { last_error_kind: 'a_kind_added_later' })])
+    respondWith([source('a_source_added_later', 'unreachable', { last_error_kind: 'a_kind_added_later' })], completed)
 
     renderPath(path)
 
     expect(await cellsOf('a_source_added_later')).toEqual([text.states.unreachable, '—', 'a_kind_added_later', '0'])
   })
 
+  it('warns above the table that the last import failed, when and why, and that the states may be older', async () => {
+    respondWith(everyState, failed)
+
+    renderPath(path)
+
+    const table = await screen.findByRole('table', { name: text.title })
+    for (const line of [
+      text.lastImport.failed('2026/12/20 10:05:00'),
+      text.lastImport.reason('OperationalError'),
+      text.lastImport.statesMayBeOlder,
+    ]) {
+      const shown = screen.getByText(line)
+      expect(shown.closest(WARNING_COLOUR)).not.toBeNull()
+      expect(shown.compareDocumentPosition(table)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    }
+  })
+
+  it('shows when the last import completed, without a warning colour', async () => {
+    respondWith(everyState, completed)
+
+    renderPath(path)
+
+    const line = await screen.findByText(text.lastImport.completed('2026/12/20 10:05:00'))
+    expect(line.closest(WARNING_COLOUR)).toBeNull()
+    expect(screen.queryByText(text.lastImport.statesMayBeOlder)).not.toBeInTheDocument()
+  })
+
+  it('says, without a warning colour, that no import was recorded yet', async () => {
+    respondWith(everyState, null)
+
+    renderPath(path)
+
+    const line = await screen.findByText(text.lastImport.none)
+    expect(line.closest(WARNING_COLOUR)).toBeNull()
+    expect(screen.getByRole('table', { name: text.title })).toBeInTheDocument()
+  })
+
   it('says in one line, without a warning colour, that a stack does not import', async () => {
-    respondWith(null)
+    respondWith(null, null)
 
     renderPath(path)
 
     const line = await screen.findByText(text.notEnabled)
     expect(line.className).not.toMatch(/amber|rose/)
+    expect(line.closest('section')).toHaveTextContent(new RegExp(`^${text.title}${text.notEnabled}$`))
     expect(screen.queryByRole('table', { name: text.title })).not.toBeInTheDocument()
   })
 
   it('reports a response without the import field as a failed read, not as "not enabled"', async () => {
-    respondWith(undefined)
+    respondWith(undefined, completed)
 
     renderPath(path)
 
@@ -143,8 +189,18 @@ describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
     expect(screen.queryByText(text.notEnabled)).not.toBeInTheDocument()
   })
 
+  it('reports a response without the last import as a failed read, not as "no record"', async () => {
+    respondWith(everyState, undefined)
+
+    renderPath(path)
+
+    // The read and its one retry.
+    expect(await screen.findByText(readFailureOn(path), {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.queryByText(text.title)).not.toBeInTheDocument()
+  })
+
   it('shows neither states nor "not enabled" while offline, then the states once back online', async () => {
-    respondWith(everyState)
+    respondWith(everyState, failed)
     onlineManager.setOnline(false)
 
     renderPath(path)
@@ -152,6 +208,8 @@ describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
     expect(await screen.findByText(readFailureOn(path))).toBeInTheDocument()
     expect(screen.queryByText(text.title)).not.toBeInTheDocument()
     expect(screen.queryByText(text.notEnabled)).not.toBeInTheDocument()
+    expect(screen.queryByText(text.lastImport.none)).not.toBeInTheDocument()
+    expect(screen.queryByText(text.lastImport.statesMayBeOlder)).not.toBeInTheDocument()
 
     act(() => onlineManager.setOnline(true))
 
@@ -161,13 +219,16 @@ describe.each(['/data', '/monitoring'])('import status on %s', (path) => {
 
 it('follows the interface language', async () => {
   const user = userEvent.setup()
-  respondWith(everyState)
+  respondWith(everyState, failed)
   renderPath('/data')
   await screen.findByRole('table', { name: text.title })
 
   await user.selectOptions(screen.getByLabelText(zhTW.localeSwitcher.label), 'English')
 
   expect(await screen.findByRole('table', { name: en.importStatus.title })).toBeInTheDocument()
+  expect(screen.getByText(en.importStatus.lastImport.failed('12/20/2026, 10:05:00'))).toBeInTheDocument()
+  expect(screen.getByText(en.importStatus.lastImport.reason('OperationalError'))).toBeInTheDocument()
+  expect(screen.getByText(en.importStatus.lastImport.statesMayBeOlder)).toBeInTheDocument()
   expect(await cellsOf(en.importStatus.sources.cwa_observation)).toEqual([
     en.importStatus.states.unreachable,
     '12/20/2026, 09:05:00',

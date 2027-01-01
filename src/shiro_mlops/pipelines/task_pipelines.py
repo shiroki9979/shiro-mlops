@@ -7,8 +7,8 @@ only pinned models and yields the monitoring asset, job and schedule alone: moni
 replays the serving model and reads the platform records, never the training result.
 Ingestion assets stay source-centric and shared: a task's jobs never run them, and its
 assets neither call an external data source nor read the Taipower snapshot tables. Where
-this stack imports raw responses, the features asset, or the monitoring asset in a run
-without it, first imports every source from S3, which writes the ingestion tables
+this stack imports raw responses, the first of a task's assets to execute in a run first
+imports every source from S3, which writes the ingestion tables
 (``shiro_mlops.pipelines.run_start_import``). The model asset trains through the runner
 and leaves judging, storing and replacing models to ``CandidateEvaluator``; task types
 never see Dagster (tests/unit/test_task_type_import_boundary.py).
@@ -168,14 +168,7 @@ def _features_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDef
     def features(context: AssetExecutionContext) -> Output[pd.DataFrame]:
         """Read and gate training data once; the model asset trains from this table."""
         as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
-        imported = import_before_reading(
-            context,
-            getattr(context.resources, TIME_SERIES_REPO),
-            reads=sources_of_task(task),
-            full_comparison_as_of=as_of,
-        )
-        if imported is not None and imported.unverified():
-            raise _unverified_failure(task, imported)
+        imported = _imported_for_training(context, task, as_of)
         try:
             data = load_training_data(task, _runtime(context), as_of=as_of)
         except TaskNotReady as error:
@@ -222,10 +215,15 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
         required_resource_keys={TIME_SERIES_REPO},
     )
     def model(context: AssetExecutionContext, features: pd.DataFrame) -> Output[dict[str, Any]]:
+        as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
+        imported = (
+            None
+            if _runs_in_this_run(context, names.features)
+            else _imported_for_training(context, task, as_of)
+        )
         data = training_data_from_table(task, features)
         trained = fit_task(task, data)
         metrics = {name: float(value) for name, value in trained.metrics.items()}
-        as_of = run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW)
         engine = getattr(context.resources, TIME_SERIES_REPO).engine
         candidate = platform_artifact(
             task,
@@ -241,7 +239,7 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
                 task, candidate, directory, _runtime(context), as_of=as_of
             )
             if evaluated.gate is None:
-                raise _not_servable_failure(task, evaluated)
+                raise _not_servable_failure(task, evaluated, imported)
             recorded = evaluated.gate.recorded
             _log_replaced(context, task.task_id, evaluated.replaced)
             run_id, model_version = _track(context, task, metrics, recorded, directory)
@@ -266,6 +264,7 @@ def _model_asset(names: TaskPipelineNames, task: TaskDefinition) -> AssetsDefini
                     else MetadataValue.text(model_version)
                 ),
                 **_gate_metadata(recorded),
+                **import_metadata(imported),
             },
         )
 
@@ -296,7 +295,9 @@ def _open_without_adopting(engine: Engine) -> ModelVersions:
     )
 
 
-def _not_servable_failure(task: TaskDefinition, evaluated: TrainingResultEvaluation) -> Failure:
+def _not_servable_failure(
+    task: TaskDefinition, evaluated: TrainingResultEvaluation, imported: RunStartImport | None
+) -> Failure:
     """Translate a result the servability check refused into a Dagster Failure carrying the report."""
     report = evaluated.servability
     return Failure(
@@ -304,6 +305,7 @@ def _not_servable_failure(task: TaskDefinition, evaluated: TrainingResultEvaluat
         metadata={
             MODEL_SHA256_METADATA: MetadataValue.text(evaluated.sha256),
             "servability_rules": MetadataValue.text(", ".join(rule.value for rule in report.rules)),
+            **import_metadata(imported),
         },
     )
 
@@ -430,11 +432,15 @@ def _imported_for_report(
 ) -> tuple[Mapping[str, SourceImportRecord] | None, AttemptOutcome | None]:
     """Every source's import state for the report, and how the import made here for it ended.
 
-    A training run imports once, before its features, so its monitoring makes none and lists the
-    states as they stand. Both are ``None`` where this stack does not import.
+    A run that trains imports once, before its features or, without them, its model, so its
+    monitoring makes none and lists the states as they stand. Both are ``None`` where this stack
+    does not import.
     """
     repository = getattr(context.resources, TIME_SERIES_REPO)
-    if settings.raw_import_enabled and _runs_in_this_run(context, names.features):
+    already_imported = any(
+        _runs_in_this_run(context, asset_name) for asset_name in (names.features, names.model)
+    )
+    if settings.raw_import_enabled and already_imported:
         records = read_import_records(repository.engine)
         context.add_output_metadata(import_state_metadata(records))
         return records, None
@@ -555,6 +561,21 @@ def _monitoring_schedule(
 
 def _runtime(context: AssetExecutionContext | ScheduleEvaluationContext) -> TaskRuntime:
     return TaskRuntime.from_composition_root(getattr(context.resources, TIME_SERIES_REPO))
+
+
+def _imported_for_training(
+    context: AssetExecutionContext, task: TaskDefinition, as_of: datetime
+) -> RunStartImport | None:
+    """Import before training or judging; a ``Failure`` when a source the task reads is unverified."""
+    imported = import_before_reading(
+        context,
+        getattr(context.resources, TIME_SERIES_REPO),
+        reads=sources_of_task(task),
+        full_comparison_as_of=as_of,
+    )
+    if imported is not None and imported.unverified():
+        raise _unverified_failure(task, imported)
+    return imported
 
 
 def _unverified_failure(task: TaskDefinition, imported: RunStartImport) -> Failure:

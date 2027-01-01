@@ -10,10 +10,10 @@
 ## 1. 前置需求與環境安裝
 
 - 主機上的 TimescaleDB 已在運行（例如透過 [如何在全地端運行完整 MLOps 容器化環境](run-full-local-stack.md)），且目標 ML 任務已累積達最低訓練門檻（`min_training_hours`）。
-- 在專案根目錄安裝 `lab` workspace 成員套件（與根目錄共用同一份 `uv.lock`）：
+- 在專案根目錄安裝開發依賴，包含 `lab` workspace 成員的套件（與根目錄共用同一份 `uv.lock`）：
 
 ```bash
-uv sync --package lab
+uv sync --all-packages --all-extras
 ```
 
 執行 `lab` 共用工具的離線單元測試：
@@ -42,10 +42,10 @@ uv run python -m shiro_mlops.freeze
 有來源的匯入未驗證，凍結可能缺資料。訊息逐一列出來源、狀態與原因。
 
 1. 依狀態處理：
-   - `inconsistent (write_failed: cannot keep <物件 key> in the mirror ...)`：物件存不進鏡像。訊息含 `Permission denied` 時，是因為鏡像的檔案由 Dagster 容器以 root 寫入，主機使用者寫不進去。先在主 checkout 以容器匯入，再立刻重新執行凍結指令，這時沒有新物件要寫：
+   - `inconsistent (write_failed: cannot keep <物件 key> in the mirror ...)`：物件存不進鏡像。訊息含 `Permission denied` 時，是因為鏡像裡有先前以 root 建立的目錄，主機使用者寫不進去。在主 checkout 把鏡像的擁有者改成與 `data/` 相同，再重新執行凍結指令：
 
      ```bash
-     docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import --full-comparison
+     sudo chown -R --reference=data data/raw-responses
      ```
 
      其他原因（例如 `No space left on device`）先依訊息排除，再重新執行。
@@ -60,7 +60,12 @@ uv run python -m shiro_mlops.freeze
 
    - `import_failed` 而訊息提到 `DATA_AWS_ACCESS_KEY_ID` 或 `DATA_AWS_SECRET_ACCESS_KEY`：`.env` 缺資料層的 key，依[建立地端資料層的 access key](deploy-aws-infrastructure.md#建立資料層使用者的-access-key) 補上。
    - `unreachable`：連不到 S3。確認網路後重新執行。
-   - 其他 `inconsistent`（`object_changed`、`full_comparison_not_passed`）：帳本與 S3 對不上，或全量比對沒有通過。執行上面的容器匯入指令，依輸出的原因處理。
+   - 其他 `inconsistent`（`object_changed`、`full_comparison_not_passed`）：帳本與 S3 對不上，或全量比對沒有通過。在主 checkout 以容器執行全量比對，依輸出的原因處理：
+
+     ```bash
+     docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import --full-comparison
+     ```
+
 2. 重新執行凍結指令，成功後再訓練。
 3. 只想先探索、不打算交付時，可以強制以現有資料凍結：
 

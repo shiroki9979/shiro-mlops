@@ -1,7 +1,7 @@
 # 前端語系與格式
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -20,10 +20,10 @@
 
 | 類別 | 範圍 |
 | :--- | :--- |
-| 經字典翻譯 | UI 字串、錯誤與空狀態訊息、Data Explorer 欄名與布林值、API 狀態 enum（`overall`、`freshness`、`completeness`、audit `status`、匯入狀態的 `state` 與 `last_error_kind`）、匯入來源的名稱與無資料的標示 |
+| 經字典翻譯 | UI 字串、錯誤與空狀態訊息、Data Explorer 欄名與布林值、API 狀態 enum（`overall`、`freshness`、`completeness`、audit `status`、匯入狀態的 `state` 與 `last_error_kind`、最近一次匯入的 `outcome`）、匯入來源的名稱與無資料的標示 |
 | 維持原值 | 區域名、測站編號、機組名稱、`dataset_id` 等資料內容值；篩選 placeholder 中的合法輸入值；後端 `ApiError` 訊息（`detail`）與回應不符 schema 的 `InvalidResponseError` 訊息；CSV 表頭與內容；請求參數與 cursor |
 
-`GET /data/status` 回傳的 `label` 不直接顯示；前端以 dataset `id` 查字典，僅在 id 不在 catalog 時回退為 `label`。匯入來源的 `source_id` 與 `last_error_kind` 在字典沒有對應時顯示原值。
+`GET /data/status` 回傳的 `label` 不直接顯示；前端以 dataset `id` 查字典，僅在 id 不在 catalog 時回退為 `label`。匯入來源的 `source_id` 與 `last_error_kind` 在字典沒有對應時顯示原值。最近一次匯入的失敗原因（`last_import.error`）一律顯示原值。
 
 ## 3. 語系選擇與持久化
 

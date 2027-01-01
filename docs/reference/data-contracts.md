@@ -370,7 +370,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
   - `submitted_at` (TIMESTAMPTZ, NOT NULL)：交付時刻。
   - **Constraint**: `PRIMARY KEY (id)`；索引 `(model_sha256, id)`。
 - **只能新增**：與 §3.5 相同的 trigger，錯誤訊息為 `model_handoff is append-only`。全部保留：`delete` 只刪成品，紀錄留著。
-- **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
+- **讀寫**：`shiro_mlops.data.handoff_store.HandoffStore(engine, *, clock=)`。`record(task_id, model_sha256, *, source_revision, freeze_sha256, source_revision_on_dev)` 以 `clock` 蓋上交付時刻；`for_model(model_sha256)`、`referencing_freeze(freeze_sha256)` 與 `history()` 依 `id` 由舊到新回傳。
 - **寫入者**：只有 `python -m shiro_mlops.handoff submit`。
 
 ### 3.11 匯入帳本 `raw_import_object`
@@ -411,13 +411,13 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 | 不一致 `inconsistent` | 因期限中止而沒有處理完（包括還沒輪到、連清單都沒列的來源）、有物件寫不進資料庫或鏡像（§9.2）、同一個 key 的 ETag 或大小與帳本不同，或最近一次全量比對沒有通過或不曾完成 | `time_limit`、`write_failed`、`object_changed`、`full_comparison_not_passed` |
 
 - **還沒有紀錄**：來源沒有列時代表從未完成過一次匯入。`read_import_records` 對來源清單上的每個來源各回傳一筆 `SourceImportRecord`，沒有列時 `status` 為 `None`，不代填任何狀態。對外輸出的狀態一律取自 `SourceImportRecord.state`，沒有列時為 `never_imported`：監控報告、`GET /data/status`、run metadata 與 `issued_forecast.import_state` 用同一種寫法。
-- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。單一來源的物件寫不進去不算 `failed`：它是該來源的 `inconsistent`，其餘來源照常處理。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`issued_forecast.import_state` 與監控報告另記它。
+- **匯入結局**：一次匯入怎麼結束，`AttemptOutcome` 的值，不存進這張表；最近一次的結局另存在 `raw_import_last_outcome`（§3.15）。`completed`（判定了每個來源）、`lock_not_acquired`（期限內拿不到匯入鎖）或 `failed`（匯入無法執行：缺資料層的 key、資料庫連不上或中途斷線，或讀寫帳本與狀態時資料庫出錯）。單一來源的物件寫不進去不算 `failed`：它是該來源的 `inconsistent`，其餘來源照常處理。拿不到鎖時不更新任何來源的狀態，失敗時不更新還沒處理到的來源，所以只看狀態看不出最近一次匯入沒有做完；`raw_import_last_outcome`、`issued_forecast.import_state` 與監控報告另記它。
 - **匯入水位**：`SourceImportRecord.watermark` 是帳本裡該來源最晚的抓取時刻，讀取時由帳本算出，不另存；帳本沒有該來源時為 `None`。
 - **不影響狀態的情形**：無法解析的物件在帳本裡有著落，不擋驗證。全量比對發現帳本有、清單沒有的 key 時，只列在回報裡。
 
 ### 3.13 擷取資料表
 
-重建（§9.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§3 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生，列在 `RAW_TABLES_A_REBUILD_KEEPS`）、推算記號 `hourly_load_import_marker`、`issued_forecast`、平台紀錄表與 `schema_migration`。新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
+重建（§9.4）清空、再由原始回應填滿的資料表，明列於 `shiro_mlops.raw_import.ingestion_tables.INGESTION_TABLES`：§3 寫入規則所列的八張表、匯入帳本 `raw_import_object` 與匯入狀態 `raw_import_status`。不在清單上的表一律不動，包括 `raw_taipower_load`（由推算產生）、最近一次匯入的結局 `raw_import_last_outcome`（§3.15）、推算記號 `hourly_load_import_marker`、`issued_forecast`、平台紀錄表與 `schema_migration`。重建不動的 `raw_*` 表列在 `RAW_TABLES_A_REBUILD_KEEPS`；新增 `raw_*` 表時必須放進兩份清單之一，否則測試失敗。
 
 ### 3.14 推算記號 `hourly_load_import_marker`
 
@@ -431,6 +431,22 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 - **更新**：推算寫入負載之後才更新。準時的推算把記號推進到帳本最新的匯入時刻，還沒結束的小時由下一次的推算窗口涵蓋。遲了很久才執行或重新執行舊 tick 的 run（帳本裡有評估時刻所在小時結束後才匯入的物件），記號停在第一個 slot 落在該小時或之後的物件之前，後面的小時因此留給下一次推算，不會被略過。
 - **重建不清空它**：重建後的匯入時刻必定晚於清空前的（§3.11），全部歷史因此重算一次。
 - 凍結資料不含這張表的列。
+
+### 3.15 最近一次匯入的結局 `raw_import_last_outcome`
+
+這個資料庫最近一次匯入怎麼結束，至多一列。匯入無法執行時，逐來源的匯入狀態（§3.12）停在先前的匯入，要靠這一列才看得出來。營運資料檢視器與 smoke check 讀它；寫入與讀取經 `shiro_mlops.raw_import.status` 的 `keep_last_import` 與 `read_last_import`。
+
+- **資料表**：一般資料表，非 hypertable，由基線 DDL 建立。
+  - `id` (SMALLINT, NOT NULL)：恆為 1，資料庫以 CHECK 約束。
+  - `outcome` (VARCHAR(16), NOT NULL)：`completed` 或 `failed`（§3.12 的匯入結局）；資料庫以 CHECK 約束。有來源未驗證，但每個來源都判定過，仍是 `completed`。
+  - `ended_at` (TIMESTAMPTZ, NOT NULL)：這次匯入結束的時刻。
+  - `error` (TEXT)：失敗的原因，`failed` 時必有，`completed` 時為 `NULL`，資料庫以 CHECK 約束。缺 key 時指出變數名稱，資料庫錯誤只記例外型別；不含金鑰、資料庫密碼、SQL 與寫入的值。
+  - **Constraint**: `PRIMARY KEY (id)`。
+- **哪些匯入會寫**：五種操作、凍結資料的指令與手動指令（§9.6），寫進該次匯入的目標資料庫，覆寫前一次。run 開頭的匯入有重試時只記最後一次嘗試。手動指令在匯入未啟用時也寫；檢視器與 smoke check 在未啟用時不讀它。
+- **不寫的情形**：拿不到匯入鎖（另一個匯入正在執行，會留下自己的結局）、拒絕重建、沒有確認重建、用法錯誤，以及缺 key 與資料庫錯誤以外的例外（run 或指令直接以該例外結束）。原有的列不變。
+- **寫不進去時**只記一則警告，匯入的結局與各操作的反應不變。資料庫連不上時因此可能留著舊的一列。表還不存在時也寫不進去：缺 key 的匯入在建立 schema 之前就失敗，所以對尚未初始化的資料庫執行手動指令時，失敗不會留下紀錄。
+- **沒有列**代表還沒有記過任何匯入。
+- **重建不清空它**：它記的是匯入本身，由原始回應重建不出來。凍結資料不含這張表的列。
 
 ---
 
@@ -687,6 +703,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 - **本機目錄**：`Settings.raw_responses_dir`，即 `DATA_DIR/raw-responses`，格式同 §7.5。目錄不存在時視為連不到；目錄在而來源的前綴不在時，視為該來源沒有物件。
 - **鏡像**：從 S3 下載的物件連同中繼資料存進同一個目錄。讀物件時先讀鏡像，解壓後的 SHA-256 等於中繼資料所記，且檔案的 MD5 等於清單的 ETag，才採用；任一不符或缺少時從 S3 下載並覆寫鏡像。內容相同時不重寫。鏡像寫不進去時，該來源停在這個物件，記為不一致（`write_failed`，§9.2），其餘來源照常匯入。
+- **鏡像的擁有者**：以 root 執行的匯入（Dagster 容器）在鏡像中新建的每一層目錄、物件檔與中繼資料檔，擁有者與群組都和所在的目錄相同，所以由它從頭建立的鏡像屬於 `DATA_DIR` 的擁有者，主機使用者也寫得進去。既有的目錄與檔案不修正：在先前屬於 root 的目錄裡新建的仍屬於 root，要先[改一次擁有者](../how-to/run-lab-study.md#指令以-not-frozen-拒絕時)。改擁有者失敗時只記警告，物件照常留在鏡像，不影響來源的狀態。
 - **離線時的鏡像**：沒有清單可比對，只驗 SHA-256。不符的檔案不匯入也不記帳，數量寫進錯誤訊息；它在 S3 上可能是好的。鏡像缺了哪些檔案則無從得知。兩者都可能比匯入水位往前回看的範圍還早，增量列出不會再看到，所以離線匯入記進了任何物件（匯入水位可能因此前進）或略過損壞檔案的來源，最近一次全量比對改記為未通過，之後以全量比對補上才回到已驗證。
 
 ### 9.2 匯入一個物件
@@ -732,7 +749,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `AWS_DEFAULT_REGION` | bucket 的區域 |
 
 - **匯入是否啟用**：呼叫端以 `Settings.raw_import_enabled` 判斷，它由擷取模式 `Settings.ingestion_mode`（[Dagster 排程](dagster-schedules.md)）導出，bucket 設定只在那裡判定一次；目前等同設定了 bucket，不需要 key，也不建立 client。它只決定其他程式要不要呼叫匯入；未啟用時手動進入點仍可對本機目錄執行。Compose 把三個變數傳給 Dagster；API 只拿到 bucket 名稱，供這個判定使用。
-- **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None)`，由呼叫端先以 `raw_import_enabled` 判斷。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
+- **run 開頭的匯入**：`shiro_mlops.raw_import.run_start` 的 `import_at_run_start(engine, *, reads, full_comparison_day, time_limit=None, mirror_directory=None, ...)`（`...` 是測試用來替換物件來源、時鐘與等待的參數），由呼叫端先以 `raw_import_enabled` 判斷。它負責重試與每日全量比對，規則見 [Dagster 排程](dagster-schedules.md#run-開頭的匯入)；不需要 Dagster。
 - **指令**：`python -m shiro_mlops.raw_import`，逐來源印出狀態、數量與涵蓋範圍。
 
 | 選項 | 說明 |
@@ -748,5 +765,5 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `--priority <來源識別碼>` | 優先來源，可重複，依給定順序 |
 
 - **結束碼**：所有來源都已驗證時為 0；任一來源未驗證、拿不到鎖、拒絕重建、缺 key 或沒有確認重建時為 1；用法錯誤（包括不在來源清單上的優先來源）為 2，不匯入也不清空。
-- **由誰執行**：Dagster 容器以 root 寫入 `data/`，主機使用者可能寫不進鏡像。設定了 bucket 的主機在容器內執行：`docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import`。
+- **由誰執行**：Dagster 容器與主機使用者都可以執行，鏡像的擁有者依 §9.1 的規則時，兩者都寫得進去。在容器內執行時：`docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import`。
 - 輸出不含金鑰與資料庫密碼。

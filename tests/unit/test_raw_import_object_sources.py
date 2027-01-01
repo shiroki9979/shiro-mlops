@@ -2,9 +2,12 @@
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import boto3
 import pytest
@@ -141,14 +144,15 @@ def test_a_mirror_copy_that_fails_either_check_is_replaced_from_the_original(
     assert json.loads(sidecar.read_text(encoding="utf-8")) == built.metadata.to_mapping()
 
 
-def test_a_mirror_that_cannot_be_written_says_where(tmp_path: Path) -> None:
+def test_a_mirror_that_cannot_be_written_says_where_and_whose_it_should_be(tmp_path: Path) -> None:
     built = supply_demand(T0)
     _, mirrored = _mirrored(tmp_path, built)
     (tmp_path / "mirror").write_text("a file where the directory should be", encoding="utf-8")
     [listed] = mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)
 
-    with pytest.raises(MirrorWriteError, match=str(tmp_path / "mirror")):
+    with pytest.raises(MirrorWriteError, match=str(tmp_path / "mirror")) as refused:
         mirrored.read(listed)
+    assert str(refused.value).endswith(f"give them to the owner of {tmp_path}")
 
 
 def test_a_rebuild_reads_the_mirror_first_and_works_offline_from_it(
@@ -229,6 +233,119 @@ def test_an_offline_import_that_records_nothing_leaves_the_last_full_comparison_
     import_raw_responses(sqlite_engine, OfflineMirror(tmp_path / "mirror"), locations=LOCATIONS)
 
     assert import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS).all_verified
+
+
+def _as_root(
+    monkeypatch: pytest.MonkeyPatch, owned: dict[Path, tuple[int, int]], *, refuse: bool = False
+) -> None:
+    """Look like root wherever the tests run: all is root's but ``owned`` and what is given away."""
+    owners = {path.stat().st_ino: owner for path, owner in owned.items()}
+    stat = Path.stat
+
+    def stat_with_owner(path: Path, **options: bool) -> os.stat_result:
+        found = stat(path, **options)
+        return os.stat_result((*found[:4], *owners.get(found.st_ino, (0, 0)), *found[6:]))
+
+    def chown(path: Path, uid: int, gid: int) -> None:
+        if refuse:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        owners[stat(path).st_ino] = (uid, gid)
+
+    monkeypatch.setattr(Path, "stat", stat_with_owner)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", chown)
+
+
+def _owners(mirror: Path) -> list[tuple[int, int]]:
+    return [(path.stat().st_uid, path.stat().st_gid) for path in [mirror, *mirror.rglob("*")]]
+
+
+def test_what_root_adds_to_the_mirror_goes_to_the_owner_of_the_folder_it_is_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = supply_demand(T0)
+    _, mirrored = _mirrored(tmp_path, built)
+    [listed] = mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)
+    _as_root(monkeypatch, {tmp_path: (12345, 54321)})
+
+    mirrored.read(listed)
+
+    assert _owners(tmp_path / "mirror") == [(12345, 54321)] * 5
+
+
+def test_a_mirror_whose_owner_cannot_be_set_is_kept_with_one_warning(
+    tmp_path: Path,
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    objects = one_object_of_every_source()
+    _, mirrored = _mirrored(tmp_path, *objects)
+    _as_root(monkeypatch, {tmp_path: (12345, 54321)}, refuse=True)
+
+    report = import_raw_responses(sqlite_engine, mirrored, locations=LOCATIONS)
+
+    assert report.all_verified
+    assert all((tmp_path / "mirror" / built.key).is_file() for built in objects)
+    [warning] = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert str(tmp_path / "mirror") in warning.getMessage()
+    assert "Operation not permitted" in warning.getMessage()
+
+
+def test_an_import_not_run_by_root_sets_no_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = supply_demand(T0)
+    _, mirrored = _mirrored(tmp_path, built)
+    [listed] = mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)
+    _as_root(monkeypatch, {tmp_path: (12345, 54321)})
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+
+    mirrored.read(listed)
+
+    assert (tmp_path / "mirror" / built.key).is_file()
+    assert _owners(tmp_path / "mirror") == [(0, 0)] * 5
+
+
+@contextmanager
+def _acting_as(user: int) -> Iterator[None]:
+    """Give this process, which runs as root, the rights of ``user`` alone."""
+    groups = os.getgroups()
+    os.setgroups([])
+    os.setegid(user)
+    os.seteuid(user)
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(groups)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can act as two users")
+def test_the_hosts_user_adds_to_and_repairs_the_mirror_root_writes() -> None:
+    host_user = 12345
+    first, same_day, next_day, last = (
+        supply_demand(T0 + after)
+        for after in (timedelta(), timedelta(minutes=10), timedelta(days=1), timedelta(days=1.1))
+    )
+    # WHY-NOT(TemporaryDirectory): only root can enter the folders above pytest's tmp_path.
+    with TemporaryDirectory() as made:
+        data = Path(made)
+        os.chown(data, host_user, host_user)
+        original, mirrored = _mirrored(data, first, same_day, next_day, last)
+        listed = {item.key: item for item in mirrored.list_objects(SOURCES[SUPPLY_DEMAND], None)}
+        mirrored.read(listed[first.key])
+        (data / "mirror" / first.key).write_bytes(b"damaged")
+
+        with _acting_as(host_user):
+            for built in (same_day, next_day, first):
+                mirrored.read(listed[built.key])
+        mirrored.read(listed[last.key])
+
+        for built in (first, same_day, next_day, last):
+            assert (data / "mirror" / built.key).read_bytes() == built.body
+        assert set(_owners(data / "mirror")) == {(host_user, host_user)}
 
 
 def _unreadable(monkeypatch: pytest.MonkeyPatch, sidecar: Path) -> None:

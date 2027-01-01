@@ -45,6 +45,7 @@ export function generateMockPredictions(horizon = 24) {
 const statusPayload = {
   timezone: 'Asia/Taipei',
   imports: null,
+  last_import: null,
   datasets: [
     {
       id: 'hourly_load',
