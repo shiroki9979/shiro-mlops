@@ -770,3 +770,85 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 - **結束碼**：所有來源都已驗證時為 0；任一來源未驗證、拿不到鎖、拒絕重建、缺 key 或沒有確認重建時為 1；用法錯誤（包括不在來源清單上的優先來源）為 2，不匯入也不清空。
 - **由誰執行**：Dagster 容器與主機使用者都可以執行，鏡像的擁有者依 §9.1 的規則時，兩者都寫得進去。在容器內執行時：`docker compose --env-file .env -f docker/docker-compose.yml exec dagster-webserver python -m shiro_mlops.raw_import`。
 - 輸出不含金鑰與資料庫密碼。
+
+---
+
+## 10. 擷取資料表的比對（`shiro_mlops.ingestion_comparison`）
+
+由人執行的兩個檢查，比較兩個資料庫的擷取資料表（§3.13）。逐表比對用在回填、切換與還原演練；並行檢查用在雲端與地端同時抓取的期間。
+
+- **只讀取**：兩個資料庫都在唯讀的連線上讀取，不寫入、不取匯入鎖，也不建立或遷移 schema。TimescaleDB 一側是單一 `REPEATABLE READ` 交易，期間有其他程式寫入也不影響結果。
+- **兩邊都要指定**：基準（可信的一側）與受檢各以參數給定，不取設定的資料庫。
+- **schema 遷移紀錄**：兩邊的 `schema_migration` 不同時拒絕執行，並列出各自多出的遷移。
+- **值的比較與資料庫種類無關**：時間比較同一個瞬間；JSON 比較解析後的內容，不受鍵的順序與數字寫法影響；空值只等於空值，JSON 的 `null` 不等於 SQL `NULL`。所有欄位都由 schema 讀出，遷移新增的欄位自動納入。
+- **記憶體**：兩邊依同一個順序串流對齊，用量不隨列數成長。
+
+### 10.1 逐表比對
+
+比對 `INGESTION_TABLES` 中的八張擷取資料表，嚴格模式另加匯入帳本 `raw_import_object`。匯入狀態 `raw_import_status` 與清單以外的表（包括 `raw_taipower_load`）不比。
+
+函式為 `shiro_mlops.ingestion_comparison.tables` 的 `compare_ingestion_tables(baseline, candidate, *, mode=ComparisonMode.STRICT, before=None, keys_kept=20)`。每張表以主鍵對齊後回報四類問題，任一類都是失敗：只在基準、只在受檢、值不同（附欄位名稱）、`created_at` 不同。另輸出兩邊的列數，以及對所有比較過的列計算的 SHA-256；兩邊相同時雜湊相同。
+
+| 模式 | 基準 | 受檢 | 判定 |
+| :--- | :--- | :--- | :--- |
+| `strict`（預設） | 由匯入寫成 | 由匯入寫成 | 所有欄位都要相同。匯入帳本也要相同，`imported_at` 除外 |
+| `cutover` | 由地端擷取寫成 | 由 S3 重建 | 先依下表換算，其餘同嚴格模式；不比匯入帳本 |
+
+切換模式的五種預期差異。每一項都輸出影響的列數，不算失敗；同樣的差異在嚴格模式是失敗：
+
+| 預期差異 | 換算規則 | 影響的列數 |
+| :--- | :--- | :--- |
+| `raw_taipower_unit_generation_batch.created_at` | 基準改取該 slot 機組列最早的 `created_at`；受檢的值與它不同就是失敗 | 基準中換算後與原值不同的列 |
+| `raw_cwa_observation_batch` 的主鍵 `fetched_at` | 基準以 `created_at` 代替來對齊 | 同上 |
+| `raw_cwa_forecast_release.fetched_at` | 不比較 | 兩邊都有而值不同的列 |
+| 四張存完整回應的表（§3 Payload 契約）的 `raw_payload` | 不比較，也不讀出內容。區域供需逐列的 `raw_payload` 照常比較 | 兩邊都有該列，且任一邊存有回應的列 |
+| 遷移 `0013_add_row_fetch_times` 新增的抓取時刻欄位 | 不比較 | 兩邊都有而任一欄不同的列 |
+
+**範圍**（`before`，選用）：只比對 `created_at` 早於指定時刻的列，兩邊各自套用；匯入帳本以 `fetched_at` 判斷。切換模式的機組 batch header 以換算後的 `created_at` 判斷。
+
+- 某一列只在一邊落在範圍內時，回報為只在那一邊。
+- 判斷用的時刻是空值的列一律在範圍內：無從得知它是否較晚，略過會掩蓋它。
+- 範圍不看值來自哪一次抓取。範圍內的列仍可能被之後抓取的物件改寫（同一預報版本會重抓數小時），兩邊匯入的物件不同時，時刻要留餘裕。
+
+### 10.2 並行檢查
+
+基準由地端擷取寫成，受檢只匯入雲端的物件。函式為 `shiro_mlops.ingestion_comparison.parallel_period` 的 `check_parallel_period(baseline, candidate, start, end, *, keys_kept=20)`，期間為半開區間 `[start, end)`，兩者都必須給。
+
+- **涵蓋**：基準在期間內首次保存的項目，受檢都要有；缺少的逐來源列出鍵，是失敗。一個項目有多列時，以最早的 `created_at` 為首次保存。
+
+  | 來源 | 項目 |
+  | :--- | :--- |
+  | 全台供需、區域供需、機組 | 每個 `observed_at` |
+  | 測站觀測 | 每個 `observed_at`、`station_id` |
+  | 鄉鎮預報（兩個資料集各自回報） | 每個 `dataset_id`、`issued_at`、`source_updated_at` |
+
+- **值**：基準在期間內保存的列，與受檢中來源時間相同的列，值必須相同；不同的列出資料表、鍵與欄位名稱，是失敗。受檢的列不限保存時刻。
+
+  | 資料表 | 視為來源時間相同 |
+  | :--- | :--- |
+  | 區域供需 | `source_time`、`region` |
+  | 機組 | `source_time`、`unit_type`、`unit_name` |
+  | 測站觀測 | `observed_at`、`station_id` |
+  | 鄉鎮預報 | 同一版本的 `valid_from`、`valid_to`、`geocode` |
+
+  - 全台供需沒有可用的來源時間，只看涵蓋。
+  - 不看 `created_at`、`raw_payload` 與各抓取時刻欄位；區域供需與機組也不看 `observed_at`，同一個來源時間可能在不同的 slot 抓到。
+  - 同一個來源時間有多列時，所有列的值都要相同；來源在同一時間下改過值時因此會失敗。
+- **只在受檢一側**：受檢在期間內首次保存、基準完全沒有的項目，只輸出筆數，不算失敗。
+- 沒有 `created_at` 的列視為在期間內。
+
+### 10.3 指令
+
+`python -m shiro_mlops.ingestion_comparison <tables|parallel>`。
+
+| 選項 | 適用 | 說明 |
+| :--- | :--- | :--- |
+| `--baseline <URI>`、`--candidate <URI>` | 兩者 | 必填，兩個資料庫；指向同一個時拒絕 |
+| `--keys-shown <筆數>` | 兩者 | 每一類問題最多列出幾個鍵，預設 20；筆數一律是完整的 |
+| `--mode <strict\|cutover>` | `tables` | 預設 `strict` |
+| `--before <時刻>` | `tables` | 範圍；不給時比對全部 |
+| `--start <時刻>`、`--end <時刻>` | `parallel` | 必填，期間的起訖 |
+
+- **時刻**：ISO 8601；沒有時差時視為台灣本地時間。
+- **結束碼**：沒有任何失敗時為 0；有失敗、遷移紀錄不同或資料庫讀不到時為 1；用法錯誤為 2。
+- 輸出不含資料庫密碼、`raw_payload` 的內容與其他欄位的值。

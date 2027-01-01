@@ -287,7 +287,7 @@ def test_a_missing_key_is_recorded_as_a_failure_naming_the_variable(
 def test_a_database_lost_midway_is_recorded_by_its_kind_alone_and_still_raised(
     command: list[str], sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "get_timescale_engine", lambda uri: sqlite_engine)
+    monkeypatch.setattr(cli, "engine_of_argument", lambda *_: sqlite_engine)
     refuse_rows(monkeypatch, one_object_of_every_source()[2])
 
     with connection_lost_at_an_error(sqlite_engine), pytest.raises(IntegrityError) as raised:

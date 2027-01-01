@@ -6,12 +6,12 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy.engine import URL, Engine
-from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
-from shiro_mlops.core.database import get_timescale_engine
+from shiro_mlops.core.database_argument import engine_of_argument, shown_database
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.raw_import.importer import (
     DEFAULT_LOOK_BACK,
@@ -41,16 +41,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Import once and print each source's state and what was imported."""
     parser = _parser()
     options = parser.parse_args(argv)
-    if options.database == "":
-        parser.error("--database is empty")
-    try:
-        engine = get_timescale_engine(options.database)
-    # WHY-NOT(ValueError): with an unescaped "@" and ":" in the password SQLAlchemy takes part of it
-    # for the port. Neither error's message is printed; both may quote the password.
-    except (ArgumentError, ValueError):
-        parser.error("--database is not a database URI")
-    if _holds_part_of_the_password(engine.url):
-        parser.error('--database is not a database URI: write an "@" in the password as %40')
+    engine = engine_of_argument(parser, "--database", options.database)
     if options.rebuild:
         _print_rebuild_target(engine)
         if not options.confirm_rebuild:
@@ -98,11 +89,6 @@ def _import(engine: Engine, options: argparse.Namespace) -> ImportReport:
             else timedelta(seconds=options.time_limit_seconds)
         ),
     )
-
-
-def _holds_part_of_the_password(url: URL) -> bool:
-    """Whether an unescaped "@" in the password put the rest of it into the host or the database."""
-    return url.password is not None and "@" in f"{url.host}{url.database}"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -178,8 +164,7 @@ def _positive_number(text: str) -> float:
 
 
 def _print_rebuild_target(engine: Engine) -> None:
-    target = engine.url.set(query={}).render_as_string(hide_password=True)
-    print(f"Target database: {target}")
+    print(f"Target database: {shown_database(engine)}")
     print("Tables to empty:")
     for table in INGESTION_TABLES:
         print(f"  {table}")
