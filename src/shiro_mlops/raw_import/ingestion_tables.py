@@ -9,7 +9,7 @@ from sqlalchemy.engine import Connection
 
 from shiro_mlops.raw_import.declarations import SOURCE_IMPORTS
 from shiro_mlops.raw_import.ledger import LEDGER_TABLE
-from shiro_mlops.raw_import.status import STATUS_TABLE
+from shiro_mlops.raw_import.status import LAST_OUTCOME_TABLE, STATUS_TABLE
 
 INGESTION_TABLES = (
     "raw_cwa_observation_batch",
@@ -24,8 +24,9 @@ INGESTION_TABLES = (
     STATUS_TABLE,
 )
 
-RAW_TABLES_A_REBUILD_KEEPS = frozenset({"raw_taipower_load"})
-"""``raw_*`` tables that are not ingested: the hourly actual load is derived here (ADR-0008)."""
+RAW_TABLES_A_REBUILD_KEEPS = frozenset({"raw_taipower_load", LAST_OUTCOME_TABLE})
+"""``raw_*`` tables that are not ingested: the hourly actual load is derived here (ADR-0008), and
+how the last import ended is about the import, not in any raw response."""
 
 
 def holds_rows_of(conn: Connection, source_id: str) -> bool:

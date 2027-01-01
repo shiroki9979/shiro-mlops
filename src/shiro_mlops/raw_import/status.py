@@ -1,9 +1,12 @@
-"""Each source's import state (匯入狀態, ADR-0021 §2.4), kept between imports.
+"""Each source's import state (匯入狀態, ADR-0021 §2.4) and how the last import ended, kept between
+imports.
 
 A source that was never imported has no row, and reading says so instead of assuming a state.
+An import that could not run leaves the states earlier ones left, so its end is kept beside them.
 Reads touch only the database.
 """
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,12 +15,21 @@ from typing import Any, Final, Literal
 
 from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
-from shiro_mlops.core.storage_time import from_storage_time_or_none, to_storage_time_or_none
+from shiro_mlops.core.storage_time import (
+    from_storage_time,
+    from_storage_time_or_none,
+    to_storage_time,
+    to_storage_time_or_none,
+)
 from shiro_mlops.raw_import.ledger import watermarks
 from shiro_mlops.raw_responses.sources import load_sources
 
+logger = logging.getLogger(__name__)
+
 STATUS_TABLE = "raw_import_status"
+LAST_OUTCOME_TABLE = "raw_import_last_outcome"
 
 
 class ImportState(StrEnum):
@@ -49,6 +61,22 @@ class AttemptOutcome(StrEnum):
     COMPLETED = "completed"
     LOCK_NOT_ACQUIRED = "lock_not_acquired"
     FAILED = "failed"
+
+
+KeptOutcome = Literal[AttemptOutcome.COMPLETED, AttemptOutcome.FAILED]
+"""The outcomes the database keeps: an import without the lock leaves the record to its holder."""
+
+
+@dataclass(frozen=True)
+class LastImport:
+    """How the last import that got to run, or failed to, ended; ``ended_at`` is Taiwan-local.
+
+    ``error`` is set exactly when it failed, and holds no key or password.
+    """
+
+    outcome: KeptOutcome
+    ended_at: datetime
+    error: str | None
 
 
 class ImportErrorKind(StrEnum):
@@ -207,3 +235,47 @@ def _status(row: RowMapping) -> ImportStatus:
         ),
         unparseable_count=int(row["unparseable_count"]),
     )
+
+
+def read_last_import(engine: Engine) -> LastImport | None:
+    """How the last import into this database ended, or ``None`` when none was recorded."""
+    with engine.connect() as conn:
+        row = conn.execute(text(f"SELECT * FROM {LAST_OUTCOME_TABLE}")).mappings().one_or_none()
+    if row is None:
+        return None
+    completed = row["outcome"] == AttemptOutcome.COMPLETED
+    return LastImport(
+        outcome=AttemptOutcome.COMPLETED if completed else AttemptOutcome.FAILED,
+        ended_at=from_storage_time(row["ended_at"], column="ended_at"),
+        error=row["error"],
+    )
+
+
+def described(error: Exception) -> str:
+    """What failed an import, in words; a database error by its kind alone: it can quote values."""
+    return type(error).__name__ if isinstance(error, SQLAlchemyError) else str(error)
+
+
+def keep_last_import(engine: Engine, last: LastImport) -> None:
+    """Replace the record of the last import; a database that refuses it is only logged.
+
+    What failed the import may well fail this too, and the import's own result must still reach
+    its caller.
+    """
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    f"INSERT INTO {LAST_OUTCOME_TABLE} (id, outcome, ended_at, error) "
+                    "VALUES (1, :outcome, :ended_at, :error) "
+                    "ON CONFLICT (id) DO UPDATE SET outcome = EXCLUDED.outcome, "
+                    "ended_at = EXCLUDED.ended_at, error = EXCLUDED.error"
+                ),
+                {
+                    "outcome": last.outcome.value,
+                    "ended_at": to_storage_time(last.ended_at),
+                    "error": last.error,
+                },
+            )
+    except SQLAlchemyError as error:
+        logger.warning("Cannot record how the import ended: %s", type(error).__name__)

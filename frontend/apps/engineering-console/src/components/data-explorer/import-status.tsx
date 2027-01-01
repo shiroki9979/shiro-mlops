@@ -4,7 +4,7 @@ import { useLocale } from '@shiro-mlops/shared/i18n/locale-store'
 import { Badge } from '@shiro-mlops/shared/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@shiro-mlops/shared/ui/table'
 import { useMessages } from '@/i18n/messages'
-import type { ImportSourceStatus } from '@/schemas/data-explorer'
+import type { ImportSourceStatus, LastImport } from '@/schemas/data-explorer'
 import { importErrorKindLabel, importSourceLabel } from './status-text'
 
 const stateVariant = {
@@ -19,7 +19,13 @@ const CELL_CLASS = 'px-3 py-2 text-xs'
 
 // Shared by the Data Explorer home page and Monitoring. `null` means the stack does not import, which is
 // a configuration rather than a problem, so it gets one plain line.
-export function ImportStatus({ imports }: { imports: ImportSourceStatus[] | null }) {
+export function ImportStatus({
+  imports,
+  lastImport,
+}: {
+  imports: ImportSourceStatus[] | null
+  lastImport: LastImport | null
+}) {
   const m = useMessages()
   const titleId = useId()
   const text = m.importStatus
@@ -33,6 +39,7 @@ export function ImportStatus({ imports }: { imports: ImportSourceStatus[] | null
         <p className="text-xs text-slate-500">{text.notEnabled}</p>
       ) : (
         <>
+          <LastImportSummary lastImport={lastImport} />
           <Table aria-labelledby={titleId}>
             <TableHeader>
               <TableRow>
@@ -53,6 +60,22 @@ export function ImportStatus({ imports }: { imports: ImportSourceStatus[] | null
         </>
       )}
     </section>
+  )
+}
+
+function LastImportSummary({ lastImport }: { lastImport: LastImport | null }) {
+  const text = useMessages().importStatus.lastImport
+  const locale = useLocale()
+
+  if (lastImport === null) return <p className="text-xs text-slate-400">{text.none}</p>
+  const endedAt = formatTimestamp(lastImport.ended_at, locale)
+  if (lastImport.outcome === 'completed') return <p className="text-xs text-slate-400">{text.completed(endedAt)}</p>
+  return (
+    <div className="space-y-1 text-xs text-amber-300">
+      <p>{text.failed(endedAt)}</p>
+      <p className="break-words">{text.reason(lastImport.error)}</p>
+      <p>{text.statesMayBeOlder}</p>
+    </div>
   )
 }
 

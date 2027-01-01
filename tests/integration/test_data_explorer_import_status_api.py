@@ -1,4 +1,5 @@
-"""``GET /data/status`` reports each source's import state from the database alone."""
+"""``GET /data/status`` reports each source's import state and how the last import ended, from the
+database alone."""
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -8,9 +9,17 @@ from fastapi.testclient import TestClient
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.raw_import.status import AttemptOutcome, LastImport, keep_last_import
 from shiro_mlops.service.api import create_app
 from tests.helpers import forecast_release
-from tests.import_states import EVERY_STATE, record_states
+from tests.import_states import (
+    EVERY_STATE,
+    FAILED_AT,
+    FAILING_IMPORTS,
+    SECRETS,
+    import_every_source,
+    record_states,
+)
 
 
 @pytest.fixture
@@ -87,16 +96,52 @@ def test_a_stack_that_does_not_import_has_no_states_even_if_rows_remain(
     client: TestClient, test_repo: TimeSeriesRepository
 ) -> None:
     record_states(test_repo.engine, EVERY_STATE)
+    keep_last_import(
+        test_repo.engine, LastImport(AttemptOutcome.FAILED, FAILED_AT, "why it failed")
+    )
 
-    assert client.get("/data/status").json()["imports"] is None
+    status = client.get("/data/status").json()
+    assert (status["imports"], status["last_import"]) == (None, None)
 
 
 @pytest.mark.usefixtures("s3_import_mode")
 def test_an_enabled_stack_that_never_imported_lists_every_source(client: TestClient) -> None:
-    imports = client.get("/data/status").json()["imports"]
+    status = client.get("/data/status").json()
 
-    assert len(imports) == 6
-    assert {source["state"] for source in imports} == {"never_imported"}
+    assert len(status["imports"]) == 6
+    assert {source["state"] for source in status["imports"]} == {"never_imported"}
+    assert status["last_import"] is None
+
+
+@pytest.mark.usefixtures("s3_import_mode")
+@pytest.mark.parametrize("how", FAILING_IMPORTS)
+def test_a_failed_import_is_told_until_one_completes_though_every_source_reads_verified(
+    how: str, client: TestClient, test_repo: TimeSeriesRepository
+) -> None:
+    fail, reason = FAILING_IMPORTS[how]
+    import_every_source(test_repo.engine, datetime(2026, 12, 20, 9, 5))
+
+    fail(test_repo.engine, datetime(2026, 12, 20, 10, 5))
+    response = client.get("/data/status")
+
+    failed = response.json()
+    error = failed["last_import"].pop("error")
+    assert failed["last_import"] == {
+        "outcome": "failed",
+        "ended_at": "2026-12-20T10:05:00+08:00",
+    }
+    assert reason in error
+    assert len(failed["imports"]) == 6
+    assert {source["state"] for source in failed["imports"]} == {"verified"}
+    assert not [secret for secret in SECRETS if secret in response.text]
+
+    import_every_source(test_repo.engine, datetime(2026, 12, 20, 11, 5))
+
+    assert client.get("/data/status").json()["last_import"] == {
+        "outcome": "completed",
+        "ended_at": "2026-12-20T11:05:00+08:00",
+        "error": None,
+    }
 
 
 def test_a_healthy_dataset_stays_healthy_whatever_the_import_states(

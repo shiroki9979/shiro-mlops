@@ -44,7 +44,7 @@ function DataExplorerOverview() {
               <DatasetStatusCard key={status.id} status={status} now={now} />
             ))}
           </div>
-          <ImportStatus imports={view.content.imports} />
+          <ImportStatus imports={view.content.imports} lastImport={view.content.last_import} />
         </>
       )}
     </div>

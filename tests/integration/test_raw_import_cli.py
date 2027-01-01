@@ -1,15 +1,25 @@
 """The import command, run against a SQLite database and a local directory of raw responses."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.raw_import import cli
 from shiro_mlops.raw_import.importer import ImportReport
 from shiro_mlops.raw_import.ingestion_tables import INGESTION_TABLES
 from shiro_mlops.raw_import.ledger import ImportLedger
+from shiro_mlops.raw_import.lock import Deadline, import_lock
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    LastImport,
+    keep_last_import,
+    read_last_import,
+)
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
 from tests.raw_import_objects import (
     FORECAST_091,
@@ -17,10 +27,17 @@ from tests.raw_import_objects import (
     SOURCES,
     SUPPLY_DEMAND,
     T0,
+    connection_lost_at_an_error,
     one_object_of_every_source,
     raw_object,
+    refuse_last_import,
     refuse_rows,
 )
+
+EARLIER_FAILURE = LastImport(
+    AttemptOutcome.FAILED, taiwan_now() - timedelta(days=1), "OperationalError"
+)
+EARLIER_COMPLETION = LastImport(AttemptOutcome.COMPLETED, EARLIER_FAILURE.ended_at, None)
 
 
 @pytest.fixture
@@ -228,3 +245,133 @@ def test_not_getting_the_lock_exits_non_zero(
     assert cli.main([*command, "--time-limit-seconds", "5"]) == 1
 
     assert "Lock not acquired" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("options", "exit_code"),
+    [([], 0), (["--offline"], 1), (["--rebuild", "--confirm-rebuild"], 0)],
+    ids=["verified", "offline", "rebuild"],
+)
+def test_a_completed_import_replaces_the_record_of_a_failed_one(
+    command: list[str], sqlite_engine: Engine, options: list[str], exit_code: int
+) -> None:
+    """Unverified sources do not make it a failure: every source was judged."""
+    keep_last_import(sqlite_engine, EARLIER_FAILURE)
+    started = taiwan_now()
+
+    assert cli.main([*command, *options]) == exit_code
+
+    last = read_last_import(sqlite_engine)
+    assert last is not None
+    assert (last.outcome, last.error) == (AttemptOutcome.COMPLETED, None)
+    assert started <= last.ended_at <= taiwan_now()
+
+
+def test_a_missing_key_is_recorded_as_a_failure_naming_the_variable(
+    command: list[str], sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli.main(command)
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "bucket")
+    monkeypatch.setattr(settings, "DATA_AWS_ACCESS_KEY_ID", "AKIADATALAYER")
+    started = taiwan_now()
+
+    assert cli.main(command) == 1
+
+    last = read_last_import(sqlite_engine)
+    assert last is not None and last.error is not None
+    assert last.outcome is AttemptOutcome.FAILED
+    assert started <= last.ended_at <= taiwan_now()
+    assert "DATA_AWS_SECRET_ACCESS_KEY" in last.error and "AKIADATALAYER" not in last.error
+
+
+def test_a_database_lost_midway_is_recorded_by_its_kind_alone_and_still_raised(
+    command: list[str], sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "get_timescale_engine", lambda uri: sqlite_engine)
+    refuse_rows(monkeypatch, one_object_of_every_source()[2])
+
+    with connection_lost_at_an_error(sqlite_engine), pytest.raises(IntegrityError) as raised:
+        cli.main(command)
+
+    assert "s3cr3t value" in str(raised.value)
+    last = read_last_import(sqlite_engine)
+    assert last is not None
+    assert (last.outcome, last.error) == (AttemptOutcome.FAILED, "IntegrityError")
+
+
+@pytest.mark.parametrize(
+    "earlier", [EARLIER_FAILURE, EARLIER_COMPLETION], ids=["failed", "completed"]
+)
+@pytest.mark.parametrize(
+    "options",
+    [["--rebuild"], ["--rebuild", "--confirm-rebuild"], ["--priority", "nonsense"]],
+    ids=["not confirmed", "refused", "usage error"],
+)
+def test_a_command_that_imports_nothing_leaves_the_record_alone(
+    sqlite_engine: Engine, tmp_path: Path, options: list[str], earlier: LastImport
+) -> None:
+    """The empty directory holds nothing to rebuild from."""
+    keep_last_import(sqlite_engine, earlier)
+    (tmp_path / "empty").mkdir()
+    arguments = ["--database", str(sqlite_engine.url), "--mirror-dir", str(tmp_path / "empty")]
+
+    try:
+        code = cli.main([*arguments, *options])
+    except SystemExit as exit_info:
+        code = exit_info.code
+
+    assert code == (2 if "--priority" in options else 1)
+    assert read_last_import(sqlite_engine) == earlier
+
+
+@pytest.mark.parametrize(
+    "earlier", [EARLIER_FAILURE, EARLIER_COMPLETION], ids=["failed", "completed"]
+)
+def test_a_command_without_the_lock_leaves_the_record_alone(
+    command: list[str], sqlite_engine: Engine, earlier: LastImport
+) -> None:
+    """The import that holds the lock records its own end."""
+    keep_last_import(sqlite_engine, earlier)
+
+    with import_lock(sqlite_engine, Deadline(lambda: 0, None), pytest.fail):
+        assert cli.main([*command, "--time-limit-seconds", "0.01"]) == 1
+
+    assert read_last_import(sqlite_engine) == earlier
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+
+
+def test_a_record_that_cannot_be_written_changes_no_exit_code_and_warns_once(
+    command: list[str],
+    sqlite_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    refuse_last_import(sqlite_engine)
+
+    assert cli.main(command) == 0
+
+    assert _warnings(caplog) == ["Cannot record how the import ended: IntegrityError"]
+    caplog.clear()
+    monkeypatch.setattr(settings, "RAW_RESPONSES_S3_BUCKET", "bucket")
+    capsys.readouterr()
+
+    assert cli.main(command) == 1
+
+    assert _warnings(caplog) == ["Cannot record how the import ended: IntegrityError"]
+    assert "DATA_AWS_ACCESS_KEY_ID" in capsys.readouterr().err
+    assert read_last_import(sqlite_engine) is None
+
+
+def test_an_unreachable_database_raises_its_own_error_and_warns_without_the_password(
+    directory: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    uri = "postgresql+psycopg2://operator:s3cr3t@127.0.0.1:1/shiro"
+
+    with pytest.raises(OperationalError, match="127.0.0.1"):
+        cli.main(["--database", uri, "--mirror-dir", str(directory)])
+
+    assert _warnings(caplog) == ["Cannot record how the import ended: OperationalError"]

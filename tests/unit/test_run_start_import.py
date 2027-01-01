@@ -20,7 +20,14 @@ from shiro_mlops.raw_import.run_start import (
     RunStartImport,
     import_at_run_start,
 )
-from shiro_mlops.raw_import.status import AttemptOutcome, ImportState, read_import_records
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    ImportState,
+    LastImport,
+    keep_last_import,
+    read_import_records,
+    read_last_import,
+)
 from shiro_mlops.raw_responses.objects import RawResponseObject
 from tests.raw_import_objects import (
     FORECAST_089,
@@ -32,6 +39,7 @@ from tests.raw_import_objects import (
     connection_lost_at_an_error,
     objects_holding,
     one_object_of_every_source,
+    refuse_last_import,
     refuse_rows,
 )
 from tests.run_start_imports import Waiting
@@ -86,6 +94,7 @@ def test_nothing_is_imported_and_no_client_is_built_unless_importing_is_enabled(
 
     assert imported is None
     assert {r.status for r in read_import_records(sqlite_engine).values()} == {None}
+    assert read_last_import(sqlite_engine) is None
 
 
 def test_every_source_is_imported_with_the_ones_read_first(
@@ -134,6 +143,7 @@ def test_a_source_that_recovers_between_attempts_counts_as_verified(
         {OBSERVATIONS: ImportState.UNREACHABLE},
         {},
     ]
+    assert read_last_import(sqlite_engine) == LastImport(AttemptOutcome.COMPLETED, NOW, None)
 
 
 def test_an_inconsistent_source_is_not_tried_again(
@@ -247,6 +257,33 @@ def test_a_lock_held_past_the_time_limit_leaves_every_source_read_unverified(
     assert status is not None and status.state is ImportState.VERIFIED
 
 
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        LastImport(AttemptOutcome.FAILED, NOW, "OperationalError"),
+        LastImport(AttemptOutcome.COMPLETED, NOW, None),
+    ],
+    ids=["failed", "completed"],
+)
+def test_an_import_without_the_lock_leaves_the_record_of_the_last_one_alone(
+    sqlite_engine: Engine, objects: FakeObjects, earlier: LastImport
+) -> None:
+    """The import that holds the lock records its own end."""
+    keep_last_import(sqlite_engine, earlier)
+    waiting = Waiting()
+
+    with import_lock(sqlite_engine, Deadline.starting_now(None, waiting.monotonic), waiting.sleep):
+        _import(
+            sqlite_engine,
+            objects,
+            waiting,
+            now=NOW + timedelta(hours=1),
+            time_limit=timedelta(minutes=5),
+        )
+
+    assert read_last_import(sqlite_engine) == earlier
+
+
 def test_no_wait_starts_that_would_outlast_the_time_limit(
     sqlite_engine: Engine, objects: FakeObjects
 ) -> None:
@@ -272,6 +309,27 @@ def test_a_missing_key_fails_the_import_without_failing_the_caller(
     assert attempt.outcome is AttemptOutcome.FAILED
     assert [u.failure for u in imported.unverified()] == [ImportFailure.IMPORT_FAILED] * 2
     assert "DATA_AWS_ACCESS_KEY_ID" in imported.unverified()[0].detail
+
+
+def test_the_last_import_is_kept_whether_it_completed_or_could_not_run(
+    sqlite_engine: Engine, objects: FakeObjects
+) -> None:
+    """Every source still reads verified after the second import; only this tells it failed."""
+    assert read_last_import(sqlite_engine) is None
+    _import(sqlite_engine, objects)
+    assert read_last_import(sqlite_engine) == LastImport(AttemptOutcome.COMPLETED, NOW, None)
+
+    later = NOW + timedelta(hours=1)
+    import_at_run_start(
+        sqlite_engine, reads=READS, full_comparison_day=None, clock=lambda: later, sleep=pytest.fail
+    )
+
+    last = read_last_import(sqlite_engine)
+    assert last is not None and last.error is not None
+    assert (last.outcome, last.ended_at) == (AttemptOutcome.FAILED, later)
+    assert "DATA_AWS_ACCESS_KEY_ID" in last.error
+    records = read_import_records(sqlite_engine).values()
+    assert {record.state for record in records} == {ImportState.VERIFIED}
 
 
 def _another(objects: FakeObjects, source_id: str) -> RawResponseObject:
@@ -318,15 +376,51 @@ def test_a_database_lost_while_writing_fails_the_import_without_failing_the_call
 ) -> None:
     _import(sqlite_engine, objects)
     before = read_import_records(sqlite_engine)
-    refuse_rows(monkeypatch, _another(objects, REGIONS))
+    refused = _another(objects, REGIONS)
     _another(objects, OBSERVATIONS)
 
-    with connection_lost_at_an_error(sqlite_engine):
+    with monkeypatch.context() as patch, connection_lost_at_an_error(sqlite_engine):
+        refuse_rows(patch, refused)
         imported = _import(sqlite_engine, objects)
 
     assert [a.outcome for a in imported.attempts] == [AttemptOutcome.FAILED]
     assert {u.failure for u in imported.unverified()} == {ImportFailure.IMPORT_FAILED}
     assert imported.records == before
+    failed = LastImport(AttemptOutcome.FAILED, NOW, "IntegrityError")
+    assert read_last_import(sqlite_engine) == failed
+
+    later = NOW + timedelta(hours=1)
+    _import(sqlite_engine, objects, now=later)
+
+    assert read_last_import(sqlite_engine) == LastImport(AttemptOutcome.COMPLETED, later, None)
+
+
+@pytest.mark.parametrize("runnable", [True, False], ids=["completed", "failed"])
+def test_a_record_that_cannot_be_written_changes_no_outcome_and_warns_once(
+    sqlite_engine: Engine,
+    objects: FakeObjects,
+    caplog: pytest.LogCaptureFixture,
+    runnable: bool,
+) -> None:
+    def outcome() -> tuple[RunStartImport, list[str]]:
+        caplog.clear()
+        imported = import_at_run_start(
+            sqlite_engine,
+            reads=READS,
+            full_comparison_day=None,
+            objects=objects if runnable else None,
+            clock=lambda: NOW,
+        )
+        return imported, [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+    outcome()
+    recorded, warnings = outcome()
+    refuse_last_import(sqlite_engine)
+
+    unrecorded, warnings_then = outcome()
+
+    assert unrecorded == recorded
+    assert warnings_then == [*warnings, "Cannot record how the import ended: IntegrityError"]
 
 
 @pytest.mark.parametrize("how", ["database", "driver", "mirror"])

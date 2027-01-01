@@ -54,6 +54,7 @@ const allStatuses = {
     href,
   })),
   imports: null,
+  last_import: null,
 }
 
 const emptySeries = { timezone: 'Asia/Taipei', bucket: 'raw', agg: null, series: [] }

@@ -205,6 +205,15 @@ def refuse_rows(
     patch.setitem(SOURCE_IMPORTS, source_id, replace(declared, write=write))
 
 
+def refuse_last_import(engine: Engine) -> None:
+    """Make the SQLite database refuse to record how an import ended, quoting a password."""
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TRIGGER refuse_last_import BEFORE INSERT ON raw_import_last_outcome "
+            "BEGIN SELECT RAISE(ABORT, 'refused for operator:s3cr3t@db'); END"
+        )
+
+
 @contextmanager
 def connection_lost_at_an_error(engine: Engine) -> Iterator[None]:
     """A failing statement takes its session along: rolled back, and its connection invalidated."""

@@ -1,4 +1,4 @@
-"""Container smoke check: image dependencies, ingestion mode, import states, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, the load source constraint, and the last backup.
+"""Container smoke check: image dependencies, ingestion mode, last import, import states, schedule configuration, per-task readiness, desired state and serving model, forecast issuing, the load source constraint, and the last backup.
 
 Run inside the Dagster container so the loaded code, DAGSTER_HOME instance, and
 TimescaleDB connection are the deployed ones::
@@ -8,12 +8,13 @@ TimescaleDB connection are the deployed ones::
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
 ``issued_forecast_schedule`` stays off until a model serves).
-``--task`` keeps the shared ingestion mode, import state, ingestion, issuing, track record, export, load
+``--task`` keeps the shared ingestion mode, last import, import state, ingestion, issuing, track record, export, load
 source constraint and backup checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
 The ingestion mode decides which ingestion schedules are expected; it is read from the settings,
-without connecting to S3. Each source's import state is read from the database; the check never
-imports, and a source that is not verified waits instead of failing.
+without connecting to S3. How the last import ended and each source's import state are read from
+the database; the check never imports, and a last import that failed or was never recorded, like a
+source that is not verified, waits instead of failing.
 The image dependency check runs first; when the worktree locks other production
 dependencies than the image installed, it is the only check reported.
 The check only evaluates schedule functions; it never launches a run. It asks the
@@ -67,7 +68,14 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.pipelines.serving_reconciler import reconcile_tasks
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
-from shiro_mlops.raw_import.status import ImportState, SourceImportRecord, read_import_records
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    ImportState,
+    LastImport,
+    SourceImportRecord,
+    read_import_records,
+    read_last_import,
+)
 from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.tasks.definition import TaskDefinition
 from shiro_mlops.tasks.deployed import deployed_task, deployed_tasks
@@ -76,8 +84,8 @@ from shiro_mlops.tasks.reconciler import ReconcileOutcome
 from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
 
 CLI_DESCRIPTION = (
-    "Container smoke check: ingestion mode, import states, schedule configuration, per-task readiness, "
-    "forecast issuing, the load source constraint, and the last backup."
+    "Container smoke check: ingestion mode, last import, import states, schedule configuration, "
+    "per-task readiness, forecast issuing, the load source constraint, and the last backup."
 )
 
 # 任務的訓練與監控只能讀 raw_taipower_load 資料表；執行下列資產即代表會讀快照表或呼叫外部 API。
@@ -89,6 +97,7 @@ FORBIDDEN_IN_LOAD_CONSUMERS = frozenset(
 IMAGE_DEPENDENCIES_CHECK = "image dependencies"
 INGESTION_MODE_CHECK = "ingestion mode"
 IMPORT_STATES_CHECK = "import states"
+LAST_IMPORT_CHECK = "last import"
 API_TIMEOUT_SECONDS = 10.0
 LOAD_SOURCE_CHECK = "raw_taipower_load source constraint"
 BACKUP_CHECK = "on-prem backup"
@@ -282,7 +291,8 @@ def check_ingestion_mode() -> CheckResult:
 
 
 def check_import_states(deployment: Deployment) -> list[CheckResult]:
-    """Each source's import state as the database holds it, or one pass where nothing imports."""
+    """How the last import ended, then each source's import state, as the database holds them;
+    one pass where nothing imports."""
     if not settings.raw_import_enabled:
         return [
             CheckResult(
@@ -292,6 +302,7 @@ def check_import_states(deployment: Deployment) -> list[CheckResult]:
             )
         ]
     try:
+        last = read_last_import(deployment.repository.engine)
         records = read_import_records(deployment.repository.engine)
     except Exception as error:  # WHY-NOT(Exception): 以失敗檢查回報原因，不中斷其餘檢查
         return [
@@ -301,7 +312,21 @@ def check_import_states(deployment: Deployment) -> list[CheckResult]:
                 f"Cannot read the import states: {_summarize(error)}",
             )
         ]
-    return [_check_import_state(record) for record in records.values()]
+    return [_check_last_import(last), *(_check_import_state(r) for r in records.values())]
+
+
+def _check_last_import(last: LastImport | None) -> CheckResult:
+    """One that failed waits even if every source reads verified: it may not have judged any."""
+    if last is None:
+        return CheckResult(LAST_IMPORT_CHECK, CheckStatus.WAIT, "no import recorded")
+    ended = f"{last.outcome}; ended {last.ended_at.isoformat()}"
+    if last.outcome is AttemptOutcome.COMPLETED:
+        return CheckResult(LAST_IMPORT_CHECK, CheckStatus.PASS, ended)
+    return CheckResult(
+        LAST_IMPORT_CHECK,
+        CheckStatus.WAIT,
+        f"{ended}; {last.error}; the source states may be what earlier imports left",
+    )
 
 
 def _check_import_state(record: SourceImportRecord) -> CheckResult:

@@ -113,8 +113,15 @@ export const en: Messages = {
   importStatus: {
     title: 'Raw Response Import Status',
     description:
-      'The state the last import left each source in. The last error is kept after a later import verifies the source, so read it with its time.',
+      'The state last determined for each source. The last error is kept after a later import verifies the source, so read it with its time.',
     notEnabled: 'Raw response import is not enabled in this environment, so there is no import status.',
+    lastImport: {
+      none: 'Last import: nothing recorded yet',
+      completed: (time) => `The last import completed at ${time}`,
+      failed: (time) => `The last import failed at ${time}`,
+      reason: (error) => `Reason: ${error}`,
+      statesMayBeOlder: 'The states below may be what earlier imports left.',
+    },
     columns: {
       source: 'Source',
       state: 'Import Status',

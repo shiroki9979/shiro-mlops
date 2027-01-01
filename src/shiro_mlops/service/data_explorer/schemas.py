@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from shiro_mlops.raw_import.status import ReportedImportState
+from shiro_mlops.raw_import.status import KeptOutcome, ReportedImportState
 from shiro_mlops.service.data_explorer.status import Completeness, FreshnessState, Overall
 
 
@@ -75,6 +75,24 @@ class ImportSourceStatus(BaseModel):
     )
 
 
+class LastImportStatus(BaseModel):
+    """How the last import of raw responses ended, as it left it in the database."""
+
+    outcome: KeptOutcome = Field(
+        description=(
+            "completed: every source was judged, whether verified or not; failed: the import could "
+            "not run or broke off, so the states in imports may be what earlier imports left."
+        )
+    )
+    ended_at: str = Field(description="When it ended (RFC 3339, +08:00).")
+    error: str | None = Field(
+        description=(
+            "Why it failed: the missing setting, or the kind of database error; null when it "
+            "completed. It holds no key or password."
+        )
+    )
+
+
 class StatusResponse(BaseModel):
     """Shared dataset and import status payload for Monitoring and Data Explorer."""
 
@@ -86,6 +104,14 @@ class StatusResponse(BaseModel):
             "Every source's import state, in the source list's order; null when this stack does "
             "not import raw responses. It never affects the datasets' freshness, completeness or "
             "overall."
+        ),
+    )
+    last_import: LastImportStatus | None = Field(
+        default=None,
+        description=(
+            "How the last import ended; null when this stack does not import raw responses, and "
+            "when it does but no import was recorded yet. imports is null only in the first case, "
+            "which tells the two apart."
         ),
     )
 

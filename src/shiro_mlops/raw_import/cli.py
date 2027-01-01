@@ -7,11 +7,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy.engine import URL, Engine
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.data_layer_s3 import MissingDataLayerKeyError
 from shiro_mlops.core.database import get_timescale_engine
+from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.raw_import.importer import (
     DEFAULT_LOOK_BACK,
     ImportReport,
@@ -21,6 +22,12 @@ from shiro_mlops.raw_import.importer import (
 )
 from shiro_mlops.raw_import.ingestion_tables import INGESTION_TABLES
 from shiro_mlops.raw_import.s3 import object_source_from_settings
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    LastImport,
+    described,
+    keep_last_import,
+)
 from shiro_mlops.raw_responses.sources import load_sources
 
 CLI_DESCRIPTION = (
@@ -67,13 +74,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else timedelta(seconds=options.time_limit_seconds)
             ),
         )
-    except (MissingDataLayerKeyError, RebuildRefusedError) as error:
+        if report.lock_acquired:
+            keep_last_import(engine, LastImport(AttemptOutcome.COMPLETED, taiwan_now(), None))
+    except MissingDataLayerKeyError as error:
+        print(error, file=sys.stderr)
+        _keep_failure(engine, error)
+        return 1
+    except SQLAlchemyError as error:
+        _keep_failure(engine, error)
+        raise
+    except RebuildRefusedError as error:
         print(error, file=sys.stderr)
         return 1
     finally:
         engine.dispose()
     _print_report(report)
     return 0 if report.all_verified else 1
+
+
+def _keep_failure(engine: Engine, error: Exception) -> None:
+    keep_last_import(engine, LastImport(AttemptOutcome.FAILED, taiwan_now(), described(error)))
 
 
 def _holds_part_of_the_password(url: URL) -> bool:
