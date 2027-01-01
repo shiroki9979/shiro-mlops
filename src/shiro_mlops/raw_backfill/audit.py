@@ -73,13 +73,14 @@ class Audit:
 
     @cached_property
     def counts(self) -> dict[tuple[str, AuditItem], int]:
-        """The number of problems of every source and item checked, zeros included."""
+        """The number of problems of every source and item checked, zeros included.
+
+        A problem found is counted whether or not ``CHECKS`` lists it, so none fails the audit
+        unseen.
+        """
+        checked = {(source_id, item): 0 for source_id, items in CHECKS.items() for item in items}
         found = Counter((problem.source_id, problem.item) for problem in self.problems)
-        return {
-            (source_id, item): found[source_id, item]
-            for source_id, items in CHECKS.items()
-            for item in items
-        }
+        return {**checked, **found}
 
 
 def audit_rows(conn: Connection) -> Audit:

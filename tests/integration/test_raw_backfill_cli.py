@@ -12,6 +12,8 @@ from sqlalchemy.engine import Engine
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.raw_backfill import cli
+from shiro_mlops.raw_backfill.audit import CHECKS
+from shiro_mlops.raw_backfill.rebuild import AuditItem
 from shiro_mlops.raw_import import cli as import_cli
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
 from tests.backfill_rows import BROKEN_ROWS, execute, ingest_history
@@ -66,6 +68,18 @@ def test_an_audit_that_finds_problems_names_their_rows_and_exits_non_zero(
     printed = capsys.readouterr().out
     assert f"  forecast_row_without_release: 2\n    {broken.row}\n" in printed
     assert _files(history, tmp_path) == before
+
+
+def test_a_problem_its_source_is_not_listed_as_checked_for_is_printed_all_the_same(
+    history: Engine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = BROKEN_ROWS["a township row without release"]
+    monkeypatch.setitem(CHECKS, broken.source_id, (AuditItem.KEY_COLLISION,))
+    execute(history, broken.statement)
+
+    assert cli.main(_command("audit", history)) == 1
+
+    assert f"  {broken.item}: 2\n    {broken.row}\n" in capsys.readouterr().out
 
 
 def test_only_the_first_rows_of_an_item_are_named_unless_all_are_asked_for(
