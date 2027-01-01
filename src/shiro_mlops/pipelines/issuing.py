@@ -31,7 +31,7 @@ from shiro_mlops.data.issued_forecast import (
     issued_forecast_from_prediction,
 )
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
-from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.deployed import deployed_task
 from shiro_mlops.ml_tasks.model_store import LoadedModel
 from shiro_mlops.ml_tasks.model_versions import ModelLoadError, ModelNotStoredError, ModelVersions
 from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
@@ -42,11 +42,6 @@ from shiro_mlops.ml_tasks.runner import (
 from shiro_mlops.pipelines.cold_start import ScheduleDecision, read_issuing_decision
 from shiro_mlops.pipelines.task_pipelines import latest_recorded_model
 from shiro_mlops.raw_import.run_start import RunStartImport
-
-# SYNC(src/shiro_mlops/pipelines/smoke_check.py, docs/reference/dagster-schedules.md): 排程名稱由
-# smoke_check.ISSUED_FORECAST_SCHEDULES 重述為部署契約（文件第 6 項）
-ISSUED_FORECAST_SCHEDULE = "issued_forecast_schedule"
-ISSUED_FORECAST_TASK = DYNAMIC_HORIZON_FORECAST
 
 
 @dataclass(frozen=True)
@@ -92,6 +87,7 @@ IssuingOutcome = Issued | AlreadyIssued | ModelUnavailable | ForecastUnavailable
 def issue_forecast(
     issued_at: datetime,
     *,
+    task_id: str,
     store: IssuedForecastRepository,
     runtime: TaskRuntime,
     instance: DagsterInstance,
@@ -103,11 +99,12 @@ def issue_forecast(
     ``import_first`` runs once, before anything ingested is read, and not at all for an issue
     time on record.
     """
-    if store.exists(ISSUED_FORECAST_TASK, issued_at):
+    if store.exists(task_id, issued_at):
         return AlreadyIssued()
     imported = import_first()
     outcome = _forecast_and_keep(
         issued_at,
+        task_id=task_id,
         store=store,
         runtime=runtime,
         instance=instance,
@@ -130,18 +127,19 @@ def _import_state(imported: RunStartImport) -> ImportAtIssue:
 def _forecast_and_keep(
     issued_at: datetime,
     *,
+    task_id: str,
     store: IssuedForecastRepository,
     runtime: TaskRuntime,
     instance: DagsterInstance,
     models: ModelVersions,
     import_state: ImportAtIssue | None,
 ) -> IssuingOutcome:
-    loaded = _load_model(models)
+    loaded = _load_model(task_id, models)
     if isinstance(loaded, ModelUnavailable):
         return loaded
     try:
         prediction = predict_task(
-            deployed_task(ISSUED_FORECAST_TASK),
+            deployed_task(task_id),
             loaded.model,
             runtime,
             as_of=issued_at,
@@ -154,51 +152,53 @@ def _forecast_and_keep(
         load_anchor=prediction.load_anchor.to_pydatetime(),
         status=prediction.mode,
         model_sha256=loaded.sha256,
-        mlflow_model_version=_mlflow_model_version_note(instance, loaded.sha256),
+        mlflow_model_version=_mlflow_model_version_note(instance, task_id, loaded.sha256),
         predictions=prediction.predictions,
         import_state=import_state,
     )
-    if not store.insert(ISSUED_FORECAST_TASK, forecast):
+    if not store.insert(task_id, forecast):
         return AlreadyIssued()
     return Issued(forecast)
 
 
-def issuing_decision(models: ModelVersions) -> ScheduleDecision:
-    """Whether the issued forecast's task has a stored serving model, or why it cannot issue."""
-    return read_issuing_decision(ISSUED_FORECAST_TASK, models=models)
+def issuing_decision(task_id: str, models: ModelVersions) -> ScheduleDecision:
+    """Whether this task has a stored serving model, or why it cannot issue."""
+    return read_issuing_decision(task_id, models=models)
 
 
-def _load_model(models: ModelVersions) -> LoadedModel | ModelUnavailable:
+def _load_model(task_id: str, models: ModelVersions) -> LoadedModel | ModelUnavailable:
     """Load only when issuing may run; otherwise answer with the issuing schedule's skip reason.
 
     The decision is read again when loading finds nothing: the directory can vanish
     between the decision and the load, and the second read names what is missing now.
     """
-    decision = issuing_decision(models)
+    decision = issuing_decision(task_id, models)
     if decision.runs:
-        serving = models.serving_activation(ISSUED_FORECAST_TASK)
+        serving = models.serving_activation(task_id)
         if serving is not None:
             try:
-                return models.load_serving(deployed_task(ISSUED_FORECAST_TASK), serving)
+                return models.load_serving(deployed_task(task_id), serving)
             except ModelNotStoredError:
                 pass
             except ModelLoadError as error:
                 return ModelUnavailable(str(error))
-        decision = issuing_decision(models)
+        decision = issuing_decision(task_id, models)
     return ModelUnavailable(
         decision.skip_reason
-        or f"{ISSUED_FORECAST_TASK} model changed while loading; the next tick loads it again."
+        or f"{task_id} model changed while loading; the next tick loads it again."
     )
 
 
-def _mlflow_model_version_note(instance: DagsterInstance, loaded_sha256: str) -> str | None:
+def _mlflow_model_version_note(
+    instance: DagsterInstance, task_id: str, loaded_sha256: str
+) -> str | None:
     """The latest model materialization's MLflow version, only if it recorded the loaded model.
 
     Read from the Dagster instance, never from MLflow. Training may finish between
     loading the model and this read, so a hash mismatch, missing metadata or an
     empty version leaves the note empty rather than naming the wrong model.
     """
-    recorded = latest_recorded_model(instance, ISSUED_FORECAST_TASK)
+    recorded = latest_recorded_model(instance, task_id)
     if recorded is None or recorded.sha256 != loaded_sha256:
         return None
     return recorded.mlflow_model_version

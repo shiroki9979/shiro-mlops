@@ -359,7 +359,7 @@ def _validate_backtest_inputs(
         listed = ", ".join(origin.isoformat() for origin in off_schedule)
         raise ValueError(
             f"origins must be issue times, {ISSUE_MINUTE} minutes past an hour "
-            f"(issued_forecast_schedule); got {listed}"
+            f"(issuing schedules); got {listed}"
         )
     repeated = sorted({origin for origin in normalized if normalized.count(origin) > 1})
     if repeated:

@@ -78,8 +78,8 @@ GATE_WINDOW = VALIDATION_WINDOW
 MIN_PAIR_DAYS = 7
 """Every lead hour needs scored pairs on this many calendar days, or the verdict is inconclusive."""
 ISSUE_MINUTE = 15
-"""Minute past each hour forecasts are issued at; ``issued_forecast_schedule`` runs on it, and
-gate origins and standard backtest origins (``lab/backtest.py``) simulate it."""
+"""Minute past each hour forecasts are issued at; each opted-in task's issuing schedule
+runs on it, and gate origins and standard backtest origins (``lab/backtest.py``) simulate it."""
 _ISSUE_OFFSET = pd.Timedelta(minutes=ISSUE_MINUTE)
 
 

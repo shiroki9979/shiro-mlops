@@ -14,25 +14,25 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_TICK_TAG
-from shiro_mlops.pipelines.issued_forecast import (
-    ISSUED_FORECAST_ASSET,
-    issued_forecast,
-    issued_forecast_job,
-    issued_forecast_schedule,
-)
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
     HOURLY_ACTUAL_LOAD_ASSET,
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from tests.helpers import (
     ModelHost,
     install_model_double,
+    issued_forecast_definitions,
     record_verdict,
     selected_asset_names,
     task_jobs,
     unactivated_model_double,
 )
+
+NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+ISSUED_FORECAST_ASSET = NAMES.issued_forecast
+issued_forecast, issued_forecast_job, issued_forecast_schedule = issued_forecast_definitions()
 
 # 2026-11-20 02:15 UTC 即台灣 10:15，發布時刻不取整點。
 TICK = datetime(2026, 11, 20, 2, 15, tzinfo=ZoneInfo("UTC"))
@@ -53,11 +53,11 @@ def _evaluate(instance, repository: TimeSeriesRepository, tick: datetime | None 
 
 
 def test_schedule_issues_at_a_quarter_past_every_taiwan_hour() -> None:
-    schedule = defs.resolve_schedule_def("issued_forecast_schedule")
+    schedule = defs.resolve_schedule_def(NAMES.issued_forecast_schedule)
 
     assert schedule.cron_schedule == "15 * * * *"
     assert schedule.execution_timezone == "Asia/Taipei"
-    assert schedule.job_name == "issued_forecast_job"
+    assert schedule.job_name == NAMES.issued_forecast_job
 
 
 def test_schedule_tick_becomes_the_taiwan_local_issue_time(
@@ -71,7 +71,7 @@ def test_schedule_tick_becomes_the_taiwan_local_issue_time(
     [request] = execution.run_requests
     assert request.run_key == "2026-11-20T10:15:00"
     assert request.tags == {
-        SCHEDULE_NAME_TAG: "issued_forecast_schedule",
+        SCHEDULE_NAME_TAG: NAMES.issued_forecast_schedule,
         SCHEDULED_TICK_TAG: "2026-11-20T10:15:00",
     }
     assert not request.run_config
@@ -214,4 +214,4 @@ def test_issued_forecast_never_retries() -> None:
     """A retry keeps the original tick as as_of but would read load stored after it."""
     assert issued_forecast.op.retry_policy is None
     assert issued_forecast_job.op_retry_policy is None
-    assert defs.resolve_job_def("issued_forecast_job").tags.get("dagster/max_retries") is None
+    assert defs.resolve_job_def(NAMES.issued_forecast_job).tags.get("dagster/max_retries") is None

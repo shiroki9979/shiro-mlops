@@ -73,6 +73,23 @@ def test_every_deployed_task_gets_features_model_and_monitoring_assets() -> None
     } <= {key.to_user_string() for key in graph.get_all_asset_keys()}
 
 
+def test_only_opted_in_tasks_get_issued_forecast_assets_jobs_and_schedules() -> None:
+    graph = {key.to_user_string() for key in defs.resolve_asset_graph().get_all_asset_keys()}
+    jobs = {job.name for job in defs.jobs or ()}
+    schedules = {schedule.name for schedule in defs.schedules or ()}
+
+    assert "dynamic_horizon_forecast__issued_forecast" in graph
+    assert "dynamic_horizon_forecast__issued_forecast_job" in jobs
+    assert "dynamic_horizon_forecast__issued_forecast_schedule" in schedules
+    for task_id in ("high_load_alert", "load_pattern_anomaly"):
+        assert f"{task_id}__issued_forecast" not in graph
+        assert f"{task_id}__issued_forecast_job" not in jobs
+        assert f"{task_id}__issued_forecast_schedule" not in schedules
+    assert "issued_forecast" not in graph
+    assert "issued_forecast_job" not in jobs
+    assert "issued_forecast_schedule" not in schedules
+
+
 @pytest.mark.parametrize("task_id", sorted(deployed_tasks()))
 def test_every_deployed_task_schedules_follow_its_definition(task_id: str) -> None:
     names = TaskPipelineNames(task_id)
@@ -105,14 +122,17 @@ def test_adding_a_task_definition_generates_its_assets_and_schedules(
         "evening_peak_forecast__features",
         "evening_peak_forecast__model",
         "evening_peak_forecast__monitoring",
+        "evening_peak_forecast__issued_forecast",
     }
     assert {schedule.name: schedule.cron_schedule for schedule in extra.schedules} == {
         "evening_peak_forecast__training_schedule": "30 18 * * *",
         "evening_peak_forecast__monitoring_schedule": "0 * * * *",
+        "evening_peak_forecast__issued_forecast_schedule": "15 * * * *",
     }
     assert {job.name for job in extra.jobs} == {
         "evening_peak_forecast__training_job",
         "evening_peak_forecast__monitoring_job",
+        "evening_peak_forecast__issued_forecast_job",
     }
 
 
@@ -135,13 +155,12 @@ def test_a_task_served_only_by_pins_still_gets_its_monitoring_asset_job_and_sche
     (pipeline,) = build_task_pipelines({DYNAMIC_HORIZON_FORECAST: untrained})
 
     names = pipeline.names
-    assert _asset_names(pipeline.assets) == {names.monitoring}
-    assert {job.name for job in pipeline.jobs} == {names.monitoring_job}
-    [monitoring] = pipeline.schedules
-    assert (monitoring.name, monitoring.cron_schedule) == (
+    assert _asset_names(pipeline.assets) == {names.monitoring, names.issued_forecast}
+    assert {job.name for job in pipeline.jobs} == {names.monitoring_job, names.issued_forecast_job}
+    assert {schedule.name for schedule in pipeline.schedules} == {
         names.monitoring_schedule,
-        untrained.schedule.monitoring,
-    )
+        names.issued_forecast_schedule,
+    }
 
 
 def test_ingestion_assets_are_shared_not_generated_per_task(
@@ -174,6 +193,9 @@ def test_feast_export_hangs_only_off_the_dynamic_horizon_forecast(
         "evening_peak_forecast__model",
         "evening_peak_forecast__monitoring",
     }
+    assert "evening_peak_forecast__issued_forecast" not in _selected(
+        definitions, TaskPipelineNames(EXTRA_TASK).training_job
+    )
 
 
 def test_monitoring_job_reruns_only_the_monitoring_asset() -> None:

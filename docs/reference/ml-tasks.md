@@ -44,6 +44,13 @@
 | `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
 | `gate.tolerance` | 0 ≤ x < 1，選填 | 評估閘門（§8）給平台訓練結果的相對容忍幅度，預設 `0.05`；省略 `[gate]` 即用預設值 |
 | `training` | table，選填 | 平台訓練的欄位，見下表。沒有這張表的 ML 任務是只能靠釘選上線的任務：不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，監控排程照常產生；沒有平台模型，只能由釘選的模型服務；它的期望狀態檔必須有 `pinned_model`，且不得 `auto_train = true`（§9.1）。API 回報的任務類型取自載入的成品宣告 |
+| `downstream` | table，選填 | 這個 ML 任務加入哪些平台紀錄，見下表。省略整張表時各欄位皆為預設值 |
+
+`[downstream]`：
+
+| 欄位 | 型別 | 規則 |
+| :--- | :--- | :--- |
+| `downstream.issued_forecast` | 布林，選填 | 這個 ML 任務加入已發布預報，預設 `false`。只有 `output_contract` 為 `load_curve` 的任務可以設為 `true`；其他契約設為 `true` 時驗證失敗，並指出契約不符。加入的任務由任務資產工廠產生 `{task_id}__issued_forecast`、`{task_id}__issued_forecast_job` 與 `{task_id}__issued_forecast_schedule`（[Dagster 排程](dagster-schedules.md)） |
 
 `[training]`：
 
@@ -66,7 +73,7 @@
 
 `unsupervised_reconstruction` 的 `[training.params]`：`window_hours`（整數 ≥ 6，時間窗長度）、`threshold_quantile`（0 < x < 1，判定門檻取驗證期校準日重建誤差的分位數；平台訓練時寫入宣告的 `task_type_params`）、`[training.params.model]` 的 `hidden_layer_sizes`（一至三個正整數，淺層）、`alpha`（≥ 0）、`learning_rate_init`（正數）、`max_iter`（正整數）；激活函數（隱藏層 `relu`、輸出層 `identity`）、solver `adam` 與 random seed 由任務類型固定。
 
-動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
+動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`、`[downstream]` `issued_forecast = true`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
 
 高負載預警任務設定 `tasks/high_load_alert.toml`：`output_contract = "high_load_alert"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "5 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`；`[training]` `task_type = "direct_classification"`、`schedule = "30 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`alert_probability = 0.5`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
 
@@ -452,7 +459,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 ### 8.1 評估窗與評分
 
-- **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
+- **起點**：加入已發布預報的任務共用的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
 - **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有有負載起點的起點、serving 到得了而且有實際負載的每個目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。哪些列算是配對由契約的 `scored_on.pair_days`（§5）回答，天數門檻與檢查的順序屬於閘門。兩次檢查由 `pair_sufficiency(contract, last_leads, candidate, opponent, actual) -> PairSufficiency(enough_window, enough_pairs)` 一起算出，只收記憶體內的資料；兩次檢查因對手是 naive 基準或模型而有的差異，只在那裡分支。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
 - **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從 `ServingAnchor`（§3）在 `as_of=T` 取得的負載起點（錨點）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。起點到得了的最後一個提前時數是 `last_lead_hour(max_horizon_hours)`；要求配對的提前時數是 1 到評估的起點中最遠的那一個。起點當下沒有任何已知負載，或負載起點過舊時，`ServingAnchor` 拒絕它：雙方都以同一個原因記為被拒，它不列入配對檢查；沒有任何有錨點的起點時配對不足。雙方的錨點相同，宣告相同輸入時共用一次讀取。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另依 §5 的 `scored_on.injections` 對負載歷史注入三種合成異常各評分一次。`ServingAnchor` 或預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準由契約的 `scored_on.naive_score`（§5）在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。

@@ -83,6 +83,7 @@ def test_shipped_definition_describes_the_dynamic_horizon_forecast() -> None:
 
     assert training.task_type == "recursive_regression"
     assert task.output_contract == "load_curve"
+    assert task.downstream.issued_forecast is True
     assert task.subject == "nationwide"
     assert task.target == "hourly_actual_load"
     assert [point.location for point in training.weather.reference_points] == [
@@ -118,6 +119,7 @@ def test_shipped_definition_describes_the_high_load_alert() -> None:
     assert task.health.min_precision > 0.0
     assert task.health.min_recall > 0.0
     assert task.health.min_f1 > 0.0
+    assert task.downstream.issued_forecast is False
 
 
 def test_shipped_anomaly_detection_flags_anomalies() -> None:
@@ -125,6 +127,7 @@ def test_shipped_anomaly_detection_flags_anomalies() -> None:
 
     assert require_training(task).task_type == "unsupervised_reconstruction"
     assert task.output_contract == "anomaly_flag"
+    assert task.downstream.issued_forecast is False
 
 
 def test_unknown_output_contract_is_rejected_with_the_defined_names(tmp_path: Path) -> None:
@@ -249,6 +252,31 @@ def test_a_weather_field_listed_twice_is_rejected_at_load(tmp_path: Path) -> Non
     path = _write(tmp_path, repeated)
 
     with pytest.raises(TaskDefinitionError, match=r"training\.weather.*field.*more than once"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_issued_forecast_defaults_to_off_when_downstream_is_omitted(tmp_path: Path) -> None:
+    task = load_task_definition(_write(tmp_path, _definition()), DEFAULT_CWA_LOCATIONS)
+
+    assert task.downstream.issued_forecast is False
+
+
+def test_a_load_curve_task_may_opt_into_issued_forecasts(tmp_path: Path) -> None:
+    text = _definition() + "\n[downstream]\nissued_forecast = true\n"
+    task = load_task_definition(_write(tmp_path, text), DEFAULT_CWA_LOCATIONS)
+
+    assert task.downstream.issued_forecast is True
+
+
+@pytest.mark.parametrize("task_id", ["high_load_alert", "load_pattern_anomaly"])
+def test_a_task_that_does_not_promise_a_load_curve_cannot_issue_forecasts(
+    tmp_path: Path, task_id: str
+) -> None:
+    shipped = (settings.tasks_dir / f"{task_id}.toml").read_text(encoding="utf-8")
+    path = tmp_path / f"{task_id}.toml"
+    path.write_text(shipped + "\n[downstream]\nissued_forecast = true\n", encoding="utf-8")
+
+    with pytest.raises(TaskDefinitionError, match=r"downstream\.issued_forecast:.*load_curve"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 

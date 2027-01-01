@@ -97,6 +97,7 @@ def _issue(
 ) -> IssuingOutcome:
     return issue_forecast(
         issued_at,
+        task_id=DYNAMIC_HORIZON_FORECAST,
         store=store or repo.issued_forecast_store,
         runtime=task_runtime(repo),
         instance=instance,
@@ -253,7 +254,10 @@ def test_a_serving_model_that_is_not_stored_is_named_with_its_remedies(
     outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, ModelUnavailable)
-    assert outcome.reason == issuing_decision(model_host.versions).skip_reason
+    assert (
+        outcome.reason
+        == issuing_decision(DYNAMIC_HORIZON_FORECAST, model_host.versions).skip_reason
+    )
     assert str(trained.directory) in outcome.reason
     assert NAMES.training_job not in outcome.reason
     assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None

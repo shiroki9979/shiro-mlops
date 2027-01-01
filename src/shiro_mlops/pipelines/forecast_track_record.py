@@ -6,9 +6,10 @@ compiles the same window. Every run recompiles the whole window from the
 database and keeps no earlier result, so manual runs, retries and re-executions
 are all safe; unlike issuing, the job therefore has a retry policy.
 
-This asset sits outside the task factory. It depends on ``issued_forecast`` and
-the hourly actual load for lineage only and runs neither; its job is separate
-from ``issued_forecast_job``, so compiling goes on when an issue fails or skips.
+This asset sits outside the task factory. It depends on
+``dynamic_horizon_forecast__issued_forecast`` and the hourly actual load for
+lineage only and runs neither; its job is separate from the issuing jobs, so
+compiling goes on when an issue fails or skips.
 """
 
 from typing import Any
@@ -36,8 +37,8 @@ from shiro_mlops.data.forecast_track_record import (
 )
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
-from shiro_mlops.pipelines.issued_forecast import ISSUED_FORECAST_ASSET
 from shiro_mlops.pipelines.schedules import HOURLY_ACTUAL_LOAD_ASSET
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
 
 FORECAST_TRACK_RECORD_ASSET = "forecast_track_record"
@@ -54,7 +55,10 @@ FORECAST_TRACK_RECORD_RETRY_POLICY = RetryPolicy(max_retries=2, delay=60)
     group_name=FORECAST_TRACK_RECORD_ASSET,
     description="Compile the forecast track record over the 30 days before the cutoff",
     required_resource_keys={TIME_SERIES_REPO},
-    deps=[AssetKey(ISSUED_FORECAST_ASSET), AssetKey(HOURLY_ACTUAL_LOAD_ASSET)],
+    deps=[
+        AssetKey(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).issued_forecast),
+        AssetKey(HOURLY_ACTUAL_LOAD_ASSET),
+    ],
 )
 def forecast_track_record(context: AssetExecutionContext) -> Output[Any]:
     """Recompile from scratch; with no issued forecast yet, the record has 0 accumulated days."""

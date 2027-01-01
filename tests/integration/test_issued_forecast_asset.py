@@ -17,14 +17,7 @@ from shiro_mlops.ml_tasks.definition import replace_training, require_training
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.ml_tasks.model_store import SavedModel
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
-from shiro_mlops.pipelines.issued_forecast import (
-    ISSUED_FORECAST_ASSET,
-    ISSUED_FORECAST_JOB,
-    MAX_ISSUE_START_DELAY,
-    issued_forecast,
-    issued_forecast_job,
-    issued_forecast_schedule,
-)
+from shiro_mlops.pipelines.issued_forecast import MAX_ISSUE_START_DELAY
 from shiro_mlops.pipelines.task_pipelines import (
     MLFLOW_MODEL_VERSION_METADATA,
     MODEL_SHA256_METADATA,
@@ -33,6 +26,7 @@ from shiro_mlops.pipelines.task_pipelines import (
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
+    issued_forecast_definitions,
     model_host_on,
     runs_start_at,
     scheduler_launch_tags,
@@ -49,6 +43,9 @@ ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 # 負載起點 09:00 落後 12:15 超過 3 小時。
 STALE_TICK = datetime(2026, 11, 20, 12, 15, tzinfo=TAIPEI)
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+ISSUED_FORECAST_ASSET = NAMES.issued_forecast
+ISSUED_FORECAST_JOB = NAMES.issued_forecast_job
+issued_forecast, issued_forecast_job, issued_forecast_schedule = issued_forecast_definitions()
 MLFLOW_VERSION = "7"
 # 排程 daemon 正常啟動 run 只比 tick 晚幾秒。
 ON_TIME = timedelta(seconds=4)

@@ -26,7 +26,6 @@ from shiro_mlops.pipelines.smoke_check import (
     EXPECTED_SCHEDULES,
     FORECAST_TRACK_RECORD_SCHEDULES,
     FORECAST_VIEW_EXPORT_SCHEDULES,
-    ISSUED_FORECAST_SCHEDULES,
     ON_PREM_BACKUP_SCHEDULES,
     PLATFORM_MODEL_CLEANUP_SCHEDULES,
     CheckResult,
@@ -38,7 +37,9 @@ from shiro_mlops.pipelines.smoke_check import (
     check_load_source_constraint,
     check_schedule_configuration,
     exit_code,
+    expected_schedules,
     format_report,
+    issued_forecast_schedules,
     main,
     run_smoke_check,
     running_schedule_names,
@@ -86,7 +87,7 @@ from tests.raw_import_objects import (
 pytestmark = pytest.mark.usefixtures("isolated_models_dir")
 
 NOW = datetime(2026, 9, 27, 0, 30)
-ISSUED_SCHEDULE = "issued_forecast_schedule"
+ISSUED_SCHEDULE = "dynamic_horizon_forecast__issued_forecast_schedule"
 # 全新部署上發布排程停用（WAIT）且 tick 因尚無模型略過（WAIT）。
 ISSUED_WAITS = 2
 TRACK_RECORD_SCHEDULE = "forecast_track_record_schedule"
@@ -323,12 +324,21 @@ def test_full_run_on_fresh_deployment_flags_stopped_schedules_and_waiting_readin
     assert exit_code(results, require_ready=False) == 1
 
 
-def _scoped_definitions() -> Definitions:
+def _scoped_definitions(*, issuing: bool = True) -> Definitions:
     pipelines = build_task_pipelines(deployed_tasks())
+    jobs = [job for pipeline in pipelines for job in pipeline.jobs]
+    schedules = [schedule for pipeline in pipelines for schedule in pipeline.schedules]
+    if not issuing:
+        jobs = [job for job in jobs if not job.name.endswith("__issued_forecast_job")]
+        schedules = [
+            schedule
+            for schedule in schedules
+            if not schedule.name.endswith("__issued_forecast_schedule")
+        ]
     return Definitions(
         assets=all_assets,
-        jobs=[job for pipeline in pipelines for job in pipeline.jobs],
-        schedules=[schedule for pipeline in pipelines for schedule in pipeline.schedules],
+        jobs=jobs,
+        schedules=schedules,
         resources=defs.resources,
     )
 
@@ -368,7 +378,7 @@ def test_task_scope_keeps_ingestion_schedules_and_drops_other_tasks() -> None:
 
     assert [result.name for result in schedules] == [
         *(f"schedule {name}" for name in EXPECTED_SCHEDULES),
-        *(f"schedule {name}" for name in ISSUED_FORECAST_SCHEDULES),
+        *(f"schedule {name}" for name in issued_forecast_schedules()),
         *(f"schedule {name}" for name in FORECAST_TRACK_RECORD_SCHEDULES),
         *(f"schedule {name}" for name in FORECAST_VIEW_EXPORT_SCHEDULES),
         *(f"schedule {name}" for name in PLATFORM_MODEL_CLEANUP_SCHEDULES),
@@ -622,6 +632,21 @@ def test_worktree_locking_other_dependencies_than_the_image_fails_before_other_c
     assert report.splitlines()[-1] == "Summary: 0 pass, 0 wait, 1 fail"
 
 
+def test_issued_forecast_schedules_are_derived_from_opted_in_tasks() -> None:
+    expected = expected_schedules()
+
+    assert "dynamic_horizon_forecast__issued_forecast_schedule" in expected
+    assert expected["dynamic_horizon_forecast__issued_forecast_schedule"].job_name == (
+        "dynamic_horizon_forecast__issued_forecast_job"
+    )
+    assert expected["dynamic_horizon_forecast__issued_forecast_schedule"].cron_schedule == (
+        "15 * * * *"
+    )
+    assert "high_load_alert__issued_forecast_schedule" not in expected
+    assert "load_pattern_anomaly__issued_forecast_schedule" not in expected
+    assert "issued_forecast_schedule" not in expected
+
+
 def test_stopped_issued_forecast_schedule_waits_until_turned_on_once_a_model_serves() -> None:
     """冷啟動期間發布排程刻意停用：回報 WAIT 並說明何時開啟，只在 --require-ready 時擋下。"""
     results = check_schedule_configuration(defs, running=ALL_SCHEDULES - {ISSUED_SCHEDULE})
@@ -637,7 +662,7 @@ def test_stopped_issued_forecast_schedule_waits_until_turned_on_once_a_model_ser
 
 
 def test_unregistered_or_drifted_issued_forecast_schedule_fails() -> None:
-    issued_job = defs.resolve_job_def("issued_forecast_job")
+    issued_job = defs.resolve_job_def("dynamic_horizon_forecast__issued_forecast_job")
     drifted = Definitions(
         assets=all_assets,
         jobs=[issued_job],
@@ -651,7 +676,9 @@ def test_unregistered_or_drifted_issued_forecast_schedule_fails() -> None:
         ],
     )
 
-    unregistered = check_schedule_configuration(_scoped_definitions(), running=ALL_SCHEDULES)
+    unregistered = check_schedule_configuration(
+        _scoped_definitions(issuing=False), running=ALL_SCHEDULES
+    )
     drift = check_schedule_configuration(drifted, running=ALL_SCHEDULES)
 
     missing = next(r for r in unregistered if r.name == f"schedule {ISSUED_SCHEDULE}")

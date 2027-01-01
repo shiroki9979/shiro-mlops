@@ -7,6 +7,7 @@ from dagster import DefaultScheduleStatus, build_schedule_context, materialize
 
 from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.execution_origin import SCHEDULE_NAME_TAG, SCHEDULED_TICK_TAG
 from shiro_mlops.pipelines.forecast_track_record import (
@@ -15,12 +16,12 @@ from shiro_mlops.pipelines.forecast_track_record import (
     forecast_track_record_job,
     forecast_track_record_schedule,
 )
-from shiro_mlops.pipelines.issued_forecast import ISSUED_FORECAST_ASSET
 from shiro_mlops.pipelines.schedules import (
     CWA_INGESTION_ASSETS,
     HOURLY_ACTUAL_LOAD_ASSET,
     TAIPOWER_REALTIME_SNAPSHOT_ASSETS,
 )
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from tests.helpers import scheduler_launch_tags, selected_asset_names
 
 # 2026-11-20 02:25 UTC 即台灣 10:25，排在發布（:15）之後。
@@ -97,7 +98,7 @@ def test_job_selects_only_the_track_record_never_ingestion_or_issuing() -> None:
     assert selected.isdisjoint(TAIPOWER_REALTIME_SNAPSHOT_ASSETS)
     assert selected.isdisjoint(CWA_INGESTION_ASSETS)
     assert HOURLY_ACTUAL_LOAD_ASSET not in selected
-    assert ISSUED_FORECAST_ASSET not in selected
+    assert TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).issued_forecast not in selected
 
 
 def test_job_retries_because_every_compilation_recomputes_from_scratch() -> None:

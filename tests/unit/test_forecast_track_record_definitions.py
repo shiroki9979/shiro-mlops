@@ -2,10 +2,14 @@
 
 from dagster import AssetKey
 
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.forecast_track_record import FORECAST_TRACK_RECORD_ASSET
-from shiro_mlops.pipelines.issued_forecast import ISSUED_FORECAST_ASSET, issued_forecast_job
-from tests.helpers import selected_asset_names, task_jobs
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
+from tests.helpers import issued_forecast_definitions, selected_asset_names, task_jobs
+
+ISSUED_FORECAST_ASSET = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).issued_forecast
+_, issued_forecast_job, _ = issued_forecast_definitions()
 
 
 def test_track_record_lineage_depends_on_issued_forecasts_and_hourly_load() -> None:

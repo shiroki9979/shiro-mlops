@@ -57,7 +57,12 @@ def _training_data(
 
 
 def _dynamic_horizon_forecast_assets():
-    return build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets
+    names = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+    return [
+        asset
+        for asset in build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets
+        if asset.key.to_user_string() != names.issued_forecast
+    ]
 
 
 def _feast_frames(repository: TimeSeriesRepository, monkeypatch):

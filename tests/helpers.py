@@ -791,7 +791,20 @@ def task_jobs() -> list:
     """Build training and monitoring jobs for every deployed task through the asset factory."""
     from shiro_mlops.pipelines.definitions import task_pipelines
 
-    return [job for pipeline in task_pipelines for job in pipeline.jobs]
+    return [
+        job
+        for pipeline in task_pipelines
+        for job in pipeline.jobs
+        if job.name.endswith(("__training_job", "__monitoring_job"))
+    ]
+
+
+def issued_forecast_definitions(task_id: str = DYNAMIC_HORIZON_FORECAST):
+    """The issuing asset, job and schedule the factory generates for ``task_id``."""
+    from shiro_mlops.ml_tasks.deployed import deployed_task
+    from shiro_mlops.pipelines.issued_forecast import build_issued_forecast_pipeline
+
+    return build_issued_forecast_pipeline(deployed_task(task_id))
 
 
 def hourly_load_with_weather(hours: int, last_hour: datetime) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -854,12 +867,13 @@ def train_and_install_forecast_model(
     as_of: datetime,
     min_training_hours: int,
     n_estimators: int,
+    task_id: str = DYNAMIC_HORIZON_FORECAST,
 ) -> SavedModel:
-    """Train the dynamic horizon forecast on the persisted load and install it as training would.
+    """Train a load-curve task on the persisted load and install it as training would.
 
     ``n_estimators`` keeps training fast; a different value also yields a different model hash.
     """
-    shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    shipped = deployed_task(task_id)
     training = require_training(shipped)
     task = replace_training(
         shipped,
@@ -874,9 +888,9 @@ def train_and_install_forecast_model(
     data = load_training_data(task, runtime, as_of=as_of)
     model = fit_task(task, data).model
     saved = host.versions.store_platform_model(
-        DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of)
+        task_id, platform_artifact(task, model, data, as_of=as_of)
     )
-    activate(host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    activate(host, task_id, saved.sha256)
     return saved
 
 

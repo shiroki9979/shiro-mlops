@@ -80,8 +80,14 @@ def repo(
 
 
 def _assets(task_id: str) -> dict[str, AssetsDefinition]:
+    """Training and monitoring assets; issuing refuses a run that has no schedule tick."""
     pipeline = build_task_pipeline(deployed_tasks(), task_id)
-    return {asset.key.to_user_string(): asset for asset in pipeline.assets}
+    issued = TaskPipelineNames(task_id).issued_forecast
+    return {
+        asset.key.to_user_string(): asset
+        for asset in pipeline.assets
+        if asset.key.to_user_string() != issued
+    }
 
 
 def _materialize(repo: TimeSeriesRepository, instance: Any, tmp_path: Path, *assets: Any) -> Any:

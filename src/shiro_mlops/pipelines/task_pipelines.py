@@ -5,6 +5,9 @@ Each task definition with a ``[training]`` table yields ``{task_id}__features`` 
 job, and their schedules in Asia/Taipei time. A task without ``[training]`` serves
 only pinned models and yields the monitoring asset, job and schedule alone: monitoring
 replays the serving model and reads the platform records, never the training result.
+A task whose ``[downstream] issued_forecast`` is true also yields
+``{task_id}__issued_forecast`` with its own job and schedule; that asset is not
+downstream of training, so a training job never issues.
 Ingestion assets stay source-centric and shared: a task's jobs never run them, and its
 assets neither call an external data source nor read the Taipower snapshot tables. Where
 this stack imports raw responses, the first of a task's assets to execute in a run first
@@ -126,11 +129,14 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
         description=f"Replay the model {task_id} serves and report on it and the platform records",
     )
     if task.training is None:
-        return TaskPipeline(
-            names=names,
-            assets=(_monitoring_asset(names, task),),
-            jobs=(monitoring_job,),
-            schedules=(_monitoring_schedule(names, monitoring_job, task),),
+        return _with_issuing(
+            TaskPipeline(
+                names=names,
+                assets=(_monitoring_asset(names, task),),
+                jobs=(monitoring_job,),
+                schedules=(_monitoring_schedule(names, monitoring_job, task),),
+            ),
+            task,
         )
 
     # downstream() 讓只掛在特定任務的資產（如 Feast 匯出）隨該任務訓練，不需另列。
@@ -139,18 +145,37 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
         selection=AssetSelection.assets(names.features).downstream(),
         description=f"Read {task_id} training data, train, and report on the serving model",
     )
+    return _with_issuing(
+        TaskPipeline(
+            names=names,
+            assets=(
+                _features_asset(names, task),
+                _model_asset(names, task),
+                _monitoring_asset(names, task),
+            ),
+            jobs=(training_job, monitoring_job),
+            schedules=(
+                _training_schedule(names, training_job, task.training.schedule, task),
+                _monitoring_schedule(names, monitoring_job, task),
+            ),
+        ),
+        task,
+    )
+
+
+def _with_issuing(pipeline: TaskPipeline, task: TaskDefinition) -> TaskPipeline:
+    """Append this task's issuing asset, job and schedule when its definition opts in."""
+    if not task.downstream.issued_forecast:
+        return pipeline
+    # issued_forecast imports this module for the model store; import it only when generating.
+    from shiro_mlops.pipelines.issued_forecast import build_issued_forecast_pipeline
+
+    asset, job, issuing_schedule = build_issued_forecast_pipeline(task)
     return TaskPipeline(
-        names=names,
-        assets=(
-            _features_asset(names, task),
-            _model_asset(names, task),
-            _monitoring_asset(names, task),
-        ),
-        jobs=(training_job, monitoring_job),
-        schedules=(
-            _training_schedule(names, training_job, task.training.schedule, task),
-            _monitoring_schedule(names, monitoring_job, task),
-        ),
+        names=pipeline.names,
+        assets=(*pipeline.assets, asset),
+        jobs=(*pipeline.jobs, job),
+        schedules=(*pipeline.schedules, issuing_schedule),
     )
 
 
@@ -461,15 +486,15 @@ def _runs_in_this_run(context: AssetExecutionContext, asset_name: str) -> bool:
 
 
 def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
-    # SYNC(src/shiro_mlops/pipelines/issuing.py): ISSUED_FORECAST_TASK is the only task that
-    # issues forecasts; issuing imports this module, so its constant cannot be imported here.
-    issues_forecasts = task.task_id == DYNAMIC_HORIZON_FORECAST
+    # Track record and monitoring stay on the dynamic horizon forecast until those
+    # records are kept per ML task.
+    reads_track_record = task.task_id == DYNAMIC_HORIZON_FORECAST
     return PlatformRecords(
         models=platform_model_versions(engine),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         servability=ServabilityReportStore(engine),
-        track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
+        track_record=ForecastTrackRecordStore(engine) if reads_track_record else None,
     )
 
 

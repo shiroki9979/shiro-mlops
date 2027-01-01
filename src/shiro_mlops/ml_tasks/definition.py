@@ -1,9 +1,10 @@
 """Task definitions: ``tasks/<task_id>.toml`` read with tomllib and validated in two stages.
 
-Stage one validates the fields every task shares and the optional ``[training]``
-table; stage two validates ``[health]`` against the named output contract and
-``[training.params]`` against the task type ``[training]`` names, which must be able
-to produce that contract. Every failure raises
+Stage one validates the fields every task shares, the optional ``[training]``
+table and the optional ``[downstream]`` table; stage two validates ``[health]``
+against the named output contract and ``[training.params]`` against the task type
+``[training]`` names, which must be able to produce that contract. Only a
+``load_curve`` task may set ``downstream.issued_forecast``. Every failure raises
 ``TaskDefinitionError`` naming the file and the offending field, so a bad
 definition stops the process at startup (ADR-0009).
 """
@@ -173,6 +174,14 @@ class _TrainingSection(BaseModel):
     params: dict[str, Any]
 
 
+class DownstreamSettings(BaseModel):
+    """The optional ``[downstream]`` table: which platform records this task opts into."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    issued_forecast: bool = False
+
+
 class _TaskFile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -186,6 +195,16 @@ class _TaskFile(BaseModel):
     health: dict[str, Any]
     gate: GateSettings = GateSettings()
     training: _TrainingSection | None = None
+    downstream: DownstreamSettings = DownstreamSettings()
+
+    @model_validator(mode="after")
+    def _only_a_load_curve_may_issue_forecasts(self) -> _TaskFile:
+        if self.downstream.issued_forecast and self.output_contract != "load_curve":
+            raise ValueError(
+                "downstream.issued_forecast: only a load_curve task may issue forecasts; "
+                f"this task's output_contract is {self.output_contract!r}"
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -234,6 +253,7 @@ class TaskDefinition:
     """Thresholds of the output contract's ``health_model``; the contract owns the rule."""
     training: TrainingSpec | None
     gate: GateSettings = GateSettings()
+    downstream: DownstreamSettings = DownstreamSettings()
 
 
 class TaskNotTrainedError(LookupError):
@@ -289,6 +309,7 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         health=_validate(path, contract.health_model, spec.health, location="health"),
         training=training,
         gate=spec.gate,
+        downstream=spec.downstream,
     )
 
 

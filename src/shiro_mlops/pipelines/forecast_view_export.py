@@ -51,7 +51,7 @@ from shiro_mlops.data.forecast_view import (
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_key
 from shiro_mlops.pipelines.forecast_track_record import FORECAST_TRACK_RECORD_ASSET
-from shiro_mlops.pipelines.issued_forecast import ISSUED_FORECAST_ASSET
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
 
 FORECAST_VIEW_EXPORT_ASSET = "forecast_view_export"
@@ -75,7 +75,7 @@ FORECAST_VIEW_EXPORT_RETRY_POLICY = RetryPolicy(max_retries=2, delay=60)
             metadata={NONE_BEFORE_FIRST_MATERIALIZATION: True},
         )
     },
-    deps=[AssetKey(ISSUED_FORECAST_ASSET)],
+    deps=[AssetKey(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).issued_forecast)],
 )
 def forecast_view_export(
     context: AssetExecutionContext, track_record: dict[str, Any] | None

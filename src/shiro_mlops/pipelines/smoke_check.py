@@ -7,7 +7,7 @@ TimescaleDB connection are the deployed ones::
 
 Exit status is 1 when any check fails, or when ``--require-ready`` is given and a
 check is still waiting (for example during the cold-start accumulation, or while
-``issued_forecast_schedule`` stays off until a model serves).
+each opted-in task's issuing schedule stays off until a model serves).
 ``--task`` keeps the shared ingestion mode, last import, import state, ingestion, issuing, track record, export, load
 source constraint and backup checks and limits task checks to one task, so a task whose threshold is met can be accepted
 while another still accumulates.
@@ -62,6 +62,7 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness
 from shiro_mlops.ml_tasks.definition import TaskDefinition
 from shiro_mlops.ml_tasks.deployed import deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.gate import ISSUE_MINUTE
 from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome
 from shiro_mlops.ml_tasks.runner import TaskRuntime, check_training_readiness
@@ -149,19 +150,26 @@ EXPECTED_SCHEDULES: dict[str, ExpectedSchedule] = {
     ),
 }
 
-# SYNC(src/shiro_mlops/pipelines/issuing.py, src/shiro_mlops/pipelines/issued_forecast.py, docs/reference/dagster-schedules.md): 排程名稱在
-# issuing.py，job 與 cron 在 issued_forecast.py，連同文件第 6 項一起修改
-ISSUED_FORECAST_SCHEDULES: dict[str, ExpectedSchedule] = {
-    "issued_forecast_schedule": ExpectedSchedule(
-        "issued_forecast_job",
-        "15 * * * *",
-        TAIWAN_TZ,
-        # WHY-NOT(status_when_stopped): 冷啟動期間刻意停用、有現役模型後才開啟，停用不算 FAIL；
-        # 但未開啟的每一小時都不會留下已發布預報且無法回補，所以回報 WAIT 讓 --require-ready 擋下。
-        status_when_stopped=CheckStatus.WAIT,
-        turn_on_after="a model serves",
-    ),
-}
+
+def issued_forecast_schedules(
+    tasks: Tasks | None = None,
+) -> dict[str, ExpectedSchedule]:
+    """Issuing schedules of every opted-in task; names follow the task asset factory."""
+    expected: dict[str, ExpectedSchedule] = {}
+    for task in (tasks or deployed_tasks()).values():
+        if not task.downstream.issued_forecast:
+            continue
+        names = TaskPipelineNames(task.task_id)
+        expected[names.issued_forecast_schedule] = ExpectedSchedule(
+            names.issued_forecast_job,
+            f"{ISSUE_MINUTE} * * * *",
+            TAIWAN_TZ,
+            # WHY-NOT(status_when_stopped): 冷啟動期間刻意停用、有現役模型後才開啟，停用不算 FAIL；
+            # 但未開啟的每一小時都不會留下已發布預報且無法回補，所以回報 WAIT 讓 --require-ready 擋下。
+            status_when_stopped=CheckStatus.WAIT,
+            turn_on_after="a model serves",
+        )
+    return expected
 
 
 # SYNC(src/shiro_mlops/pipelines/forecast_track_record.py, docs/reference/dagster-schedules.md): 排程名稱、
@@ -352,7 +360,7 @@ def expected_schedules(tasks: Tasks | None = None) -> dict[str, ExpectedSchedule
     """The current ingestion mode's ingestion schedules, plus derivation, issuing, track record, export, cleanup and backup schedules from docs/reference/dagster-schedules.md plus each checked task's monitoring schedule and, where the platform trains it, its training schedule."""
     expected = {
         **EXPECTED_SCHEDULES,
-        **ISSUED_FORECAST_SCHEDULES,
+        **issued_forecast_schedules(),
         **FORECAST_TRACK_RECORD_SCHEDULES,
         **FORECAST_VIEW_EXPORT_SCHEDULES,
         **PLATFORM_MODEL_CLEANUP_SCHEDULES,
@@ -532,7 +540,7 @@ def _serving_model(
 
 def check_issued_forecast_ticks(deployment: Deployment) -> list[CheckResult]:
     """What the next issuing tick does, for example skipping until a model serves."""
-    return [_check_tick(deployment, name) for name in ISSUED_FORECAST_SCHEDULES]
+    return [_check_tick(deployment, name) for name in issued_forecast_schedules()]
 
 
 def check_load_source_constraint(deployment: Deployment) -> CheckResult:
