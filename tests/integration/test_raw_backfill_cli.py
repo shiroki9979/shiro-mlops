@@ -1,6 +1,8 @@
 """The backfill command, run against a SQLite database and a local directory or an offline S3."""
 
+import gzip
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +18,8 @@ from shiro_mlops.raw_backfill.audit import CHECKS
 from shiro_mlops.raw_backfill.rebuild import AuditItem
 from shiro_mlops.raw_import import cli as import_cli
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
-from tests.backfill_rows import BROKEN_ROWS, execute, ingest_history
+from tests.backfill_rows import BROKEN_ROWS, execute, ingest, ingest_history
 from tests.raw_import_objects import SUPPLY_DEMAND, T0, supply_demand
-from tests.scenarios.raw_backfill import rebuilt
 
 
 @pytest.fixture
@@ -83,17 +84,20 @@ def test_a_problem_its_source_is_not_listed_as_checked_for_is_printed_all_the_sa
 
 
 def test_only_the_first_rows_of_an_item_are_named_unless_all_are_asked_for(
-    history: Engine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    sqlite_engine: Engine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "_ROWS_SHOWN", 1)
-    execute(history, BROKEN_ROWS["a township row without release"].statement)
+    ingest(sqlite_engine, *(supply_demand(T0 + timedelta(minutes=10 * at)) for at in range(12)))
+    execute(sqlite_engine, "UPDATE raw_taipower_supply_demand_snapshot SET raw_payload = NULL")
 
-    cli.main(_command("audit", history))
-    assert "    and 1 more" in capsys.readouterr().out
-
-    cli.main(_command("audit", history, "--all-rows"))
+    cli.main(_command("audit", sqlite_engine))
     printed = capsys.readouterr().out
-    assert "geocode=63000000" in printed and "geocode=66000000" in printed
+    assert "  unusable_payload: 12\n" in printed
+    assert printed.count("observed_at=") == 10
+    assert "    and 2 more; --all-rows names them" in printed
+
+    cli.main(_command("audit", sqlite_engine, "--all-rows"))
+    printed = capsys.readouterr().out
+    assert printed.count("observed_at=") == 12
     assert "more" not in printed
 
 
@@ -101,9 +105,11 @@ def test_a_preview_prints_counts_and_sizes_and_writes_nothing(
     history: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     before = _files(history, tmp_path)
-    size = sum(
-        len(item.obj.body) for item in rebuilt(history) if item.obj.metadata.source == SUPPLY_DEMAND
-    )
+    contents = [
+        b'{"records":[{"curr_load":"3000.0","curr_util_rate":"80.5"}]}',
+        b'{"records":[{"curr_load":"3100.5","curr_util_rate":"80.5"}]}',
+    ]
+    size = sum(len(gzip.compress(content, mtime=0)) for content in contents)
 
     assert cli.main(_command("preview", history)) == 0
 
