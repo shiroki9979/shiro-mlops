@@ -8,6 +8,7 @@ leaked on-prem key, limited to another namespace, cannot fake these signals.
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from threading import Thread
 from typing import Any, Protocol
 
 import boto3
@@ -21,6 +22,7 @@ NAMESPACE = "ShiroMlops/CloudFetch"
 METRIC_NAME = "FetchSucceeded"
 SOURCE_DIMENSION = "Source"
 
+TIME_LIMIT_SECONDS = 10.0
 CONNECT_TIMEOUT_SECONDS = 3
 READ_TIMEOUT_SECONDS = 5
 logger = logging.getLogger(__name__)
@@ -40,15 +42,10 @@ class PutMetricDataClient(Protocol):
 
 
 def cloudwatch_client() -> Any:
-    """A CloudWatch client that makes one attempt per call, its timeouts adding up to 8 seconds.
+    """A CloudWatch client that makes one attempt per call.
 
-    They do not bound the whole call: resolving the name is not covered, each further address waits
-    again, and the read timeout restarts whenever part of a slow response arrives. The margin in the
-    Lambda's timeout (infra/terraform/data/fetch.tf) is for those. A call that outlasts it ends the
-    run after the response was saved, and Lambda fetches the source once more.
-
-    One attempt: a retry's backoff can follow a server-sent wait of several seconds, and one lost
-    data point matters little when an alarm needs every period of its window to be empty.
+    A retry's backoff can follow a server-sent wait of several seconds, and one lost data point
+    matters little when an alarm needs every period of its window to be empty.
     """
     return boto3.client(
         "cloudwatch",
@@ -61,19 +58,48 @@ def cloudwatch_client() -> Any:
 
 
 def report_success(client: PutMetricDataClient, source_id: str, fetched_at: datetime) -> None:
-    """Send one data point of 1 at ``fetched_at``; a failure is logged and never raised."""
+    """Send one data point of 1 at ``fetched_at``; a failure is logged and never raised.
+
+    It returns within ``TIME_LIMIT_SECONDS``, inside the margin of the Lambda's timeout
+    (infra/terraform/data/fetch.tf). A call still running then is left behind; Lambda freezes it with
+    the run, and it may yet arrive when the next one starts.
+    """
     data_point = {
         "MetricName": METRIC_NAME,
         "Dimensions": [{"Name": SOURCE_DIMENSION, "Value": source_id}],
         "Timestamp": fetched_at,
         "Value": 1.0,
     }
+    failures: list[Exception] = []
+
+    def send() -> None:
+        try:
+            client.put_metric_data(Namespace=NAMESPACE, MetricData=[data_point])
+        except Exception as error:
+            failures.append(error)
+
+    # SYNC(src/shiro_mlops/core/success_signals.py): the same bounded call; the zip holds only this
+    # package, so it cannot be shared.
+    # WHY-NOT(Thread): the client's timeouts alone do not bound the call. They do not cover resolving
+    # the name, each of the endpoint's addresses waits again, and a slow response restarts the read.
+    sending = Thread(target=send, name=f"report-{source_id}", daemon=True)
     try:
-        client.put_metric_data(Namespace=NAMESPACE, MetricData=[data_point])
+        sending.start()
+        sending.join(TIME_LIMIT_SECONDS)
     # WHY-NOT(Exception): the response is already saved, so raising would only make Lambda fetch
     # the source again.
     except Exception as error:
-        logger.warning("%s saved, but its success metric was not sent: %s", source_id, _name(error))
+        failures.append(error)
+    if sending.is_alive():
+        logger.warning(
+            "%s saved, but its success metric was not sent within %g seconds",
+            source_id,
+            TIME_LIMIT_SECONDS,
+        )
+    elif failures:
+        logger.warning(
+            "%s saved, but its success metric was not sent: %s", source_id, _name(failures[0])
+        )
 
 
 def _name(error: Exception) -> str:

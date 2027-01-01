@@ -3,6 +3,7 @@
 It loads nothing of the platform: the cloud fetch's tests also run with only boto3 installed.
 """
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,3 +29,13 @@ class FakeCloudWatch:
     @property
     def metrics_sent(self) -> list[str]:
         return [data["MetricName"] for request in self.requests for data in request["MetricData"]]
+
+
+class HangingCloudWatch:
+    """Answers only once released, as when a name cannot be resolved."""
+
+    def __init__(self) -> None:
+        self.released = threading.Event()
+
+    def put_metric_data(self, **_: Any) -> None:
+        self.released.wait()

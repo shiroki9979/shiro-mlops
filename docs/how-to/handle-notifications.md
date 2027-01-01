@@ -50,7 +50,7 @@ SOURCE=cwa_observation
    | `failed: HTTP 401` 或 `HTTP 403`（氣象署） | 金鑰失效 | [更換氣象署金鑰](deploy-aws-infrastructure.md#寫入與更換氣象署金鑰) |
    | `failed: HTTP 5xx`、`TimeoutError`、`URLError` | 來源沒有回應或連不上 | 做第 3 步；來源恢復後會自行恢復 |
    | `saved … (format check: mismatch)` | 來源回傳了格式不對的內容，例如維護頁 | 做第 3 步；回應已存進 S3，可下載查看 |
-   | `saved … (format check: match)`，接著 `its success metric was not sent` | 資料有抓到，只是訊號沒有送出 | 依該行的錯誤代碼檢查 Lambda 角色的權限 |
+   | `saved … (format check: match)`，接著 `its success metric was not sent` | 資料有抓到，只是訊號沒有送出 | 錯誤代碼是 `AccessDenied` 時，檢查 Lambda 角色的權限；`within 10 seconds` 或連線錯誤是暫時連不到 CloudWatch，等下一次抓取 |
    | 沒有任何一行 | Lambda 沒有執行，或一開始就失敗 | 做第 4 步，並去掉 `--filter-pattern` 再看一次 log |
 
 3. **確認來源本身是否正常**。從 repository 根目錄以同一支程式在本機抓一次，寫進暫存目錄；氣象署的來源要先設定環境變數 `CWA_API_KEY`：

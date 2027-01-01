@@ -4,6 +4,7 @@ import gzip
 import os
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.stub import ANY, Stubber
 
 from shiro_mlops import __version__
-from shiro_mlops.raw_responses import cli
+from shiro_mlops.raw_responses import cli, metrics
 from shiro_mlops.raw_responses.destinations import LocalDirectoryDestination
 from shiro_mlops.raw_responses.fetch import FetchFailedError
 from shiro_mlops.raw_responses.lambda_handler import (
@@ -28,7 +29,7 @@ from shiro_mlops.raw_responses.lambda_handler import (
 from shiro_mlops.raw_responses.metrics import cloudwatch_client
 from shiro_mlops.raw_responses.objects import Origin
 from shiro_mlops.raw_responses.sources import load_sources
-from tests.cloudwatch_fakes import FakeCloudWatch
+from tests.cloudwatch_fakes import FakeCloudWatch, HangingCloudWatch
 from tests.raw_response_fakes import FakeClock, FakeTransport, Sleeps, ok, redirect, status
 from tests.source_scan import SRC_DIR
 
@@ -261,16 +262,58 @@ def test_a_run_still_succeeds_with_one_warning_when_the_data_point_is_not_sent(
     assert "content" not in warning
 
 
-def test_a_data_point_is_sent_once_with_timeouts_of_ten_seconds_at_most_in_all(
+def _run_reporting_to(cloudwatch: Any) -> dict[str, Any]:
+    s3 = _client("s3")
+    transport = FakeTransport(FakeClock(FETCHED_AT), [ok(b"{}")])
+    with Stubber(s3) as s3_stub:
+        s3_stub.add_response("put_object", {}, None)
+        return _run(
+            {"source": "taipower_supply_demand"}, ENVIRON, transport, s3, _client("ssm"), cloudwatch
+        )
+
+
+def test_a_run_leaves_a_hanging_report_behind_at_the_time_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Waiting on could run into the Lambda's timeout, and the source would be fetched again."""
+    monkeypatch.setattr(metrics, "TIME_LIMIT_SECONDS", 0.01)
+    cloudwatch = HangingCloudWatch()
+    try:
+        result = _run_reporting_to(cloudwatch)
+    finally:
+        cloudwatch.released.set()
+
+    assert len(result["keys"]) == 1
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "taipower_supply_demand saved, but its success metric was not sent within 0.01 seconds"
+    ]
+
+
+def test_a_run_that_cannot_start_a_thread_still_succeeds_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def no_thread_left(_: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread_left)
+
+    result = _run_reporting_to(FakeCloudWatch())
+
+    assert len(result["keys"]) == 1
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "taipower_supply_demand saved, but its success metric was not sent: RuntimeError"
+    ]
+
+
+def test_a_data_point_is_sent_once_and_waited_for_ten_seconds_at_most(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One attempt, so no backoff. More than one address, or a slow name, can take longer; the
-    Lambda's margin allows for it (infra/terraform/data/fetch.tf)."""
+    """The client's own timeouts cover one attempt at one address, within the limit on the call."""
     monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
     config = cloudwatch_client().meta.config
 
     assert config.retries["total_max_attempts"] == 1
-    assert config.connect_timeout + config.read_timeout <= 10
+    assert config.connect_timeout + config.read_timeout < metrics.TIME_LIMIT_SECONDS == 10
 
 
 @pytest.mark.parametrize("missing", [BUCKET_ENV, CWA_API_KEY_PARAMETER_ENV, CODE_VERSION_ENV])

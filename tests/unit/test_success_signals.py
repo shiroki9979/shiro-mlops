@@ -18,6 +18,7 @@ from botocore.exceptions import (
 from shiro_mlops.core import success_signals
 from shiro_mlops.core.config import Settings
 from shiro_mlops.core.success_signals import SuccessSignal, cloudwatch_client, send_success_signal
+from tests.cloudwatch_fakes import HangingCloudWatch
 from tests.success_signal_fakes import replace_cloudwatch
 
 KEY = {"DATA_AWS_ACCESS_KEY_ID": "AKIADATALAYER", "DATA_AWS_SECRET_ACCESS_KEY": "data-secret"}
@@ -191,16 +192,6 @@ def test_the_clients_own_timeouts_add_up_to_less_than_the_time_limit() -> None:
     config = cloudwatch_client(_settings()).meta.config
 
     assert config.connect_timeout + config.read_timeout < success_signals.TIME_LIMIT_SECONDS == 10
-
-
-class HangingCloudWatch:
-    """Answers only once released, as when a name cannot be resolved."""
-
-    def __init__(self) -> None:
-        self.released = threading.Event()
-
-    def put_metric_data(self, **_: Any) -> None:
-        self.released.wait()
 
 
 @pytest.fixture

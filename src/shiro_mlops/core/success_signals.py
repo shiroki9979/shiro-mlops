@@ -54,6 +54,8 @@ def send_success_signal(
         except Exception as error:
             failures.append(error)
 
+    # SYNC(src/shiro_mlops/raw_responses/metrics.py): the same bounded call for the cloud fetch, whose
+    # zip holds only its own package, so it cannot be shared.
     # WHY-NOT(Thread): the client's timeouts alone do not bound the call. They cover neither
     # resolving the name nor more than one address, each of which may wait again.
     sending = Thread(target=send, name=f"send-{signal.value}", daemon=True)
