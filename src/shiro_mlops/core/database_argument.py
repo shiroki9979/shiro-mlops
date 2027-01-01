@@ -1,6 +1,7 @@
 """The database a command line names, opened without ever printing its password."""
 
 import argparse
+from pathlib import Path
 
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import ArgumentError
@@ -23,6 +24,19 @@ def engine_of_argument(parser: argparse.ArgumentParser, option: str, uri: str | 
         parser.error(f"{option} is not a database URI")
     if _holds_part_of_the_password(engine.url):
         parser.error(f'{option} is not a database URI: write an "@" in the password as %40')
+    return engine
+
+
+def existing_database_of_argument(
+    parser: argparse.ArgumentParser, option: str, uri: str | None
+) -> Engine:
+    """``engine_of_argument`` for a command that only reads: a missing SQLite file is a wrong call."""
+    engine = engine_of_argument(parser, option, uri)
+    file = engine.url.database
+    # WHY-NOT(is_file): connecting would create a missing SQLite file, a write where only reading
+    # is promised, and an empty database would then be read as one without problems.
+    if engine.dialect.name == "sqlite" and not (file and Path(file).is_file()):
+        parser.error(f"{option} names no existing SQLite file")
     return engine
 
 

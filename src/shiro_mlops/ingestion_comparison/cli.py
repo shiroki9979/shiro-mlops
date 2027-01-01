@@ -5,12 +5,11 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from pathlib import Path
 
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from shiro_mlops.core.database_argument import engine_of_argument, shown_database
+from shiro_mlops.core.database_argument import existing_database_of_argument, shown_database
 from shiro_mlops.core.storage_time import to_storage_time
 from shiro_mlops.ingestion_comparison.parallel_period import (
     ParallelReport,
@@ -44,8 +43,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = parser.parse_args(argv)
     if options.check == "parallel" and options.end <= options.start:
         parser.error("--end must be later than --start")
-    baseline = _existing_database(parser, "--baseline", options.baseline)
-    candidate = _existing_database(parser, "--candidate", options.candidate)
+    baseline = existing_database_of_argument(parser, "--baseline", options.baseline)
+    candidate = existing_database_of_argument(parser, "--candidate", options.candidate)
     if _location(baseline) == _location(candidate):
         parser.error("--baseline and --candidate are the same database")
     print(f"Baseline: {shown_database(baseline)}\nCandidate: {shown_database(candidate)}")
@@ -77,15 +76,6 @@ def _unreadable(engine: Engine) -> str | None:
             return None
     except SQLAlchemyError as error:
         return type(error).__name__
-
-
-def _existing_database(parser: argparse.ArgumentParser, option: str, uri: str) -> Engine:
-    engine = engine_of_argument(parser, option, uri)
-    file = engine.url.database
-    # WHY-NOT(is_file): connecting would create a missing SQLite file, a write to what is compared.
-    if engine.dialect.name == "sqlite" and not (file and Path(file).is_file()):
-        parser.error(f"{option} names no existing SQLite file")
-    return engine
 
 
 def _location(engine: Engine) -> tuple[object, ...]:

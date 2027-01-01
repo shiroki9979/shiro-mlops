@@ -252,7 +252,9 @@ def test_a_database_that_cannot_be_read_is_reported_without_its_password(
     assert "s3cr3t" not in output.out + output.err
 
 
-@pytest.mark.parametrize("uri", ["", "not a uri", "postgresql://u:p@ss:word@host/db"])
+@pytest.mark.parametrize(
+    "uri", ["", "not a uri", "postgresql://u:p@s3cr:et@host/db", "postgresql://u:p@s3cret@host/db"]
+)
 def test_a_malformed_database_uri_is_refused_without_quoting_it(
     uri: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -260,4 +262,19 @@ def test_a_malformed_database_uri_is_refused_without_quoting_it(
         cli.main(["audit", "--database", uri])
 
     assert raised.value.code == 2
-    assert "word" not in capsys.readouterr().err
+    assert "s3cr" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("action", ["audit", "preview", "upload"])
+def test_a_missing_sqlite_file_is_refused_and_not_created(
+    action: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    destination = ["--output-dir", str(tmp_path / "raw")] if action == "upload" else []
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main([action, "--database", f"sqlite:///{tmp_path / 'missing.db'}", *destination])
+
+    assert raised.value.code == 2
+    assert "--database names no existing SQLite file" in capsys.readouterr().err
+    assert not (tmp_path / "missing.db").exists()
+    assert not (tmp_path / "raw").exists()

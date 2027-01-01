@@ -7,10 +7,10 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
-from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
 
-from shiro_mlops.core.database import get_timescale_engine
+from shiro_mlops.core.database_argument import existing_database_of_argument
 from shiro_mlops.raw_backfill.audit import Audit, audit_rows
 from shiro_mlops.raw_backfill.rebuild import AuditItem, Problem, reading
 from shiro_mlops.raw_backfill.targets import (
@@ -39,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Audit the rows, preview the objects or upload them."""
     parser = _parser()
     options = parser.parse_args(argv)
-    engine = _engine(parser, options.database)
+    engine = existing_database_of_argument(parser, "--database", options.database)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         target = _target(options) if options.action == "upload" else None
@@ -84,17 +84,6 @@ def _upload(conn: Connection, target: Target, options: argparse.Namespace) -> in
         return 1
     print(f"written {report.written}, skipped {report.skipped}, left out {report.excluded}")
     return 0
-
-
-def _engine(parser: argparse.ArgumentParser, uri: str | None) -> Engine:
-    if uri == "":
-        parser.error("--database is empty")
-    try:
-        return get_timescale_engine(uri)
-    # WHY-NOT(ValueError): with an unescaped "@" and ":" in the password SQLAlchemy takes part of it
-    # for the port. Neither error's message is printed; both may quote the password.
-    except (ArgumentError, ValueError):
-        parser.error("--database is not a database URI")
 
 
 def _target(options: argparse.Namespace) -> Target:
