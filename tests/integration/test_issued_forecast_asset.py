@@ -13,26 +13,20 @@ import pytest
 from dagster import AssetMaterialization, Definitions, MetadataValue, build_schedule_context
 
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.definition import replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.model_store import SavedModel
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
-from shiro_mlops.pipelines.issued_forecast import (
-    ISSUED_FORECAST_ASSET,
-    ISSUED_FORECAST_JOB,
-    MAX_ISSUE_START_DELAY,
-    issued_forecast,
-    issued_forecast_job,
-    issued_forecast_schedule,
-)
+from shiro_mlops.pipelines.issued_forecast import MAX_ISSUE_START_DELAY
 from shiro_mlops.pipelines.task_pipelines import (
     MLFLOW_MODEL_VERSION_METADATA,
     MODEL_SHA256_METADATA,
     TaskPipelineNames,
 )
-from shiro_mlops.tasks.definition import replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import SavedModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
+    issued_forecast_definitions,
     model_host_on,
     runs_start_at,
     scheduler_launch_tags,
@@ -49,6 +43,9 @@ ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 # 負載起點 09:00 落後 12:15 超過 3 小時。
 STALE_TICK = datetime(2026, 11, 20, 12, 15, tzinfo=TAIPEI)
 NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+ISSUED_FORECAST_ASSET = NAMES.issued_forecast
+ISSUED_FORECAST_JOB = NAMES.issued_forecast_job
+issued_forecast, issued_forecast_job, issued_forecast_schedule = issued_forecast_definitions()
 MLFLOW_VERSION = "7"
 # 排程 daemon 正常啟動 run 只比 tick 晚幾秒。
 ON_TIME = timedelta(seconds=4)
@@ -145,7 +142,7 @@ def test_scheduled_tick_issues_the_168_hour_forecast_from_the_loaded_model(
     result = _issue(repo, dagster_instance)
 
     assert result.success
-    issued = repo.issued_forecast_store.fetch(ISSUED_AT)
+    issued = repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT)
     assert issued is not None
     assert issued.issued_at == ISSUED_AT
     assert issued.load_anchor == LOAD_ANCHOR
@@ -171,7 +168,7 @@ def test_issuing_the_same_tick_again_keeps_the_first_record(
     repo: TimeSeriesRepository, dagster_instance, trained: SavedModel
 ) -> None:
     _issue(repo, dagster_instance)
-    first = repo.issued_forecast_store.fetch(ISSUED_AT)
+    first = repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT)
     # 同一 tick 重跑前模型已換新；保存內容仍須是第一次發布的那份。
     assert _train_and_save(repo, n_estimators=10).sha256 != trained.sha256
 
@@ -182,7 +179,7 @@ def test_issuing_the_same_tick_again_keeps_the_first_record(
         "issued_at": ISSUED_AT.isoformat(),
         "already_issued": True,
     }
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) == first
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) == first
 
 
 def test_run_started_exactly_at_the_limit_after_its_tick_still_issues(
@@ -191,7 +188,7 @@ def test_run_started_exactly_at_the_limit_after_its_tick_still_issues(
     result = _issue(repo, dagster_instance, started_after=MAX_ISSUE_START_DELAY)
 
     assert result.success
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is not None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is not None
 
 
 def test_run_started_later_than_the_limit_after_its_tick_fails_and_issues_nothing(
@@ -209,7 +206,7 @@ def test_run_started_later_than_the_limit_after_its_tick_fails_and_issues_nothin
         "tick 2026-11-20T10:15:00"
     )
     assert failure.metadata["issued_at"] == MetadataValue.text(ISSUED_AT.isoformat())
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_run_without_a_recorded_start_time_fails_and_issues_nothing(
@@ -223,7 +220,7 @@ def test_run_without_a_recorded_start_time_fails_and_issues_nothing(
     assert failure.description.startswith("This run has no recorded start time")
     assert "2026-11-20T10:15:00" in failure.description
     assert failure.metadata["issued_at"] == MetadataValue.text(ISSUED_AT.isoformat())
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_forecast_the_runner_cannot_produce_fails_the_run_naming_the_issue_time(
@@ -237,7 +234,7 @@ def test_forecast_the_runner_cannot_produce_fails_the_run_naming_the_issue_time(
     failure = _failure(result)
     assert "Stale load anchor" in failure.description
     assert failure.metadata["issued_at"] == MetadataValue.text(issued_at.isoformat())
-    assert repo.issued_forecast_store.fetch(issued_at) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, issued_at) is None
 
 
 @pytest.mark.parametrize(
@@ -259,7 +256,7 @@ def test_re_executed_scheduled_run_fails_and_issues_nothing(
 
     assert not result.success
     assert "re-execut" in _failure_description(result)
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_manual_run_without_a_tick_fails_and_issues_nothing(
@@ -269,7 +266,7 @@ def test_manual_run_without_a_tick_fails_and_issues_nothing(
 
     assert not result.success
     assert "scheduled tick" in _failure_description(result)
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_hand_launched_run_with_an_issue_time_but_no_tick_issues_nothing(
@@ -284,7 +281,7 @@ def test_hand_launched_run_with_an_issue_time_but_no_tick_issues_nothing(
 
     assert not result.success
     assert "scheduled tick" in _failure_description(result)
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 @pytest.mark.parametrize(
@@ -312,7 +309,12 @@ def test_run_launched_from_the_schedule_tick_preview_issues_nothing(
 
     assert not result.success
     assert "scheduled tick" in _failure_description(result)
-    assert repo.issued_forecast_store.fetch(preview_tick.replace(tzinfo=None)) is None
+    assert (
+        repo.issued_forecast_store.fetch(
+            DYNAMIC_HORIZON_FORECAST, preview_tick.replace(tzinfo=None)
+        )
+        is None
+    )
 
 
 def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
@@ -344,7 +346,7 @@ def test_model_directory_removed_after_the_tick_fails_with_the_stage_reason(
     assert f"The serving model {trained.sha256} is not stored" in failure.description
     assert NAMES.training_job not in failure.description
     assert failure.metadata["issued_at"] == MetadataValue.text(ISSUED_AT.isoformat())
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_an_activated_model_whose_files_changed_issues_nothing(
@@ -359,7 +361,7 @@ def test_an_activated_model_whose_files_changed_issues_nothing(
     description = _failure_description(result)
     assert trained.sha256 in description
     assert "not servable" in description
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_a_model_issues_by_its_declaration_when_training_params_changed(
@@ -383,4 +385,4 @@ def test_a_model_issues_by_its_declaration_when_training_params_changed(
     result = _issue(repo, dagster_instance)
 
     assert result.success
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is not None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is not None

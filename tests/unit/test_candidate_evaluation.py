@@ -20,17 +20,17 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
-from shiro_mlops.tasks import candidate_evaluation
-from shiro_mlops.tasks.candidate_evaluation import (
+from shiro_mlops.ml_tasks import candidate_evaluation
+from shiro_mlops.ml_tasks.candidate_evaluation import (
     CandidateEvaluator,
     ReplacedModel,
     open_candidate_evaluator,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import model_directory_sha256
-from shiro_mlops.tasks.model_versions import ModelNotServableError
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.servability import ServabilityRule
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import model_directory_sha256
+from shiro_mlops.ml_tasks.model_versions import ModelNotServableError
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.servability import ServabilityRule
 from tests.helpers import (
     ScoringStandIn,
     golden_model,
@@ -564,10 +564,10 @@ def test_a_platform_model_that_does_not_load_leaves_the_check_and_no_verdict(
 
 
 def test_the_module_knows_neither_dagster_nor_mlflow_nor_the_settings() -> None:
-    """Direct imports only: ``shiro_mlops.tasks.input_catalog`` reads the settings for itself."""
+    """Direct imports only: ``shiro_mlops.contracts.input_catalog`` reads the settings for itself."""
     path = Path(candidate_evaluation.__file__)
     source, package = path.read_text(encoding="utf-8"), package_of(path)
 
-    assert "shiro_mlops.tasks.gate" in direct_imports(source, package)
+    assert "shiro_mlops.ml_tasks.gate" in direct_imports(source, package)
     forbidden = ("dagster", "mlflow", "shiro_mlops.core.config", "shiro_mlops.pipelines")
     assert forbidden_imports(source, package, forbidden) == []

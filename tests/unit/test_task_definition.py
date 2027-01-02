@@ -6,7 +6,7 @@ import pytest
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
-from shiro_mlops.tasks.definition import (
+from shiro_mlops.ml_tasks.definition import (
     TaskDefinitionError,
     build_weather_spec,
     load_task_definition,
@@ -83,6 +83,8 @@ def test_shipped_definition_describes_the_dynamic_horizon_forecast() -> None:
 
     assert training.task_type == "recursive_regression"
     assert task.output_contract == "load_curve"
+    assert task.downstream.issued_forecast is True
+    assert task.downstream.forecast_view is True
     assert task.subject == "nationwide"
     assert task.target == "hourly_actual_load"
     assert [point.location for point in training.weather.reference_points] == [
@@ -118,6 +120,8 @@ def test_shipped_definition_describes_the_high_load_alert() -> None:
     assert task.health.min_precision > 0.0
     assert task.health.min_recall > 0.0
     assert task.health.min_f1 > 0.0
+    assert task.downstream.issued_forecast is False
+    assert task.downstream.forecast_view is False
 
 
 def test_shipped_anomaly_detection_flags_anomalies() -> None:
@@ -125,6 +129,8 @@ def test_shipped_anomaly_detection_flags_anomalies() -> None:
 
     assert require_training(task).task_type == "unsupervised_reconstruction"
     assert task.output_contract == "anomaly_flag"
+    assert task.downstream.issued_forecast is False
+    assert task.downstream.forecast_view is False
 
 
 def test_unknown_output_contract_is_rejected_with_the_defined_names(tmp_path: Path) -> None:
@@ -250,6 +256,78 @@ def test_a_weather_field_listed_twice_is_rejected_at_load(tmp_path: Path) -> Non
 
     with pytest.raises(TaskDefinitionError, match=r"training\.weather.*field.*more than once"):
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_issued_forecast_defaults_to_off_when_downstream_is_omitted(tmp_path: Path) -> None:
+    task = load_task_definition(_write(tmp_path, _definition()), DEFAULT_CWA_LOCATIONS)
+
+    assert task.downstream.issued_forecast is False
+    assert task.downstream.forecast_view is False
+
+
+def test_a_load_curve_task_may_opt_into_issued_forecasts(tmp_path: Path) -> None:
+    text = _definition() + "\n[downstream]\nissued_forecast = true\n"
+    task = load_task_definition(_write(tmp_path, text), DEFAULT_CWA_LOCATIONS)
+
+    assert task.downstream.issued_forecast is True
+
+
+@pytest.mark.parametrize("task_id", ["high_load_alert", "load_pattern_anomaly"])
+def test_a_task_that_does_not_promise_a_load_curve_cannot_issue_forecasts(
+    tmp_path: Path, task_id: str
+) -> None:
+    shipped = (settings.tasks_dir / f"{task_id}.toml").read_text(encoding="utf-8")
+    path = tmp_path / f"{task_id}.toml"
+    path.write_text(shipped + "\n[downstream]\nissued_forecast = true\n", encoding="utf-8")
+
+    with pytest.raises(TaskDefinitionError, match=r"downstream\.issued_forecast:.*load_curve"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+@pytest.mark.parametrize("field", ["issued_forecast", "forecast_view"])
+@pytest.mark.parametrize("not_a_boolean", ['"yes"', "1"])
+def test_a_downstream_field_accepts_only_a_toml_boolean(
+    tmp_path: Path, field: str, not_a_boolean: str
+) -> None:
+    settings_by_field = {"issued_forecast": "true", "forecast_view": "true"} | {
+        field: not_a_boolean
+    }
+    lines = "\n".join(f"{name} = {value}" for name, value in settings_by_field.items())
+    path = _write(tmp_path, f"{_definition()}\n[downstream]\n{lines}\n")
+
+    with pytest.raises(TaskDefinitionError, match=rf"downstream\.{field}: .*valid boolean"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_forecast_view_requires_issued_forecast(tmp_path: Path) -> None:
+    text = _definition() + "\n[downstream]\nforecast_view = true\n"
+    path = _write(tmp_path, text)
+
+    with pytest.raises(TaskDefinitionError, match=r"downstream\.forecast_view:.*issued_forecast"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_a_load_curve_task_may_name_the_forecast_view(tmp_path: Path) -> None:
+    text = _definition() + "\n[downstream]\nissued_forecast = true\nforecast_view = true\n"
+    task = load_task_definition(_write(tmp_path, text), DEFAULT_CWA_LOCATIONS)
+
+    assert task.downstream.forecast_view is True
+
+
+def test_two_tasks_naming_the_forecast_view_fail_to_load_and_list_both(tmp_path: Path) -> None:
+    downstream = "\n[downstream]\nissued_forecast = true\nforecast_view = true\n"
+    _write(tmp_path, _definition() + downstream, name="sample_task")
+    _write(tmp_path, _definition(task_id="other_task") + downstream, name="other_task")
+
+    with pytest.raises(TaskDefinitionError, match=r"forecast_view.*other_task.*sample_task"):
+        load_task_definitions(tmp_path, DEFAULT_CWA_LOCATIONS)
+
+
+def test_at_most_one_shipped_task_names_the_forecast_view() -> None:
+    tasks = load_task_definitions(settings.tasks_dir, DEFAULT_CWA_LOCATIONS)
+    named = [task_id for task_id, task in tasks.items() if task.downstream.forecast_view]
+
+    assert named == ["dynamic_horizon_forecast"]
 
 
 def test_unknown_task_type_is_rejected(tmp_path: Path) -> None:

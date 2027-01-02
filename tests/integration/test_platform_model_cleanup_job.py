@@ -12,15 +12,15 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.model_store import model_directory
+from shiro_mlops.ml_tasks.serving_state import ServingStateError
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.platform_model_cleanup import (
     PLATFORM_MODEL_CLEANUP_JOB,
     PLATFORM_MODEL_CLEANUP_SCHEDULE,
     platform_model_cleanup_job,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import record_activation, store_named_model, write_desired_state
 
 TASK = DYNAMIC_HORIZON_FORECAST

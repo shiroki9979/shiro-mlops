@@ -7,7 +7,7 @@ themselves are tested in tests/unit/test_output_contracts.py.
 import pandas as pd
 import pytest
 
-from shiro_mlops.tasks.output_contracts import (
+from shiro_mlops.contracts.output_contracts import (
     ANOMALY_FLAG,
     HIGH_LOAD_ALERT,
     LOAD_CURVE,

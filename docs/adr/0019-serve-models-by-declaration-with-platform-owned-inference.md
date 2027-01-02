@@ -29,7 +29,7 @@ M11 要讓**研究者**交出**模型交付包**，由平台服務（用語見 [
 
 ## 2. Decision
 
-推論程式與特徵轉換程式留在平台；每一份模型隨附一份**宣告**，平台依宣告服務它。ML 任務的身分由**輸出契約**定義，不再綁定單一任務類型。本節只記決策；宣告的欄位、規則代碼與任務設定 schema 見 [ML 任務設定 §1](../reference/ml-tasks.md#1-任務設定-schemataskstask_idtoml)、[§6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查tasksservabilitypy)。
+推論程式與特徵轉換程式留在平台；每一份模型隨附一份**宣告**，平台依宣告服務它。ML 任務的身分由**輸出契約**定義，不再綁定單一任務類型。本節只記決策；宣告的欄位、規則代碼與任務設定 schema 見 [ML 任務設定 §1](../reference/ml-tasks.md#1-任務設定-schemataskstask_idtoml)、[§6](../reference/ml-tasks.md#6-成品與宣告ml_tasksartifactpycontractsdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查ml_tasksservabilitypy)。
 
 ### 2.1 成品：一個目錄加一份宣告
 

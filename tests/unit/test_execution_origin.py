@@ -27,13 +27,13 @@ TICK_IN_TAIWAN = datetime(2026, 11, 20, 10, 25)
 MAX_START_DELAY = timedelta(minutes=30)
 # 排程 daemon 發起的 run：排程評估產生的兩個標籤，加上只有 daemon 會加的 run key。
 SCHEDULED = {
-    SCHEDULE_NAME_TAG: "forecast_track_record_schedule",
+    SCHEDULE_NAME_TAG: "dynamic_horizon_forecast__forecast_track_record_schedule",
     SCHEDULED_TICK_TAG: "2026-11-20T10:25:00",
     RUN_KEY_TAG: "2026-11-20T10:25:00",
 }
 # Dagster UI 的 tick 預覽按下 Launch 時，只把排程評估產生的標籤複製到手動 run 上。
 LAUNCHED_FROM_TICK_PREVIEW = {
-    SCHEDULE_NAME_TAG: "forecast_track_record_schedule",
+    SCHEDULE_NAME_TAG: "dynamic_horizon_forecast__forecast_track_record_schedule",
     SCHEDULED_TICK_TAG: "2026-11-20T10:25:00",
 }
 

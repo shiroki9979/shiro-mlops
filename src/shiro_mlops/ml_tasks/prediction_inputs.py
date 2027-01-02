@@ -15,12 +15,12 @@ from datetime import timedelta
 
 import pandas as pd
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
-from shiro_mlops.tasks.types.base import (
+from shiro_mlops.contracts.task_type import (
     InputRequirements,
     PredictionData,
     WeatherInput,
 )
+from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 
 
 class TaskUnavailableError(RuntimeError):

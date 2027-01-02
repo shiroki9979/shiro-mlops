@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, create_model
 from starlette.responses import JSONResponse
 
 from shiro_mlops import __version__
+from shiro_mlops.contracts.output_contracts import get_output_contract
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import DATETIME_COL, DEFAULT_HORIZON_HOURS, MAX_HORIZON_HOURS
 from shiro_mlops.core.datetime_utils import taiwan_now
@@ -22,6 +23,12 @@ from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode, WeatherSourceKind
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import UnknownTaskError, deployed_tasks
+from shiro_mlops.ml_tasks.model_versions import open_model_versions
+from shiro_mlops.ml_tasks.monitoring import read_published_report
+from shiro_mlops.ml_tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
+from shiro_mlops.ml_tasks.weighted_weather import HourInputs, PointInput
 from shiro_mlops.raw_import.status import AttemptOutcome, ReportedImportState
 from shiro_mlops.service.data_explorer import is_data_explorer_enabled
 from shiro_mlops.service.data_explorer.router import router as data_explorer_router
@@ -37,18 +44,6 @@ from shiro_mlops.service.served_tasks import (
     ServingUnavailableError,
     Untrained,
 )
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import (
-    DYNAMIC_HORIZON_FORECAST,
-    UnknownTaskError,
-    deployed_task,
-    deployed_tasks,
-)
-from shiro_mlops.tasks.model_versions import open_model_versions
-from shiro_mlops.tasks.monitoring import read_published_report
-from shiro_mlops.tasks.output_contracts import get_output_contract
-from shiro_mlops.tasks.runner import InputsUnavailable, PredictionOutcome, Ready, TaskRuntime
-from shiro_mlops.tasks.weighted_weather import HourInputs, PointInput
 
 logger = logging.getLogger(__name__)
 INPUTS_FIELD = "inputs"
@@ -57,11 +52,6 @@ FORECAST_MODE_DESCRIPTION = (
     "by an observation substitute"
 )
 MODEL_SHA256_DESCRIPTION = "sha256 of the model that made this prediction"
-
-
-def _served_task() -> TaskDefinition:
-    """/predict is the alias of the dynamic horizon forecast task (ADR-0009)."""
-    return deployed_task(DYNAMIC_HORIZON_FORECAST)
 
 
 def get_served_tasks(request: Request) -> ServedTasks:
@@ -93,9 +83,6 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
     environment: str
-    model_loaded: bool = Field(
-        description="Whether the model of the task served by /predict is loaded"
-    )
     tasks: dict[str, TaskModelHealth] = Field(description="Model load state of each task")
     data_explorer_enabled: bool
 
@@ -141,23 +128,6 @@ class TaskPredictionRequest(BaseModel):
     )
 
 
-class PredictionRequest(BaseModel):
-    horizon_hours: int = Field(
-        default=DEFAULT_HORIZON_HOURS,
-        ge=1,
-        le=MAX_HORIZON_HOURS,
-        description=f"Forecast horizon in hours (1-{MAX_HORIZON_HOURS})",
-    )
-    location: str | None = Field(
-        default=None,
-        deprecated=True,
-        description=(
-            "Deprecated and ignored: the forecast subject is always nationwide, "
-            "whatever value is sent."
-        ),
-    )
-
-
 class InputValue(BaseModel):
     """One weather reference point's value of one field, and where that value came from.
 
@@ -199,20 +169,6 @@ def _prediction_item(contract_name: str, name: str) -> type[BaseModel]:
 
 def _pascal(snake: str) -> str:
     return "".join(part.title() for part in snake.split("_"))
-
-
-# WHY-NOT(PredictionItem): /predict 的 item 與動態視界預報任務輸出契約的 item 同形，但名稱沿用既有
-# OpenAPI 契約，不改叫 LoadCurvePredictionItem，以免依 schema 名稱產生的用戶端失效。
-PredictionItem = _prediction_item(_served_task().output_contract, "PredictionItem")
-
-
-class PredictionResponse(BaseModel):
-    status: str = "success"
-    horizon_hours: int
-    subject: str = Field(description="Prediction subject whose load is forecast")
-    mode: ForecastMode = Field(description=FORECAST_MODE_DESCRIPTION)
-    model_sha256: str = Field(description=MODEL_SHA256_DESCRIPTION)
-    predictions: list[PredictionItem]  # type: ignore[valid-type]  # 執行期才由任務設定建出的 model
 
 
 class TaskPredictionEnvelope(BaseModel):
@@ -401,40 +357,15 @@ def health_check(served: Served) -> HealthResponse:
         status="ok",
         version=__version__,
         environment=settings.ENVIRONMENT,
-        model_loaded=tasks[DYNAMIC_HORIZON_FORECAST].model_loaded,
         tasks=tasks,
         data_explorer_enabled=is_data_explorer_enabled(),
     )
-
-
-@routes.get("/ready", response_model=ReadyResponse)
-def readiness_check(served: Served) -> ReadyResponse | JSONResponse:
-    """Report whether a model and full normal/degraded weather horizon are available."""
-    return _readiness(served, DYNAMIC_HORIZON_FORECAST)
 
 
 @routes.get("/tasks/{task_id}/ready", response_model=ReadyResponse)
 def task_readiness_check(task_id: str, served: Served) -> ReadyResponse | JSONResponse:
     """Report whether one task can serve a full-horizon prediction now."""
     return _readiness(served, _task_or_404(served, task_id).task_id)
-
-
-@routes.post("/predict", response_model=PredictionResponse)
-def predict_dynamic_horizon(request: PredictionRequest, served: Served) -> PredictionResponse:
-    """Predict dynamic horizon future power loads from persisted weather and load data."""
-    served_prediction = _predict(
-        served, DYNAMIC_HORIZON_FORECAST, horizon_hours=request.horizon_hours
-    )
-    outcome = served_prediction.outcome
-    rows = _prediction_rows(outcome)
-    return PredictionResponse(
-        status="success",
-        horizon_hours=len(rows),
-        subject=outcome.subject,
-        mode=outcome.mode,
-        model_sha256=served_prediction.model_sha256,
-        predictions=rows,
-    )
 
 
 @routes.post(

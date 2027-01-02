@@ -177,7 +177,7 @@ docker compose --env-file .env -f docker/docker-compose.yml run --rm --no-deps \
    make compose-up
    ```
 
-3. Dagster 的執行紀錄遺失時，依[冷啟動指南 §2](recover-training-after-load-cold-start.md#2-開啟累積與下游排程)重新開啟排程；已有現役模型時一併開啟 `issued_forecast_schedule`。
+3. Dagster 的執行紀錄遺失時，依[冷啟動指南 §2](recover-training-after-load-cold-start.md#2-開啟累積與下游排程)重新開啟排程；已有現役模型時一併開啟 `dynamic_horizon_forecast__issued_forecast_schedule`。
 
 4. 停機超過 `HOURLY_LOAD_CATCHUP_MAX_HOURS`（預設 168 小時）時，依[補算缺口的步驟](migrate-load-subject-to-nationwide.md#6-停機超過補算上限時補算缺口)補算逐時負載。設定了 `RAW_RESPONSES_S3_BUCKET` 的 stack 不需要這一步：匯入從還原的帳本接著做，推算會涵蓋補匯入的小時，不受上限限制。
 

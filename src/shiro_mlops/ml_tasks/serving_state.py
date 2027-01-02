@@ -19,7 +19,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from shiro_mlops.core.sha256 import SHA256_PATTERN
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.definition import TaskDefinition
 
 
 class ServingStateError(ValueError):

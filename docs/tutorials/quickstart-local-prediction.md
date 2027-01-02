@@ -8,7 +8,7 @@
 本教學將帶領您啟動本地容器化服務、將必要資料寫入 TimescaleDB、訓練模型，並發送第一個動態視界負載預測請求。
 
 > [!IMPORTANT]
-> `dynamic_horizon_forecast__training_job` 需要資料庫中已有與台電逐時負載時間重疊的 canonical CWA 測站觀測歷史。全新空資料庫目前沒有歷史 bootstrap 指令；單次 observation materialization 可能不足以訓練模型，此時只能完成服務與資料擷取驗證，`/ready` 會維持 HTTP 503。
+> `dynamic_horizon_forecast__training_job` 需要資料庫中已有與台電逐時負載時間重疊的 canonical CWA 測站觀測歷史。全新空資料庫目前沒有歷史 bootstrap 指令；單次 observation materialization 可能不足以訓練模型，此時只能完成服務與資料擷取驗證，`/tasks/dynamic_horizon_forecast/ready` 會維持 HTTP 503。
 
 ---
 
@@ -53,7 +53,7 @@ make test
 make compose-up
 ```
 
-確認 `curl http://localhost:8000/health` 回傳 HTTP 200。此時 process 已存活，但在資料與模型備妥前，`/ready` 與 `/predict` 仍會回傳 HTTP 503。
+確認 `curl http://localhost:8000/health` 回傳 HTTP 200。此時 process 已存活，但在資料與模型備妥前，`/tasks/dynamic_horizon_forecast/ready` 與 `/tasks/dynamic_horizon_forecast/predict` 仍會回傳 HTTP 503。
 
 ---
 
@@ -72,7 +72,7 @@ make compose-up
 6. 確認服務已可提供預測：
 
    ```bash
-   curl -i http://localhost:8000/ready
+   curl -i http://localhost:8000/tasks/dynamic_horizon_forecast/ready
    ```
 
 回應應為 HTTP 200，且 `mode` 為 `normal` 或 `degraded`。若仍回傳 503，依 `reason` 檢查模型、逐時負載或氣象涵蓋範圍。
@@ -84,7 +84,7 @@ make compose-up
 開啟另一個終端機視窗，使用 `curl` 請求未來 24 小時的負載預報：
 
 ```bash
-curl -X POST http://localhost:8000/predict \
+curl -X POST http://localhost:8000/tasks/dynamic_horizon_forecast/predict \
   -H "Content-Type: application/json" \
   -d '{"horizon_hours": 24}'
 ```
@@ -94,9 +94,12 @@ curl -X POST http://localhost:8000/predict \
 ```json
 {
   "status": "success",
-  "horizon_hours": 24,
+  "task_id": "dynamic_horizon_forecast",
+  "task_type": "recursive_regression",
+  "output_contract": "load_curve",
   "subject": "nationwide",
   "mode": "normal",
+  "model_sha256": "3f6c…（64 字元）",
   "predictions": [
     {
       "datetime": "2026-08-22 00:00:00",

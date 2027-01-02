@@ -4,7 +4,8 @@ import dataclasses
 import json
 import math
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,9 @@ from dagster import (
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, DeclaredReferencePoint
+from shiro_mlops.contracts.output_contracts import Score
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ, taiwan_now
@@ -77,23 +81,22 @@ from shiro_mlops.data.worktree_update_store import (
     WorktreeUpdate,
     WorktreeUpdateStore,
 )
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, platform_artifact, read_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
+from shiro_mlops.ml_tasks.model_store import SavedModel, store_directory
+from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.ml_tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
+from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact, read_artifact
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, DeclaredReferencePoint
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.gate import Contender, ContenderScore, GateEvaluation, GateMatch
-from shiro_mlops.tasks.model_store import SavedModel, store_directory
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from shiro_mlops.tasks.output_contracts import Score
-from shiro_mlops.tasks.runner import TaskRuntime, fit_task, load_training_data
-from shiro_mlops.tasks.types.base import TaskModel
 from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 
+REPO_ROOT = Path(__file__).parents[1]
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
 # 測試資料視為在每個測試的 as_of 之前就已寫入，如同 serving 在 as_of 當下執行；
@@ -501,6 +504,74 @@ def write_desired_state(
     (serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+SECOND_LOAD_CURVE_TASK = "evening_peak_forecast"
+_LOAD_CURVE_TASKS = (DYNAMIC_HORIZON_FORECAST, SECOND_LOAD_CURVE_TASK)
+
+
+@contextmanager
+def two_deployed_load_curve_tasks(
+    directory: Path,
+    *,
+    forecast_view_task: str | None,
+    second_issues: bool = True,
+    second_stale_lag_hours: int | None = None,
+) -> Iterator[dict[str, TaskPipelineNames]]:
+    """Deploy only the dynamic horizon forecast and ``SECOND_LOAD_CURVE_TASK``, a copy of it.
+
+    ``forecast_view_task`` is the one task that names the Forecast View; ``None`` means neither.
+    ``second_issues`` is whether the copy opts into issued forecasts; the original always does.
+    The repo root and the data directory are ``directory``'s ``repo`` and ``data`` until exit.
+    """
+    root = directory / "repo"
+    _write_two_load_curve_configs(
+        root / "tasks", forecast_view_task, second_issues, second_stale_lag_hours
+    )
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(settings, "REPO_ROOT", root)
+            patch.setattr(settings, "DATA_DIR", directory / "data")
+            deployed_tasks.cache_clear()
+            for task_id in deployed_tasks():
+                write_desired_state(settings.serving_dir, task_id)
+            yield {task_id: TaskPipelineNames(task_id) for task_id in _LOAD_CURVE_TASKS}
+    finally:
+        deployed_tasks.cache_clear()
+
+
+def _write_two_load_curve_configs(
+    tasks_dir: Path,
+    forecast_view_task: str | None,
+    second_issues: bool,
+    second_stale_lag_hours: int | None,
+) -> None:
+    shipped = (REPO_ROOT / "tasks" / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text(encoding="utf-8")
+    second = _replace_once(
+        shipped, f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_LOAD_CURVE_TASK}"'
+    )
+    second = _replace_once(
+        second, "issued_forecast = true", f"issued_forecast = {str(second_issues).lower()}"
+    )
+    if second_stale_lag_hours is not None:
+        second = _replace_once(
+            second,
+            "stale_anchor_max_lag_hours = 3",
+            f"stale_anchor_max_lag_hours = {second_stale_lag_hours}",
+        )
+    tasks_dir.mkdir(parents=True)
+    for task_id, config in zip(_LOAD_CURVE_TASKS, (shipped, second), strict=True):
+        names_view = str(task_id == forecast_view_task).lower()
+        config = _replace_once(config, "forecast_view = true", f"forecast_view = {names_view}")
+        (tasks_dir / f"{task_id}.toml").write_text(config, encoding="utf-8")
+
+
+def _replace_once(source: str, old: str, new: str) -> str:
+    """Replace ``old``, which must occur exactly once: ``str.replace`` ignores a missing text."""
+    occurrences = source.count(old)
+    if occurrences != 1:
+        raise ValueError(f"Expected {old!r} exactly once in the task config, found {occurrences}")
+    return source.replace(old, new)
+
+
 @dataclasses.dataclass(frozen=True)
 class ModelHost:
     """The model versions on the settings' paths, and the engine their records are written to."""
@@ -713,12 +784,12 @@ def _evaluated_request(
     instance=None,
     resources: dict[str, Any] | None = None,
 ) -> RunRequest:
-    execution = schedule.evaluate_tick(
-        build_schedule_context(
-            instance=instance, scheduled_execution_time=tick, resources=resources
-        )
-    )
-    [request] = execution.run_requests
+    # WHY-NOT(context): 以 with 關閉。沒關閉的 context 可能活過 instance，把已失效的 instance 留在
+    # Dagster 的全域狀態裡，讓同一個行程的其他測試失敗。
+    with build_schedule_context(
+        instance=instance, scheduled_execution_time=tick, resources=resources
+    ) as context:
+        [request] = schedule.evaluate_tick(context).run_requests
     return request
 
 
@@ -791,7 +862,28 @@ def task_jobs() -> list:
     """Build training and monitoring jobs for every deployed task through the asset factory."""
     from shiro_mlops.pipelines.definitions import task_pipelines
 
-    return [job for pipeline in task_pipelines for job in pipeline.jobs]
+    return [
+        job
+        for pipeline in task_pipelines
+        for job in pipeline.jobs
+        if job.name.endswith(("__training_job", "__monitoring_job"))
+    ]
+
+
+def issued_forecast_definitions(task_id: str = DYNAMIC_HORIZON_FORECAST):
+    """The issuing asset, job and schedule the factory generates for ``task_id``."""
+    from shiro_mlops.ml_tasks.deployed import deployed_task
+    from shiro_mlops.pipelines.issued_forecast import build_issued_forecast_pipeline
+
+    return build_issued_forecast_pipeline(deployed_task(task_id))
+
+
+def forecast_track_record_definitions(task_id: str = DYNAMIC_HORIZON_FORECAST):
+    """The track-record asset, job and schedule the factory generates for ``task_id``."""
+    from shiro_mlops.ml_tasks.deployed import deployed_task
+    from shiro_mlops.pipelines.forecast_track_record import build_forecast_track_record_pipeline
+
+    return build_forecast_track_record_pipeline(deployed_task(task_id))
 
 
 def hourly_load_with_weather(hours: int, last_hour: datetime) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -854,12 +946,13 @@ def train_and_install_forecast_model(
     as_of: datetime,
     min_training_hours: int,
     n_estimators: int,
+    task_id: str = DYNAMIC_HORIZON_FORECAST,
 ) -> SavedModel:
-    """Train the dynamic horizon forecast on the persisted load and install it as training would.
+    """Train a load-curve task on the persisted load and install it as training would.
 
     ``n_estimators`` keeps training fast; a different value also yields a different model hash.
     """
-    shipped = deployed_task(DYNAMIC_HORIZON_FORECAST)
+    shipped = deployed_task(task_id)
     training = require_training(shipped)
     task = replace_training(
         shipped,
@@ -874,9 +967,9 @@ def train_and_install_forecast_model(
     data = load_training_data(task, runtime, as_of=as_of)
     model = fit_task(task, data).model
     saved = host.versions.store_platform_model(
-        DYNAMIC_HORIZON_FORECAST, platform_artifact(task, model, data, as_of=as_of)
+        task_id, platform_artifact(task, model, data, as_of=as_of)
     )
-    activate(host, DYNAMIC_HORIZON_FORECAST, saved.sha256)
+    activate(host, task_id, saved.sha256)
     return saved
 
 

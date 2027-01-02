@@ -17,6 +17,27 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
+from shiro_mlops.contracts.declaration import Declaration, DeclaredFeature, ModelRecipe
+from shiro_mlops.contracts.input_catalog import TAIWAN_HOLIDAYS
+from shiro_mlops.contracts.output_contracts import LOAD_CURVE, PREDICTION_COL
+from shiro_mlops.contracts.task_type import (
+    HistoryCoverage,
+    InputRequirements,
+    PredictionData,
+    Trained,
+    TrainingData,
+    WeatherInput,
+    declared_feature_params,
+    require_declared_weather,
+    split_at_validation,
+)
+from shiro_mlops.contracts.vocabulary import (
+    CALENDAR,
+    DAY_OFF,
+    LOAD_LAG,
+    LOAD_ROLLING,
+    WEATHER,
+)
 from shiro_mlops.core.constants import (
     DATETIME_COL,
     LOAD_MW_COL,
@@ -31,29 +52,8 @@ from shiro_mlops.features.transformers import (
     build_feature_pipeline,
     create_calendar_features,
 )
-from shiro_mlops.features.vocabulary import (
-    CALENDAR,
-    DAY_OFF,
-    LOAD_LAG,
-    LOAD_ROLLING,
-    WEATHER,
-)
 from shiro_mlops.models.evaluator import evaluate_forecast
-from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
-from shiro_mlops.tasks.input_catalog import TAIWAN_HOLIDAYS
-from shiro_mlops.tasks.output_contracts import LOAD_CURVE
-from shiro_mlops.tasks.types.base import (
-    HistoryCoverage,
-    InputRequirements,
-    PredictionData,
-    Trained,
-    TrainingData,
-    WeatherInput,
-    declared_feature_params,
-    require_declared_weather,
-    split_at_validation,
-)
-from shiro_mlops.tasks.types.lightgbm_common import (
+from shiro_mlops.task_types.lightgbm_common import (
     LIGHTGBM_BASE_PARAMS,
     MODEL_FILE,
     LightGBMParams,
@@ -64,7 +64,6 @@ if TYPE_CHECKING:
     import lightgbm as lgb
 
 TASK_TYPE_NAME = "recursive_regression"
-PREDICTION_COL = f"predicted_{LOAD_MW_COL}"
 NON_FEATURE_COLUMNS = frozenset({DATETIME_COL, LOAD_MW_COL, LOCATION_COL, SUBJECT_COL})
 FIXED_LIGHTGBM_PARAMS: dict[str, Any] = {
     **LIGHTGBM_BASE_PARAMS,

@@ -7,15 +7,15 @@ import pandas as pd
 from dagster import build_asset_context, materialize
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.task_type import TrainingData
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.runner import load_training_data
 from shiro_mlops.pipelines.assets import CWA_SOURCE, raw_cwa_station_observation
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.pipelines.tracking import TrackedRun
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.runner import load_training_data
-from shiro_mlops.tasks.types.base import TrainingData
 from tests.helpers import (
     FixtureCWASource,
     canonical_observation_batch,
@@ -42,7 +42,12 @@ def _training_data(
 
 
 def _dynamic_horizon_forecast_assets():
-    return build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets
+    names = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+    return [
+        asset
+        for asset in build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets
+        if asset.key.to_user_string() != names.issued_forecast
+    ]
 
 
 def test_training_data_excludes_other_load_provenance(

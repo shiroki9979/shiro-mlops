@@ -47,13 +47,13 @@ from shiro_mlops.data.taipower_unit_generation import (
     UnitGenerationSource,
     parse_unit_generation_payload,
 )
+from shiro_mlops.ml_tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
+from shiro_mlops.ml_tasks.ingested_sources import SERIES_SOURCES
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of
 from shiro_mlops.pipelines.run_start_import import import_before_reading, import_metadata
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
 from shiro_mlops.raw_import.derivation_backlog import DerivationBacklog
 from shiro_mlops.raw_import.run_start import RunStartImport
-from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET
-from shiro_mlops.tasks.ingested_sources import SERIES_SOURCES
 
 CWA_SOURCE = "cwa_source"
 TAIPOWER_SUPPLY_DEMAND_SOURCE = "taipower_supply_demand_source"

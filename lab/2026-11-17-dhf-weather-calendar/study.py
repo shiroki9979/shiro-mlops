@@ -50,17 +50,17 @@ import mlflow
 import numpy as np
 import pandas as pd
 from mlflow.exceptions import MlflowException
+from shiro_mlops.contracts.task_type import TrainingData
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.data.weather_resolution import ForecastMode
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.features.transformers import DAY_OFF_COL, create_calendar_features
 from shiro_mlops.freeze import FreezeManifest, open_freeze, read_freeze_manifest
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import TaskRuntime, load_training_data
 from shiro_mlops.pipelines.tracking import flatten_params
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import TaskRuntime, load_training_data
-from shiro_mlops.tasks.types.base import TrainingData
 
 # `lab` is a non-packaged uv workspace member, so it is importable only when the repo root is
 # on sys.path. `python -m lab.origins` gets that from the cwd, but a script inside a dated topic

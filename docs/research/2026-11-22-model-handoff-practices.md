@@ -1,7 +1,7 @@
 # 業界從研究到平台的模型交付做法調查
 
 > - Created: 2026-11-22
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 > - Status: Closed
 > - Related: [GitHub #272](https://github.com/shiroki9979/shiro-mlops/issues/272)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
 
@@ -207,7 +207,7 @@
 ### 3.5 移植「格式到 runtime 的對照表」為行程內 registry
 
 - 適用性：本 repo 已有任務類型 registry（`TASK_TYPES`、`get_task_type`）；KServe 與 Seldon 的做法相當於把「模型家族的推論端」獨立成以格式名稱查表的 adapter，交付包只帶格式名稱、檔案與宣告。這個形狀直接對應 M11 的成本目標：沿用既有家族時 `src/` 不變；新增家族時新增一個 adapter 並註冊，屬於一次有邊界的平台端變更。
-- 代價：新增家族仍需改 `src/` 並重新部署一次（KServe 能「不改控制器」，是因為 runtime 是 ServingRuntime `containers` 中的另一個映像檔；本 repo 的推論在同一個行程內）。現行任務類型同時包含訓練與推論，拆成「訓練端歸研究者、推論 adapter 歸平台」會牽動 ADR-0009 的介面與 [ML 任務 §2](../reference/ml-tasks.md#2-任務類型介面taskstypes)。特徵轉換放在 adapter 還是交付包宣告，KServe 與 Seldon 的模型規格都沒有回答（它們的輸入已是特徵張量）。相關：#275、地圖 Not yet specified 的「任務類型介面的切分」與「訓練與 serving 的特徵一致性」。
+- 代價：新增家族仍需改 `src/` 並重新部署一次（KServe 能「不改控制器」，是因為 runtime 是 ServingRuntime `containers` 中的另一個映像檔；本 repo 的推論在同一個行程內）。現行任務類型同時包含訓練與推論，拆成「訓練端歸研究者、推論 adapter 歸平台」會牽動 ADR-0009 的介面與 [ML 任務 §2](../reference/ml-tasks.md#2-任務類型介面task_types)。特徵轉換放在 adapter 還是交付包宣告，KServe 與 Seldon 的模型規格都沒有回答（它們的輸入已是特徵張量）。相關：#275、地圖 Not yet specified 的「任務類型介面的切分」與「訓練與 serving 的特徵一致性」。
 
 ### 3.6 交付物自帶 runtime 類別路徑（MLServer `implementation`）
 

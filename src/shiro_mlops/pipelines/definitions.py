@@ -12,24 +12,13 @@ from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.taipower_regional_supply_demand import TaipowerRegionalSupplyDemandClient
 from shiro_mlops.data.taipower_supply_demand import TaipowerSupplyDemandClient
 from shiro_mlops.data.taipower_unit_generation import TaipowerUnitGenerationClient
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
 from shiro_mlops.pipelines import assets
-from shiro_mlops.pipelines.forecast_track_record import (
-    forecast_track_record,
-    forecast_track_record_job,
-    forecast_track_record_schedule,
-)
 from shiro_mlops.pipelines.forecast_view_export import (
     FORECAST_VIEW_PUBLISHER,
-    forecast_view_export,
-    forecast_view_export_job,
-    forecast_view_export_schedule,
+    forecast_view_export_pipeline,
 )
 from shiro_mlops.pipelines.handoff_evaluation import handoff_evaluation, handoff_evaluation_job
-from shiro_mlops.pipelines.issued_forecast import (
-    issued_forecast,
-    issued_forecast_job,
-    issued_forecast_schedule,
-)
 from shiro_mlops.pipelines.on_prem_backup import (
     ON_PREM_BACKUP,
     on_prem_backup_job,
@@ -51,19 +40,17 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.pipelines.serving_reconciler import serving_reconciler
 from shiro_mlops.pipelines.task_pipelines import build_task_pipelines
-from shiro_mlops.tasks.deployed import deployed_tasks
 
 # WHY-NOT(verify_image_dependencies): 映像的相依與工作樹不一致、或任務設定錯誤，都須在 code location
 # 載入時失敗，而非等到第一次 run。
 verify_image_dependencies(settings.REPO_ROOT, settings.IMAGE_DEPENDENCIES_SHA256_FILE)
 task_pipelines = build_task_pipelines(deployed_tasks())
+export_assets, export_jobs, export_schedules = forecast_view_export_pipeline()
 
 all_assets = [
     *load_assets_from_modules([assets]),
     *(asset for pipeline in task_pipelines for asset in pipeline.assets),
-    issued_forecast,
-    forecast_track_record,
-    forecast_view_export,
+    *export_assets,
 ]
 
 io_manager = get_parquet_io_manager(data_dir=settings.DATA_DIR)
@@ -144,9 +131,7 @@ def build_definitions(mode: IngestionMode) -> Definitions:
             *(schedule for pipeline in task_pipelines for schedule in pipeline.schedules),
             *(DIRECT_INGESTION_SCHEDULES if direct else ()),
             hourly_actual_load_schedule,
-            issued_forecast_schedule,
-            forecast_track_record_schedule,
-            forecast_view_export_schedule,
+            *export_schedules,
             platform_model_cleanup_schedule,
             on_prem_backup_schedule,
         ],
@@ -155,9 +140,7 @@ def build_definitions(mode: IngestionMode) -> Definitions:
             *(job for pipeline in task_pipelines for job in pipeline.jobs),
             *(DIRECT_INGESTION_JOBS if direct else ()),
             hourly_actual_load_job,
-            issued_forecast_job,
-            forecast_track_record_job,
-            forecast_view_export_job,
+            *export_jobs,
             handoff_evaluation_job,
             platform_model_cleanup_job,
             on_prem_backup_job,

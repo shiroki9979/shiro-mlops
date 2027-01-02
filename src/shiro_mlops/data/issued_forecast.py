@@ -1,8 +1,10 @@
-"""An issued forecast: the immutable record of one scheduled dynamic horizon forecast (ADR-0013).
+"""An issued forecast: the immutable record of one scheduled forecast by an opted-in ML task (ADR-0013).
 
 All times are Taiwan-local naive datetimes. The issue time is the schedule tick
 and the forecast's ``as_of``; the load anchor is the latest actual load hour the
 recursion started from. Steps are every hour the model produced, unfiltered.
+``forecast_steps`` and ``lead_time_hours`` apply GLOSSARY 提前時數: a target hour
+not after the issue time is not a forecast, and a partial hour counts as one.
 ``status`` is the forecast mode (預報運行狀態, GLOSSARY) and only ever holds a
 ``ForecastMode`` member, whether built by the issuing asset or read from the database.
 ``import_state`` keeps how far each raw-response source had been imported at the issue, since
@@ -11,11 +13,18 @@ nothing can rebuild that afterwards (ADR-0021 §2.5).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
+import pandas as pd
+
+from shiro_mlops.contracts.load_curve import PREDICTION_COL
+from shiro_mlops.core.constants import DATETIME_COL
 from shiro_mlops.core.sha256 import is_sha256
 from shiro_mlops.data.weather_resolution import ForecastMode
+
+_ONE_HOUR = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -70,6 +79,14 @@ class IssuedForecast:
     steps: tuple[IssuedForecastStep, ...]
     import_state: ImportAtIssue | None = None
 
+    def forecast_steps(self) -> tuple[IssuedForecastStep, ...]:
+        """Steps whose target hour is after the issue time, in stored order."""
+        return tuple(
+            step
+            for step in self.steps
+            if lead_time_hours(self.issued_at, step.target_hour) is not None
+        )
+
     def __post_init__(self) -> None:
         try:
             status = ForecastMode(self.status)
@@ -84,3 +101,49 @@ class IssuedForecast:
                 f"model_sha256 must be a 64-character lowercase hex digest, "
                 f"got {self.model_sha256!r}"
             )
+
+
+def lead_time_hours(issued_at: datetime, target_hour: datetime) -> int | None:
+    """Hours from the issue time to the target hour, a partial hour counting as one.
+
+    ``None`` when the target hour is not after the issue time: that hour is not a forecast.
+    """
+    if target_hour <= issued_at:
+        return None
+    return math.ceil((target_hour - issued_at) / _ONE_HOUR)
+
+
+def issued_forecast_from_prediction(
+    issued_at: datetime,
+    *,
+    load_anchor: datetime,
+    status: ForecastMode,
+    model_sha256: str,
+    mlflow_model_version: str | None,
+    predictions: pd.DataFrame,
+    import_state: ImportAtIssue | None = None,
+) -> IssuedForecast:
+    """Keep every load-curve hour the model produced, unfiltered and without weather."""
+    return IssuedForecast(
+        issued_at=issued_at,
+        load_anchor=load_anchor,
+        status=status,
+        model_sha256=model_sha256,
+        mlflow_model_version=mlflow_model_version,
+        steps=tuple(
+            IssuedForecastStep(
+                target_hour=_as_datetime(target_hour),
+                predicted_load_mw=float(load_mw),
+            )
+            for target_hour, load_mw in zip(
+                predictions[DATETIME_COL],
+                predictions[PREDICTION_COL],
+                strict=True,
+            )
+        ),
+        import_state=import_state,
+    )
+
+
+def _as_datetime(moment: datetime | pd.Timestamp) -> datetime:
+    return moment.to_pydatetime() if isinstance(moment, pd.Timestamp) else moment

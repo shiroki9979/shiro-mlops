@@ -376,7 +376,7 @@ export const zhTW = {
     },
     tester: {
       title: '手動推論測試',
-      description: '發送 POST /predict 請求以測試模型回應與結構',
+      description: '發送 POST /tasks/dynamic_horizon_forecast/predict 請求以測試模型回應與結構',
       success: '200 OK',
       failure: '錯誤',
       horizonLabel: '預測時效（1–168 小時）',

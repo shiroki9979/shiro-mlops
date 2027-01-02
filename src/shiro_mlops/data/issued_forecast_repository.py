@@ -1,4 +1,4 @@
-"""Repository for issued forecasts: insert once per issue time, never update (ADR-0013)."""
+"""Repository for issued forecasts: insert once per ML task and issue time, never update (ADR-0013)."""
 
 import json
 import logging
@@ -22,27 +22,35 @@ logger = logging.getLogger(__name__)
 _INSERT_HEADER = text(
     """
     INSERT INTO issued_forecast (
-        issued_at, load_anchor, status, model_sha256, mlflow_model_version, import_state
+        task_id, issued_at, load_anchor, status, model_sha256, mlflow_model_version, import_state
     ) VALUES (
-        :issued_at, :load_anchor, :status, :model_sha256, :mlflow_model_version, :import_state
+        :task_id, :issued_at, :load_anchor, :status, :model_sha256, :mlflow_model_version,
+        :import_state
     )
-    ON CONFLICT (issued_at) DO NOTHING
+    ON CONFLICT (task_id, issued_at) DO NOTHING
     """
 )
 _INSERT_STEP = text(
     """
-    INSERT INTO issued_forecast_step (issued_at, target_hour, predicted_load_mw)
-    VALUES (:issued_at, :target_hour, :predicted_load_mw)
+    INSERT INTO issued_forecast_step (task_id, issued_at, target_hour, predicted_load_mw)
+    VALUES (:task_id, :issued_at, :target_hour, :predicted_load_mw)
     """
 )
-# WHY-NOT(_SELECT_HEADER): selects every column, not named ones. A data freeze made before
-# migration 0015 has no import_state column and must stay readable (ADR-0018).
-_SELECT_HEADER = text("SELECT * FROM issued_forecast WHERE issued_at = :issued_at")
-_ISSUE_TIME_EXISTS = text("SELECT 1 FROM issued_forecast WHERE issued_at = :issued_at")
+_SELECT_HEADER = text(
+    """
+    SELECT issued_at, load_anchor, status, model_sha256, mlflow_model_version, import_state
+    FROM issued_forecast
+    WHERE task_id = :task_id AND issued_at = :issued_at
+    """
+)
+_ISSUE_TIME_EXISTS = text(
+    "SELECT 1 FROM issued_forecast WHERE task_id = :task_id AND issued_at = :issued_at"
+)
 _SELECT_LATEST_ISSUED_AT = text(
     """
     SELECT issued_at
     FROM issued_forecast
+    WHERE task_id = :task_id
     ORDER BY issued_at DESC
     LIMIT 1
     """
@@ -51,16 +59,16 @@ _SELECT_STEPS = text(
     """
     SELECT target_hour, predicted_load_mw
     FROM issued_forecast_step
-    WHERE issued_at = :issued_at
+    WHERE task_id = :task_id AND issued_at = :issued_at
     ORDER BY target_hour
     """
 )
 
 
 class IssuedForecastRepository:
-    """Persist issued forecasts as a header keyed by issue time plus its steps.
+    """Persist issued forecasts as a header keyed by ML task and issue time plus its steps.
 
-    There is deliberately no update path: an issue time is written at most once.
+    There is deliberately no update path: a task's issue time is written at most once.
     """
 
     def __init__(self, engine: Engine | None = None, auto_init: bool = True) -> None:
@@ -68,14 +76,15 @@ class IssuedForecastRepository:
         if auto_init:
             ensure_timescale_hypertables(self.engine)
 
-    def insert(self, forecast: IssuedForecast) -> bool:
+    def insert(self, task_id: str, forecast: IssuedForecast) -> bool:
         """Write the header and steps in one transaction.
 
-        Returns ``False`` without touching anything when the issue time already
-        exists, so a retried or concurrent run never overwrites the first record.
+        Returns ``False`` without touching anything when this task already issued at
+        that time, so a retried or concurrent run never overwrites the first record.
         """
         issued_at = to_storage_time(forecast.issued_at)
         header = {
+            "task_id": task_id,
             "issued_at": issued_at,
             "load_anchor": to_storage_time(forecast.load_anchor),
             "status": forecast.status.value,
@@ -85,6 +94,7 @@ class IssuedForecastRepository:
         }
         steps = [
             {
+                "task_id": task_id,
                 "issued_at": issued_at,
                 "target_hour": to_storage_time(step.target_hour),
                 "predicted_load_mw": float(step.predicted_load_mw),
@@ -93,24 +103,31 @@ class IssuedForecastRepository:
         ]
         with self.engine.begin() as conn:
             if conn.execute(_INSERT_HEADER, header).rowcount == 0:
-                logger.info("Forecast already issued at %s", forecast.issued_at.isoformat())
+                logger.info(
+                    "Forecast already issued at %s for %s",
+                    forecast.issued_at.isoformat(),
+                    task_id,
+                )
                 return False
             if steps:
                 conn.execute(_INSERT_STEP, steps)
         logger.info(
-            "Issued forecast at %s with %d steps", forecast.issued_at.isoformat(), len(steps)
+            "Issued forecast at %s for %s with %d steps",
+            forecast.issued_at.isoformat(),
+            task_id,
+            len(steps),
         )
         return True
 
-    def exists(self, issued_at: datetime) -> bool:
-        """Whether a forecast was issued at a Taiwan-local issue time, read from its header only."""
-        params = {"issued_at": to_storage_time(issued_at)}
+    def exists(self, task_id: str, issued_at: datetime) -> bool:
+        """Whether this ML task issued a forecast at a Taiwan-local issue time, from its header only."""
+        params = {"task_id": task_id, "issued_at": to_storage_time(issued_at)}
         with self.engine.connect() as conn:
             return conn.execute(_ISSUE_TIME_EXISTS, params).first() is not None
 
-    def fetch(self, issued_at: datetime) -> IssuedForecast | None:
-        """Read the forecast issued at a Taiwan-local issue time, or ``None``."""
-        params = {"issued_at": to_storage_time(issued_at)}
+    def fetch(self, task_id: str, issued_at: datetime) -> IssuedForecast | None:
+        """Read this ML task's forecast issued at a Taiwan-local issue time, or ``None``."""
+        params = {"task_id": task_id, "issued_at": to_storage_time(issued_at)}
         with self.engine.connect() as conn:
             header = conn.execute(_SELECT_HEADER, params).mappings().first()
             if header is None:
@@ -129,16 +146,16 @@ class IssuedForecastRepository:
                 )
                 for step in steps
             ),
-            import_state=_import_state(header.get("import_state")),
+            import_state=_import_state(header["import_state"]),
         )
 
-    def fetch_latest(self) -> IssuedForecast | None:
-        """Read the forecast with the latest issue time, or ``None`` before the first issue."""
+    def fetch_latest(self, task_id: str) -> IssuedForecast | None:
+        """Read this ML task's forecast with the latest issue time, or ``None`` before the first issue."""
         with self.engine.connect() as conn:
-            latest = conn.execute(_SELECT_LATEST_ISSUED_AT).scalar()
+            latest = conn.execute(_SELECT_LATEST_ISSUED_AT, {"task_id": task_id}).scalar()
         if latest is None:
             return None
-        return self.fetch(from_storage_time(latest, column="issued_at"))
+        return self.fetch(task_id, from_storage_time(latest, column="issued_at"))
 
 
 def _import_state_text(at_issue: ImportAtIssue | None) -> str | None:

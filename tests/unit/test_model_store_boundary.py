@@ -1,15 +1,15 @@
 """#534, #535, #536: a task's model versions are read, loaded and written only through ``ModelVersions``.
 
-Outside ``src/shiro_mlops/tasks/model_versions.py`` nothing in ``src``:
+Outside ``src/shiro_mlops/ml_tasks/model_versions.py`` nothing in ``src``:
 
 - builds or names ``ModelStore``, reads a store's roots or activations, or uses the
   functions that make up a stored model's path, lock, verify, load, write or delete its
-  directory. ``src/shiro_mlops/tasks/model_store.py`` is the store itself; its errors,
+  directory. ``src/shiro_mlops/ml_tasks/model_store.py`` is the store itself; its errors,
   result types and ``model_directory_sha256`` stay importable;
 - builds an ``ActivationStore`` or an ``Activation``, which writing an activation takes
   (``src/shiro_mlops/data/activation_store.py`` rebuilds the rows it reads);
 - builds a ``Reconciler`` or calls ``load_serving_state``
-  (``src/shiro_mlops/tasks/serving_state.py`` calls it in ``load_serving_states``, which
+  (``src/shiro_mlops/ml_tasks/serving_state.py`` calls it in ``load_serving_states``, which
   only the offline check of the shipped files uses).
 """
 
@@ -19,9 +19,9 @@ import pytest
 
 from tests.source_scan import SRC_DIR, scan_sources
 
-MODEL_VERSIONS = "src/shiro_mlops/tasks/model_versions.py"
-STORE_MODULES = {"src/shiro_mlops/tasks/model_store.py", MODEL_VERSIONS}
-STORE_MODULE = "shiro_mlops.tasks.model_store"
+MODEL_VERSIONS = "src/shiro_mlops/ml_tasks/model_versions.py"
+STORE_MODULES = {"src/shiro_mlops/ml_tasks/model_store.py", MODEL_VERSIONS}
+STORE_MODULE = "shiro_mlops.ml_tasks.model_store"
 # 已不存在的名稱：#536 的第一條驗收條件點名它們，留在清單裡，加回來時其他 module 仍不能使用。
 RETIRED_NAMES = frozenset({"root_for", "delete_model"})
 STORE_NAMES = RETIRED_NAMES | {
@@ -40,7 +40,7 @@ CALLED_ONLY_IN = {
     "ActivationStore": {MODEL_VERSIONS},
     "Activation": {MODEL_VERSIONS, "src/shiro_mlops/data/activation_store.py"},
     "Reconciler": {MODEL_VERSIONS},
-    "load_serving_state": {MODEL_VERSIONS, "src/shiro_mlops/tasks/serving_state.py"},
+    "load_serving_state": {MODEL_VERSIONS, "src/shiro_mlops/ml_tasks/serving_state.py"},
 }
 
 
@@ -107,18 +107,18 @@ def test_only_model_versions_reaches_into_the_model_store() -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        "from shiro_mlops.tasks.model_store import ModelStore",
-        "from shiro_mlops.tasks.model_versions import ModelStore",
+        "from shiro_mlops.ml_tasks.model_store import ModelStore",
+        "from shiro_mlops.ml_tasks.model_versions import ModelStore",
         "from .model_store import model_directory as where",
-        "from shiro_mlops.tasks.model_store import shared_lock",
-        "from shiro_mlops.tasks.model_store import verified_directory",
-        "from shiro_mlops.tasks.model_store import load_model_with_sha256",
-        "from shiro_mlops.tasks import model_store\nmodel_store.load_model_with_sha256(r, t, s)",
-        "if TYPE_CHECKING:\n    from shiro_mlops.tasks.model_store import ModelStore\n",
-        "from shiro_mlops.tasks import model_store\nmodel_store.save_model(root, task_id, model)",
+        "from shiro_mlops.ml_tasks.model_store import shared_lock",
+        "from shiro_mlops.ml_tasks.model_store import verified_directory",
+        "from shiro_mlops.ml_tasks.model_store import load_model_with_sha256",
+        "from shiro_mlops.ml_tasks import model_store\nmodel_store.load_model_with_sha256(r, t, s)",
+        "if TYPE_CHECKING:\n    from shiro_mlops.ml_tasks.model_store import ModelStore\n",
+        "from shiro_mlops.ml_tasks import model_store\nmodel_store.save_model(root, task_id, model)",
         "from . import model_store as files\nfiles.save_model(root, task_id, model)",
-        "import shiro_mlops.tasks.model_store\nshiro_mlops.tasks.model_store.save_model(r, t, m)",
-        "import shiro_mlops.tasks.model_store as files\nfiles.ModelStore(root)",
+        "import shiro_mlops.ml_tasks.model_store\nshiro_mlops.ml_tasks.model_store.save_model(r, t, m)",
+        "import shiro_mlops.ml_tasks.model_store as files\nfiles.ModelStore(root)",
         "models.root_for(provenance)",
         "models.root / task_id",
         "self._models.store.handoffs_root",
@@ -132,8 +132,8 @@ def test_the_scan_rejects_reaching_into_the_store(source: str) -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        "from shiro_mlops.tasks.model_store import ModelNotStoredError, model_directory_sha256",
-        "from shiro_mlops.tasks import model_store\nmodel_store.model_directory_sha256(path)",
+        "from shiro_mlops.ml_tasks.model_store import ModelNotStoredError, model_directory_sha256",
+        "from shiro_mlops.ml_tasks import model_store\nmodel_store.model_directory_sha256(path)",
         "self.booster.save_model(str(directory / MODEL_FILE))",
         "open_model_versions(engine, models_root=a, handoffs_root=b, serving_dir=c)",
         "def replay(activations):\n    return activations.history(task_id)",

@@ -13,7 +13,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - [rest-api.md](docs/reference/rest-api.md): REST contracts.
   - [dagster-schedules.md](docs/reference/dagster-schedules.md): Dagster assets, jobs, schedules, minimum accumulation, the host's success signals.
   - [data-explorer.md](docs/reference/data-explorer.md): Data Explorer boundaries and query behaviour.
-  - [ml-tasks.md](docs/reference/ml-tasks.md): task config schema, task types, runner, model store.
+  - [ml-tasks.md](docs/reference/ml-tasks.md): task config schema, contracts, task types, ml_tasks, runner, model store.
   - [frontend-locale.md](docs/reference/frontend-locale.md): frontend locale and formatting.
   - [lab.md](docs/reference/lab.md): `lab/` data freeze, backtest, hand-off and report contracts.
   - [forecast-view-hosting.md](docs/reference/forecast-view-hosting.md): S3 + CloudFront hosting of the Forecast View.
@@ -29,7 +29,7 @@ Welcome to `shiro-mlops`. This repository is a hybrid Local/AWS MLOps platform f
   - what `lab/` and `src/` share: [ADR-0011](docs/adr/0011-co-locate-lab-workspace-with-unidirectional-dependency.md).
   - anything served from the cloud: [ADR-0015](docs/adr/0015-publish-forecast-view-as-static-precomputed-output.md). The static, precomputed Forecast View is the only public cloud surface.
   - how external data is fetched, stored or imported, and what is backed up to S3: [ADR-0021](docs/adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md). Fetching moves to the cloud and S3 holds the raw responses; until the M12 cutover the host still fetches, as `docs/reference/` describes.
-  - what issues forecasts, the forecast track record, which ML task the Forecast View shows, or the API's task endpoints: [ADR-0022](docs/adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md). Issued forecasts and the track record become per ML task, opted into by task config, and `/predict`, `/ready` and `/health`'s `model_loaded` go away; until that is implemented they stay bound to the dynamic horizon forecast, as `docs/reference/` describes.
+  - what issues forecasts, the forecast track record, which ML task the Forecast View shows, or the API's task endpoints: [ADR-0022](docs/adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md). Issued forecasts and the track record are per ML task, opted into by task config; on-demand predict, readiness and model status are only at each ML task's own entry, as `docs/reference/` describes.
   - workflows: [ADR-0016](docs/adr/0016-make-repository-public.md). The repository is public: Actions logs are public, fork PRs must be assumed, and self-hosted runners and push rulesets are out.
 - **Research Workspace (`lab/`)**: `lab/` is a `uv` workspace member that depends unidirectionally on `shiro_mlops` (`src/` must NEVER import `lab`). Use it to read data freezes (`open_freeze`, ADR-0018), run rolling-origin backtests (滾動起點回測), and record hyperparameter studies under `lab/<YYYY-MM-DD>-<topic>/`.
 - **Rules of ML**: [docs/explanation/rules-of-ml.md](docs/explanation/rules-of-ml.md) maps Google's 43 rules onto this repo, with the known gaps. Read it before changing features, training objectives, evaluation or adoption criteria, monitoring, or the training/serving data path.

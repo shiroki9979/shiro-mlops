@@ -143,7 +143,14 @@ describe('Data Explorer routes', () => {
           status: 'ok',
           version: '0.1.0',
           environment: 'test',
-          model_loaded: true,
+          tasks: {
+            dynamic_horizon_forecast: {
+              task_type: 'recursive_regression',
+              model_loaded: true,
+              model_sha256: 'a'.repeat(64),
+              reason: null,
+            },
+          },
           data_explorer_enabled: false,
         }),
       ),
@@ -391,7 +398,14 @@ describe('Monitoring Data Source Status', () => {
           status: 'ok',
           version: '0.1.0',
           environment: 'test',
-          model_loaded: true,
+          tasks: {
+            dynamic_horizon_forecast: {
+              task_type: 'recursive_regression',
+              model_loaded: true,
+              model_sha256: 'a'.repeat(64),
+              reason: null,
+            },
+          },
           data_explorer_enabled: false,
         }),
       ),

@@ -28,12 +28,11 @@ from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks import gate
-from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.types.base import PredictionData, TaskModel
+from shiro_mlops.ml_tasks import gate
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, read_artifact
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
+from shiro_mlops.ml_tasks.runner import PredictionData, TaskModel, TaskRuntime
 from tests.scenarios.gate_builders import (
     ARTIFACTS,
     AS_OF,

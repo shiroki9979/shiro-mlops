@@ -22,7 +22,7 @@ help:
 	@echo "  make frontend      Run the Forecast View and Engineering Console Vite dev servers"
 	@echo "  make frontend-test Run frontend Vitest suites and workspace tooling tests"
 	@echo "  make frontend-build Type-check and build both frontend apps"
-	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or /predict call (after frontend-build)"
+	@echo "  make frontend-bundle-check Verify the built Forecast View carries no Engineering Console trace or on-demand predict call (after frontend-build)"
 	@echo "  make published-compat-check BASE=<ref> Check the Forecast View still reads the published JSON fixtures of <ref> (CI: the PR base on PRs into main)"
 	@echo "  make branch-flow-check BASE=<sha> HEAD=<sha> HEAD_REF=<owner:branch> Judge a PR into main by the stop-loss rule at BASE, as CI's Branch Flow does (defaults: origin/main, HEAD, the current branch)"
 	@echo "  make tracker-links-check List what is out of step on the issue tracker (links that no longer render or resolve, blockers, milestone descriptions), as the weekly Tracker Links workflow does"

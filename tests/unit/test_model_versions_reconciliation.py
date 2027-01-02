@@ -32,12 +32,12 @@ from shiro_mlops.data.worktree_update_store import (
     WorktreeUpdate,
     WorktreeUpdateStore,
 )
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection, Reconciliation
-from shiro_mlops.tasks.serving_state import ServingState, ServingStateError
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import model_directory
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome, ReconcileRejection, Reconciliation
+from shiro_mlops.ml_tasks.serving_state import ServingState, ServingStateError
 from tests.helpers import (
     fixture_clock,
     handoff_provenance,

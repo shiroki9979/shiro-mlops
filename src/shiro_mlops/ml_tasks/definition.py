@@ -1,11 +1,13 @@
 """Task definitions: ``tasks/<task_id>.toml`` read with tomllib and validated in two stages.
 
-Stage one validates the fields every task shares and the optional ``[training]``
-table; stage two validates ``[health]`` against the named output contract and
-``[training.params]`` against the task type ``[training]`` names, which must be able
-to produce that contract. Every failure raises
-``TaskDefinitionError`` naming the file and the offending field, so a bad
-definition stops the process at startup (ADR-0009).
+Stage one validates the fields every task shares, the optional ``[training]``
+table and the optional ``[downstream]`` table; stage two validates ``[health]``
+against the named output contract and ``[training.params]`` against the task type
+``[training]`` names, which must be able to produce that contract. Only a
+``load_curve`` task may set ``downstream.issued_forecast``. ``forecast_view``
+requires ``issued_forecast``, and at most one task in the set may name the
+Forecast View. Every failure raises ``TaskDefinitionError`` naming the file and
+the offending field, so a bad definition stops the process at startup (ADR-0009).
 """
 
 from __future__ import annotations
@@ -24,14 +26,19 @@ from pydantic import (
     ConfigDict,
     Field,
     PositiveInt,
+    StrictBool,
     ValidationError,
     model_validator,
 )
 
+from shiro_mlops.contracts.declaration import WEIGHT_SUM_TOLERANCE
+from shiro_mlops.contracts.output_contracts import (
+    LOAD_CURVE,
+    UnknownOutputContractError,
+    get_output_contract,
+)
 from shiro_mlops.data.cwa_client import CWALocation, resolve_cwa_location
-from shiro_mlops.tasks.declaration import WEIGHT_SUM_TOLERANCE
-from shiro_mlops.tasks.output_contracts import UnknownOutputContractError, get_output_contract
-from shiro_mlops.tasks.types import UnknownTaskTypeError, get_task_type
+from shiro_mlops.task_types import UnknownTaskTypeError, get_task_type
 
 HOURLY_ACTUAL_LOAD_TARGET = "hourly_actual_load"
 # 訓練讀測站觀測、預報讀鄉鎮預報；兩者同時提供的欄位才可作為任務的氣象欄位。
@@ -173,6 +180,15 @@ class _TrainingSection(BaseModel):
     params: dict[str, Any]
 
 
+class DownstreamSettings(BaseModel):
+    """The optional ``[downstream]`` table: which platform records this task opts into."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    issued_forecast: StrictBool = False
+    forecast_view: StrictBool = False
+
+
 class _TaskFile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -186,6 +202,24 @@ class _TaskFile(BaseModel):
     health: dict[str, Any]
     gate: GateSettings = GateSettings()
     training: _TrainingSection | None = None
+    downstream: DownstreamSettings = DownstreamSettings()
+
+    @model_validator(mode="after")
+    def _only_a_load_curve_may_issue_forecasts(self) -> _TaskFile:
+        if self.downstream.issued_forecast and self.output_contract != LOAD_CURVE.name:
+            raise ValueError(
+                "downstream.issued_forecast: only a load_curve task may issue forecasts; "
+                f"this task's output_contract is {self.output_contract!r}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _naming_the_forecast_view_requires_issuing_forecasts(self) -> _TaskFile:
+        if self.downstream.forecast_view and not self.downstream.issued_forecast:
+            raise ValueError(
+                "downstream.forecast_view: naming the forecast view requires issued_forecast = true"
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -234,6 +268,7 @@ class TaskDefinition:
     """Thresholds of the output contract's ``health_model``; the contract owns the rule."""
     training: TrainingSpec | None
     gate: GateSettings = GateSettings()
+    downstream: DownstreamSettings = DownstreamSettings()
 
 
 class TaskNotTrainedError(LookupError):
@@ -260,7 +295,22 @@ def load_task_definitions(
     One invalid file fails the whole set: the task set is never reloaded piecemeal.
     """
     definitions = [load_task_definition(path, catalog) for path in sorted(directory.glob("*.toml"))]
+    named = sorted(
+        definition.task_id for definition in definitions if definition.downstream.forecast_view
+    )
+    if len(named) > 1:
+        raise TaskDefinitionError(
+            directory,
+            "downstream.forecast_view: at most one task may name the forecast view; "
+            f"conflicting tasks: {', '.join(named)}",
+        )
     return {definition.task_id: definition for definition in definitions}
+
+
+def forecast_view_task(tasks: Mapping[str, TaskDefinition]) -> TaskDefinition | None:
+    """The one task that names the Forecast View, or ``None`` when none does."""
+    named = [task for task in tasks.values() if task.downstream.forecast_view]
+    return named[0] if named else None
 
 
 def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> TaskDefinition:
@@ -289,6 +339,7 @@ def load_task_definition(path: Path, catalog: Mapping[str, CWALocation]) -> Task
         health=_validate(path, contract.health_model, spec.health, location="health"),
         training=training,
         gate=spec.gate,
+        downstream=spec.downstream,
     )
 
 

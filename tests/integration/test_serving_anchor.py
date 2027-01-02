@@ -9,14 +9,14 @@ import pytest
 
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.artifact import read_artifact, task_serving_inputs
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.prediction_inputs import (
+from shiro_mlops.ml_tasks.artifact import read_artifact, task_serving_inputs
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.prediction_inputs import (
     InsufficientLoadHistoryError,
     WeatherUnavailableError,
 )
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.runner import (
     MissingLoadHistoryError,
     ServingAnchor,
     StaleLoadAnchorError,
