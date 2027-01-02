@@ -1,7 +1,8 @@
 """The raw-responses bucket as an object source; the only module here that imports the AWS SDK.
 
-The client signs with the data layer user's own key (src/shiro_mlops/core/data_layer_s3.py). That
-user can only list and read this bucket, and this module only asks for those two operations.
+This module only lists and reads. The client ``object_source_from_settings`` builds signs with the
+data layer user's own key (src/shiro_mlops/core/data_layer_s3.py), which allows no more than that on
+this bucket; the backfill (src/shiro_mlops/raw_backfill/targets.py) passes in its operator's client.
 """
 
 from __future__ import annotations

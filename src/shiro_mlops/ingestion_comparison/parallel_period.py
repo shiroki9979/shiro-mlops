@@ -133,12 +133,22 @@ def check_parallel_period(
         return ParallelReport(
             coverage=tuple(
                 check.coverage(source_id, table)
-                for source_id, declared in SOURCE_IMPORTS.items()
-                for table in declared.tables
-                if table in _COVERED_BY
+                for source_id in SOURCE_IMPORTS
+                for table in _covered_tables(source_id)
             ),
             values=tuple(check.values(table) for table in _SAME_SOURCE_TIME),
         )
+
+
+def _covered_tables(source_id: str) -> list[str]:
+    """The source's tables that hold its items; without one it would go unchecked unnoticed."""
+    declared = SOURCE_IMPORTS[source_id].tables
+    covered = [table for table in declared if table in _COVERED_BY]
+    if not covered:
+        raise LookupError(
+            f"The parallel check covers no table of source {source_id}: {', '.join(declared)}"
+        )
+    return covered
 
 
 class _Readings(NamedTuple):

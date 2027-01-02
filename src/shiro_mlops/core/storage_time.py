@@ -66,7 +66,10 @@ def from_storage_time_series(stored: pd.Series) -> pd.Series:
 
 
 def written_instant(instant: datetime) -> str:
-    """An aware instant as commands print it: Taiwan-local ISO 8601 with its offset, no space."""
+    """An aware instant as Taiwan-local ISO 8601 with its offset and no space.
+
+    Printed this way, it can be pasted back as the comparison's ``--before`` or ``--start``.
+    """
     return instant.astimezone(TAIWAN).isoformat()
 
 

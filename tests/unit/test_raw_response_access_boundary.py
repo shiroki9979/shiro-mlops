@@ -23,7 +23,7 @@ S3_ACCESS = (
     "shiro_mlops.raw_responses.s3",
 )
 EXCEPTIONS = {
-    # 由人執行的歷史回填（ADR-0021 §2.10），只列出與新增原始回應，不供任何操作讀取。
+    # 由人執行的歷史回填（ADR-0021 §2.10），只列出原始回應、讀取其中繼資料與新增，不供任何操作讀取。
     "src/shiro_mlops/raw_backfill/targets.py",
     # 建立資料層身分的 S3 client，本身不發請求；匯入與備份都用它。
     "src/shiro_mlops/core/data_layer_s3.py",
