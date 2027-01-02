@@ -9,24 +9,23 @@ import pandas as pd
 import pytest
 from dagster import AssetKey, Definitions, build_input_context, materialize
 
-from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
 from tests.helpers import (
+    SECOND_LOAD_CURVE_TASK,
     canonical_observation_batch,
     hourly_load_with_weather,
     model_host_on,
     scheduled_run_tags,
     train_and_install_forecast_model,
+    two_deployed_load_curve_tasks,
     write_derived_load,
-    write_desired_state,
 )
 
 TAIPEI = ZoneInfo("Asia/Taipei")
-SECOND_TASK = "evening_peak_forecast"
 LOAD_ANCHOR = datetime(2026, 11, 20, 9, 0)
 HOURS = 24 * 28
 TRAIN_AT = datetime(2026, 11, 20, 10, 15)
@@ -37,46 +36,20 @@ MONITORING_TICK = datetime(2026, 11, 20, 11, 0, tzinfo=TAIPEI)
 TARGET = datetime(2026, 11, 20, 9, 0)
 
 
-def _install_two_load_curve_tasks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, second_opts_in: bool
-) -> Iterator[dict[str, TaskPipelineNames]]:
-    root = tmp_path / "repo"
-    tasks = root / "tasks"
-    tasks.mkdir(parents=True)
-    shipped = (Path(__file__).parents[2] / "tasks" / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text(
-        encoding="utf-8"
-    )
-    (tasks / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(shipped, encoding="utf-8")
-    second = shipped.replace(
-        f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_TASK}"'
-    ).replace("forecast_view = true", "forecast_view = false")
-    if not second_opts_in:
-        second = second.replace("issued_forecast = true", "issued_forecast = false")
-    (tasks / f"{SECOND_TASK}.toml").write_text(second, encoding="utf-8")
-    monkeypatch.setattr(settings, "REPO_ROOT", root)
-    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
-    deployed_tasks.cache_clear()
-    for task_id in deployed_tasks():
-        write_desired_state(settings.serving_dir, task_id)
-    yield {
-        DYNAMIC_HORIZON_FORECAST: TaskPipelineNames(DYNAMIC_HORIZON_FORECAST),
-        SECOND_TASK: TaskPipelineNames(SECOND_TASK),
-    }
-    deployed_tasks.cache_clear()
+@pytest.fixture
+def two_opted_in_tasks(tmp_path: Path) -> Iterator[dict[str, TaskPipelineNames]]:
+    with two_deployed_load_curve_tasks(
+        tmp_path, forecast_view_task=DYNAMIC_HORIZON_FORECAST, second_issues=True
+    ) as names:
+        yield names
 
 
 @pytest.fixture
-def two_opted_in_tasks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[dict[str, TaskPipelineNames]]:
-    yield from _install_two_load_curve_tasks(tmp_path, monkeypatch, second_opts_in=True)
-
-
-@pytest.fixture
-def second_task_not_opted_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[dict[str, TaskPipelineNames]]:
-    yield from _install_two_load_curve_tasks(tmp_path, monkeypatch, second_opts_in=False)
+def second_task_not_opted_in(tmp_path: Path) -> Iterator[dict[str, TaskPipelineNames]]:
+    with two_deployed_load_curve_tasks(
+        tmp_path, forecast_view_task=DYNAMIC_HORIZON_FORECAST, second_issues=False
+    ) as names:
+        yield names
 
 
 @pytest.fixture
@@ -160,7 +133,7 @@ def test_two_opted_in_tasks_keep_separate_track_records_and_monitoring_scores(
     _issue_one_hour(
         repo, DYNAMIC_HORIZON_FORECAST, 30000.0, models[DYNAMIC_HORIZON_FORECAST].sha256
     )
-    _issue_one_hour(repo, SECOND_TASK, 18000.0, models[SECOND_TASK].sha256)
+    _issue_one_hour(repo, SECOND_LOAD_CURVE_TASK, 18000.0, models[SECOND_LOAD_CURVE_TASK].sha256)
     _observe_target(repo)
     definitions = _definitions(repo, tmp_path / "data")
 
@@ -171,12 +144,14 @@ def test_two_opted_in_tasks_keep_separate_track_records_and_monitoring_scores(
         tmp_path / "data",
     )
     second = _compile(
-        definitions, two_opted_in_tasks[SECOND_TASK], dagster_instance, tmp_path / "data"
+        definitions, two_opted_in_tasks[SECOND_LOAD_CURVE_TASK], dagster_instance, tmp_path / "data"
     )
     first_report = _monitor(
         definitions, two_opted_in_tasks[DYNAMIC_HORIZON_FORECAST], dagster_instance
     )
-    second_report = _monitor(definitions, two_opted_in_tasks[SECOND_TASK], dagster_instance)
+    second_report = _monitor(
+        definitions, two_opted_in_tasks[SECOND_LOAD_CURVE_TASK], dagster_instance
+    )
 
     assert first["accumulated_days"] == 1
     assert second["accumulated_days"] == 1
@@ -185,7 +160,7 @@ def test_two_opted_in_tasks_keep_separate_track_records_and_monitoring_scores(
     assert first_report["track_record"]["pairs"] == 1
     assert second_report["track_record"]["pairs"] == 1
     assert first_report["track_record"]["sha256"] == models[DYNAMIC_HORIZON_FORECAST].sha256
-    assert second_report["track_record"]["sha256"] == models[SECOND_TASK].sha256
+    assert second_report["track_record"]["sha256"] == models[SECOND_LOAD_CURVE_TASK].sha256
     assert (
         first_report["track_record"]["core_metric_value"]
         != second_report["track_record"]["core_metric_value"]
@@ -205,10 +180,10 @@ def test_a_task_that_did_not_opt_in_has_no_track_record_asset_or_monitoring_scor
         as_of=TRAIN_AT,
         min_training_hours=HOURS,
         n_estimators=20,
-        task_id=SECOND_TASK,
+        task_id=SECOND_LOAD_CURVE_TASK,
     )
     definitions = _definitions(repo, tmp_path / "data")
-    names = second_task_not_opted_in[SECOND_TASK]
+    names = second_task_not_opted_in[SECOND_LOAD_CURVE_TASK]
     graph = {key.to_user_string() for key in definitions.resolve_asset_graph().get_all_asset_keys()}
 
     report = _monitor(definitions, names, dagster_instance)

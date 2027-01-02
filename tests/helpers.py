@@ -4,7 +4,8 @@ import dataclasses
 import json
 import math
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -88,12 +89,14 @@ from shiro_mlops.ml_tasks.model_store import SavedModel, store_directory
 from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
 from shiro_mlops.ml_tasks.runner import TaskRuntime, fit_task, load_training_data
 from shiro_mlops.pipelines.execution_origin import REEXECUTION_TAGS, RUN_KEY_TAG
+from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames
 from shiro_mlops.service.data_explorer.dataset_query import DatasetQuery
 from shiro_mlops.service.data_explorer.datasets import Dataset
 from shiro_mlops.service.data_explorer.schemas import ListEnvelope
 from tests.observations import FIXTURE_FETCHED_AT as FIXTURE_FETCHED_AT
 from tests.observations import canonical_observation_batch as canonical_observation_batch
 
+REPO_ROOT = Path(__file__).parents[1]
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TAIWAN = ZoneInfo(TAIWAN_TZ)
 # 測試資料視為在每個測試的 as_of 之前就已寫入，如同 serving 在 as_of 當下執行；
@@ -501,6 +504,74 @@ def write_desired_state(
     (serving_dir / f"{task_id}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+SECOND_LOAD_CURVE_TASK = "evening_peak_forecast"
+_LOAD_CURVE_TASKS = (DYNAMIC_HORIZON_FORECAST, SECOND_LOAD_CURVE_TASK)
+
+
+@contextmanager
+def two_deployed_load_curve_tasks(
+    directory: Path,
+    *,
+    forecast_view_task: str | None,
+    second_issues: bool = True,
+    second_stale_lag_hours: int | None = None,
+) -> Iterator[dict[str, TaskPipelineNames]]:
+    """Deploy only the dynamic horizon forecast and ``SECOND_LOAD_CURVE_TASK``, a copy of it.
+
+    ``forecast_view_task`` is the one task that names the Forecast View; ``None`` means neither.
+    ``second_issues`` is whether the copy opts into issued forecasts; the original always does.
+    The repo root and the data directory are ``directory``'s ``repo`` and ``data`` until exit.
+    """
+    root = directory / "repo"
+    _write_two_load_curve_configs(
+        root / "tasks", forecast_view_task, second_issues, second_stale_lag_hours
+    )
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(settings, "REPO_ROOT", root)
+            patch.setattr(settings, "DATA_DIR", directory / "data")
+            deployed_tasks.cache_clear()
+            for task_id in deployed_tasks():
+                write_desired_state(settings.serving_dir, task_id)
+            yield {task_id: TaskPipelineNames(task_id) for task_id in _LOAD_CURVE_TASKS}
+    finally:
+        deployed_tasks.cache_clear()
+
+
+def _write_two_load_curve_configs(
+    tasks_dir: Path,
+    forecast_view_task: str | None,
+    second_issues: bool,
+    second_stale_lag_hours: int | None,
+) -> None:
+    shipped = (REPO_ROOT / "tasks" / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text(encoding="utf-8")
+    second = _replace_once(
+        shipped, f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_LOAD_CURVE_TASK}"'
+    )
+    second = _replace_once(
+        second, "issued_forecast = true", f"issued_forecast = {str(second_issues).lower()}"
+    )
+    if second_stale_lag_hours is not None:
+        second = _replace_once(
+            second,
+            "stale_anchor_max_lag_hours = 3",
+            f"stale_anchor_max_lag_hours = {second_stale_lag_hours}",
+        )
+    tasks_dir.mkdir(parents=True)
+    for task_id, config in zip(_LOAD_CURVE_TASKS, (shipped, second), strict=True):
+        names_view = str(task_id == forecast_view_task).lower()
+        config = _replace_once(config, "forecast_view = true", f"forecast_view = {names_view}")
+        (tasks_dir / f"{task_id}.toml").write_text(config, encoding="utf-8")
+
+
+def _replace_once(source: str, old: str, new: str) -> str:
+    """Replace ``old``, which must occur exactly once: ``str.replace`` ignores a missing text."""
+    occurrences = source.count(old)
+    if occurrences != 1:
+        raise ValueError(f"Expected {old!r} exactly once in the task config, found {occurrences}")
+    return source.replace(old, new)
+
+
 @dataclasses.dataclass(frozen=True)
 class ModelHost:
     """The model versions on the settings' paths, and the engine their records are written to."""
@@ -713,12 +784,12 @@ def _evaluated_request(
     instance=None,
     resources: dict[str, Any] | None = None,
 ) -> RunRequest:
-    execution = schedule.evaluate_tick(
-        build_schedule_context(
-            instance=instance, scheduled_execution_time=tick, resources=resources
-        )
-    )
-    [request] = execution.run_requests
+    # WHY-NOT(context): 以 with 關閉。沒關閉的 context 可能活過 instance，把已失效的 instance 留在
+    # Dagster 的全域狀態裡，讓同一個行程的其他測試失敗。
+    with build_schedule_context(
+        instance=instance, scheduled_execution_time=tick, resources=resources
+    ) as context:
+        [request] = schedule.evaluate_tick(context).run_requests
     return request
 
 

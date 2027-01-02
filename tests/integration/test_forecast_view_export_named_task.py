@@ -26,10 +26,14 @@ from shiro_mlops.pipelines.forecast_view_export import (
     forecast_view_export_pipeline,
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
-from tests.helpers import scheduled_run_tags, write_derived_load, write_desired_state
+from tests.helpers import (
+    SECOND_LOAD_CURVE_TASK,
+    scheduled_run_tags,
+    two_deployed_load_curve_tasks,
+    write_derived_load,
+)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
-SECOND_TASK = "evening_peak_forecast"
 # 動態視界預報連續 8 日發布，預報實績滿 7 天；第二個任務只有一日，累積不足。
 FIRST_ISSUE = datetime(2026, 11, 12, 9, 15)
 SECOND_ISSUE = datetime(2026, 11, 20, 8, 15)
@@ -38,40 +42,16 @@ TRACK_RECORD_TICK = datetime(2026, 11, 20, 10, 25, tzinfo=TAIPEI)
 CUTOFF = datetime(2026, 11, 20, 10, 0)
 
 
-def _install_two_load_curve_tasks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, named: str | None
-) -> Iterator[None]:
-    root = tmp_path / "repo"
-    tasks = root / "tasks"
-    tasks.mkdir(parents=True)
-    shipped = (Path(__file__).parents[2] / "tasks" / f"{DYNAMIC_HORIZON_FORECAST}.toml").read_text(
-        encoding="utf-8"
-    )
-    first = shipped.replace("forecast_view = true", "forecast_view = false")
-    second = first.replace(f'task_id = "{DYNAMIC_HORIZON_FORECAST}"', f'task_id = "{SECOND_TASK}"')
-    if named == DYNAMIC_HORIZON_FORECAST:
-        first = first.replace("forecast_view = false", "forecast_view = true")
-    elif named == SECOND_TASK:
-        second = second.replace("forecast_view = false", "forecast_view = true")
-    (tasks / f"{DYNAMIC_HORIZON_FORECAST}.toml").write_text(first, encoding="utf-8")
-    (tasks / f"{SECOND_TASK}.toml").write_text(second, encoding="utf-8")
-    monkeypatch.setattr(settings, "REPO_ROOT", root)
-    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
-    deployed_tasks.cache_clear()
-    for task_id in deployed_tasks():
-        write_desired_state(settings.serving_dir, task_id)
-    yield
-    deployed_tasks.cache_clear()
+@pytest.fixture
+def second_task_named(tmp_path: Path) -> Iterator[None]:
+    with two_deployed_load_curve_tasks(tmp_path, forecast_view_task=SECOND_LOAD_CURVE_TASK):
+        yield
 
 
 @pytest.fixture
-def second_task_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    yield from _install_two_load_curve_tasks(tmp_path, monkeypatch, named=SECOND_TASK)
-
-
-@pytest.fixture
-def no_task_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    yield from _install_two_load_curve_tasks(tmp_path, monkeypatch, named=None)
+def no_task_named(tmp_path: Path) -> Iterator[None]:
+    with two_deployed_load_curve_tasks(tmp_path, forecast_view_task=None):
+        yield
 
 
 def _issue(
@@ -119,13 +99,13 @@ def test_export_reads_the_named_task_when_two_load_curve_tasks_coexist(
             30000.0,
             steps=168,
         )
-    _issue(test_repo, SECOND_TASK, SECOND_ISSUE, 18000.0)
+    _issue(test_repo, SECOND_LOAD_CURVE_TASK, SECOND_ISSUE, 18000.0)
     hours = [CUTOFF - timedelta(hours=offset) for offset in range(1, 200)]
     write_derived_load(
         test_repo.engine, pd.DataFrame({"datetime": hours, "load_mw": [25000.0] * len(hours)})
     )
     pipelines = build_task_pipelines(deployed_tasks())
-    export = build_forecast_view_export(deployed_task(SECOND_TASK))
+    export = build_forecast_view_export(deployed_task(SECOND_LOAD_CURVE_TASK))
     data_dir = tmp_path / "data"
     resources = {
         "time_series_repo": test_repo,
@@ -140,10 +120,10 @@ def test_export_reads_the_named_task_when_two_load_curve_tasks_coexist(
     )
     track_records = [
         definitions.get_assets_def(TaskPipelineNames(task_id).forecast_track_record)
-        for task_id in (DYNAMIC_HORIZON_FORECAST, SECOND_TASK)
+        for task_id in (DYNAMIC_HORIZON_FORECAST, SECOND_LOAD_CURVE_TASK)
     ]
     for task_id, track_record in zip(
-        (DYNAMIC_HORIZON_FORECAST, SECOND_TASK), track_records, strict=True
+        (DYNAMIC_HORIZON_FORECAST, SECOND_LOAD_CURVE_TASK), track_records, strict=True
     ):
         names = TaskPipelineNames(task_id)
         materialize(
