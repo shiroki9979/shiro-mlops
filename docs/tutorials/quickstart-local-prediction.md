@@ -47,7 +47,7 @@ make test
 
 ## 步驟 4：啟動本地服務
 
-啟動 TimescaleDB、Redis、MLflow、Dagster 與 FastAPI：
+啟動 TimescaleDB、MLflow、Dagster 與 FastAPI：
 
 ```bash
 make compose-up

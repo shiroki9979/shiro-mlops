@@ -34,11 +34,6 @@ dagster.yaml
 mlruns/
 .mlflow/
 
-# Feast
-/data/registry.pb
-src/shiro_mlops/features/data/
-.feast/
-
 # Data artifacts & local cache
 /data/
 /.tmp/

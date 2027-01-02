@@ -1,7 +1,7 @@
 # ML 任務設定與任務類型介面
 
 > - Created: 2026-11-20
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 
 ---
 
@@ -22,7 +22,7 @@
 三條規則：
 
 1. `contracts` 不 import `task_types` 或 `ml_tasks`。
-2. `task_types` 只 import `contracts`、特徵轉換、評估函式，以及 `core` 的常數與時間工具。任務類型不 import 資料層、SQLAlchemy、Dagster、Feast。
+2. `task_types` 只 import `contracts`、特徵轉換、評估函式，以及 `core` 的常數與時間工具。任務類型不 import 資料層、SQLAlchemy、Dagster。
 3. 除了 registry，`src/` 沒有模組 import 特定任務類型的模組。
 
 列名的例外只有兩處：registry import 三個任務類型；輸入目錄 import 氣象代表點目錄（資料層）。輸出契約仍不得 import 資料層。

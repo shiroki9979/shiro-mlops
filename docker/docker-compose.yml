@@ -19,18 +19,6 @@ services:
       timeout: 5s
       retries: 5
 
-  redis:
-    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
-    container_name: shiro_redis
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
   mlflow:
     build:
       context: ..
@@ -88,13 +76,9 @@ services:
       DATA_DIR: /workspace/data
       # 只給 bucket 名稱，讓 API 判定匯入是否啟用；API 不讀 S3，所以不傳資料層的 key（ADR-0021 §2.2）。
       RAW_RESPONSES_S3_BUCKET: ${RAW_RESPONSES_S3_BUCKET:-}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
       MLFLOW_TRACKING_URI: http://mlflow:5000
       TIMESCALE_HOST: postgres
     depends_on:
-      redis:
-        condition: service_healthy
       postgres:
         condition: service_healthy
     volumes:
@@ -153,12 +137,9 @@ services:
       DATA_AWS_SECRET_ACCESS_KEY: ${DATA_AWS_SECRET_ACCESS_KEY:-}
       # 匯入與備份成功時送訊號到 CloudWatch（ADR-0021 §2.9）；只有正式主機設為 true。
       SUCCESS_SIGNALS_ENABLED: ${SUCCESS_SIGNALS_ENABLED:-false}
-      REDIS_HOST: redis
       MLFLOW_TRACKING_URI: http://mlflow:5000
       TIMESCALE_HOST: postgres
     depends_on:
-      redis:
-        condition: service_healthy
       mlflow:
         condition: service_healthy
       postgres:

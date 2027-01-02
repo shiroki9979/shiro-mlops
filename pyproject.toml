@@ -1,7 +1,7 @@
 [project]
 name = "shiro-mlops"
 version = "0.4.0"
-description = "Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Feast, Dagster, MLflow, and LightGBM"
+description = "Hybrid Local/AWS MLOps platform for dynamic horizon load forecasting with Dagster, MLflow, and LightGBM"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -11,7 +11,6 @@ authors = [
 dependencies = [
     "dagster>=1.7.0",
     "dagster-webserver>=1.7.0",
-    "feast>=0.38.0",
     # WHY-NOT(mlflow): the Compose MLflow server installs this locked version, and MLflow refuses
     # to start on a database a newer release migrated; local databases are already at 3.16's schema.
     "mlflow>=3.16.0",
@@ -23,7 +22,6 @@ dependencies = [
     "pandas>=2.2.0",
     "polars>=0.20.0",
     "pyarrow>=16.0.0",
-    "redis>=5.0.0",
     "httpx>=0.27.0",
     "defusedxml>=0.7.1",
     "scikit-learn>=1.4.0",

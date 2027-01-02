@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the backend images from docker/docker-compose.yml, start the API and MLflow with the
-# TimescaleDB and Redis they depend on, and check them with scripts/smoke_backend.py. Catches
+# TimescaleDB they depend on, and check them with scripts/smoke_backend.py. Catches
 # failures that only show inside the containers: DDL initialisation, TimescaleDB connection and
 # MLflow startup. The API's own DDL initialisation is checked in its log: the postgres service
 # also runs the DDL from its init directory, so /data/status alone still passes when the API

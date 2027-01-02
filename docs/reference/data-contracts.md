@@ -454,19 +454,10 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ---
 
-## 4. Feast 特徵庫視圖 (Feature View Schema)
+## 4. 訓練特徵的時間正確性
 
-- **Entity**: `location` (Join Key: `location`)；schema 凍結為動態視界預報任務專屬匯出（ADR-0009），entity 名稱不變，值為預測對象（`nationwide`）。`cwa_weather_features` 以其代表的預測對象為 entity 值，使兩個 view 可依同一 entity join。
-- **Features (`taipower_load_features`)**:
-  - `load_mw`: float32
-  - `load_mw_lag_1`, `load_mw_lag_2`, `load_mw_lag_24`: float32
-  - `load_mw_rolling_mean_6`, `load_mw_rolling_mean_24`: float32
-  - `hour`, `dayofweek`, `is_weekend`, `is_day_off`: int64（`is_day_off` 依 GLOSSARY「放假日」，以 `holidays` 套件 Taiwan 曆的 `is_working_day` 判定）
-  - `hour_sin`, `hour_cos`: float32
-- **Features (`cwa_weather_features`)**:
-  - `temperature`: float32
-  - `relative_humidity`: float32
-- **匯出來源**：`cwa_weather_features` 為預測對象的加權天氣（[ML 任務設定 §3](ml-tasks.md#3-runnerml_tasksrunnerpy) runner 讀取觀測時合成）。Feast 凍結為動態視界預報任務專屬匯出，由 `dynamic_horizon_forecast__features` 的訓練表（[Dagster 排程](dagster-schedules.md)，經 [ML 任務設定 §3](ml-tasks.md#3-runnerml_tasksrunnerpy) `training_data_from_table` 還原為目標序列與觀測天氣）自行計算上列欄位，不共用任何任務的特徵配方；Feast 無正式讀取者。
+專案不使用特徵庫（[ADR-0023](../adr/0023-compute-features-on-read-without-a-feature-store.md)）：特徵在讀取資料時由任務類型依配方計算，不另外保存。本節是這些計算共同遵守的規則；特徵種類與參數見 [ML 任務設定 §6.3](ml-tasks.md#63-三份清單)。
+
 - **時間正確性**：訓練資料由 runner 以明確 `as_of` 讀取 `as_of` 以前的目標序列，時間窗由已累積的目標列推導，任務設定訓練窗上限（`training.policies.max_training_hours`）時只讀該窗內的列；serving 只讀負載起點往前 `lookback_hours`（[ML 任務設定 §3](ml-tasks.md#3-runnerml_tasksrunnerpy)）的歷史，禁止無界歷史掃描。lag 依時間戳取前 `L` 小時的負載，rolling 只統計前 `W` 小時內已有的觀測；缺漏小時不得由相鄰資料列冒充。lag / rolling 缺值不得以未來用電負載（`bfill`）填補，warm-up 列使用非洩漏哨兵值 `0.0`。
 - **訓練氣象缺口**：氣溫與相對濕度只能由較早觀測 forward-fill 最多兩小時；補值後仍缺少任一必要氣象欄位的 load row 必須移除。禁止 `bfill` 與固定氣象常數。
 

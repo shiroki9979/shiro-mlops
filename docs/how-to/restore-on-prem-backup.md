@@ -49,7 +49,7 @@
    docker compose -f docker/docker-compose.yml ps
    ```
 
-   預期只剩 `shiro_postgres` 在執行且為 `healthy`，`shiro_redis` 與 `shiro_frontend` 可以留著。`shiro_postgres` 因資料損毀而起不來時，原本的資料已讀不到：先複製一份 `postgres_data` volume 留存，再依更換主機的情境，以空的 volume 啟動資料庫。
+   預期只剩 `shiro_postgres` 在執行且為 `healthy`，`shiro_frontend` 可以留著。`shiro_postgres` 因資料損毀而起不來時，原本的資料已讀不到：先複製一份 `postgres_data` volume 留存，再依更換主機的情境，以空的 volume 啟動資料庫。
 
 ---
 

@@ -1,9 +1,7 @@
 """Package layers: contracts, task types, and the remaining ML-task flow (M13 A1/A2).
 
 Direct imports are scanned, because package initialisers still pull in Dagster at runtime
-and a check on loaded modules would fail for reasons outside these packages. Feast is the
-exception: nothing a task type, the API or a Dagster step imports may load it, so that one
-is checked on the modules a fresh interpreter ends up with.
+and a check on loaded modules would fail for reasons outside these packages.
 
 Named exceptions, and no others:
 - the registry imports the three task-type modules;
@@ -51,7 +49,6 @@ DATA_LAYER_PREFIXES = (
     "shiro_mlops.core.database",
     "sqlalchemy",
     "dagster",
-    "feast",
 )
 SPECIFIC_TASK_TYPE_MODULES = (
     "shiro_mlops.task_types.recursive_regression",
@@ -116,7 +113,7 @@ def test_task_types_import_only_the_allowed_platform_modules() -> None:
     assert offenders == {}
 
 
-def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
+def test_task_types_never_import_data_layer_sqlalchemy_or_dagster() -> None:
     offenders = scan_sources(
         TASK_TYPES_DIR,
         lambda path, source: forbidden_imports(source, package_of(path), DATA_LAYER_PREFIXES),
@@ -125,7 +122,7 @@ def test_task_types_never_import_data_layer_sqlalchemy_dagster_or_feast() -> Non
     assert offenders == {}
 
 
-def test_output_contracts_never_import_data_layer_sqlalchemy_dagster_or_feast() -> None:
+def test_output_contracts_never_import_data_layer_sqlalchemy_or_dagster() -> None:
     """Contracts score and judge models of every task type, so they share the boundary."""
     source = OUTPUT_CONTRACTS.read_text(encoding="utf-8")
 
@@ -173,8 +170,6 @@ def test_moved_modules_leave_no_reexport_and_no_old_import_path() -> None:
     [
         "import dagster",
         "from dagster import asset",
-        "import feast.types",
-        "from feast import FeatureStore",
         "from sqlalchemy.engine import Engine",
         "import shiro_mlops.data.repository",
         "from shiro_mlops.data.repository import TimescaleRepository",
@@ -230,26 +225,6 @@ def test_scan_allows_task_type_imports_inside_the_allowlist(source: str) -> None
 )
 def test_scan_rejects_contracts_importing_task_types_or_ml_tasks(source: str) -> None:
     assert forbidden_imports(source, "shiro_mlops.contracts", FORBIDDEN_LAYER_PREFIXES) != []
-
-
-@pytest.mark.parametrize(
-    "module",
-    [
-        "shiro_mlops.features",
-        "shiro_mlops.task_types",
-        "shiro_mlops.service.api",
-        "shiro_mlops.pipelines.definitions",
-    ],
-)
-def test_importing_the_runtime_entry_points_does_not_load_feast(module: str) -> None:
-    """Feast costs over a second to import and every Dagster step process would pay it."""
-    probe = f"import sys, {module}; sys.exit('feast' in sys.modules)"
-
-    completed = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=False
-    )
-
-    assert completed.returncode == 0, completed.stderr
 
 
 @pytest.mark.parametrize(

@@ -65,16 +65,6 @@ class Settings(BaseSettings):
     DATA_DIR: Path = Path("data")
 
     @property
-    def taipower_parquet_uri(self) -> str:
-        """Return the local path of the Taipower feature Parquet under DATA_DIR."""
-        return str((self.DATA_DIR / "taipower_features.parquet").resolve())
-
-    @property
-    def weather_parquet_uri(self) -> str:
-        """Return the local path of the CWA weather feature Parquet under DATA_DIR."""
-        return str((self.DATA_DIR / "weather_features.parquet").resolve())
-
-    @property
     def models_dir(self) -> Path:
         """Root of the platform models, ``<task_id>/<sha256>/`` under it (ADR-0020 §2.6)."""
         return self.DATA_DIR / "models"
@@ -142,13 +132,6 @@ class Settings(BaseSettings):
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5001"
-
-    # Feast Feature Store
-    FEAST_REPO_PATH: Path = Path("src/shiro_mlops/features")
-    REDIS_HOST: str = "localhost"
-    REDIS_PORT: int = 6379
-    REDIS_DB: int = 0
-    REDIS_PASSWORD: str | None = None
 
     # External APIs
     CWA_API_KEY: str = ""

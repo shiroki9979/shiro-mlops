@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from dagster import AssetKey, Definitions, load_assets_from_modules
+from dagster import Definitions, load_assets_from_modules
 
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
@@ -19,7 +19,6 @@ from shiro_mlops.pipelines import assets as assets_module
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipelines
 
-FEAST_ASSETS = {"taipower_features", "weather_features"}
 EXTRA_TASK = "evening_peak_forecast"
 
 
@@ -197,7 +196,7 @@ def test_a_task_served_only_by_pins_still_gets_its_monitoring_asset_job_and_sche
 def test_ingestion_assets_are_shared_not_generated_per_task(
     tasks_with_extra: dict[str, TaskDefinition],
 ) -> None:
-    ingestion = _asset_names(load_assets_from_modules([assets_module])) - FEAST_ASSETS
+    ingestion = _asset_names(load_assets_from_modules([assets_module]))
 
     for pipeline in build_task_pipelines(tasks_with_extra):
         assert _asset_names(pipeline.assets).isdisjoint(ingestion)
@@ -206,27 +205,18 @@ def test_ingestion_assets_are_shared_not_generated_per_task(
         )
 
 
-def test_feast_export_hangs_only_off_the_dynamic_horizon_forecast(
+def test_training_job_selects_only_its_own_tasks_assets(
     tasks_with_extra: dict[str, TaskDefinition],
 ) -> None:
     definitions = _definitions(tasks_with_extra)
-    graph = definitions.resolve_asset_graph()
 
-    for feast_asset in FEAST_ASSETS:
-        assert graph.get(AssetKey(feast_asset)).parent_keys == {
-            AssetKey(TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).features)
+    for task_id in (DYNAMIC_HORIZON_FORECAST, EXTRA_TASK):
+        names = TaskPipelineNames(task_id)
+        assert _selected(definitions, names.training_job) == {
+            names.features,
+            names.model,
+            names.monitoring,
         }
-    assert FEAST_ASSETS <= _selected(
-        definitions, TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).training_job
-    )
-    assert _selected(definitions, TaskPipelineNames(EXTRA_TASK).training_job) == {
-        "evening_peak_forecast__features",
-        "evening_peak_forecast__model",
-        "evening_peak_forecast__monitoring",
-    }
-    assert "evening_peak_forecast__issued_forecast" not in _selected(
-        definitions, TaskPipelineNames(EXTRA_TASK).training_job
-    )
 
 
 def test_monitoring_job_reruns_only_the_monitoring_asset() -> None:

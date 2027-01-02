@@ -63,15 +63,13 @@ def test_task_jobs_read_persisted_load_without_snapshots_or_external_apis(job) -
     assert DERIVATION_ASSET not in selected
 
 
-def test_training_job_runs_features_model_monitoring_and_feast_export() -> None:
+def test_training_job_runs_features_model_and_monitoring() -> None:
     training_job = next(job for job in task_jobs() if job.name == NAMES.training_job)
 
     assert selected_asset_names(training_job) == {
         NAMES.features,
         NAMES.model,
         NAMES.monitoring,
-        "taipower_features",
-        "weather_features",
     }
 
 
