@@ -152,6 +152,27 @@ def test_an_upload_that_meets_other_content_lists_the_keys(
     assert written == [tmp_path / "raw" / taken.key]
 
 
+def test_an_upload_stopped_by_leftover_metadata_says_which_file_to_remove(
+    history: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = tmp_path / "raw"
+    command = _command("upload", history, "--output-dir", str(directory))
+    assert cli.main(command) == 0
+    [interrupted, *_] = sorted(directory.rglob("*.json.gz"))
+    interrupted.unlink()
+    capsys.readouterr()
+
+    assert cli.main(command) == 1
+
+    leftover = Path(f"{interrupted}.metadata.json")
+    assert capsys.readouterr().err.endswith(
+        f"remove {leftover} before running again. "
+        "Objects already written stay; run again to go on.\n"
+    )
+    leftover.unlink()
+    assert cli.main(command) == 0
+
+
 def test_an_upload_of_broken_rows_names_them_and_writes_nothing(
     history: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

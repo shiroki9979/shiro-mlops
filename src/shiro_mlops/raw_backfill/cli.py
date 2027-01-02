@@ -165,7 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     actions.add_parser(
         "audit",
         parents=[source],
-        help="count the objects and everything that would stop an upload or the switch",
+        help="count the objects and the problems found; any problem stops an upload and the switch",
     ).set_defaults(run=_audit)
     actions.add_parser(
         "preview",

@@ -1,7 +1,10 @@
 """The one rule from stored rows to objects: the audit, the preview and the upload all read this.
 
 ``rebuild_objects`` yields, source by source, an object for every stored response and a problem
-for everything that keeps the rows from being imported again as they are.
+for each sign that the rows would not be imported again as they are: rows that do not match each
+other, their header or their release, and responses whose content or time cannot be rebuilt. The
+content is not parsed again, so some rows that would be lost or changed go unseen;
+docs/reference/data-contracts.md §7.7 says which.
 """
 
 from collections.abc import Callable, Iterator
@@ -42,9 +45,11 @@ from shiro_mlops.raw_responses.objects import (
 from shiro_mlops.raw_responses.sources import Source, load_sources
 
 _PROVENANCE = Provenance(Origin.BACKFILL, __version__)
-# WHY-NOT(_ROWS_IN_MEMORY): one forecast response is megabytes of XML, so the whole history, or a
-# driver's usual batch of it, does not fit in memory.
-_ROWS_IN_MEMORY = 10
+# WHY-NOT(_PAYLOADS_PER_FETCH): one forecast response is megabytes of XML, so the whole history, or
+# a driver's usual batch of it, does not fit in memory.
+_PAYLOADS_PER_FETCH = 10
+_SMALL_ROWS_PER_FETCH = 2000
+"""For queries that select no payload."""
 
 
 class AuditItem(StrEnum):
@@ -90,7 +95,7 @@ class RebuiltObject:
 def rebuild_objects(conn: Connection) -> Iterator[RebuiltObject | Problem]:
     """Every object of every source, in source list order, and every problem but a key collision.
 
-    Rows are read a few at a time. Call it on a connection from
+    Payloads are read a few at a time. Call it on a connection from
     ``shiro_mlops.core.read_only.read_only``, so that reading twice gives the same.
     """
     for source in load_sources().values():
@@ -205,6 +210,7 @@ def _first_created_of_unit_slots(conn: Connection) -> dict[datetime, datetime | 
             "SELECT observed_at, "
             "CASE WHEN COUNT(created_at) = COUNT(*) THEN MIN(created_at) END AS created_at "
             "FROM raw_taipower_unit_generation_snapshot GROUP BY observed_at ORDER BY observed_at",
+            rows_per_fetch=_SMALL_ROWS_PER_FETCH,
         )
     }
 
@@ -240,6 +246,7 @@ def _misplaced_unit_rows(conn: Connection, source: Source) -> Iterator[Problem]:
         ) AS judged
         WHERE item IS NOT NULL ORDER BY observed_at, unit_type, unit_name
         """,
+        rows_per_fetch=_SMALL_ROWS_PER_FETCH,
     ):
         yield Problem(
             AuditItem(row["item"]),
@@ -268,6 +275,7 @@ def _observations(conn: Connection, source: Source) -> Iterator[RebuiltObject | 
         "SELECT observed_at, station_id FROM raw_cwa_station_observation AS station "
         "WHERE NOT EXISTS (SELECT 1 FROM raw_cwa_observation_batch AS batch "
         "WHERE batch.created_at = station.created_at) ORDER BY observed_at, station_id",
+        rows_per_fetch=_SMALL_ROWS_PER_FETCH,
     ):
         yield Problem(
             AuditItem.OBSERVATION_WITHOUT_BATCH,
@@ -333,6 +341,7 @@ def _misplaced_township_rows(
         WHERE item IS NOT NULL
         ORDER BY issued_at, source_updated_at, valid_from, valid_to, geocode
         """,
+        rows_per_fetch=_SMALL_ROWS_PER_FETCH,
         dataset_id=dataset_id,
     ):
         yield Problem(
@@ -353,8 +362,10 @@ _SOURCE_ROWS: dict[str, Callable[[Connection, Source], Iterator[RebuiltObject | 
 }
 
 
-def _rows(conn: Connection, sql: str, **params: Any) -> Iterator[RowMapping]:
-    options = {"yield_per": _ROWS_IN_MEMORY}
+def _rows(
+    conn: Connection, sql: str, *, rows_per_fetch: int = _PAYLOADS_PER_FETCH, **params: Any
+) -> Iterator[RowMapping]:
+    options = {"yield_per": rows_per_fetch}
     yield from conn.execute(text(sql), params, execution_options=options).mappings()
 
 

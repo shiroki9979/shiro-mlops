@@ -21,7 +21,11 @@ from shiro_mlops.raw_import.object_sources import (
     SourceUnreachableError,
 )
 from shiro_mlops.raw_import.s3 import S3Objects, error_kind
-from shiro_mlops.raw_responses.destinations import Destination, LocalDirectoryDestination
+from shiro_mlops.raw_responses.destinations import (
+    METADATA_SUFFIX,
+    Destination,
+    LocalDirectoryDestination,
+)
 from shiro_mlops.raw_responses.s3 import S3Destination
 from shiro_mlops.raw_responses.sources import load_sources
 
@@ -81,9 +85,15 @@ def directory_target(directory: Path) -> Target:
 
     def metadata_of(key: str) -> Mapping[str, str]:
         found = stored.stored(key)
-        if found is None:
-            raise FileNotFoundError(key)
-        return found.metadata
+        if found is not None:
+            return found.metadata
+        leftover = directory / f"{key}{METADATA_SUFFIX}"
+        if leftover.exists() and not (directory / key).exists():
+            raise TargetError(
+                f"cannot write {key}: its metadata file was left without the object; "
+                f"remove {leftover} before running again"
+            )
+        raise FileNotFoundError(key)
 
     return Target(
         LocalDirectoryDestination(directory), stored if directory.exists() else None, metadata_of

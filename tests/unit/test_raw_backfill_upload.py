@@ -199,8 +199,16 @@ def test_metadata_left_without_its_object_stops_the_upload_at_its_key(
     LocalDirectoryDestination(tmp_path).put(interrupted)
     (tmp_path / interrupted.key).unlink()
 
-    with pytest.raises(TargetError, match=interrupted.key):
+    with pytest.raises(TargetError) as raised:
         _upload(history, directory_target(tmp_path))
+
+    leftover = tmp_path / f"{SETTLED_KEYS[2]}.metadata.json"
+    assert str(raised.value) == (
+        f"cannot write {SETTLED_KEYS[2]}: its metadata file was left without the object; "
+        f"remove {leftover} before running again"
+    )
+    assert _keys(tmp_path) == set(SETTLED_KEYS[:2])
+    assert leftover.exists()
 
 
 @pytest.fixture
