@@ -12,7 +12,6 @@ from shiro_mlops.data.forecast_track_record import (
     compile_forecast_track_record,
     track_record_from_artifact,
     track_record_to_artifact,
-    uncompiled_track_record,
 )
 
 CUTOFF = datetime(2026, 11, 20, 10, 0)
@@ -68,15 +67,6 @@ def test_under_seven_days_with_metrics_cannot_be_constructed() -> None:
 
 def test_compilation_with_no_pairs_is_insufficient_zero_days() -> None:
     record = compile_forecast_track_record(CUTOFF, ())
-
-    assert isinstance(record, InsufficientTrackRecord)
-    assert record.cutoff == CUTOFF
-    assert record.accumulated_days == 0
-    assert record.metrics is None
-
-
-def test_uncompiled_track_record_is_insufficient_zero_days_at_the_hour() -> None:
-    record = uncompiled_track_record(datetime(2026, 11, 20, 10, 35))
 
     assert record == InsufficientTrackRecord(cutoff=CUTOFF, accumulated_days=0)
 

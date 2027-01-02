@@ -257,6 +257,28 @@ def test_without_issued_forecasts_the_record_has_zero_days(
     assert _metadata(result)["window_pairs"] == 0
 
 
+def _issue_daily_for_eight_days(repo: TimeSeriesRepository) -> None:
+    """Observed 168-hour issues at 09:15 from 2026-11-12, enough days for full metrics."""
+    for day in range(8):
+        issued_at = datetime(2026, 11, 12, 9, 15) + timedelta(days=day)
+        anchor = issued_at.replace(minute=0) - timedelta(hours=1)
+        _issue(repo, issued_at, [anchor + timedelta(hours=k) for k in range(1, 169)])
+    _observe(repo, [CUTOFF - timedelta(hours=offset) for offset in range(1, 200)])
+
+
+def test_the_asset_outputs_the_artifact_exactly_as_it_is_stored(
+    test_repo: TimeSeriesRepository, tmp_path, dagster_instance
+) -> None:
+    """The track record module decides the stored format; the IO manager only writes it."""
+    _issue_daily_for_eight_days(test_repo)
+
+    result = _compile(test_repo, tmp_path, dagster_instance)
+
+    output = result.output_for_node(FORECAST_TRACK_RECORD_ASSET)
+    assert output["metrics"] is not None
+    assert output == _artifact(tmp_path)
+
+
 def test_seven_days_of_issued_forecasts_publish_curve_lead_24_metrics_and_series(
     test_repo: TimeSeriesRepository, tmp_path, dagster_instance
 ) -> None:
@@ -266,11 +288,7 @@ def test_seven_days_of_issued_forecasts_publish_curve_lead_24_metrics_and_series
 
     Every step predicts 30000 MW against 25000 MW observed: 20 % and 5000 MW.
     """
-    issue_days = [datetime(2026, 11, 12, 9, 15) + timedelta(days=day) for day in range(8)]
-    for issued_at in issue_days:
-        anchor = issued_at.replace(minute=0) - timedelta(hours=1)
-        _issue(test_repo, issued_at, [anchor + timedelta(hours=k) for k in range(1, 169)])
-    _observe(test_repo, [CUTOFF - timedelta(hours=offset) for offset in range(1, 200)])
+    _issue_daily_for_eight_days(test_repo)
 
     result = _compile(test_repo, tmp_path, dagster_instance)
 

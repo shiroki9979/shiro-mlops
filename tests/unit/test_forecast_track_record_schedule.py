@@ -79,9 +79,9 @@ def test_scheduled_run_cuts_off_at_the_taiwan_local_tick_hour(
         instance=dagster_instance,
     )
 
-    record = result.output_for_node(NAMES.forecast_track_record)
-    assert record.cutoff == datetime(2026, 11, 20, 10, 0)
-    assert record.accumulated_days == 0
+    artifact = result.output_for_node(NAMES.forecast_track_record)
+    assert artifact["cutoff"] == "2026-11-20T10:00:00"
+    assert artifact["accumulated_days"] == 0
 
 
 def test_schedule_evaluated_without_a_tick_lets_the_run_use_its_creation_hour() -> None:

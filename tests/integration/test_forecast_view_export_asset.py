@@ -11,7 +11,6 @@ from botocore.stub import ANY, Stubber
 from dagster import materialize
 
 from shiro_mlops.core.config import Settings
-from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.core.forecast_view_publisher import ForecastViewPublisher
 from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.forecast_view import (
@@ -20,10 +19,10 @@ from shiro_mlops.data.forecast_view import (
 )
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.pipelines.forecast_view_export import (
     FORECAST_VIEW_EXPORT_ASSET,
-    forecast_view_export,
+    build_forecast_view_export,
     forecast_view_export_schedule,
 )
 from tests.helpers import (
@@ -41,6 +40,7 @@ ISSUED_AT = datetime(2026, 11, 20, 10, 15)
 EXPORT_TICK = datetime(2026, 11, 20, 10, 35, tzinfo=TAIPEI)
 BUCKET = "shiro-mlops-forecast-view"
 forecast_track_record, _, forecast_track_record_schedule = forecast_track_record_definitions()
+forecast_view_export = build_forecast_view_export(deployed_task(DYNAMIC_HORIZON_FORECAST))
 
 
 def _issued_forecast(issued_at: datetime = ISSUED_AT, *, steps: int = 4) -> IssuedForecast:
@@ -234,19 +234,15 @@ def test_before_the_first_issue_both_documents_are_empty_states(
     }
 
 
-def test_export_before_the_renamed_track_record_first_compiles_does_not_reset_to_zero_days(
-    test_repo: TimeSeriesRepository, tmp_path: Path, dagster_instance
-) -> None:
-    """Host update: the new asset name has no materialization, but issued forecasts already exist.
+def _issue_daily_for_eight_days(repo: TimeSeriesRepository) -> None:
+    """Issues at 09:15 from 2026-11-12 to 11-19, with load observed until 2026-11-20 10:00.
 
-    Export has no tick, so the compilation cutoff is the run's creation hour. The
-    issued forecasts and observations sit in the 30 days before that hour.
+    Every step predicts 30000 MW against 25000 MW observed.
     """
-    cutoff = taiwan_now().floor("h").to_pydatetime()
     for day in range(8):
-        issued_at = (cutoff - timedelta(days=8 - day)).replace(hour=9, minute=15)
+        issued_at = datetime(2026, 11, 12, 9, 15) + timedelta(days=day)
         anchor = issued_at.replace(minute=0) - timedelta(hours=1)
-        test_repo.issued_forecast_store.insert(
+        repo.issued_forecast_store.insert(
             DYNAMIC_HORIZON_FORECAST,
             IssuedForecast(
                 issued_at=issued_at,
@@ -259,10 +255,56 @@ def test_export_before_the_renamed_track_record_first_compiles_does_not_reset_to
                 ),
             ),
         )
+    cutoff = datetime(2026, 11, 20, 10, 0)
     hours = [cutoff - timedelta(hours=offset) for offset in range(1, 200)]
     write_derived_load(
-        test_repo.engine, pd.DataFrame({"datetime": hours, "load_mw": [25000.0] * len(hours)})
+        repo.engine, pd.DataFrame({"datetime": hours, "load_mw": [25000.0] * len(hours)})
     )
+
+
+def _runs_are_created_at(monkeypatch: pytest.MonkeyPatch, instance, created_at: datetime) -> None:
+    """Make every run record ``instance`` returns say Dagster created the run at ``created_at``."""
+    read = instance.get_run_record_by_id
+    monkeypatch.setattr(
+        instance,
+        "get_run_record_by_id",
+        lambda run_id: read(run_id)._replace(create_timestamp=created_at),
+    )
+
+
+@pytest.mark.parametrize(
+    ("created_at", "cutoff", "accumulated_days"),
+    [
+        pytest.param(
+            datetime(2026, 11, 20, 10, 35, tzinfo=TAIPEI),
+            "2026-11-20T10:00:00+08:00",
+            9,
+            id="mid-morning",
+        ),
+        pytest.param(
+            datetime(2026, 11, 20, 0, 30, tzinfo=TAIPEI),
+            "2026-11-20T00:00:00+08:00",
+            8,
+            id="first-hour-of-the-day",
+        ),
+    ],
+)
+def test_export_before_the_renamed_track_record_first_compiles_does_not_reset_to_zero_days(
+    test_repo: TimeSeriesRepository,
+    tmp_path: Path,
+    dagster_instance,
+    monkeypatch: pytest.MonkeyPatch,
+    created_at: datetime,
+    cutoff: str,
+    accumulated_days: int,
+) -> None:
+    """Host update: the new asset name has no materialization, but issued forecasts already exist.
+
+    Export has no tick, so the compilation cutoff is the run's creation hour. Target hours
+    run from 2026-11-12 10:00 up to that hour; in the first hour of a day, that day has none.
+    """
+    _runs_are_created_at(monkeypatch, dagster_instance, created_at)
+    _issue_daily_for_eight_days(test_repo)
 
     result = materialize(
         [forecast_track_record, forecast_view_export],
@@ -277,7 +319,8 @@ def test_export_before_the_renamed_track_record_first_compiles_does_not_reset_to
 
     document = _published(tmp_path, FORECAST_TRACK_RECORD_FILE)
     assert result.success
-    assert document["accumulated_days"] == 9
+    assert document["cutoff"] == cutoff
+    assert document["accumulated_days"] == accumulated_days
     assert document["metrics"] is not None
 
 
@@ -342,27 +385,7 @@ def test_track_record_publishes_its_public_fields_and_cutoff(
 
     That is 20 % and 5000 MW at every lead time with a pair.
     """
-    for day in range(8):
-        issued_at = datetime(2026, 11, 12, 9, 15) + timedelta(days=day)
-        anchor = issued_at.replace(minute=0) - timedelta(hours=1)
-        test_repo.issued_forecast_store.insert(
-            DYNAMIC_HORIZON_FORECAST,
-            IssuedForecast(
-                issued_at=issued_at,
-                load_anchor=anchor,
-                status="normal",
-                model_sha256="b" * 64,
-                mlflow_model_version=None,
-                steps=tuple(
-                    IssuedForecastStep(anchor + timedelta(hours=k), 30000.0) for k in range(1, 169)
-                ),
-            ),
-        )
-    cutoff = datetime(2026, 11, 20, 10, 0)
-    hours = [cutoff - timedelta(hours=offset) for offset in range(1, 200)]
-    write_derived_load(
-        test_repo.engine, pd.DataFrame({"datetime": hours, "load_mw": [25000.0] * len(hours)})
-    )
+    _issue_daily_for_eight_days(test_repo)
 
     _export(test_repo, tmp_path, dagster_instance)
 

@@ -37,6 +37,7 @@ from shiro_mlops.data.forecast_track_record import (
     compile_forecast_track_record,
     count_headline_pairs,
     track_record_cutoff,
+    track_record_to_artifact,
     track_record_window,
 )
 from shiro_mlops.ml_tasks.definition import TaskDefinition
@@ -47,6 +48,8 @@ from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO
 
 # WHY-NOT(FORECAST_TRACK_RECORD_RETRY_POLICY): 彙整只讀資料庫並從頭重算，重試不會改變結果；短暫的資料庫中斷在數分鐘內重試，遠早於下一個 tick。
 FORECAST_TRACK_RECORD_RETRY_POLICY = RetryPolicy(max_retries=2, delay=60)
+# WHY-NOT(FORECAST_TRACK_RECORD_CRON): 排在逐時負載推算（:05）之後；提早到推算入庫之前，窗內最後一小時 E − 1h
+# 還沒有實際負載，配對不到，公開的預報實績就晚一小時才反映它。
 FORECAST_TRACK_RECORD_CRON = "25 * * * *"
 
 
@@ -82,14 +85,14 @@ def _forecast_track_record_asset(
             AssetKey(HOURLY_ACTUAL_LOAD_ASSET),
         ],
     )
-    def forecast_track_record(context: AssetExecutionContext) -> Output[Any]:
+    def forecast_track_record(context: AssetExecutionContext) -> Output[dict[str, Any]]:
         """Recompile from scratch; with no issued forecast yet, the record has 0 accumulated days."""
         cutoff = track_record_cutoff(run_as_of(context, without_tick=WithoutTick.FALL_BACK_TO_NOW))
         store = getattr(context.resources, TIME_SERIES_REPO).forecast_track_record_store
         pairs = store.fetch_pairs(task.task_id, track_record_window(cutoff), subject=task.subject)
         record = compile_forecast_track_record(cutoff, pairs)
         return Output(
-            record,
+            track_record_to_artifact(record),
             metadata={
                 "cutoff": MetadataValue.text(record.cutoff.isoformat()),
                 "accumulated_days": MetadataValue.int(record.accumulated_days),

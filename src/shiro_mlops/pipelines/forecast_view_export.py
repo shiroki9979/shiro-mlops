@@ -144,6 +144,8 @@ forecast_view_export_job = define_asset_job(
 @schedule(
     name=FORECAST_VIEW_EXPORT_SCHEDULE,
     job=forecast_view_export_job,
+    # WHY-NOT(cron_schedule): 排在發布（:15）與預報實績彙整（:25，含重試約於 :28 前結束）之後；提早到任一者完成之前，
+    # 頁面就要再等一小時才換成這一小時的預報或統計。
     cron_schedule="35 * * * *",
     execution_timezone=TAIWAN_TZ,
     description="Export the Forecast View's JSON at thirty-five minutes past each hour",
@@ -167,11 +169,3 @@ def forecast_view_export_pipeline() -> tuple[
         (forecast_view_export_job,),
         (forecast_view_export_schedule,),
     )
-
-
-_named_forecast_view_task = forecast_view_task(deployed_tasks())
-forecast_view_export = (
-    None
-    if _named_forecast_view_task is None
-    else build_forecast_view_export(_named_forecast_view_task)
-)

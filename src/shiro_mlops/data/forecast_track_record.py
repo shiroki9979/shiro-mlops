@@ -106,8 +106,7 @@ class TrackRecordMetrics:
 class InsufficientTrackRecord:
     """累積不足: fewer than ``TRACK_RECORD_MIN_DAYS``, so the record carries no metrics.
 
-    Zero days is the same state, whether compilation found no pairs or the
-    track record has never materialized.
+    Zero days, when compilation found no pairs, is the same state.
     """
 
     cutoff: datetime
@@ -117,7 +116,7 @@ class InsufficientTrackRecord:
     def __post_init__(self) -> None:
         if not 0 <= self.accumulated_days < TRACK_RECORD_MIN_DAYS:
             raise ValueError(
-                f"accumulated_days must be under {TRACK_RECORD_MIN_DAYS} when insufficient, "
+                f"accumulated_days must be under {TRACK_RECORD_MIN_DAYS} without metrics, "
                 f"got {self.accumulated_days}"
             )
         if self.metrics is not None:
@@ -230,7 +229,6 @@ class ForecastTrackRecordStore:
             )
             for row in rows
         )
-        # WHY-NOT(lead_time_hours): SQL drops hours not after the issue time; this keeps the same rule if that clause is gone.
         return tuple(
             pair for pair in pairs if lead_time_hours(pair.issued_at, pair.target_hour) is not None
         )
@@ -259,11 +257,6 @@ def compile_forecast_track_record(
     )
 
 
-def uncompiled_track_record(moment: datetime) -> InsufficientTrackRecord:
-    """累積不足, 0 days, cut off at ``moment`` floored to the hour."""
-    return InsufficientTrackRecord(cutoff=track_record_cutoff(moment), accumulated_days=0)
-
-
 def track_record_to_artifact(record: CompiledTrackRecord) -> dict[str, Any]:
     """The SHIRO-JSON-V1 object: naive ISO times, ``metrics`` null when insufficient."""
     return {
@@ -274,20 +267,12 @@ def track_record_to_artifact(record: CompiledTrackRecord) -> dict[str, Any]:
 
 
 def track_record_from_artifact(artifact: Mapping[str, Any]) -> CompiledTrackRecord:
-    """Rebuild the named state from a stored artifact; illegal day/metrics pairs fail."""
+    """Rebuild the state the stored metrics name; its constructor rejects illegal day counts."""
     cutoff = datetime.fromisoformat(str(artifact["cutoff"]))
     accumulated_days = int(artifact["accumulated_days"])
     metrics = artifact["metrics"]
-    if accumulated_days < TRACK_RECORD_MIN_DAYS:
-        if metrics is not None:
-            raise ValueError(
-                f"metrics must be None when accumulated_days is under {TRACK_RECORD_MIN_DAYS}"
-            )
-        return InsufficientTrackRecord(cutoff=cutoff, accumulated_days=accumulated_days)
     if metrics is None:
-        raise ValueError(
-            f"metrics are required once accumulated_days reach {TRACK_RECORD_MIN_DAYS}"
-        )
+        return InsufficientTrackRecord(cutoff=cutoff, accumulated_days=accumulated_days)
     return ForecastTrackRecord(
         cutoff=cutoff,
         accumulated_days=accumulated_days,
