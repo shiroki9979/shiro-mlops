@@ -1,7 +1,7 @@
 # 如何更新地端主機的部署
 
 > - Created: 2026-12-01
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 
 平台維護者可依本指南把主機的主要 checkout 轉為部署專用，之後以 `make host-update` 把它移到發布分支 `main` 的最新 commit，或退回較早的發布。決策與理由見 [ADR-0020 §2.8](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#28-主機的部署分支與更新)；每次執行寫入的紀錄見 [資料契約 §3.5](../reference/data-contracts.md#35-工作樹更新紀錄-worktree_update)。啟動整個 Stack 的步驟見 [如何在全地端運行完整 MLOps 容器化環境](run-full-local-stack.md)。
 
@@ -70,7 +70,7 @@
 
 ## 3. 更新到最新的發布
 
-在主要 checkout 執行：
+發布新增了排程，或替排程改了名稱時，改依[第 3.1 節](#31-發布新增排程或替排程改名時)更新。其他情況在主要 checkout 執行：
 
 ```bash
 make host-update
@@ -98,6 +98,32 @@ make host-update ARGS="--force"
 
 更新後執行 `make smoke-check`，主機端檢查應全部為 `PASS`。
 
+### 3.1 發布新增排程或替排程改名時
+
+新名稱的排程在更新後一律停用，改名前開著也一樣（[Dagster 排程](../reference/dagster-schedules.md#資產job-與排程)第 6、7 項），要手動開啟。發布排程停用時，每過一個第 15 分就少一份已發布預報，事後無法回補。
+
+以下用這組改名當例子：`issued_forecast_schedule` 改為 `dynamic_horizon_forecast__issued_forecast_schedule`，`forecast_track_record_schedule` 改為 `dynamic_horizon_forecast__forecast_track_record_schedule`。
+
+1. 更新前，在 `http://localhost:3000` 的 **Automation** 頁面記下開著的排程。
+2. 等這個小時第 15 分的發布 run 結束，立刻執行 `make host-update`，讓更新與下一步都在下一個第 15 分之前完成。
+3. 更新指令結束後，從它印出的 smoke check 結果找出訊息含 `is registered but not running` 的排程，在 **Automation** 頁面開啟：
+   - **改名的排程**：舊名稱在第 1 步是開著的，就開啟新名稱。
+   - **新增的排程**：判 `FAIL` 的都開啟；新增的發布排程等該 ML 任務有現役模型後才開啟。
+
+   發布排程停用只判 `WAIT`，不會讓更新失敗，要逐行找。上面的例子要開啟的是這兩行：
+
+   ```text
+   [WAIT] schedule dynamic_horizon_forecast__issued_forecast_schedule: ... is registered but not running; turn it on in the Dagster UI after a model serves
+   [FAIL] schedule dynamic_horizon_forecast__forecast_track_record_schedule: ... is registered but not running; turn it on in the Dagster UI
+   ```
+
+4. 依更新指令的輸出處理：
+   - **`failed`，而且 `FAIL` 都是上一步已開啟的排程**：這是預期結果，不要依第二行的提示退回。重新執行 `make host-update`，它會再重啟一次服務並執行 smoke check，預期輸出 `succeeded: <sha> -> <sha> (full)`。只開啟排程或只執行 `make smoke-check`，不會解除失敗的紀錄。
+   - **其他原因的 `failed`**：依[第 4 節](#4-完整更新失敗時)處理。
+   - **`succeeded`**：不必重新執行。
+5. 執行 `make smoke-check`，主機端檢查與第 3 步開啟的排程都應為 `PASS`。
+6. 第 3 步開啟了發布排程時，在下一個第 15 分之後到 **Runs** 頁面，確認它的 job（例子中是 `dynamic_horizon_forecast__issued_forecast_job`）有成功的 run。
+
 ---
 
 ## 4. 完整更新失敗時
@@ -111,6 +137,7 @@ smoke check failed; to move back, run the update with --to <舊 sha>
 
 依失敗的原因處理：
 
+- **原因是新名稱的排程還沒開啟**：依[第 3.1 節](#31-發布新增排程或替排程改名時)第 3 步開啟，再重新執行 `make host-update`，不要退回。
 - **原因在程式**：先修正並發布新的 commit，再執行 `make host-update` 往前更新。必須先退回時，見第 5 節。
 - **原因在主機或外部服務，且已排除**：重新執行 `make host-update`。工作樹已在最新的發布時不移動，只等待適合停機的時段、重建並啟動服務、執行 smoke check；成功時輸出 `succeeded: <sha> -> <sha> (full)`。失敗的那次帶有 `--to <sha>` 時，重新執行要帶同一個 `--to <sha>`；不帶時目標是 `origin/main` 的最新 commit，也就是剛退離的發布。
 

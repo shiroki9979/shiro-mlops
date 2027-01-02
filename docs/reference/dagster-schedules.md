@@ -1,7 +1,7 @@
 # Dagster 資產排程與觸發規格
 
 > - Created: 2026-11-20
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 
 ---
 
@@ -185,7 +185,7 @@
    - **冪等性**：評估時刻為 run 的 as_of，資產宣告沒有 tick 時退回現在（[執行來源與 as_of](#執行來源與-as_of)）：排程 tick 發起的 run 為該 tick，手動執行與重新執行的 run 為 run 建立時刻，同一 run 內的重試得到同一推算窗口。重新執行排程 run 時不沿用原 tick；追補窗口從最後一個推算小時之後接續，原 tick 應涵蓋的小時仍在窗口內，最多回溯 `HOURLY_LOAD_CATCHUP_MAX_HOURS`。重算同一小時得到相同結果；後到的有效樣本可使先前缺值的小時補上或更新平均值。
    - **知悉時間**：寫入列的 `created_at` 由樣本推算（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），重算時一併改寫，不記 run 的執行時刻：樣本不變時重算得到相同的值，晚到的樣本使它後移，停機後追補的小時與準時推算的結果相同。
 6. **`{task_id}__issued_forecast_job`（已發布預報，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)）**：
-   - **定義**：任務資產工廠為每個 `[downstream] issued_forecast = true` 的 ML 任務產生資產 `{task_id}__issued_forecast`、job `{task_id}__issued_forecast_job`、排程 `{task_id}__issued_forecast_schedule`，位於 `pipelines/issued_forecast.py`。沒有加入的任務沒有這三項。全平台在同一個發布時刻觸發，每個任務各一個 run，互不影響。排程預設停用，於該任務有現役模型後開啟。目前只有動態視界預報加入。資產、job 與排程改名後，Dagster 的 materialization 歷史不會接到新名稱；已發布預報本身在資料庫，不受影響。MLflow 版本附註仍讀 `{task_id}__model` 的 materialization。
+   - **定義**：任務資產工廠為每個 `[downstream] issued_forecast = true` 的 ML 任務產生資產 `{task_id}__issued_forecast`、job `{task_id}__issued_forecast_job`、排程 `{task_id}__issued_forecast_schedule`，位於 `pipelines/issued_forecast.py`。沒有加入的任務沒有這三項。全平台在同一個發布時刻觸發，每個任務各一個 run，互不影響。排程預設停用，於該任務有現役模型後開啟。目前只有動態視界預報加入。資產、job 與排程改名後，Dagster 的 materialization 歷史不會接到新名稱；已發布預報本身在資料庫，不受影響。排程的開關也依名稱保存：改名後的排程不沿用舊名稱的開啟狀態，更新後是停用的，開啟步驟見[如何更新地端主機的部署 §3.1](../how-to/update-host-deployment.md#31-發布新增排程或替排程改名時)。MLflow 版本附註仍讀 `{task_id}__model` 的 materialization。
    - **發布結局**：資產取得發布時刻後呼叫 `pipelines/issuing.py` 的 `issue_forecast`，它回傳四種結局之一：`Issued`（已寫入）、`AlreadyIssued`（該發布時刻已有紀錄，不寫入）、`ModelUnavailable`（沒有現役模型、它不在存放區，或它不能服務）、`ForecastUnavailable`（runner 無法產出預報）。資產只把結局轉成 materialization metadata 或 `Failure`，對應見下方「無法產出」與「冪等性」。排程與 `issue_forecast` 以同一個 `issuing_decision` 判斷有沒有模型可發布；Dagster instance 只用來讀 MLflow 附註。
    - **排程**：`15 * * * *`（`Asia/Taipei`），排在逐時負載推算（:05）與觀測擷取（:10）之後。以 `tick_run_request` 把 tick 同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），資產沒有設定欄位。
    - **發布前的匯入**：匯入啟用時，`issue_forecast` 確認該發布時刻還沒有紀錄之後、讀任何資料之前先匯入（[run 開頭的匯入](#run-開頭的匯入)）；已有紀錄時不匯入。期限 5 分鐘（`IMPORT_TIME_LIMIT`），自開始匯入起算，涵蓋等鎖、重試與匯入，因此不影響 :25 的彙整與 :35 的匯出；期限在物件之間檢查，單一 S3 請求可能讓它超過數十秒。匯入的結局不改變發布時刻、`as_of`、`known_by` 與四種發布結局的規則；新寫入的列以 `import_state` 記下這次匯入的結局與當時六個來源的狀態、匯入水位（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)）。
@@ -197,7 +197,7 @@
    - **不設重試政策**：`{task_id}__issued_forecast` 資產與 `{task_id}__issued_forecast_job` 皆無重試政策；重新執行的 run 與延遲啟動的 run 不寫入（見上）。理由見 [ADR-0013 §2.1](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#21-已發布預報) 的不補發與 [#136](https://github.com/shiroki9979/shiro-mlops/issues/136)。
    - **冪等性**：同一發布時刻已有紀錄（例如 commit 後崩潰被重跑）時不預報、不寫入、不覆寫，資產成功並以 metadata `already_issued = true` 標示；預報完成後寫入時才發現已有紀錄者，同樣不覆寫並以 `already_issued = true` 標示。新寫入時 metadata 另記 `load_anchor`、`status`、`model_sha256` 與步數。
 7. **`{task_id}__forecast_track_record`（預報實績，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)）**：
-   - **定義**：任務資產工廠為每個 `[downstream] issued_forecast = true` 的 ML 任務產生資產 `{task_id}__forecast_track_record`、job `{task_id}__forecast_track_record_job`、排程 `{task_id}__forecast_track_record_schedule`，位於 `pipelines/forecast_track_record.py`。沒有加入的任務沒有這三項。資產依賴（`deps`）`{task_id}__issued_forecast` 與 `raw_taipower_load`，但不執行它們；任務的訓練、監控與發布 job 皆不選取它。配對只取同一個 ML 任務的已發布預報，並以該任務的預測對象讀取逐時實際負載。資產、job 與排程改名後，Dagster 的 materialization 歷史不會接到新名稱；已發布預報本身在資料庫，不受影響。
+   - **定義**：任務資產工廠為每個 `[downstream] issued_forecast = true` 的 ML 任務產生資產 `{task_id}__forecast_track_record`、job `{task_id}__forecast_track_record_job`、排程 `{task_id}__forecast_track_record_schedule`，位於 `pipelines/forecast_track_record.py`。沒有加入的任務沒有這三項。資產依賴（`deps`）`{task_id}__issued_forecast` 與 `raw_taipower_load`，但不執行它們；任務的訓練、監控與發布 job 皆不選取它。配對只取同一個 ML 任務的已發布預報，並以該任務的預測對象讀取逐時實際負載。資產、job 與排程改名後，Dagster 的 materialization 歷史不會接到新名稱；已發布預報本身在資料庫，不受影響。排程的開關也依名稱保存：改名後的排程不沿用舊名稱的開啟狀態，更新後是停用的，開啟步驟見[如何更新地端主機的部署 §3.1](../how-to/update-host-deployment.md#31-發布新增排程或替排程改名時)。
    - **排程**：排程為 `25 * * * *`（`Asia/Taipei`），排在發布（:15）之後；以 `tick_run_request` 把 tick 同時作為 `run_key` 與 tick 標籤（[執行來源與 as_of](#執行來源與-as_of)），資產沒有設定欄位。無 tick 的手動排程評估兩者都不帶，run 以建立時刻為準。job 只選取 `{task_id}__forecast_track_record`，不選取任何擷取資產，也不選取 `{task_id}__issued_forecast`，因此發布失敗或略過時照常彙整。排程預設停用，冷啟動時與擷取排程一起開啟，不需等待首次訓練。
    - **重試政策**：`{task_id}__forecast_track_record_job` 失敗時在同一 run 內最多重試兩次，每次間隔六十秒，用盡後仍遠早於下一個 tick。彙整只讀資料庫、從頭重算且不保存歷次結果，可吸收短暫的資料庫中斷。重試在同一 run 內、沿用同一 as_of，排程觸發與手動執行的 run 都得到同一統計窗。`{task_id}__issued_forecast` 刻意不重試、也拒絕延遲啟動的 run（第 6 項），是因為重試或晚啟動都會沿用原 tick 為預報的 `as_of` 卻讀到其後入庫的負載；彙整的統計截至時刻只界定統計窗，讀到其後入庫的資料不違反 point-in-time，不受此限。
    - **統計截至時刻 E**：run 的 as_of 取整點。資產宣告沒有 tick 時退回現在（[執行來源與 as_of](#執行來源與-as_of)）：排程 tick 發起的 run 為該 tick，手動執行與重新執行的 run 為 run 建立時刻。重新執行排程 run 時不沿用原 tick，否則會以較早的截至時刻覆蓋最新一次 materialization，讓下一次預報檢視匯出退回舊的統計截至時刻。

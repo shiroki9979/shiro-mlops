@@ -1,7 +1,7 @@
 # 資料模型與契約 (Data Contracts)
 
 > - Created: 2026-11-20
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 
 ---
 
@@ -172,13 +172,13 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
      - 兩表皆永久保留歷史，不設定資料保留政策。
   9. `issued_forecast`（已發布預報 header，[ADR-0013](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md) §2.2）：
      - 每個 ML 任務在每個發布時刻一列，由該任務的 `{task_id}__issued_forecast_job`（[Dagster 排程](dagster-schedules.md)）寫入；隨需 `/tasks/{task_id}/predict` 不寫入。一般資料表，非 hypertable。目前仍只有動態視界預報加入發布。
-     - `task_id` (VARCHAR(128), NOT NULL)：所屬 ML 任務的識別。遷移 `0016_add_issued_forecast_task_id` 把既有列回填為 `dynamic_horizon_forecast`。
+     - `task_id` (VARCHAR(128), NOT NULL)：所屬 ML 任務的識別。遷移 `0016_add_issued_forecast_task_id` 把既有列回填為 `dynamic_horizon_forecast`。這筆遷移之前做好的凍結資料沒有這一欄，其中的已發布預報不能經 `IssuedForecastRepository` 讀取；兩種形狀的分辨方式見 [lab 契約 §1](lab.md#1-凍結資料srcshiro_mlopsfreezepy)。
      - `issued_at` (TIMESTAMPTZ, NOT NULL)：發布時刻，即排程 tick 時刻與預報的 `as_of`，不取整點（例如 `10:15`）。
      - `load_anchor` (TIMESTAMPTZ, NOT NULL)：負載起點，即遞迴預報起算的最新實際負載小時。
      - `status` (VARCHAR(16), NOT NULL)：預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）`normal`／`degraded`，由預報當時各天氣數值的來源推導（§3.3）。資料庫不設 CHECK 約束；`IssuedForecast` 建構時以 `ForecastMode` 驗證，寫入與讀出遇到其他值皆拒絕（`ValueError`）。
      - `model_sha256` (VARCHAR(64), NOT NULL)：模型版本識別，發布時實際載入的模型目錄雜湊，也就是當時最新一筆生效紀錄（§3.6）的 `model_sha256`（完整 64 字元小寫十六進位，定義見 [ML 任務設定 §4](ml-tasks.md#4-模型存放ml_tasksmodel_storepy)），不依賴 MLflow。
      - `mlflow_model_version` (VARCHAR(64))：MLflow 版本附註，可為 `NULL`；只作參考，模型版本以 `model_sha256` 為準。發布時從 Dagster instance 讀該任務 `{task_id}__model` 最新一次 materialization 的 metadata（[Dagster 排程](dagster-schedules.md)）：只有其 `model_sha256` 等於本次實際載入模型的雜湊時，才填入其 `mlflow_model_version`；雜湊不符（例如訓練恰在載入模型後完成）、缺少 metadata 或 MLflow 版本為空時為 `NULL`（寧缺勿錯）。不另呼叫 MLflow，附註的有無不影響是否發布。
-     - `import_state` (TEXT)：發布當時的匯入狀態，JSON 物件，有兩個欄位。`outcome` 是這次發布自己的匯入怎麼結束（§3.12 的匯入結局）；`sources` 以六個來源識別碼（§7.1）為鍵，各對應當下持久化的 `state`（§3.12；還沒有匯入紀錄時為 `never_imported`）與 `watermark`（匯入水位，帶 `+08:00` 的 ISO 字串，沒有物件時為 `null`）。`outcome` 不是 `completed` 時，這次匯入沒有判定完每個來源，`sources` 可能是先前的匯入留下的，其中的 `verified` 不代表發布當時的資料經過驗證。它事後重建不出來，所以與預報在同一個交易寫入，之後不更新。未啟用匯入時寫入的列，以及遷移 `0015_add_issued_forecast_import_state` 之前的列為 `NULL`。`IssuedForecast.import_state` 讀回為 `ImportAtIssue`；讀取遷移前做好的凍結資料時（沒有這個欄位）為 `None`。預報檢視的公開 JSON 與營運資料檢視器不含它。
+     - `import_state` (TEXT)：發布當時的匯入狀態，JSON 物件，有兩個欄位。`outcome` 是這次發布自己的匯入怎麼結束（§3.12 的匯入結局）；`sources` 以六個來源識別碼（§7.1）為鍵，各對應當下持久化的 `state`（§3.12；還沒有匯入紀錄時為 `never_imported`）與 `watermark`（匯入水位，帶 `+08:00` 的 ISO 字串，沒有物件時為 `null`）。`outcome` 不是 `completed` 時，這次匯入沒有判定完每個來源，`sources` 可能是先前的匯入留下的，其中的 `verified` 不代表發布當時的資料經過驗證。它事後重建不出來，所以與預報在同一個交易寫入，之後不更新。未啟用匯入時寫入的列，以及遷移 `0015_add_issued_forecast_import_state` 之前的列為 `NULL`。`IssuedForecast.import_state` 讀回為 `ImportAtIssue`，`NULL` 讀回為 `None`。預報檢視的公開 JSON 與營運資料檢視器不含它。
      - **Constraint**: `PRIMARY KEY (task_id, issued_at)`；只新增、沒有更新路徑。同一 ML 任務在同一發布時刻已存在時以 `ON CONFLICT (task_id, issued_at) DO NOTHING` 略過，header 與步數皆不改動。兩個 ML 任務可以在同一個發布時刻各有一份。
      - 永久保留，不設定資料保留政策。
   10. `issued_forecast_step`（已發布預報步數）：
@@ -481,7 +481,7 @@ API 每一次嘗試載入生效紀錄指到的模型寫一列，不論成功或�
 
 ### 5.1 預報實績 `forecast_track_record`
 
-每個 `[downstream] issued_forecast = true` 的 ML 任務有自己的資產 `{task_id}__forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)、[ADR-0022 §2.2](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)）。配對只取同一個 ML 任務的已發布預報，並以該任務的預測對象讀取逐時實際負載。資產回傳 `data/forecast_track_record.py` 的具名狀態：累積天數未滿 7 為 `InsufficientTrackRecord`（累積不足，`metrics` 為 `null`），滿 7 為帶誤差指標的 `ForecastTrackRecord`。滿 7 天卻無指標、未滿 7 天卻有指標，這兩種組合都建構不出來。`io_manager` 以 `SHIRO-JSON-V1` 保存為 JSON 物件；讀回由同一 module 的 `track_record_from_artifact` 負責。`uncompiled_track_record` 仍表示從未彙整時的空狀態（累積不足、0 天）。下游的 `forecast_view_export` 以 input 讀取指名預報檢視的 ML 任務那一份並投影為公開的預報實績 JSON（第 6 節）；該資產尚未 materialize 時，匯出改從資料庫彙整同一份紀錄。累積天數未滿 7 時：
+每個 `[downstream] issued_forecast = true` 的 ML 任務有自己的資產 `{task_id}__forecast_track_record`（[Dagster 排程](dagster-schedules.md)第 7 項，[ADR-0013 §2.3](../adr/0013-present-forecast-track-record-from-scheduled-issued-forecasts.md#23-預報檢視的最低呈現內容)、[ADR-0022 §2.2](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)）。配對只取同一個 ML 任務的已發布預報，並以該任務的預測對象讀取逐時實際負載。彙整結果是 `src/shiro_mlops/data/forecast_track_record.py` 的具名狀態：累積天數未滿 7 為 `InsufficientTrackRecord`（累積不足，`metrics` 為 `null`），滿 7 為帶誤差指標的 `ForecastTrackRecord`。滿 7 天卻無指標、未滿 7 天卻有指標，這兩種組合都建構不出來。還沒有已發布預報時照常彙整，結果是累積不足、0 天。JSON 物件與具名狀態的轉換都由這個 module 負責：資產輸出 `track_record_to_artifact` 的結果，由 `io_manager` 以 `SHIRO-JSON-V1` 保存；讀回用 `track_record_from_artifact`。下游的 `forecast_view_export` 以 input 讀取指名預報檢視的 ML 任務那一份並投影為公開的預報實績 JSON（第 6 節）；該資產尚未 materialize 時，匯出改從資料庫彙整同一份紀錄。累積天數未滿 7 時：
 
 ```json
 {"cutoff": "2026-11-20T10:00:00", "accumulated_days": 3, "metrics": null}
