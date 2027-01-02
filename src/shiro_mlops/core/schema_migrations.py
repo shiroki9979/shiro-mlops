@@ -420,7 +420,7 @@ def _create_model_handoff(connection: Connection) -> None:
     _reject_row_changes(connection, "model_handoff")
 
 
-_ROW_FETCH_TIME_COLUMNS = {
+ROW_FETCH_TIME_COLUMNS = {
     "raw_cwa_station_observation": (
         "fetched_at",
         "temperature_c_fetched_at",
@@ -443,12 +443,12 @@ def _add_row_fetch_times(connection: Connection) -> None:
     hypertables' chunks are not rewritten.
     """
     _, time_type = _record_columns(connection)
-    for table, columns in _ROW_FETCH_TIME_COLUMNS.items():
+    for table, columns in ROW_FETCH_TIME_COLUMNS.items():
         for column in columns:
             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {time_type}"))
 
 
-_WHOLE_RESPONSE_TABLES = (
+WHOLE_RESPONSE_TABLES = (
     "raw_cwa_observation_batch",
     "raw_cwa_forecast_release",
     "raw_taipower_supply_demand_snapshot",
@@ -463,7 +463,7 @@ def _allow_null_whole_responses(connection: Connection) -> None:
     host's own ingestion writes keep theirs. SQLite cannot drop a column constraint, so there
     each table is rebuilt with its rows.
     """
-    for table in _WHOLE_RESPONSE_TABLES:
+    for table in WHOLE_RESPONSE_TABLES:
         if connection.dialect.name == "sqlite":
             _rebuild_with_nullable_raw_payload(connection, table)
         else:

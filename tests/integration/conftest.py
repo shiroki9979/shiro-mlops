@@ -47,6 +47,19 @@ def isolated_schema_engine(data_explorer_timescaledb_engine: Engine) -> Iterator
 @pytest.fixture
 def import_timescaledb_engine() -> Iterator[Engine]:
     """A migrated schema of its own for tests that empty the ingestion tables."""
+    with _migrated_schema() as engine:
+        yield engine
+
+
+@pytest.fixture
+def second_import_timescaledb_engine() -> Iterator[Engine]:
+    """Another migrated schema, for tests that compare two databases."""
+    with _migrated_schema() as engine:
+        yield engine
+
+
+@contextmanager
+def _migrated_schema() -> Iterator[Engine]:
     uri = os.getenv("TIMESCALE_INTEGRATION_URI")
     if uri is None:
         pytest.skip("Set TIMESCALE_INTEGRATION_URI to run TimescaleDB integration tests.")
