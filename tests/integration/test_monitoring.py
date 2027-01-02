@@ -17,6 +17,9 @@ import pandas as pd
 import pytest
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.contracts.output_contracts import HealthStatus
+from shiro_mlops.contracts.task_type import PredictionData
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
@@ -24,17 +27,16 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoad, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityCheck, ServabilityReportStore
-from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import LoadedModel, ModelNotStoredError
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import LoadedModel, ModelNotStoredError
+from shiro_mlops.ml_tasks.model_versions import (
     LoadedServingModel,
     ModelNotServableError,
     ModelVersions,
 )
-from shiro_mlops.tasks.monitoring import (
+from shiro_mlops.ml_tasks.monitoring import (
     API_LOAD_TIMEOUT,
     EvaluationTarget,
     MonitoringReport,
@@ -42,13 +44,11 @@ from shiro_mlops.tasks.monitoring import (
     WarningSource,
     monitor_serving,
 )
-from shiro_mlops.tasks.output_contracts import HealthStatus
-from shiro_mlops.tasks.reconciler import Reconciliation
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.servability import ServabilityRule
-from shiro_mlops.tasks.serving_state import ServingState
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
-from shiro_mlops.tasks.types.base import PredictionData
+from shiro_mlops.ml_tasks.reconciler import Reconciliation
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.servability import ServabilityRule
+from shiro_mlops.ml_tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 from tests.helpers import (
     canonical_observation_batch,
     gate_verdict,
@@ -628,6 +628,7 @@ def test_the_track_record_scores_only_forecasts_issued_by_the_serving_model(
     ):
         targets = [issued_at.replace(minute=0) + timedelta(hours=h) for h in (1, 2, 3)]
         test_repo.issued_forecast_store.insert(
+            DYNAMIC_HORIZON_FORECAST,
             IssuedForecast(
                 issued_at=issued_at,
                 load_anchor=issued_at.replace(minute=0) - timedelta(hours=1),
@@ -638,7 +639,7 @@ def test_the_track_record_scores_only_forecasts_issued_by_the_serving_model(
                     IssuedForecastStep(hour, float(series[pd.Timestamp(hour)]) * factor)
                     for hour in targets
                 ),
-            )
+            ),
         )
 
     report = _monitor(runtime, records, models)

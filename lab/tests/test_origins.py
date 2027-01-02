@@ -7,7 +7,7 @@ import pytest
 from lab.origins import main as origins_main
 from lab.tests.sources import build_source, fast_backtest_task
 from shiro_mlops.freeze import freeze_data
-from shiro_mlops.tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.definition import TaskDefinition
 from sqlalchemy import create_engine
 
 

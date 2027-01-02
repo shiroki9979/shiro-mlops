@@ -18,6 +18,7 @@ from shiro_mlops.data.issued_forecast import (
 )
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 
 _BEFORE = tuple(
     migration for migration in MIGRATIONS if migration.id < "0015_add_issued_forecast_import_state"
@@ -65,11 +66,15 @@ def earlier_issues_have_no_import_state_and_new_ones_read_back_as_written(engine
     ensure_timescale_hypertables(engine)
 
     store = IssuedForecastRepository(engine, auto_init=False)
-    earlier = store.fetch(EARLIER)
+    earlier = store.fetch(DYNAMIC_HORIZON_FORECAST, EARLIER)
     assert earlier is not None and earlier.import_state is None
-    assert store.insert(FORECAST) is True
-    assert store.insert(replace(FORECAST, import_state=None)) is False
-    assert store.fetch(FORECAST.issued_at) == store.fetch_latest() == FORECAST
+    assert store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST) is True
+    assert store.insert(DYNAMIC_HORIZON_FORECAST, replace(FORECAST, import_state=None)) is False
+    assert (
+        store.fetch(DYNAMIC_HORIZON_FORECAST, FORECAST.issued_at)
+        == store.fetch_latest(DYNAMIC_HORIZON_FORECAST)
+        == FORECAST
+    )
     with engine.connect() as connection:
         stored = connection.execute(
             text("SELECT import_state FROM issued_forecast WHERE import_state IS NOT NULL")

@@ -18,7 +18,14 @@ const healthPayload = (model_loaded: boolean) => ({
   status: 'ok',
   version: '0.1.0',
   environment: 'local',
-  model_loaded,
+  tasks: {
+    dynamic_horizon_forecast: {
+      task_type: 'recursive_regression',
+      model_loaded,
+      model_sha256: model_loaded ? 'a'.repeat(64) : null,
+      reason: model_loaded ? null : 'Model is not loaded or trained yet.',
+    },
+  },
   data_explorer_enabled: true,
 })
 

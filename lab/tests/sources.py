@@ -17,9 +17,9 @@ from shiro_mlops.core.database import ensure_timescale_hypertables
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import TaskRuntime
 from sqlalchemy import create_engine
 from tests.helpers import (
     canonical_observation_batch,

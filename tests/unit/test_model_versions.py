@@ -27,11 +27,11 @@ from shiro_mlops.data.gate_verdict_store import (
     GateVerdictStore,
     RecordedGateVerdict,
 )
-from shiro_mlops.tasks.model_store import model_directory
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.platform_model import PlatformModel
-from shiro_mlops.tasks.serving_state import ServingState, ServingStateError
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.ml_tasks.model_store import model_directory
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.platform_model import PlatformModel
+from shiro_mlops.ml_tasks.serving_state import ServingState, ServingStateError
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 from tests.helpers import (
     activation,
     gate_verdict,

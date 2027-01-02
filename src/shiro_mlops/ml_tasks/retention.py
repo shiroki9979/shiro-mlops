@@ -1,7 +1,7 @@
 """Retention of platform models (ADR-0020 §2.6): which stored ones are removed.
 
 A stored platform model is removed when it is none of the task's serving model (newest
-activation), platform model (``shiro_mlops.tasks.platform_model``) or pinned model
+activation), platform model (``shiro_mlops.ml_tasks.platform_model``) or pinned model
 (``serving/<task_id>.toml``), and either
 
 - it served, and stopped serving ``PLATFORM_MODEL_RETENTION`` (30 days) ago or longer,
@@ -13,7 +13,7 @@ A platform model that never served goes as soon as a gate winner replaces it
 (``ModelVersions.remove_replaced_platform_model``, called by platform training); the
 daily cleanup (``ModelVersions.clean_platform_models``) removes the rest and any the
 training run left behind. This module only decides, from one snapshot of the task's
-model versions and its desired state; ``shiro_mlops.tasks.model_versions.ModelVersions``
+model versions and its desired state; ``shiro_mlops.ml_tasks.model_versions.ModelVersions``
 is the entry and removes the directories.
 
 Only directories are removed; activations, gate verdicts and servability reports stay.
@@ -27,8 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
-from shiro_mlops.tasks.serving_state import ServingState
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.ml_tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 
 # SYNC(docs/reference/ml-tasks.md): 保留天數寫在 ml-tasks.md 的平台模型保留一節
 PLATFORM_MODEL_RETENTION = timedelta(days=30)

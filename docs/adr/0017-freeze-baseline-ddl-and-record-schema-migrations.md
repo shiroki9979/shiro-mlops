@@ -1,7 +1,7 @@
 # ADR-0017：凍結基線 DDL，schema 遷移依序套用並留下紀錄
 
 > - Created: 2026-11-23
-> - Last Updated: 2026-12-01
+> - Last Updated: 2027-01-02
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0006](0006-timescaledb-local-storage-layer.md)、[ADR-0007](0007-isolate-cwa-access-behind-scheduled-ingestion.md)、[ADR-0008](0008-derive-hourly-actual-load-from-regional-snapshots.md)、[ADR-0009](0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[資料模型與契約](../reference/data-contracts.md)
@@ -45,7 +45,7 @@ DDL 凍結為**基線**，之後對既有表的變更一律寫成**遷移**；�
 ### 2.3 行為保證
 
 - **兩態**：每筆遷移與它的紀錄列在同一個交易。失敗時兩者一起回滾、例外往外拋，下次執行重試。紀錄表不存「失敗」或「進行中」。
-- **原子性只對 TimescaleDB 保證**：SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。SQLite 只用於測試。
+- **原子性對 TimescaleDB 與 SQLite 都保證**：DDL 也隨交易回滾。SQLite 的 driver 不會在 DDL 之前開啟交易，所以每筆遷移先明確執行 `BEGIN`。SQLite 用於測試與凍結資料。
 - **同時執行**：TimescaleDB 上，基線與遷移共用同一把 advisory lock。基線的交易先取鎖再執行，同時啟動的 process 依序建立基線新增的表。有未記錄的遷移時，在該遷移的交易內取鎖，取得後重查紀錄表再決定是否執行。全部已記錄時，遷移只做一次查詢、不另外取鎖；基線不取任何表的鎖。SQLite 不加鎖。
 - **不支援降版**：紀錄表出現程式不認得的 `id` 時拋出 `UnknownSchemaMigrationError`，API 啟動失敗，Dagster run 失敗。資料庫無法連線時 API 只記錄錯誤並照常啟動，這裡不能比照：資料庫連得上、資料也在，`/ready` 會回報就緒。
 

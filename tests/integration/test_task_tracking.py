@@ -7,10 +7,10 @@ import pytest
 from mlflow import MlflowClient
 
 from shiro_mlops.core.config import settings
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import model_directory, model_directory_sha256
 from shiro_mlops.pipelines.tracking import MODEL_ARTIFACT_PATH, log_training_run
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import model_directory, model_directory_sha256
 from tests.helpers import store_golden_artifact
 
 OTHER_TASK = "evening_peak_forecast"

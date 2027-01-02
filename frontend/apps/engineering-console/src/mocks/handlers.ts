@@ -36,8 +36,12 @@ export function generateMockPredictions(horizon = 24) {
 
   return {
     status: 'success',
-    horizon_hours: horizon,
+    task_id: 'dynamic_horizon_forecast',
+    task_type: 'recursive_regression',
+    output_contract: 'load_curve',
     subject: 'nationwide',
+    mode: 'normal',
+    model_sha256: 'a'.repeat(64),
     predictions,
   }
 }
@@ -161,12 +165,19 @@ export const handlers = [
       status: 'ok',
       version: '0.1.0',
       environment: 'local',
-      model_loaded: true,
+      tasks: {
+        dynamic_horizon_forecast: {
+          task_type: 'recursive_regression',
+          model_loaded: true,
+          model_sha256: 'a'.repeat(64),
+          reason: null,
+        },
+      },
       data_explorer_enabled: true,
     })
   }),
 
-  http.post('*/predict', async ({ request }) => {
+  http.post('*/tasks/dynamic_horizon_forecast/predict', async ({ request }) => {
     const body = (await request.json()) as {
       horizon_hours?: number
     }

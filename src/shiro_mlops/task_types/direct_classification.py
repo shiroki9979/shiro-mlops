@@ -23,26 +23,10 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sklearn.metrics import f1_score, precision_score, recall_score
 
-from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
-from shiro_mlops.features.transformers import (
-    CALENDAR_COLUMNS,
-    DAY_OFF_COL,
-    create_calendar_features,
-)
-from shiro_mlops.features.vocabulary import (
-    ANCHOR_HIGH_LOAD_THRESHOLD,
-    ANCHOR_LOAD,
-    ANCHOR_LOAD_LAG,
-    ANCHOR_LOAD_ROLLING,
-    CALENDAR,
-    DAY_OFF,
-    LEAD_HOURS,
-    WEATHER,
-)
-from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
-from shiro_mlops.tasks.input_catalog import TAIWAN_HOLIDAYS
-from shiro_mlops.tasks.output_contracts import HIGH_LOAD_ALERT, LEAD_HOURS_COL
-from shiro_mlops.tasks.types.base import (
+from shiro_mlops.contracts.declaration import Declaration, DeclaredFeature, ModelRecipe
+from shiro_mlops.contracts.input_catalog import TAIWAN_HOLIDAYS
+from shiro_mlops.contracts.output_contracts import HIGH_LOAD_ALERT, LEAD_HOURS_COL
+from shiro_mlops.contracts.task_type import (
     HistoryCoverage,
     InputRequirements,
     PredictionData,
@@ -53,7 +37,23 @@ from shiro_mlops.tasks.types.base import (
     require_declared_weather,
     split_at_validation,
 )
-from shiro_mlops.tasks.types.lightgbm_common import (
+from shiro_mlops.contracts.vocabulary import (
+    ANCHOR_HIGH_LOAD_THRESHOLD,
+    ANCHOR_LOAD,
+    ANCHOR_LOAD_LAG,
+    ANCHOR_LOAD_ROLLING,
+    CALENDAR,
+    DAY_OFF,
+    LEAD_HOURS,
+    WEATHER,
+)
+from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
+from shiro_mlops.features.transformers import (
+    CALENDAR_COLUMNS,
+    DAY_OFF_COL,
+    create_calendar_features,
+)
+from shiro_mlops.task_types.lightgbm_common import (
     LIGHTGBM_BASE_PARAMS,
     MODEL_FILE,
     LightGBMParams,

@@ -9,6 +9,7 @@ import pytest
 from dagster import Definitions, RetryPolicy, define_asset_job
 from fastapi.testclient import TestClient
 
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.data.cwa_client import (
     CWAClient,
     CWAForecastRelease,
@@ -17,6 +18,7 @@ from shiro_mlops.data.cwa_client import (
     CWATownshipForecast,
 )
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
     raw_cwa_station_observation,
@@ -29,8 +31,6 @@ from shiro_mlops.pipelines.schedules import (
 )
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.served_tasks import Loaded, ServedTasks
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.types.base import TaskModel
 from tests.helpers import (
     FixtureCWASource,
     insert_legacy_load_row,
@@ -49,7 +49,7 @@ TAIPEI_STATION_ID = "466920"
 TAIPEI_GEOCODE = "63000000"
 HORIZON_HOURS = 3
 PREVIOUS_DAY_TEMPERATURES = (27.0, 26.5, 26.0)
-# 8/14–8/20 七個不同日期、全日 24 小時的觀測，恰好滿足歷史同期平均的最低日期數且涵蓋 /ready 的 168 小時。
+# 8/14–8/20 七個不同日期、全日 24 小時的觀測，恰好滿足歷史同期平均的最低日期數且涵蓋任務就緒檢查的 168 小時。
 CLIMATOLOGY_TEMPERATURE = 25.0
 CLIMATOLOGY_HUMIDITY_BY_DAY = {14: 60.0, 15: 62.0, 16: 64.0, 17: 66.0, 18: 68.0, 19: 70.0, 20: 72.0}
 EXPECTED_CLIMATOLOGY_HUMIDITY = 66.0
@@ -154,11 +154,12 @@ class _ServingApi:
 
     def predict(self, horizon_hours: int = HORIZON_HOURS) -> httpx.Response:
         return self._client().post(
-            "/predict", json={"horizon_hours": horizon_hours, "location": "Taipei"}
+            f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict",
+            json={"horizon_hours": horizon_hours},
         )
 
     def ready(self) -> httpx.Response:
-        return self._client().get("/ready")
+        return self._client().get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
 
     def _client(self) -> TestClient:
         """Built per request, so task definitions overridden in a test take effect."""

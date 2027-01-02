@@ -3,7 +3,7 @@
 A package submitted with ``python -m shiro_mlops.handoff submit`` is first parsed in a run
 the ``handoff_evaluation`` sensor launches, never in the API (ADR-0020 §2.3, §2.7 and the
 2026-11-30 notes). The run checks and gates it through ``CandidateEvaluator``
-(``shiro_mlops.tasks.candidate_evaluation``). ``HandoffEvaluator.due`` decides what the
+(``shiro_mlops.ml_tasks.candidate_evaluation``). ``HandoffEvaluator.due`` decides what the
 sensor picks up:
 
 - ``submitted``: a submission newer than the package's latest servability check. The
@@ -42,14 +42,14 @@ from shiro_mlops.data.servability_report_store import (
     RecordedServabilityCheck,
     ServabilityReportStore,
 )
-from shiro_mlops.tasks.candidate_evaluation import CandidateEvaluator
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import GateOutcome
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.reconciler import ReconcileRejection
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.servability import ServabilityReport
-from shiro_mlops.tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.candidate_evaluation import CandidateEvaluator
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.gate import GateOutcome
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.reconciler import ReconcileRejection
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.servability import ServabilityReport
+from shiro_mlops.ml_tasks.serving_state import ServingState
 
 
 class EvaluationReason(StrEnum):

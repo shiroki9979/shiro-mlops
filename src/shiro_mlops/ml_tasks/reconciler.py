@@ -1,15 +1,15 @@
 """The reconciler (核對): which model each ML task should serve, written as an activation once verified.
 
 It compares a task's desired state (``serving/<task_id>.toml``, see
-``shiro_mlops.tasks.serving_state``) with the platform records and the stored artifacts
+``shiro_mlops.ml_tasks.serving_state``) with the platform records and the stored artifacts
 (ADR-0020 §2.4):
 
-- Nothing pinned: the platform model serves (``shiro_mlops.tasks.platform_model``). It
+- Nothing pinned: the platform model serves (``shiro_mlops.ml_tasks.platform_model``). It
   passed the gate when it became the platform model, so no gate is applied again;
   unpinning writes its activation with the basis that made it the platform model.
 - A pinned hand-off package that has not served: it must be stored under
   ``DATA_DIR/handoffs`` and hash to its name, hold a ``passed`` verdict that still holds
-  against the serving model (``tasks.gate.verdict_holds``), and pass the servability
+  against the serving model (``ml_tasks.gate.verdict_holds``), and pass the servability
   check. A pass reached against another opponent or scorer version is stale: the pin
   waits for the re-evaluation (the ``handoff_evaluation`` sensor) and the next reconciliation decides
   by the new verdict.
@@ -17,7 +17,7 @@ It compares a task's desired state (``serving/<task_id>.toml``, see
   whichever provenance its newest activation had, exempt from the gate but checked for
   servability again, and written with basis ``rollback`` referring to that activation.
   A rollback of a platform model makes it the platform model again
-  (``shiro_mlops.tasks.platform_model``). A platform model that never served cannot be
+  (``shiro_mlops.ml_tasks.platform_model``). A platform model that never served cannot be
   pinned: it is looked for among the hand-off packages and is not stored there.
 - A task without ``[training]`` has no platform model, so it must pin one; nothing
   pinned is rejected as ``reconcile-pin-required``.
@@ -27,7 +27,7 @@ Every activation it writes carries the commit of the newest worktree update reco
 state writes nothing: the serving model keeps serving and the rejection's code says
 why (``ReconcileRejection``).
 
-``shiro_mlops.tasks.model_versions.ModelVersions`` is the entry: its ``plan`` and
+``shiro_mlops.ml_tasks.model_versions.ModelVersions`` is the entry: its ``plan`` and
 ``reconcile`` read the desired state and one snapshot of the task's model versions,
 ``Reconciler`` decides from those, and ``reconcile`` writes the activation decided. No
 other module constructs a ``Reconciler``, which writes nothing.
@@ -40,15 +40,15 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from shiro_mlops.contracts.output_contracts import get_output_contract
 from shiro_mlops.data.activation_store import ActivationBasis, Provenance, RecordedActivation
 from shiro_mlops.data.gate_verdict_store import RecordedGateVerdict, Verdict
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import standing_verdict
-from shiro_mlops.tasks.model_store import model_directory_sha256
-from shiro_mlops.tasks.output_contracts import get_output_contract
-from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.serving_state import ServingState, pinned_only_problem
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.gate import standing_verdict
+from shiro_mlops.ml_tasks.model_store import model_directory_sha256
+from shiro_mlops.ml_tasks.servability import check_servability
+from shiro_mlops.ml_tasks.serving_state import ServingState, pinned_only_problem
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 
 
 class ReconcileRejection(StrEnum):

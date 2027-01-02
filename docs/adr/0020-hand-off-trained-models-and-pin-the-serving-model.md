@@ -1,7 +1,7 @@
 # ADR-0020：研究者交出訓練好的模型，平台檢查並比較後，由人以 PR 指定哪一份上線
 
 > - Created: 2026-11-28
-> - Last Updated: 2026-12-30
+> - Last Updated: 2027-01-01
 > - Author: Bo-Xue Huang
 > - Status: Accepted
 > - Related: [ADR-0009](0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)、[ADR-0013](0013-present-forecast-track-record-from-scheduled-issued-forecasts.md)、[ADR-0015](0015-publish-forecast-view-as-static-precomputed-output.md)、[ADR-0016](0016-make-repository-public.md)、[ADR-0017](0017-freeze-baseline-ddl-and-record-schema-migrations.md)、[ADR-0018](0018-access-research-data-through-data-freezes-and-knowledge-time.md)、[ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md)、[研究空間契約](../reference/lab.md)、[GLOSSARY.md](../../GLOSSARY.md)
@@ -27,7 +27,7 @@ M11 要讓**研究者**交出**模型交付包**，由平台把關後上線（�
 
 ## 2. Decision
 
-研究者交付已訓練的成品；平台以可服務檢查與**評估閘門**把關；人以 PR 修改期望狀態來**釘選**；平台核對後才生效。本節只記決策；檔案 schema、規則代碼與指令見 [ML 任務設定 §8–§10](../reference/ml-tasks.md#8-評估閘門tasksgatepy)，資料表見[資料契約 §3.5–§3.10](../reference/data-contracts.md#35-工作樹更新紀錄-worktree_update)。
+研究者交付已訓練的成品；平台以可服務檢查與**評估閘門**把關；人以 PR 修改期望狀態來**釘選**；平台核對後才生效。本節只記決策；檔案 schema、規則代碼與指令見 [ML 任務設定 §8–§10](../reference/ml-tasks.md#8-評估閘門ml_tasksgatepy)，資料表見[資料契約 §3.5–§3.10](../reference/data-contracts.md#35-工作樹更新紀錄-worktree_update)。
 
 ### 2.1 交付的是成品，不是配方
 

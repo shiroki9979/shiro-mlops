@@ -108,7 +108,7 @@ M11 要讓**研究者**以 point-in-time 方式（以知悉時間判定）唯讀
 
 - 決策經 2026-11-25 的設計討論定案（[GitHub #276](https://github.com/shiroki9979/shiro-mlops/issues/276)，地圖 [#270](https://github.com/shiroki9979/shiro-mlops/issues/270)），事實來源為 [#273](https://github.com/shiroki9979/shiro-mlops/issues/273) 的盤點。
 - 部分取代 [ADR-0011](0011-co-locate-lab-workspace-with-unidirectional-dependency.md)：「訓練表層級的不可變快照」與候選方案 B、C 的取捨由本 ADR 取代；`lab` → `shiro_mlops` 的單向相依、`uv` workspace 與搜尋／評估起點分離照舊有效。
-- 2026-11-28：M11 規格定稿，狀態由 `Proposed` 改為 `Accepted`。§3 延後的「凍結資料隨模型交付包搬運」與交付包的可服務檢查，由 [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) 決定保留規則，搬運方式見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
+- 2026-11-28：M11 規格定稿，狀態由 `Proposed` 改為 `Accepted`。§3 延後的「凍結資料隨模型交付包搬運」與交付包的可服務檢查，由 [ADR-0019](0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020](0020-hand-off-trained-models-and-pin-the-serving-model.md) 決定保留規則，搬運方式見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpyml_taskshandoff_evaluationpy)。
 - 2026-11-30：§4 增加一項單元測試：runner 以知悉時間查詢的每一張表，覆寫既有的列之後 `created_at` 不變。§3 增加一項風險：測站觀測以後到的非空值覆寫先前的空值時 `created_at` 不變，以過去時點為起點的回測會讀到當時還沒有的觀測值，結果偏樂觀。各表沒有記錄覆寫時間，過去的覆寫幅度無法量化；改由擷取端往後記錄每次覆寫的列數，累積後再評估。正文不動。
 - 2026-12-02：M11 落地後只更新指標，決策不變：§2 的負載查詢改寫成現行的方法名（`HourlyActualLoadStore.latest_observation`、`HourlyActualLoadStore.series`）；2026-11-28 條目指向的研究空間契約 §6 草案已全部落地並刪除，連結改指 ML 任務設定 §10。
 - 2026-12-30：配合 [ADR-0021](0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md)，§2.1 加入知悉時間的取法，取捨一改寫負載的部分，§3 增加三項已知偏差，§4 增加一項測試。新規則隨抓取搬上雲端實作；完成前，`created_at` 仍是首次寫入時間，2026-11-30 註記的「覆寫之後 `created_at` 不變」測試照舊有效，完成後由 §4 的新測試取代。已做好的凍結資料不重做，既有研究報告的依據不受影響。

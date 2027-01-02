@@ -1,7 +1,7 @@
 # 如何從 S3 備份還原地端自產的資料
 
 > - Created: 2026-12-31
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 負責地端主機的平台維護者可依本指南，在資料庫或 `data/` 損毀、主機更換，或要演練還原時，把 S3 上的一份備份還原到新的空資料庫，檢查通過後才切換過去。備份的內容與物件配置見[資料契約 §8](../reference/data-contracts.md#8-地端自產資料的備份)，排程與手動備份見 [Dagster 排程](../reference/dagster-schedules.md)第 14 項，決策與理由見 [ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)。
 
@@ -177,7 +177,7 @@ docker compose --env-file .env -f docker/docker-compose.yml run --rm --no-deps \
    make compose-up
    ```
 
-3. Dagster 的執行紀錄遺失時，依[冷啟動指南 §2](recover-training-after-load-cold-start.md#2-開啟累積與下游排程)重新開啟排程；已有現役模型時一併開啟 `issued_forecast_schedule`。
+3. Dagster 的執行紀錄遺失時，依[冷啟動指南 §2](recover-training-after-load-cold-start.md#2-開啟累積與下游排程)重新開啟排程；已有現役模型時一併開啟 `dynamic_horizon_forecast__issued_forecast_schedule`。
 
 4. 停機超過 `HOURLY_LOAD_CATCHUP_MAX_HOURS`（預設 168 小時）時，依[補算缺口的步驟](migrate-load-subject-to-nationwide.md#6-停機超過補算上限時補算缺口)補算逐時負載。設定了 `RAW_RESPONSES_S3_BUCKET` 的 stack 不需要這一步：匯入從還原的帳本接著做，推算會涵蓋補匯入的小時，不受上限限制。
 

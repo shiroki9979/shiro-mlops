@@ -44,24 +44,28 @@ describe('findBundleViolations', () => {
     })
   }
 
-  it('reports an on-demand inference call apart from console paths', () => {
-    const files = [...CLEAN_FILES, { path: 'assets/chunk-2.js', text: 'fetch(`${base}/predict`,{method:"POST"})' }]
+  for (const [form, text] of [
+    ['a literal path', 'fetch("/tasks/dynamic_horizon_forecast/predict",{method:"POST"})'],
+    ["another task's path", 'fetch("/api/tasks/high_load_alert/predict?h=24")'],
+    ['a template the bundler kept', 'const n="dynamic_horizon_forecast";fetch(`${base}/tasks/${n}/predict`,{method:"POST"})'],
+  ]) {
+    it(`reports an on-demand inference call written as ${form}`, () => {
+      const files = [...CLEAN_FILES, { path: 'assets/chunk-2.js', text }]
 
-    assert.deepEqual(check({ files }), ['assets/chunk-2.js contains on-demand inference paths: /predict'])
-  })
+      assert.deepEqual(check({ files }), ['assets/chunk-2.js contains on-demand inference paths: /predict'])
+    })
+  }
 
-  it('passes a name that merely starts with the inference path, and still reports the path itself', () => {
-    const lookalike = { path: 'assets/chunk-4.js', text: 'const href="/prediction-table"' }
-    const endpoint = { path: 'assets/chunk-5.js', text: 'fetch("/predict?h=24")' }
+  for (const path of ['/prediction-table', '/tasks/x/predictions', '/predict-history']) {
+    it(`passes ${path}, which merely starts like the inference path`, () => {
+      const files = [...CLEAN_FILES, { path: 'assets/chunk-4.js', text: `const href="${path}"` }]
 
-    assert.deepEqual(check({ files: [...CLEAN_FILES, lookalike] }), [])
-    assert.deepEqual(check({ files: [...CLEAN_FILES, lookalike, endpoint] }), [
-      'assets/chunk-5.js contains on-demand inference paths: /predict',
-    ])
-  })
+      assert.deepEqual(check({ files }), [])
+    })
+  }
 
   it('reports console paths and an inference call in one file as two violations', () => {
-    const files = [...CLEAN_FILES, { path: 'assets/chunk-3.js', text: 'const a="/console";fetch("/api/predict")' }]
+    const files = [...CLEAN_FILES, { path: 'assets/chunk-3.js', text: 'const a="/console";fetch("/api/tasks/dynamic_horizon_forecast/predict")' }]
 
     assert.deepEqual(check({ files }), [
       'assets/chunk-3.js contains console paths: /console',

@@ -12,19 +12,15 @@ from sqlalchemy import text
 
 from shiro_mlops.data.issued_forecast import IssuedForecast
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.pipelines.issued_forecast import (
-    ISSUED_FORECAST_ASSET,
-    ISSUED_FORECAST_JOB,
-    issued_forecast,
-    issued_forecast_job,
-    issued_forecast_schedule,
-)
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
+from shiro_mlops.ml_tasks.model_store import SavedModel
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from shiro_mlops.raw_import.lock import Deadline, import_lock
 from shiro_mlops.raw_responses.objects import RawResponseObject
-from shiro_mlops.tasks.model_store import SavedModel
 from tests.helpers import (
     canonical_observation_batch,
     hourly_load_with_weather,
+    issued_forecast_definitions,
     model_host_on,
     runs_start_at,
     scheduler_launch_tags,
@@ -51,6 +47,10 @@ FETCHED = datetime(2026, 11, 20, 2, 10, 5, tzinfo=UTC)
 """10:10:05 in Taiwan, five minutes before the issue."""
 HISTORY_FETCHED = datetime(2026, 11, 20, 10, 9, 5)
 LATEST = datetime(2026, 11, 20, 10, 10, 5)
+NAMES = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+ISSUED_FORECAST_ASSET = NAMES.issued_forecast
+ISSUED_FORECAST_JOB = NAMES.issued_forecast_job
+issued_forecast, issued_forecast_job, issued_forecast_schedule = issued_forecast_definitions()
 
 
 @pytest.fixture
@@ -118,7 +118,7 @@ def _metadata(result: Any) -> dict[str, Any]:
 
 
 def _issued(repo: TimeSeriesRepository) -> IssuedForecast:
-    issued = repo.issued_forecast_store.fetch(ISSUED_AT)
+    issued = repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT)
     assert issued is not None
     return issued
 
@@ -308,4 +308,4 @@ def test_an_issue_that_cannot_forecast_fails_with_the_import_states(
     metadata = {key: value.value for key, value in failure.metadata.items()}
     assert states(metadata)[OBSERVATIONS] == "unreachable"
     assert metadata["raw_import_attempt_count"] == 4
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None

@@ -1,7 +1,7 @@
 # 預報檢視的雲端託管
 
 > - Created: 2026-11-20
-> - Last Updated: 2026-12-31
+> - Last Updated: 2027-01-01
 
 ---
 
@@ -18,7 +18,7 @@
 
 bucket policy 只有一個 statement：授權 CloudFront 服務主體經該 distribution（條件 `AWS:SourceArn`）對 `site/*` 與 `published/*` 執行 `s3:GetObject`，不授權 `s3:ListBucket`。S3 在呼叫者沒有 `s3:ListBucket` 時對不存在的物件回 403 而非 404，前端不依狀態碼區分缺檔原因（§4）。這個 policy 只授權固定的服務主體與 `AWS:SourceArn`，S3 不視為公開 policy，public access block 因此不需放寬。
 
-地端匯出資產 `forecast_view_export`（[Dagster 排程](dagster-schedules.md)第 8 項）讀取下列設定項目。值只放在地端 `.env`，由 Compose 傳入 `dagster-webserver` 容器，不提交到 repo；`.env.example` 只列名稱與區域預設值。
+地端匯出資產 `forecast_view_export`（[Dagster 排程](dagster-schedules.md)第 8 項）讀取 `[downstream] forecast_view = true` 的那一個 ML 任務的最新已發布預報與預報實績，寫出下列兩個固定檔名；公開文件的檔名、欄位與物件鍵不因指名哪個任務而改變。沒有任務指名時匯出不執行。匯出讀取下列設定項目。值只放在地端 `.env`，由 Compose 傳入 `dagster-webserver` 容器，不提交到 repo；`.env.example` 只列名稱與區域預設值。
 
 | 設定 | 用途 | 未設定時 |
 | :--- | :--- | :--- |

@@ -15,7 +15,7 @@ from shiro_mlops.data.activation_store import (
     Provenance,
 )
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
-from shiro_mlops.tasks.platform_model import platform_model
+from shiro_mlops.ml_tasks.platform_model import platform_model
 from tests.helpers import activation, gate_verdict
 
 TASK = "sample_task"

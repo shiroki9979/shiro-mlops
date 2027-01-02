@@ -12,11 +12,11 @@ from collections.abc import Mapping
 
 from dagster import DefaultSensorStatus, SensorEvaluationContext, SkipReason, sensor
 
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome, Reconciliation
 from shiro_mlops.pipelines.task_pipelines import TIME_SERIES_REPO, platform_model_versions
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import deployed_tasks
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, Reconciliation
 
 # SYNC(docs/reference/dagster-schedules.md): 名稱與間隔寫在 dagster-schedules.md 的 reconciler 一節
 RECONCILER_SENSOR = "serving_reconciler"

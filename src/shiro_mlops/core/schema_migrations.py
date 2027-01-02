@@ -7,9 +7,7 @@ path: the baseline runs, then every migration missing from the record is applied
 order.
 
 A migration and its record row share one transaction, so a migration is either
-unapplied or applied; a failure rolls both back and the next run retries. TimescaleDB
-guarantees this for DDL as well. SQLite commits DDL as it runs, so a migration made of
-DDL alone can leave its change behind without a record there.
+unapplied or applied; a failure rolls both back, DDL included, and the next run retries.
 
 On TimescaleDB the baseline and each migration run under one advisory lock
 (``hold_schema_lock``), so processes that start together set up the schema one at a
@@ -498,6 +496,121 @@ def _add_issued_forecast_import_state(connection: Connection) -> None:
     connection.execute(text("ALTER TABLE issued_forecast ADD COLUMN import_state TEXT"))
 
 
+# WHY-NOT(_ISSUED_FORECAST_TASK_BEFORE_PER_TASK): 遷移記錄的是當時唯一會發布的 ML 任務。
+# 日後識別字串若改名，已回填的列仍應保持這次寫入的值。
+_ISSUED_FORECAST_TASK_BEFORE_PER_TASK = "dynamic_horizon_forecast"
+
+
+def _add_issued_forecast_task_id(connection: Connection) -> None:
+    """Record which ML task issued each forecast, and key both tables by that task (ADR-0022 §2.2).
+
+    Every row stored before this migration belongs to the dynamic horizon forecast, the only
+    task that issued. SQLite cannot add a column to a primary key, so there each table is
+    rebuilt with its rows. On TimescaleDB ``issued_forecast_step`` is a hypertable partitioned
+    by ``issued_at``; the new primary key still includes that column.
+    """
+    if connection.dialect.name == "sqlite":
+        _rebuild_issued_forecast_with_task_id(connection)
+        _rebuild_issued_forecast_step_with_task_id(connection)
+        return
+    _add_task_id_and_rekey(
+        connection,
+        "issued_forecast",
+        "issued_forecast_pkey",
+        "task_id, issued_at",
+    )
+    _add_task_id_and_rekey(
+        connection,
+        "issued_forecast_step",
+        "issued_forecast_step_pkey",
+        "task_id, issued_at, target_hour",
+    )
+
+
+def _add_task_id_and_rekey(
+    connection: Connection, table: str, primary_key: str, columns: str
+) -> None:
+    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN task_id VARCHAR(128)"))
+    connection.execute(
+        text(f"UPDATE {table} SET task_id = :task_id"),
+        {"task_id": _ISSUED_FORECAST_TASK_BEFORE_PER_TASK},
+    )
+    connection.execute(text(f"ALTER TABLE {table} ALTER COLUMN task_id SET NOT NULL"))
+    connection.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT {primary_key}"))
+    connection.execute(text(f"ALTER TABLE {table} ADD PRIMARY KEY ({columns})"))
+
+
+def _rebuild_issued_forecast_with_task_id(connection: Connection) -> None:
+    connection.execute(text("ALTER TABLE issued_forecast RENAME TO issued_forecast_before_task_id"))
+    connection.execute(
+        text(
+            """
+            CREATE TABLE issued_forecast (
+                task_id VARCHAR(128) NOT NULL,
+                issued_at TIMESTAMP NOT NULL,
+                load_anchor TIMESTAMP NOT NULL,
+                status VARCHAR(16) NOT NULL,
+                model_sha256 VARCHAR(64) NOT NULL,
+                mlflow_model_version VARCHAR(64),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                import_state TEXT,
+                PRIMARY KEY (task_id, issued_at)
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            INSERT INTO issued_forecast (
+                task_id, issued_at, load_anchor, status, model_sha256,
+                mlflow_model_version, created_at, import_state
+            )
+            SELECT
+                :task_id, issued_at, load_anchor, status, model_sha256,
+                mlflow_model_version, created_at, import_state
+            FROM issued_forecast_before_task_id
+            """
+        ),
+        {"task_id": _ISSUED_FORECAST_TASK_BEFORE_PER_TASK},
+    )
+    connection.execute(text("DROP TABLE issued_forecast_before_task_id"))
+
+
+def _rebuild_issued_forecast_step_with_task_id(connection: Connection) -> None:
+    connection.execute(
+        text("ALTER TABLE issued_forecast_step RENAME TO issued_forecast_step_before_task_id")
+    )
+    connection.execute(
+        text(
+            """
+            CREATE TABLE issued_forecast_step (
+                task_id VARCHAR(128) NOT NULL,
+                issued_at TIMESTAMP NOT NULL,
+                target_hour TIMESTAMP NOT NULL,
+                predicted_load_mw DOUBLE PRECISION NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (task_id, issued_at, target_hour)
+            )
+            """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            INSERT INTO issued_forecast_step (
+                task_id, issued_at, target_hour, predicted_load_mw, created_at
+            )
+            SELECT
+                :task_id, issued_at, target_hour, predicted_load_mw, created_at
+            FROM issued_forecast_step_before_task_id
+            """
+        ),
+        {"task_id": _ISSUED_FORECAST_TASK_BEFORE_PER_TASK},
+    )
+    connection.execute(text("DROP TABLE issued_forecast_step_before_task_id"))
+
+
 def _record_columns(connection: Connection) -> tuple[str, str]:
     """The id column and timestamp type of a platform record table on this dialect."""
     if connection.dialect.name == "sqlite":
@@ -554,6 +667,7 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration("0013_add_row_fetch_times", _add_row_fetch_times),
     SchemaMigration("0014_allow_null_whole_responses", _allow_null_whole_responses),
     SchemaMigration("0015_add_issued_forecast_import_state", _add_issued_forecast_import_state),
+    SchemaMigration("0016_add_issued_forecast_task_id", _add_issued_forecast_task_id),
 )
 
 
@@ -617,6 +731,7 @@ def _apply_unless_recorded(engine: Engine, migration: SchemaMigration) -> None:
     that waited for the lock must see that the holder already applied the migration.
     """
     with engine.begin() as connection:
+        _begin_on_sqlite(connection)
         hold_schema_lock(connection)
         already_recorded = connection.execute(
             text(f"SELECT 1 FROM {SCHEMA_MIGRATION_TABLE} WHERE id = :id"), {"id": migration.id}
@@ -628,3 +743,11 @@ def _apply_unless_recorded(engine: Engine, migration: SchemaMigration) -> None:
             text(f"INSERT INTO {SCHEMA_MIGRATION_TABLE} (id) VALUES (:id)"), {"id": migration.id}
         )
         logger.info("Applied schema migration %s.", migration.id)
+
+
+# WHY-NOT(_begin_on_sqlite): engine.begin() alone opens no transaction on SQLite. The sqlite3 driver
+# begins one only before INSERT, UPDATE or DELETE, so DDL ahead of them would commit on its own and
+# a migration failing midway would leave half-rebuilt tables that make the retry fail.
+def _begin_on_sqlite(connection: Connection) -> None:
+    if connection.dialect.name == "sqlite":
+        connection.execute(text("BEGIN"))

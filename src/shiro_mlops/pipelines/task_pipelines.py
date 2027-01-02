@@ -5,6 +5,10 @@ Each task definition with a ``[training]`` table yields ``{task_id}__features`` 
 job, and their schedules in Asia/Taipei time. A task without ``[training]`` serves
 only pinned models and yields the monitoring asset, job and schedule alone: monitoring
 replays the serving model and reads the platform records, never the training result.
+A task whose ``[downstream] issued_forecast`` is true also yields
+``{task_id}__issued_forecast`` and ``{task_id}__forecast_track_record``, each
+with its own job and schedule; those assets are not downstream of training, so
+a training job never issues or compiles.
 Ingestion assets stay source-centric and shared: a task's jobs never run them, and its
 assets neither call an external data source nor read the Taipower snapshot tables. Where
 this stack imports raw responses, the first of a task's assets to execute in a run first
@@ -52,6 +56,26 @@ from shiro_mlops.data.gate_verdict_store import (
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
 from shiro_mlops.data.worktree_update_store import WorktreeUpdateStore
+from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness
+from shiro_mlops.ml_tasks.artifact import platform_artifact
+from shiro_mlops.ml_tasks.candidate_evaluation import (
+    ReplacedModel,
+    TrainingResultEvaluation,
+    open_candidate_evaluator,
+)
+from shiro_mlops.ml_tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
+from shiro_mlops.ml_tasks.ingested_sources import sources_of_task
+from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
+from shiro_mlops.ml_tasks.monitoring import PlatformRecords, monitor_serving, publish_report
+from shiro_mlops.ml_tasks.runner import (
+    TaskNotReady,
+    TaskRuntime,
+    fit_task,
+    load_training_data,
+    training_data_from_table,
+    training_table,
+)
 from shiro_mlops.pipelines.cold_start import read_training_decision
 from shiro_mlops.pipelines.execution_origin import WithoutTick, run_as_of, tick_run_request
 from shiro_mlops.pipelines.run_start_import import (
@@ -67,26 +91,6 @@ from shiro_mlops.raw_import.status import (
     AttemptOutcome,
     SourceImportRecord,
     read_import_records,
-)
-from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
-from shiro_mlops.tasks.artifact import platform_artifact
-from shiro_mlops.tasks.candidate_evaluation import (
-    ReplacedModel,
-    TrainingResultEvaluation,
-    open_candidate_evaluator,
-)
-from shiro_mlops.tasks.definition import HOURLY_ACTUAL_LOAD_TARGET, TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.ingested_sources import sources_of_task
-from shiro_mlops.tasks.model_versions import ModelVersions, open_model_versions
-from shiro_mlops.tasks.monitoring import PlatformRecords, monitor_serving, publish_report
-from shiro_mlops.tasks.runner import (
-    TaskNotReady,
-    TaskRuntime,
-    fit_task,
-    load_training_data,
-    training_data_from_table,
-    training_table,
 )
 
 TIME_SERIES_REPO = "time_series_repo"
@@ -126,11 +130,14 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
         description=f"Replay the model {task_id} serves and report on it and the platform records",
     )
     if task.training is None:
-        return TaskPipeline(
-            names=names,
-            assets=(_monitoring_asset(names, task),),
-            jobs=(monitoring_job,),
-            schedules=(_monitoring_schedule(names, monitoring_job, task),),
+        return _with_issuing(
+            TaskPipeline(
+                names=names,
+                assets=(_monitoring_asset(names, task),),
+                jobs=(monitoring_job,),
+                schedules=(_monitoring_schedule(names, monitoring_job, task),),
+            ),
+            task,
         )
 
     # downstream() 讓只掛在特定任務的資產（如 Feast 匯出）隨該任務訓練，不需另列。
@@ -139,18 +146,45 @@ def build_task_pipeline(tasks: Mapping[str, TaskDefinition], task_id: str) -> Ta
         selection=AssetSelection.assets(names.features).downstream(),
         description=f"Read {task_id} training data, train, and report on the serving model",
     )
+    return _with_issuing(
+        TaskPipeline(
+            names=names,
+            assets=(
+                _features_asset(names, task),
+                _model_asset(names, task),
+                _monitoring_asset(names, task),
+            ),
+            jobs=(training_job, monitoring_job),
+            schedules=(
+                _training_schedule(names, training_job, task.training.schedule, task),
+                _monitoring_schedule(names, monitoring_job, task),
+            ),
+        ),
+        task,
+    )
+
+
+def _with_issuing(pipeline: TaskPipeline, task: TaskDefinition) -> TaskPipeline:
+    """Append issuing and track-record assets, jobs and schedules when the definition opts in."""
+    if not task.downstream.issued_forecast:
+        return pipeline
+    # WHY-NOT(build_forecast_track_record_pipeline): that module imports this one; a
+    # module-level import would cycle.
+    from shiro_mlops.pipelines.forecast_track_record import build_forecast_track_record_pipeline
+
+    # WHY-NOT(build_issued_forecast_pipeline): that module imports this one; a
+    # module-level import would cycle.
+    from shiro_mlops.pipelines.issued_forecast import build_issued_forecast_pipeline
+
+    issuing_asset, issuing_job, issuing_schedule = build_issued_forecast_pipeline(task)
+    track_record_asset, track_record_job, track_record_schedule = (
+        build_forecast_track_record_pipeline(task)
+    )
     return TaskPipeline(
-        names=names,
-        assets=(
-            _features_asset(names, task),
-            _model_asset(names, task),
-            _monitoring_asset(names, task),
-        ),
-        jobs=(training_job, monitoring_job),
-        schedules=(
-            _training_schedule(names, training_job, task.training.schedule, task),
-            _monitoring_schedule(names, monitoring_job, task),
-        ),
+        names=pipeline.names,
+        assets=(*pipeline.assets, issuing_asset, track_record_asset),
+        jobs=(*pipeline.jobs, issuing_job, track_record_job),
+        schedules=(*pipeline.schedules, issuing_schedule, track_record_schedule),
     )
 
 
@@ -461,15 +495,12 @@ def _runs_in_this_run(context: AssetExecutionContext, asset_name: str) -> bool:
 
 
 def _platform_records(engine: Engine, task: TaskDefinition) -> PlatformRecords:
-    # SYNC(src/shiro_mlops/pipelines/issuing.py): ISSUED_FORECAST_TASK is the only task that
-    # issues forecasts; issuing imports this module, so its constant cannot be imported here.
-    issues_forecasts = task.task_id == DYNAMIC_HORIZON_FORECAST
     return PlatformRecords(
         models=platform_model_versions(engine),
         verdicts=GateVerdictStore(engine),
         loads=ModelLoadStore(engine),
         servability=ServabilityReportStore(engine),
-        track_record=ForecastTrackRecordStore(engine) if issues_forecasts else None,
+        track_record=ForecastTrackRecordStore(engine) if task.downstream.issued_forecast else None,
     )
 
 
