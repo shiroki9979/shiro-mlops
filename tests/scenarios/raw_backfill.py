@@ -296,6 +296,33 @@ def a_unit_first_in_a_later_response_of_its_slot_is_found(engine: Engine) -> Non
     }
 
 
+def a_response_without_any_configured_place_is_found(engine: Engine) -> None:
+    """The import takes no rows from it and writes no header, so the stored header would be lost."""
+    later = T0 + timedelta(minutes=10)
+    ingest(engine, observations(T0, {"466920": "20.0"}), forecasts(T0, {"63000000": "20"}))
+    ingest(engine, observations(later, {}))
+    ingest(engine, forecasts(later, {}, issued="2026-12-20T11:00:00+08:00"))
+    ingest(engine, observations(later + timedelta(hours=1), {"466920": "21.0", "467490": "23.0"}))
+
+    assert _problem_rows(engine) == {
+        (OBSERVATIONS, AuditItem.RESPONSE_WITHOUT_ROWS, "fetched_at=2026-12-20T09:10:05+08:00"),
+        (
+            FORECAST_089,
+            AuditItem.RESPONSE_WITHOUT_ROWS,
+            "F-D0047-089 issued_at=2026-12-20T11:00:00+08:00"
+            " source_updated_at=2026-12-20T11:00:00+08:00",
+        ),
+    }
+
+
+def an_observation_time_fetched_again_is_no_problem(engine: Engine) -> None:
+    """The station rows keep the time the first response was stored, so none has the second's."""
+    ingest(engine, observations(T0, {"466920": "20.0"}))
+    ingest(engine, observations(T0 + timedelta(minutes=5), {"466920": "20.0"}))
+
+    assert _problem_rows(engine) == set()
+
+
 def rows_every_response_held_are_no_problem(engine: Engine) -> None:
     """Fetched again with the same and with other values, in and out of order, with and without
     the fetch times migration 0013 added."""
@@ -344,6 +371,8 @@ SCENARIOS: dict[str, Callable[[Engine], None]] = {
         a_township_a_release_says_it_lacks_is_found_without_fetch_times,
         a_unit_not_in_the_first_response_with_a_fetch_time_is_found,
         a_unit_first_in_a_later_response_of_its_slot_is_found,
+        a_response_without_any_configured_place_is_found,
+        an_observation_time_fetched_again_is_no_problem,
         rows_every_response_held_are_no_problem,
     )
 }

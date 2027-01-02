@@ -63,6 +63,7 @@ class AuditItem(StrEnum):
     UNIT_ROW_FROM_EARLIER_RESPONSE = "unit_row_from_earlier_response"
     UNIT_ROW_ADDED_LATER = "unit_row_added_later"
     UNIT_SLOT_WITHOUT_HEADER = "unit_slot_without_header"
+    RESPONSE_WITHOUT_ROWS = "response_without_rows"
     OBSERVATION_WITHOUT_BATCH = "observation_without_batch"
     FORECAST_ROW_WITHOUT_RELEASE = "forecast_row_without_release"
     FORECAST_ROW_FROM_EARLIER_RESPONSE = "forecast_row_from_earlier_response"
@@ -270,6 +271,7 @@ def _observations(conn: Connection, source: Source) -> Iterator[RebuiltObject | 
             content=partial(json_content, row["payload"]),
             original_fetched_at=fetched_at,
         ).rebuilt()
+    yield from _batches_without_rows(conn, source)
     for row in _rows(
         conn,
         "SELECT observed_at, station_id FROM raw_cwa_station_observation AS station "
@@ -281,6 +283,31 @@ def _observations(conn: Connection, source: Source) -> Iterator[RebuiltObject | 
             AuditItem.OBSERVATION_WITHOUT_BATCH,
             source.id,
             f"{_at('observed_at', _instant(row, 'observed_at'))} station_id={row['station_id']}",
+        )
+
+
+def _batches_without_rows(conn: Connection, source: Source) -> Iterator[Problem]:
+    """Batches that lack every station stored by then; the import writes no header for them.
+
+    A station row keeps the time its first response was stored, so a batch that fetched the same
+    observations again has no row of its own time and only the stations it lacks can tell.
+    """
+    for row in _rows(
+        conn,
+        """
+        SELECT fetched_at FROM raw_cwa_observation_batch AS batch WHERE NOT EXISTS (
+            SELECT 1 FROM raw_cwa_station_observation AS station
+            WHERE (station.created_at > batch.created_at) IS NOT TRUE
+                AND CAST(batch.missing_station_ids AS TEXT)
+                    NOT LIKE '%"' || station.station_id || '"%'
+        ) ORDER BY fetched_at
+        """,
+        rows_per_fetch=_SMALL_ROWS_PER_FETCH,
+    ):
+        yield Problem(
+            AuditItem.RESPONSE_WITHOUT_ROWS,
+            source.id,
+            _at("fetched_at", _instant(row, "fetched_at")),
         )
 
 
@@ -305,7 +332,29 @@ def _forecasts(conn: Connection, source: Source) -> Iterator[RebuiltObject | Pro
             original_fetched_at=_instant(row, "fetched_at"),
             still_refetched=row["fetched_at"] == last_fetched_at,
         ).rebuilt()
+    yield from _releases_without_rows(conn, source, dataset_id)
     yield from _misplaced_township_rows(conn, source, dataset_id)
+
+
+def _releases_without_rows(
+    conn: Connection, source: Source, dataset_id: str | None
+) -> Iterator[Problem]:
+    """Releases of no township; the import writes no header for them."""
+    for row in _rows(
+        conn,
+        """
+        SELECT dataset_id, issued_at, source_updated_at FROM raw_cwa_forecast_release AS release
+        WHERE dataset_id = :dataset_id AND NOT EXISTS (
+            SELECT 1 FROM raw_cwa_township_forecast AS township
+            WHERE township.dataset_id = release.dataset_id
+                AND township.issued_at = release.issued_at
+                AND township.source_updated_at = release.source_updated_at
+        ) ORDER BY issued_at, source_updated_at
+        """,
+        rows_per_fetch=_SMALL_ROWS_PER_FETCH,
+        dataset_id=dataset_id,
+    ):
+        yield Problem(AuditItem.RESPONSE_WITHOUT_ROWS, source.id, _version(row))
 
 
 def _misplaced_township_rows(

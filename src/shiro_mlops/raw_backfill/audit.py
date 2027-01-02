@@ -16,6 +16,7 @@ from shiro_mlops.raw_responses.sources import load_sources
 
 _EVERY_OBJECT = (AuditItem.KEY_COLLISION, AuditItem.UNUSABLE_PAYLOAD, AuditItem.UNUSABLE_TIME)
 _FORECAST_ROWS = (
+    AuditItem.RESPONSE_WITHOUT_ROWS,
     AuditItem.FORECAST_ROW_WITHOUT_RELEASE,
     AuditItem.FORECAST_ROW_FROM_EARLIER_RESPONSE,
     AuditItem.FORECAST_ROW_ADDED_LATER,
@@ -33,7 +34,11 @@ CHECKS: Mapping[str, tuple[AuditItem, ...]] = {
         AuditItem.UNIT_ROW_ADDED_LATER,
         AuditItem.UNIT_SLOT_WITHOUT_HEADER,
     ),
-    "cwa_observation": (*_EVERY_OBJECT, AuditItem.OBSERVATION_WITHOUT_BATCH),
+    "cwa_observation": (
+        *_EVERY_OBJECT,
+        AuditItem.RESPONSE_WITHOUT_ROWS,
+        AuditItem.OBSERVATION_WITHOUT_BATCH,
+    ),
     "cwa_forecast_f_d0047_089": (*_EVERY_OBJECT, *_FORECAST_ROWS),
     "cwa_forecast_f_d0047_091": (*_EVERY_OBJECT, *_FORECAST_ROWS),
 }

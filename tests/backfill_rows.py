@@ -235,6 +235,20 @@ BROKEN_ROWS = {
         OBSERVATIONS,
         "observed_at=2026-12-20T09:00:00+08:00 station_id=467490",
     ),
+    "an observation batch that lacks every station": BrokenRows(
+        """UPDATE raw_cwa_observation_batch SET missing_station_ids = '["466920", "467490"]' """
+        "WHERE fetched_at = '2026-12-20 02:00:05+00:00'",
+        AuditItem.RESPONSE_WITHOUT_ROWS,
+        OBSERVATIONS,
+        "fetched_at=2026-12-20T10:00:05+08:00",
+    ),
+    "a release without township rows": BrokenRows(
+        "DELETE FROM raw_cwa_township_forecast WHERE dataset_id = 'F-D0047-089' "
+        "AND issued_at = '2026-12-19 21:00:00+00:00'",
+        AuditItem.RESPONSE_WITHOUT_ROWS,
+        FORECAST_089,
+        _FIRST_VERSION,
+    ),
     "a township row without release": BrokenRows(
         "DELETE FROM raw_cwa_forecast_release WHERE dataset_id = 'F-D0047-089' "
         "AND issued_at = '2026-12-19 21:00:00+00:00'",

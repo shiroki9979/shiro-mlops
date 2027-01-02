@@ -705,6 +705,7 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 | `unit_row_from_earlier_response` | 機組 | header 保存的回應裡沒有的機組列：`source_time` 早於同一 slot 最晚者、`fetched_at` 早於 header，或 header 有 `fetched_at` 而該列沒有 |
 | `unit_row_added_later` | 機組 | `created_at` 晚於同一 slot 最早者的機組列，即同一 slot 重抓時才出現的機組。一個 slot 只有一個物件，重建後它的知悉時間會提前到該 slot 的第一次抓取 |
 | `unit_slot_without_header` | 機組 | 沒有 batch header 的 slot |
+| `response_without_rows` | 觀測、鄉鎮預報 | 沒有任何子列的 header：先前存過的測站全部列在 `missing_station_ids` 的觀測 batch，或沒有鄉鎮列的 release。回應裡沒有任何設定中的測站或鄉鎮時，地端擷取仍寫入 header，匯入則記為 `unparseable`（§9.2）而不寫 |
 | `observation_without_batch` | 觀測 | `created_at` 對不到任何觀測 batch 的 `created_at` 的測站列 |
 | `forecast_row_without_release` | 鄉鎮預報 | 沒有對應 release 的鄉鎮列 |
 | `forecast_row_from_earlier_response` | 鄉鎮預報 | release 保存的回應裡沒有的鄉鎮列：`fetched_at` 早於其 release，或行政區列在 release 的 `missing_geocodes` |
@@ -718,9 +719,9 @@ log、中繼資料與例外訊息都不含金鑰、帶金鑰的 URL、轉址後�
 
 - **沒有 `fetched_at` 的列**（遷移 `0013_add_row_fetch_times` 之前寫入，之後沒有再抓到）：同一 slot 少了某部機組而 `source_time` 相同，且 header 也沒有 `fetched_at`；或行政區還在，只少了部分有效時間。
 - **解析結果和當時不同**：設定移除了鄉鎮或測站，或解析器改過。
-- **沒有任何子列的觀測 batch 或預報 release**：回應裡沒有任何設定中的測站或鄉鎮時，地端擷取仍寫入 header。它的物件照常上傳，匯入時記為 `unparseable`（§9.2）而不寫 header，來源仍會判為已驗證。
+- **沒有子列的觀測 batch，而更早存過的測站已從設定移除**：`missing_station_ids` 只列當時設定中的測站，分不出這個 batch 有沒有子列。
 
-這些情形要由匯入後的切換模式逐表比對（§10.1）發現，而比對只涵蓋 `--before` 之前首次保存的列。落在範圍之後的，並行檢查（§10.2）只列得出檢查期間內首次保存而受檢缺少的 slot、測站觀測或預報版本，以及兩邊都有而值不同的列。其餘沒有任何檢查會列出，例如少了的機組列或鄉鎮列，以及沒有子列的觀測 batch。
+這些情形要由匯入後的切換模式逐表比對（§10.1）發現，而比對只涵蓋 `--before` 之前首次保存的列。落在範圍之後的，並行檢查（§10.2）只列得出檢查期間內首次保存而受檢缺少的 slot、測站觀測或預報版本，以及兩邊都有而值不同的列。其餘沒有任何檢查會列出，例如少了的機組列或鄉鎮列，以及上述沒有子列的觀測 batch。
 
 盤點的結果型別是 `shiro_mlops.raw_backfill.audit` 的 `Audit`：`passed`、逐來源逐項的 `counts`，以及帶有問題鍵的 `problems`。
 
