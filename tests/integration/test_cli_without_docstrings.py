@@ -11,8 +11,10 @@ from shiro_mlops.deployment.host_check import CLI_DESCRIPTION as HOST_CHECK_DESC
 from shiro_mlops.deployment.host_update import CLI_DESCRIPTION as HOST_UPDATE_DESCRIPTION
 from shiro_mlops.freeze import CLI_DESCRIPTION as FREEZE_DESCRIPTION
 from shiro_mlops.handoff import CLI_DESCRIPTION as HANDOFF_DESCRIPTION
+from shiro_mlops.ingestion_comparison.cli import CLI_DESCRIPTION as INGESTION_COMPARISON_DESCRIPTION
 from shiro_mlops.pipelines import smoke_check
 from shiro_mlops.pipelines.smoke_check import CLI_DESCRIPTION as SMOKE_CHECK_DESCRIPTION
+from shiro_mlops.raw_backfill.cli import CLI_DESCRIPTION as RAW_BACKFILL_DESCRIPTION
 from shiro_mlops.raw_import.cli import CLI_DESCRIPTION as RAW_IMPORT_DESCRIPTION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +61,16 @@ def _unwrapped(help_text: str) -> str:
             ["-m", "shiro_mlops.raw_import"],
             RAW_IMPORT_DESCRIPTION,
             id="raw_import",
+        ),
+        pytest.param(
+            ["-m", "shiro_mlops.raw_backfill"],
+            RAW_BACKFILL_DESCRIPTION,
+            id="raw_backfill",
+        ),
+        pytest.param(
+            ["-m", "shiro_mlops.ingestion_comparison"],
+            INGESTION_COMPARISON_DESCRIPTION,
+            id="ingestion_comparison",
         ),
     ],
 )
