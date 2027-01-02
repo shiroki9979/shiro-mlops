@@ -42,7 +42,6 @@ from dagster import (
 
 from shiro_mlops.core.datetime_utils import TAIWAN_TZ
 from shiro_mlops.ml_tasks.definition import TaskDefinition
-from shiro_mlops.ml_tasks.deployed import deployed_task
 from shiro_mlops.ml_tasks.gate import ISSUE_MINUTE
 from shiro_mlops.ml_tasks.ingested_sources import sources_of_task
 from shiro_mlops.ml_tasks.runner import TaskRuntime
@@ -130,7 +129,7 @@ def _issued_forecast_asset(names: TaskPipelineNames, task: TaskDefinition) -> As
             return import_before_reading(
                 context,
                 repository,
-                reads=sources_of_task(deployed_task(task.task_id)),
+                reads=sources_of_task(task),
                 full_comparison_as_of=None,
                 time_limit=IMPORT_TIME_LIMIT,
             )
@@ -193,6 +192,7 @@ def _issued_forecast_schedule(
     @schedule(
         name=names.issued_forecast_schedule,
         job=job,
+        # WHY-NOT(cron_schedule): 排在逐時負載推算（:05）與觀測擷取（:10）之後；更早發布會讀不到剛結束那一小時的負載與觀測。
         cron_schedule=f"{ISSUE_MINUTE} * * * *",
         execution_timezone=TAIWAN_TZ,
         description=f"Issue the {task.task_id} forecast at fifteen minutes past each hour",

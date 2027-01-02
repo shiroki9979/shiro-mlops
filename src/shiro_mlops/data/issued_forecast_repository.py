@@ -36,10 +36,12 @@ _INSERT_STEP = text(
     VALUES (:task_id, :issued_at, :target_hour, :predicted_load_mw)
     """
 )
-# WHY-NOT(_SELECT_HEADER): selects every column, not named ones. A data freeze made before
-# migration 0015 has no import_state column and must stay readable (ADR-0018).
 _SELECT_HEADER = text(
-    "SELECT * FROM issued_forecast WHERE task_id = :task_id AND issued_at = :issued_at"
+    """
+    SELECT issued_at, load_anchor, status, model_sha256, mlflow_model_version, import_state
+    FROM issued_forecast
+    WHERE task_id = :task_id AND issued_at = :issued_at
+    """
 )
 _ISSUE_TIME_EXISTS = text(
     "SELECT 1 FROM issued_forecast WHERE task_id = :task_id AND issued_at = :issued_at"
@@ -144,7 +146,7 @@ class IssuedForecastRepository:
                 )
                 for step in steps
             ),
-            import_state=_import_state(header.get("import_state")),
+            import_state=_import_state(header["import_state"]),
         )
 
     def fetch_latest(self, task_id: str) -> IssuedForecast | None:

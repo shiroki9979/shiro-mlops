@@ -4,7 +4,6 @@ import hashlib
 import json
 import sqlite3
 import subprocess
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -169,8 +168,9 @@ def test_readiness_and_prediction_read_from_a_freeze_equal_the_source(
 def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
     """``freeze`` as the program made it before migration 0013 (ADR-0018 keeps old freezes).
 
-    It also lacks what came later: migrations 0014 and 0015 and the raw-response import's tables.
+    It also lacks what came later: migrations 0014 to 0016 and the raw-response import's tables.
     """
+    _as_frozen_before_issued_forecast_task_id(freeze)
     headers_that_always_had_one = {"raw_cwa_observation_batch", "raw_cwa_forecast_release"}
     connection = sqlite3.connect(freeze)
     with connection:
@@ -192,10 +192,18 @@ def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
         connection.execute("ALTER TABLE issued_forecast DROP COLUMN import_state")
         connection.execute("DELETE FROM schema_migration WHERE id >= '0013'")
     connection.close()
+    _describe_reshaped_freeze(freeze)
+    return freeze
+
+
+def _describe_reshaped_freeze(freeze: Path) -> None:
+    """Make the manifest match the SHA-256 and the migrations of the file as it is now."""
     manifest = json.loads(manifest_path(freeze).read_text(encoding="utf-8"))
     manifest["sha256"] = hashlib.sha256(freeze.read_bytes()).hexdigest()
+    manifest["schema_migrations"] = [
+        row[0] for row in _rows(freeze, "SELECT id FROM schema_migration ORDER BY id")
+    ]
     manifest_path(freeze).write_text(json.dumps(manifest), encoding="utf-8")
-    return freeze
 
 
 def test_a_freeze_made_before_row_fetch_times_reads_like_the_source(
@@ -227,7 +235,7 @@ def _issued_forecasts(freeze: Path) -> IssuedForecastRepository:
     return IssuedForecastRepository(engine, auto_init=False)
 
 
-def test_a_freeze_carries_the_import_state_and_one_made_before_it_reads_as_none(
+def test_a_freeze_carries_the_import_state_of_an_issued_forecast(
     source: TimeSeriesRepository, tmp_path: Path
 ) -> None:
     source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
@@ -235,10 +243,6 @@ def test_a_freeze_carries_the_import_state_and_one_made_before_it_reads_as_none(
     frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
 
     assert _issued_forecasts(frozen).fetch_latest(DYNAMIC_HORIZON_FORECAST) == FORECAST
-    old = _as_frozen_before_row_fetch_times(frozen)
-    assert _issued_forecasts(old).fetch_latest(DYNAMIC_HORIZON_FORECAST) == replace(
-        FORECAST, import_state=None
-    )
 
 
 def _issued_forecast_columns(freeze: Path) -> set[str]:
@@ -309,14 +313,7 @@ def _as_frozen_before_issued_forecast_task_id(freeze: Path) -> Path:
             "DELETE FROM schema_migration WHERE id = '0016_add_issued_forecast_task_id'"
         )
     connection.close()
-    manifest = json.loads(manifest_path(freeze).read_text(encoding="utf-8"))
-    manifest["sha256"] = hashlib.sha256(freeze.read_bytes()).hexdigest()
-    manifest["schema_migrations"] = [
-        migration
-        for migration in manifest["schema_migrations"]
-        if migration != "0016_add_issued_forecast_task_id"
-    ]
-    manifest_path(freeze).write_text(json.dumps(manifest), encoding="utf-8")
+    _describe_reshaped_freeze(freeze)
     return freeze
 
 

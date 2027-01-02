@@ -60,7 +60,7 @@ from shiro_mlops.data.hourly_actual_load_store import ADD_SOURCE_NOT_NULL
 from shiro_mlops.data.model_load_store import ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness
-from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.definition import TaskDefinition, forecast_view_task
 from shiro_mlops.ml_tasks.deployed import deployed_task, deployed_tasks
 from shiro_mlops.ml_tasks.gate import ISSUE_MINUTE
 from shiro_mlops.ml_tasks.model_versions import ModelVersions, open_model_versions
@@ -153,16 +153,10 @@ EXPECTED_SCHEDULES: dict[str, ExpectedSchedule] = {
 }
 
 
-def issued_forecast_schedules(
-    tasks: Tasks | None = None,
-) -> dict[str, ExpectedSchedule]:
+def issued_forecast_schedules() -> dict[str, ExpectedSchedule]:
     """Issuing schedules of every opted-in task; names follow the task asset factory."""
-    expected: dict[str, ExpectedSchedule] = {}
-    for task in (tasks or deployed_tasks()).values():
-        if not task.downstream.issued_forecast:
-            continue
-        names = TaskPipelineNames(task.task_id)
-        expected[names.issued_forecast_schedule] = ExpectedSchedule(
+    return {
+        names.issued_forecast_schedule: ExpectedSchedule(
             names.issued_forecast_job,
             f"{ISSUE_MINUTE} * * * *",
             TAIWAN_TZ,
@@ -171,19 +165,14 @@ def issued_forecast_schedules(
             status_when_stopped=CheckStatus.WAIT,
             turn_on_after="a model serves",
         )
-    return expected
+        for names in _names_of_issuing_tasks()
+    }
 
 
-def forecast_track_record_schedules(
-    tasks: Tasks | None = None,
-) -> dict[str, ExpectedSchedule]:
+def forecast_track_record_schedules() -> dict[str, ExpectedSchedule]:
     """Track-record schedules of every opted-in task; names follow the task asset factory."""
-    expected: dict[str, ExpectedSchedule] = {}
-    for task in (tasks or deployed_tasks()).values():
-        if not task.downstream.issued_forecast:
-            continue
-        names = TaskPipelineNames(task.task_id)
-        expected[names.forecast_track_record_schedule] = ExpectedSchedule(
+    return {
+        names.forecast_track_record_schedule: ExpectedSchedule(
             names.forecast_track_record_job,
             FORECAST_TRACK_RECORD_CRON,
             TAIWAN_TZ,
@@ -191,7 +180,16 @@ def forecast_track_record_schedules(
             # 冷啟動時就與擷取排程一起開啟，所以停用是部署錯誤，不比照發布排程回報 WAIT。
             status_when_stopped=CheckStatus.FAIL,
         )
-    return expected
+        for names in _names_of_issuing_tasks()
+    }
+
+
+def _names_of_issuing_tasks() -> list[TaskPipelineNames]:
+    return [
+        TaskPipelineNames(task.task_id)
+        for task in deployed_tasks().values()
+        if task.downstream.issued_forecast
+    ]
 
 
 # SYNC(src/shiro_mlops/pipelines/forecast_view_export.py, docs/reference/dagster-schedules.md): 排程名稱、
@@ -206,18 +204,11 @@ FORECAST_VIEW_EXPORT_SCHEDULE = ExpectedSchedule(
 )
 
 
-FORECAST_VIEW_EXPORT_SCHEDULES: dict[str, ExpectedSchedule] = {
-    "forecast_view_export_schedule": FORECAST_VIEW_EXPORT_SCHEDULE,
-}
-
-
-def forecast_view_export_schedules(
-    tasks: Tasks | None = None,
-) -> dict[str, ExpectedSchedule]:
+def forecast_view_export_schedules() -> dict[str, ExpectedSchedule]:
     """The export schedule, only when a task names the Forecast View."""
-    if not any(task.downstream.forecast_view for task in (tasks or deployed_tasks()).values()):
+    if forecast_view_task(deployed_tasks()) is None:
         return {}
-    return FORECAST_VIEW_EXPORT_SCHEDULES
+    return {"forecast_view_export_schedule": FORECAST_VIEW_EXPORT_SCHEDULE}
 
 
 # SYNC(src/shiro_mlops/pipelines/platform_model_cleanup.py, docs/reference/dagster-schedules.md): 排程名稱、

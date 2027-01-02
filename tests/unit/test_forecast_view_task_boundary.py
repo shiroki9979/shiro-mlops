@@ -1,4 +1,5 @@
-"""The Forecast View names its ML task in the task definition, not by a task-id comparison."""
+"""Which ML task issues forecasts, has a track record that monitoring reads, or feeds the Forecast
+View is the task definition's choice, never a task-id comparison."""
 
 from pathlib import Path
 

@@ -26,6 +26,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PositiveInt,
+    StrictBool,
     ValidationError,
     model_validator,
 )
@@ -184,8 +185,8 @@ class DownstreamSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    issued_forecast: bool = False
-    forecast_view: bool = False
+    issued_forecast: StrictBool = False
+    forecast_view: StrictBool = False
 
 
 class _TaskFile(BaseModel):
@@ -210,6 +211,10 @@ class _TaskFile(BaseModel):
                 "downstream.issued_forecast: only a load_curve task may issue forecasts; "
                 f"this task's output_contract is {self.output_contract!r}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _naming_the_forecast_view_requires_issuing_forecasts(self) -> _TaskFile:
         if self.downstream.forecast_view and not self.downstream.issued_forecast:
             raise ValueError(
                 "downstream.forecast_view: naming the forecast view requires issued_forecast = true"

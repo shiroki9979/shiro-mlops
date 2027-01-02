@@ -108,7 +108,7 @@ class MonitoringWarning:
 
 @dataclass(frozen=True)
 class PlatformRecords:
-    """The records and stores monitoring reads; ``track_record`` only for the task that issues forecasts."""
+    """The records and stores monitoring reads; ``track_record`` only for tasks that issue forecasts."""
 
     models: ModelVersions
     verdicts: GateVerdictStore

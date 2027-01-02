@@ -24,7 +24,6 @@ from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tas
 from shiro_mlops.pipelines.definitions import all_assets, build_definitions, defs
 from shiro_mlops.pipelines.smoke_check import (
     EXPECTED_SCHEDULES,
-    FORECAST_VIEW_EXPORT_SCHEDULES,
     ON_PREM_BACKUP_SCHEDULES,
     PLATFORM_MODEL_CLEANUP_SCHEDULES,
     CheckResult,
@@ -38,6 +37,7 @@ from shiro_mlops.pipelines.smoke_check import (
     exit_code,
     expected_schedules,
     forecast_track_record_schedules,
+    forecast_view_export_schedules,
     format_report,
     issued_forecast_schedules,
     main,
@@ -96,7 +96,7 @@ EXPORT_SCHEDULE = "forecast_view_export_schedule"
 ALWAYS_ON_SCHEDULES = (
     len(EXPECTED_SCHEDULES)
     + len(forecast_track_record_schedules())
-    + len(FORECAST_VIEW_EXPORT_SCHEDULES)
+    + len(forecast_view_export_schedules())
     + len(PLATFORM_MODEL_CLEANUP_SCHEDULES)
     + len(ON_PREM_BACKUP_SCHEDULES)
 )
@@ -386,7 +386,7 @@ def test_task_scope_keeps_ingestion_schedules_and_drops_other_tasks() -> None:
         *(f"schedule {name}" for name in EXPECTED_SCHEDULES),
         *(f"schedule {name}" for name in issued_forecast_schedules()),
         *(f"schedule {name}" for name in forecast_track_record_schedules()),
-        *(f"schedule {name}" for name in FORECAST_VIEW_EXPORT_SCHEDULES),
+        *(f"schedule {name}" for name in forecast_view_export_schedules()),
         *(f"schedule {name}" for name in PLATFORM_MODEL_CLEANUP_SCHEDULES),
         *(f"schedule {name}" for name in ON_PREM_BACKUP_SCHEDULES),
         f"schedule {names.training_schedule}",

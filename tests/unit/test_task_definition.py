@@ -284,6 +284,21 @@ def test_a_task_that_does_not_promise_a_load_curve_cannot_issue_forecasts(
         load_task_definition(path, DEFAULT_CWA_LOCATIONS)
 
 
+@pytest.mark.parametrize("field", ["issued_forecast", "forecast_view"])
+@pytest.mark.parametrize("not_a_boolean", ['"yes"', "1"])
+def test_a_downstream_field_accepts_only_a_toml_boolean(
+    tmp_path: Path, field: str, not_a_boolean: str
+) -> None:
+    settings_by_field = {"issued_forecast": "true", "forecast_view": "true"} | {
+        field: not_a_boolean
+    }
+    lines = "\n".join(f"{name} = {value}" for name, value in settings_by_field.items())
+    path = _write(tmp_path, f"{_definition()}\n[downstream]\n{lines}\n")
+
+    with pytest.raises(TaskDefinitionError, match=rf"downstream\.{field}: .*valid boolean"):
+        load_task_definition(path, DEFAULT_CWA_LOCATIONS)
+
+
 def test_forecast_view_requires_issued_forecast(tmp_path: Path) -> None:
     text = _definition() + "\n[downstream]\nforecast_view = true\n"
     path = _write(tmp_path, text)

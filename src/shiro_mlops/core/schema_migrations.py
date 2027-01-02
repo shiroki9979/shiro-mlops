@@ -7,9 +7,7 @@ path: the baseline runs, then every migration missing from the record is applied
 order.
 
 A migration and its record row share one transaction, so a migration is either
-unapplied or applied; a failure rolls both back and the next run retries. TimescaleDB
-guarantees this for DDL as well. SQLite commits DDL as it runs, so a migration made of
-DDL alone can leave its change behind without a record there.
+unapplied or applied; a failure rolls both back, DDL included, and the next run retries.
 
 On TimescaleDB the baseline and each migration run under one advisory lock
 (``hold_schema_lock``), so processes that start together set up the schema one at a
@@ -733,6 +731,7 @@ def _apply_unless_recorded(engine: Engine, migration: SchemaMigration) -> None:
     that waited for the lock must see that the holder already applied the migration.
     """
     with engine.begin() as connection:
+        _begin_on_sqlite(connection)
         hold_schema_lock(connection)
         already_recorded = connection.execute(
             text(f"SELECT 1 FROM {SCHEMA_MIGRATION_TABLE} WHERE id = :id"), {"id": migration.id}
@@ -744,3 +743,11 @@ def _apply_unless_recorded(engine: Engine, migration: SchemaMigration) -> None:
             text(f"INSERT INTO {SCHEMA_MIGRATION_TABLE} (id) VALUES (:id)"), {"id": migration.id}
         )
         logger.info("Applied schema migration %s.", migration.id)
+
+
+# WHY-NOT(_begin_on_sqlite): engine.begin() alone opens no transaction on SQLite. The sqlite3 driver
+# begins one only before INSERT, UPDATE or DELETE, so DDL ahead of them would commit on its own and
+# a migration failing midway would leave half-rebuilt tables that make the retry fail.
+def _begin_on_sqlite(connection: Connection) -> None:
+    if connection.dialect.name == "sqlite":
+        connection.execute(text("BEGIN"))
