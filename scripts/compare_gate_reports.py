@@ -17,6 +17,10 @@ Limitation: both sides run this checkout's scenarios, so a base without a name t
 run them, which is an execution failure. Older bases are not supported. Both also run in this
 checkout's virtual environment, so a change made by uv.lock alone does not show.
 
+A base that still has ``shiro_mlops.tasks`` and not ``ml_tasks`` gets a temporary import alias in
+the comparison process only, so this tree's scenarios can load the same modules. The alias is not
+a re-export package in ``src/``.
+
 This is deliberately not a CI check: a PR that changes gate behaviour on purpose always differs.
 """
 
@@ -185,9 +189,13 @@ class ScenarioRun:
         # repo root would read, can override settings. A CWA_LOCATION_ALLOWLIST without the
         # scenarios' station leaves every origin without weather, so both sides score nothing and
         # a changed gate looks identical.
+        pythonpath = [str(tree / "src"), str(REPO_ROOT)]
+        alias_dir = _alias_renamed_ml_tasks(tree, work_dir, name)
+        if alias_dir is not None:
+            pythonpath.insert(0, str(alias_dir))
         env = {name: os.environ[name] for name in INHERITED_VARIABLES if name in os.environ} | {
             "REPO_ROOT": str(tree),
-            "PYTHONPATH": os.pathsep.join([str(tree / "src"), str(REPO_ROOT)]),
+            "PYTHONPATH": os.pathsep.join(pythonpath),
             "PYTHONUNBUFFERED": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "OMP_NUM_THREADS": "1",
@@ -355,6 +363,63 @@ def _extract(commit: str, tree: Path, *, archive: Path) -> None:
     _git("archive", "--format=tar", f"--output={archive}", commit)
     with tarfile.open(archive) as files:
         files.extractall(tree, filter="data")
+
+
+_ML_TASKS_ALIAS = '''\
+"""Expose shiro_mlops.ml_tasks as the pre-rename shiro_mlops.tasks package."""
+import importlib
+import importlib.abc
+import importlib.machinery
+import importlib.util
+import sys
+
+_NEW = "shiro_mlops.ml_tasks"
+_OLD = "shiro_mlops.tasks"
+
+
+class _AliasLoader(importlib.abc.Loader):
+    def __init__(self, real_name: str) -> None:
+        self.real_name = real_name
+
+    def create_module(self, spec):
+        return importlib.import_module(self.real_name)
+
+    def exec_module(self, module) -> None:
+        return None
+
+
+class _AliasFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname != _NEW and not fullname.startswith(_NEW + "."):
+            return None
+        real_name = _OLD + fullname[len(_NEW) :]
+        real_spec = importlib.util.find_spec(real_name)
+        if real_spec is None:
+            return None
+        spec = importlib.machinery.ModuleSpec(
+            fullname,
+            _AliasLoader(real_name),
+            origin=real_spec.origin,
+            is_package=real_spec.submodule_search_locations is not None,
+        )
+        if spec.submodule_search_locations is not None:
+            spec.submodule_search_locations = real_spec.submodule_search_locations
+        return spec
+
+
+sys.meta_path.insert(0, _AliasFinder())
+'''
+
+
+def _alias_renamed_ml_tasks(tree: Path, work_dir: Path, side: str) -> Path | None:
+    """Let this tree's scenarios import ml_tasks against a base that still has tasks."""
+    package = tree / "src" / "shiro_mlops"
+    if (package / "ml_tasks").exists() or not (package / "tasks").is_dir():
+        return None
+    alias_dir = work_dir / f"{side}-ml-tasks-alias"
+    alias_dir.mkdir()
+    (alias_dir / "sitecustomize.py").write_text(_ML_TASKS_ALIAS, encoding="utf-8")
+    return alias_dir
 
 
 def _wait_for_all(runs: Sequence[ScenarioRun], received: Sequence[int]) -> None:

@@ -20,7 +20,7 @@
 - **凍結時刻**：執行當下的台灣時間，取到秒；匯入結束之後、讀取交易開始前取得。PostgreSQL 上在一個 `REPEATABLE READ READ ONLY` 交易內讀完所有表，只取 `created_at <= 凍結時刻` 的列（`schema_migration` 全取）。
 - **存放**：一律寫進主機主 checkout 的 `DATA_DIR/lab/freezes/`（主 checkout 由 `git rev-parse --git-common-dir` 求得），在連結工作樹執行也一樣：連結工作樹在 PR 合併後會被移除。檔名為 `<凍結時刻>.sqlite`（例：`2026-12-02T10:15:30.sqlite`），清單為同名的 `.json`。
 - **不可覆寫**：同一凍結時刻的檔案已存在時拋 `FileExistsError`，原檔與清單不變。先寫同目錄的暫存檔，再以 hard link 放到定位，中斷不會在目標路徑留下殘缺檔。
-- **schema**：凍結檔取執行程式的 schema（基線 DDL 加全部遷移）。資料庫記錄的遷移與程式不同時拋 `FreezeSchemaError`，不寫任何檔案；請在與部署版本一致的工作樹執行。
+- **schema**：凍結檔取執行程式的 schema（基線 DDL 加全部遷移）。資料庫記錄的遷移與程式不同時拋 `FreezeSchemaError`，不寫任何檔案；請在與部署版本一致的工作樹執行。`issued_forecast` 與 `issued_forecast_step` 的形狀以清單的 `schema_migrations` 分辨：含 `0016_add_issued_forecast_task_id` 的凍結帶 `task_id`，此前的凍結沒有這一欄，檔案與身分都不改。
 - 執行後印出凍結檔路徑與 SHA-256。
 
 **範圍**（`FROZEN_TABLES`，擴充以修改這份清單的 PR 進行）：
@@ -83,8 +83,8 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 
 - **起點**：`origins` 須為每小時第 15 分的整分時刻，否則拋 `ValueError`；正規化後不得重複，重複時拋 `ValueError`：重複的起點會在每項指標重複計入，`predictions` 卻只保留一筆。
 - **訓練**：每個起點訓練一次，負載與觀測天氣截斷為 `datetime <= 負載起點`，取 `data` 的最終值（ADR-0018 §2.1），`validation_start = 負載起點 + 1h`（驗證集為空）。
-- **預報**：輸入需求由任務設定推出（`task_serving_inputs(task)`，[ML 任務設定 §6.2](ml-tasks.md#62-寫入與讀取)），時數為負載起點到最後一個目標小時（`ServingAnchor.hours_through`）。標準模式在起點檢查時以 `ServingAnchor.prepare` 準備輸入，知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；訓練後以 `platform_artifact` 宣告模型，再以 `predict_prepared` 直接用同一份輸入預測，不讀第二次，模型宣告的輸入與準備好的不同時拋 `ValueError`。負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以 `ServingAnchor.load_history` 的 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面taskstypes)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
-- **到得了的提前時數與 serving、閘門的差異**：serving 從負載起點起最多預測 168 小時，負載起點每落後 T 一小時，到得了的最後一個提前時數就少一（`ServingAnchor.last_lead_hour`），評估閘門只評到那裡（[ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)）。回測不截斷也不拒絕：`horizon_hours` 的每個提前時數都預測並計分。例如負載起點落後 1 小時，`horizon_hours=168` 的回測從負載起點預測 169 小時，提前 168 小時是 serving 與閘門都到不了的。接近 168 小時的回測因此可能包含閘門不計的提前時數。
+- **預報**：輸入需求由任務設定推出（`task_serving_inputs(task)`，[ML 任務設定 §6.2](ml-tasks.md#62-寫入與讀取)），時數為負載起點到最後一個目標小時（`ServingAnchor.hours_through`）。標準模式在起點檢查時以 `ServingAnchor.prepare` 準備輸入，知悉時間篩選、負載起點規則、預測輸入關卡與天氣解析都不經回測改寫；訓練後以 `platform_artifact` 宣告模型，再以 `predict_prepared` 直接用同一份輸入預測，不讀第二次，模型宣告的輸入與準備好的不同時拋 `ValueError`。負載起點落後 T 時，負載起點與 T 之間的小時同樣遞迴預報，但不計分。「氣象已知」模式以 `ServingAnchor.load_history` 的 lookback 負載與觀測天氣經 `admit_prediction_inputs`（[ML 任務設定 §2](ml-tasks.md#2-任務類型介面task_types)）建構 `PredictionData`。標準模式只接受讀預報天氣的任務類型，其餘拋 `ValueError`。
+- **到得了的提前時數與 serving、閘門的差異**：serving 從負載起點起最多預測 168 小時，負載起點每落後 T 一小時，到得了的最後一個提前時數就少一（`ServingAnchor.last_lead_hour`），評估閘門只評到那裡（[ML 任務設定 §8](ml-tasks.md#8-評估閘門ml_tasksgatepy)）。回測不截斷也不拒絕：`horizon_hours` 的每個提前時數都預測並計分。例如負載起點落後 1 小時，`horizon_hours=168` 的回測從負載起點預測 169 小時，提前 168 小時是 serving 與閘門都到不了的。接近 168 小時的回測因此可能包含閘門不計的提前時數。
 - **目標**：實際負載取 `data` 的最終值，事後推算的小時同樣有效。
 - **起點有效性**：依序檢查，任一不合格拋 `OriginRejectedError`（`ValueError` 子類別，`check` 屬性為條件名稱）並指出起點與條件；預測輸入關卡與 runner 的拒絕以 `raise ... from error` 包裝，原例外保留於 `__cause__`：
   1. `forecast storage`（只限標準模式）：T 之前已有氣象署預報版本入庫（`CWAWeatherStore.first_forecast_known_at()`）。標準模式可用的起點因此限於預報開始入庫之後。
@@ -98,7 +98,7 @@ CLI：`uv run --package lab python -m lab.regional_weights --freeze <凍結檔> 
 
 | 欄位 | 說明 |
 | :--- | :--- |
-| `overall_mape` | 輸出契約 `load_curve` 的評分器（[ML 任務設定 §5](ml-tasks.md#5-輸出契約tasksoutput_contractspy)）：提前時數 `1..horizon_hours` 各自的 MAPE 等權平均；每個起點都預測全部提前時數，所以等於所有起點、所有提前時數合併的 MAPE |
+| `overall_mape` | 輸出契約 `load_curve` 的評分器（[ML 任務設定 §5](ml-tasks.md#5-輸出契約contractsoutput_contractspy)）：提前時數 `1..horizon_hours` 各自的 MAPE 等權平均；每個起點都預測全部提前時數，所以等於所有起點、所有提前時數合併的 MAPE |
 | `mape_by_horizon` | 提前時數 `1..horizon_hours` 各自的 MAPE |
 | `predictions` | 每個起點的預報值序列（依提前時數排序，從 T 起算） |
 | `origins`、`horizon_hours` | 正規化後的起點清單與視界 |
@@ -123,19 +123,19 @@ CLI：`uv run --package lab python -m lab.origins <task_id> --freeze <凍結檔>
 
 ### 2.1 交付包（`lab/handoff.py`）
 
-依 [ADR-0019 §2.2、§2.7](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020 §2.1](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。研究在凍結資料上訓練、寫出交付包，交付前自己先做預檢與預覽閘門；交付包的提交、正式檢查與閘門見 [ML 任務設定 §10](ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
+依 [ADR-0019 §2.2、§2.7](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md) 與 [ADR-0020 §2.1](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。研究在凍結資料上訓練、寫出交付包，交付前自己先做預檢與預覽閘門；交付包的提交、正式檢查與閘門見 [ML 任務設定 §10](ml-tasks.md#10-交付handoffpyml_taskshandoff_evaluationpy)。
 
 | 介面 | 行為 |
 | :--- | :--- |
 | `train_handoff(task, freeze, directory, *, study_directory, hold_out_gate_window=True, checkout=None) -> DeclaredModel` | 以 `open_freeze(freeze)` 與清單的 `frozen_at` 呼叫 `load_training_data`，以 `fit_task` 訓練 `task` 的配方，再以 `write_handoff_artifact` 寫進 `directory`。代表點與權重取自 `task` 的 `[training.weather]`（`with_weather` 或 `replace_training` 換過的配方照樣適用）。研究出處記下清單的 `sha256` 與 `frozen_at`、`checkout`（預設為目前目錄的工作樹）的 `HEAD`，以及 `study_directory`（`lab/<YYYY-MM-DD>-<topic>`）。工作樹有未提交變更時拋 `UncommittedChangesError`，不寫任何檔案 |
-| `precheck(directory, task) -> ServabilityReport` | `check_servability`（[ML 任務設定 §7](ml-tasks.md#7-可服務檢查tasksservabilitypy)），不判 `servability-source-revision-not-on-dev`：研究主題的 PR 合併前，`source_revision` 本來就不在 `dev` 上。預檢通過不代表正式檢查通過；只有平台的結果算數 |
-| `preview_gate(task, candidate, freeze, *, opponent=None) -> GateEvaluation` | 以凍結資料的 runtime、`as_of = frozen_at`，對 `candidate` 目錄的交付包執行平台的 `evaluate_gate`（[ML 任務設定 §8](ml-tasks.md#8-評估閘門tasksgatepy)），以交付包的規則判定：嚴格較好才通過，不套用 `[gate] tolerance`。`opponent=None` 為輸出契約的 naive 基準。不寫任何紀錄；預覽不算判定 |
+| `precheck(directory, task) -> ServabilityReport` | `check_servability`（[ML 任務設定 §7](ml-tasks.md#7-可服務檢查ml_tasksservabilitypy)），不判 `servability-source-revision-not-on-dev`：研究主題的 PR 合併前，`source_revision` 本來就不在 `dev` 上。預檢通過不代表正式檢查通過；只有平台的結果算數 |
+| `preview_gate(task, candidate, freeze, *, opponent=None) -> GateEvaluation` | 以凍結資料的 runtime、`as_of = frozen_at`，對 `candidate` 目錄的交付包執行平台的 `evaluate_gate`（[ML 任務設定 §8](ml-tasks.md#8-評估閘門ml_tasksgatepy)），以交付包的規則判定：嚴格較好才通過，不套用 `[gate] tolerance`。`opponent=None` 為輸出契約的 naive 基準。不寫任何紀錄；預覽不算判定 |
 | `stored_contender(task, sha256, *, roots=None) -> Contender` | 主機存放的模型：依序在 `roots`（預設 `host_model_roots()`：主 checkout 的 `DATA_DIR/models` 與 `DATA_DIR/handoffs`）找 `<root>/<task_id>/<sha256>/`，以 `load_model_with_sha256` 先比對雜湊再唯讀載入，不複製；都沒有時拋 `ModelNotStoredError`。現役模型的 SHA-256 以 `python -m shiro_mlops.handoff serving <task_id>` 查出，已提交的交付包以 `handoff status` 查出 |
 | `package_contender(directory) -> Contender` | 尚未提交的另一份交付包，以目錄的 SHA-256 命名 |
 
 - **保留評估窗**：`hold_out_gate_window=True`（預設）與平台訓練相同，最後 `VALIDATION_WINDOW`（14 天）的負載不參與擬合，訓練截止為最後一個負載小時往前 14 天；交付後評估窗內已有實際負載，閘門當下就能判定。`False` 時擬合到最後一個負載小時，閘門要等凍結之後累積 14 天的新負載。研究報告須寫明所選。
 - **預覽與正式閘門相同**：同一份資料、同一組對手下，預覽與平台閘門算出相同的核心指標。正式閘門的 `as_of` 是評估 run 的時刻、對手是當時的現役模型，所以兩者的評估窗與結果可以不同。
-- **邊界**：`lab/`（`lab/tests/` 除外）只能經 `src/` 的寫入函式（`write_handoff_artifact`）產生成品，不得 import `shiro_mlops.tasks.declaration`、使用 `declaration.json` 或 `DECLARATION_FILE`、呼叫 `save_model`、`store_directory` 或任何 `.save(...)` 方法；由 `scripts/check_conventions.py lab-artifact-writes` 在 CI 檢查。
+- **邊界**：`lab/`（`lab/tests/` 除外）只能經 `src/` 的寫入函式（`write_handoff_artifact`）產生成品，不得 import `shiro_mlops.contracts.declaration`、使用 `declaration.json` 或 `DECLARATION_FILE`、呼叫 `save_model`、`store_directory` 或任何 `.save(...)` 方法；由 `scripts/check_conventions.py lab-artifact-writes` 在 CI 檢查。
 
 ## 3. 搜尋起點與評估起點
 

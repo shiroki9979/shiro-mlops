@@ -18,10 +18,10 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdict, GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.handoff_evaluation import DueEvaluation, EvaluationReason
 from shiro_mlops.pipelines import handoff_evaluation as pipeline
 from shiro_mlops.pipelines.handoff_evaluation import HandoffEvaluationConfig
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.handoff_evaluation import DueEvaluation, EvaluationReason
 from tests.helpers import (
     ScoringStandIn,
     handoff_provenance,

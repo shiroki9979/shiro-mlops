@@ -1,7 +1,7 @@
 # 如何從 S3 備份還原地端自產的資料
 
 > - Created: 2026-12-31
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 
 負責地端主機的平台維護者可依本指南，在資料庫或 `data/` 損毀、主機更換時，把 S3 上的一份備份還原到新的空資料庫，從 S3 接續匯入外部資料，檢查通過後才切換過去。第 11 節以後是還原的演練與例行事項。備份的內容與物件配置見[資料契約 §8](../reference/data-contracts.md#8-地端自產資料的備份)，排程與手動備份見 [Dagster 排程](../reference/dagster-schedules.md)第 14 項，決策與理由見 [ADR-0021 §2.7](../adr/0021-fetch-external-data-in-the-cloud-and-keep-raw-responses-in-s3.md#27-地端自產資料的備份)。
 
@@ -250,10 +250,10 @@ Wrote 233 hours in [2026-12-23T03:00:00, 2027-01-01T21:00:00).
    `dynamic_horizon_forecast` 還沒有現役模型時，再關閉發布排程，有現役模型後才開啟：
 
    ```bash
-   on_restored dagster schedule stop issued_forecast_schedule -f /workspace/src/shiro_mlops/pipelines/definitions.py
+   on_restored dagster schedule stop dynamic_horizon_forecast__issued_forecast_schedule -f /workspace/src/shiro_mlops/pipelines/definitions.py
    ```
 
-   預期出現 `Stopped schedule issued_forecast_schedule`。失敗時的處理同上。
+   預期出現 `Stopped schedule dynamic_horizon_forecast__issued_forecast_schedule`。失敗時的處理同上。
 
 2. 啟動一個連到還原資料庫的 API，讓 smoke check 驗證現役模型載入得了：
 

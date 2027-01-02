@@ -4,7 +4,6 @@ import hashlib
 import json
 import sqlite3
 import subprocess
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from shiro_mlops import freeze as freeze_module
+from shiro_mlops.contracts.task_type import TaskModel
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import MIGRATIONS
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
@@ -31,16 +31,15 @@ from shiro_mlops.freeze import (
     open_freeze_regional_supply_demand,
     read_freeze_manifest,
 )
-from shiro_mlops.raw_import.importer import import_raw_responses
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import (
     TaskRuntime,
     check_task_ready,
     load_training_data,
     predict_task,
 )
-from shiro_mlops.tasks.types.base import TaskModel
+from shiro_mlops.raw_import.importer import import_raw_responses
 from tests.helpers import (
     FIXTURE_FETCHED_AT,
     canonical_observation_batch,
@@ -169,8 +168,9 @@ def test_readiness_and_prediction_read_from_a_freeze_equal_the_source(
 def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
     """``freeze`` as the program made it before migration 0013 (ADR-0018 keeps old freezes).
 
-    It also lacks what came later: migrations 0014 and 0015 and the raw-response import's tables.
+    It also lacks what came later: migrations 0014 to 0016 and the raw-response import's tables.
     """
+    _as_frozen_before_issued_forecast_task_id(freeze)
     headers_that_always_had_one = {"raw_cwa_observation_batch", "raw_cwa_forecast_release"}
     connection = sqlite3.connect(freeze)
     with connection:
@@ -192,10 +192,18 @@ def _as_frozen_before_row_fetch_times(freeze: Path) -> Path:
         connection.execute("ALTER TABLE issued_forecast DROP COLUMN import_state")
         connection.execute("DELETE FROM schema_migration WHERE id >= '0013'")
     connection.close()
+    _describe_reshaped_freeze(freeze)
+    return freeze
+
+
+def _describe_reshaped_freeze(freeze: Path) -> None:
+    """Make the manifest match the SHA-256 and the migrations of the file as it is now."""
     manifest = json.loads(manifest_path(freeze).read_text(encoding="utf-8"))
     manifest["sha256"] = hashlib.sha256(freeze.read_bytes()).hexdigest()
+    manifest["schema_migrations"] = [
+        row[0] for row in _rows(freeze, "SELECT id FROM schema_migration ORDER BY id")
+    ]
     manifest_path(freeze).write_text(json.dumps(manifest), encoding="utf-8")
-    return freeze
 
 
 def test_a_freeze_made_before_row_fetch_times_reads_like_the_source(
@@ -227,16 +235,116 @@ def _issued_forecasts(freeze: Path) -> IssuedForecastRepository:
     return IssuedForecastRepository(engine, auto_init=False)
 
 
-def test_a_freeze_carries_the_import_state_and_one_made_before_it_reads_as_none(
+def test_a_freeze_carries_the_import_state_of_an_issued_forecast(
     source: TimeSeriesRepository, tmp_path: Path
 ) -> None:
-    source.issued_forecast_store.insert(FORECAST)
+    source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
 
     frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
 
-    assert _issued_forecasts(frozen).fetch_latest() == FORECAST
-    old = _as_frozen_before_row_fetch_times(frozen)
-    assert _issued_forecasts(old).fetch_latest() == replace(FORECAST, import_state=None)
+    assert _issued_forecasts(frozen).fetch_latest(DYNAMIC_HORIZON_FORECAST) == FORECAST
+
+
+def _issued_forecast_columns(freeze: Path) -> set[str]:
+    connection = sqlite3.connect(freeze)
+    try:
+        return {row[1] for row in connection.execute("PRAGMA table_info(issued_forecast)")}
+    finally:
+        connection.close()
+
+
+def _as_frozen_before_issued_forecast_task_id(freeze: Path) -> Path:
+    """``freeze`` as the program made it before migration 0016 named each issued forecast's task."""
+    connection = sqlite3.connect(freeze)
+    with connection:
+        connection.execute("ALTER TABLE issued_forecast RENAME TO issued_forecast_with_task_id")
+        connection.execute(
+            """
+            CREATE TABLE issued_forecast (
+                issued_at TIMESTAMP NOT NULL,
+                load_anchor TIMESTAMP NOT NULL,
+                status VARCHAR(16) NOT NULL,
+                model_sha256 VARCHAR(64) NOT NULL,
+                mlflow_model_version VARCHAR(64),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                import_state TEXT,
+                PRIMARY KEY (issued_at)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO issued_forecast (
+                issued_at, load_anchor, status, model_sha256,
+                mlflow_model_version, created_at, import_state
+            )
+            SELECT
+                issued_at, load_anchor, status, model_sha256,
+                mlflow_model_version, created_at, import_state
+            FROM issued_forecast_with_task_id
+            """
+        )
+        connection.execute("DROP TABLE issued_forecast_with_task_id")
+        connection.execute(
+            "ALTER TABLE issued_forecast_step RENAME TO issued_forecast_step_with_task_id"
+        )
+        connection.execute(
+            """
+            CREATE TABLE issued_forecast_step (
+                issued_at TIMESTAMP NOT NULL,
+                target_hour TIMESTAMP NOT NULL,
+                predicted_load_mw DOUBLE PRECISION NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (issued_at, target_hour)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO issued_forecast_step (
+                issued_at, target_hour, predicted_load_mw, created_at
+            )
+            SELECT issued_at, target_hour, predicted_load_mw, created_at
+            FROM issued_forecast_step_with_task_id
+            """
+        )
+        connection.execute("DROP TABLE issued_forecast_step_with_task_id")
+        connection.execute(
+            "DELETE FROM schema_migration WHERE id = '0016_add_issued_forecast_task_id'"
+        )
+    connection.close()
+    _describe_reshaped_freeze(freeze)
+    return freeze
+
+
+def test_a_freeze_records_which_ml_task_issued_each_forecast(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
+
+    frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+
+    assert "task_id" in _issued_forecast_columns(frozen)
+    connection = sqlite3.connect(frozen)
+    try:
+        task_ids = {row[0] for row in connection.execute("SELECT task_id FROM issued_forecast")}
+    finally:
+        connection.close()
+    assert task_ids == {DYNAMIC_HORIZON_FORECAST}
+
+
+def test_a_freeze_made_before_issued_forecasts_named_their_task_still_opens(
+    source: TimeSeriesRepository, tmp_path: Path
+) -> None:
+    source.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, FORECAST)
+    frozen = freeze_data(source.engine, tmp_path / "freezes", git_revision=GIT_REVISION)
+    old = _as_frozen_before_issued_forecast_task_id(frozen)
+    identity = hashlib.sha256(old.read_bytes()).hexdigest()
+
+    assert "task_id" not in _issued_forecast_columns(old)
+    assert read_freeze_manifest(old).sha256 == identity
+    open_freeze(old)
+    assert hashlib.sha256(old.read_bytes()).hexdigest() == identity
 
 
 def test_the_late_rows_change_what_is_known_so_the_round_trip_compares_both_views(
@@ -327,6 +435,7 @@ def source_with_every_dataset(source: TimeSeriesRepository) -> TimeSeriesReposit
     source.supply_demand_store.upsert(supply_demand_snapshot(), fetched_at=FIXTURE_FETCHED_AT)
     source.unit_generation_store.upsert(unit_generation_batch(), fetched_at=FIXTURE_FETCHED_AT)
     source.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
         IssuedForecast(
             issued_at=datetime(2026, 9, 20, 22, 10),
             load_anchor=datetime(2026, 9, 20, 21, 0),
@@ -334,7 +443,7 @@ def source_with_every_dataset(source: TimeSeriesRepository) -> TimeSeriesReposit
             model_sha256="a" * 64,
             mlflow_model_version=None,
             steps=(IssuedForecastStep(datetime(2026, 9, 20, 22, 0), 30000.0),),
-        )
+        ),
     )
     return source
 

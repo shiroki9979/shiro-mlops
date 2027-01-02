@@ -35,6 +35,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, Declaration, HandoffProvenance
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.database import ensure_timescale_hypertables, get_timescale_engine
 from shiro_mlops.core.datetime_utils import taiwan_now
@@ -47,11 +48,10 @@ from shiro_mlops.data.servability_report_store import (
 )
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.freeze import FREEZES_SUBDIR, manifest_path, read_freeze_manifest
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration, HandoffProvenance
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import deployed_tasks
-from shiro_mlops.tasks.handoff_evaluation import awaiting_verdict, pending_since
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
+from shiro_mlops.ml_tasks.handoff_evaluation import awaiting_verdict, pending_since
+from shiro_mlops.ml_tasks.model_versions import (
     ModelVersions,
     ServedHandoffError,
     open_model_versions,

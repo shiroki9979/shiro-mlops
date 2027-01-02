@@ -20,8 +20,8 @@ from shiro_mlops.core.constants import NATIONWIDE_SUBJECT
 from shiro_mlops.core.storage_time import to_storage_time
 from shiro_mlops.data.hourly_actual_load_store import REGIONAL_SNAPSHOT_SUM_SOURCE
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
-from shiro_mlops.tasks.types.base import PredictionData
+from shiro_mlops.ml_tasks.artifact import DECLARATION_FILE, Declaration
+from shiro_mlops.ml_tasks.runner import PredictionData
 from tests.observations import canonical_observation_batch
 
 ARTIFACTS = Path(__file__).parents[1] / "fixtures" / "artifacts"

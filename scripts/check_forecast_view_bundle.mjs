@@ -23,8 +23,9 @@ export const FORBIDDEN_PATH_GROUPS = [
   // console's Vite `base` without its trailing slash (CONSOLE_BASE_PATH in
   // frontend/apps/engineering-console/vite.config.ts); keep in sync.
   { label: 'console paths', paths: ['/console', '/monitoring', '/data/'] },
-  // API endpoints for on-demand inference, which the cloud surface has no origin for (ADR-0015).
-  // Whole word, so names such as `/prediction-table` are not mistaken for the endpoint.
+  // API endpoints for on-demand inference, `/tasks/<id>/predict`, which the cloud surface has no origin
+  // for (ADR-0015). Only the last segment is matched, since a built file may keep the task id as a
+  // template expression. Whole word, so names such as `/prediction-table` are not mistaken for it.
   { label: 'on-demand inference paths', paths: ['/predict'], wholeWord: true },
 ]
 

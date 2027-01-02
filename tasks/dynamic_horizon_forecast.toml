@@ -39,3 +39,9 @@ rolling_windows = [6, 24]
 n_estimators = 100
 learning_rate = 0.05
 num_leaves = 31
+
+[downstream]
+# 承諾負載曲線的任務才可加入；加入後每小時第 15 分留下已發布預報。
+issued_forecast = true
+# 預報檢視只呈現這一個任務；須同時加入已發布預報。
+forecast_view = true

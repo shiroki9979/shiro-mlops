@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from tech_debt_for_changes import main, named_files
 
-MONITORING = "src/shiro_mlops/tasks/monitoring.py"
+MONITORING = "src/shiro_mlops/ml_tasks/monitoring.py"
 TRIGGER = "## Trigger\n\nNext change to the report.\n\n## Source\n\nA review.\n"
 
 
@@ -78,7 +78,7 @@ def _run(issues: list[dict[str, Any]]) -> int:
     [
         f"`{MONITORING}` has it.",
         f"See {MONITORING}:141.",
-        "見tasks/monitoring.py的報告",
+        "見ml_tasks/monitoring.py的報告",
         f"https://github.com/acme/widgets/blob/dev/{MONITORING}#L3",
     ],
     ids=["full-path", "line-number", "last-two-parts-in-chinese", "blob-url"],

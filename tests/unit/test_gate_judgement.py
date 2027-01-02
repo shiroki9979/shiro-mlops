@@ -8,7 +8,7 @@ import pytest
 
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import Verdict
-from shiro_mlops.tasks.gate import Standing, WinRule, judge
+from shiro_mlops.ml_tasks.gate import Standing, WinRule, judge
 
 LOWER = {"higher_is_better": False}
 HIGHER = {"higher_is_better": True}

@@ -7,7 +7,7 @@ docs/reference/ml-tasks.md §5, never recomputed the way the scorer does.
 import pandas as pd
 import pytest
 
-from shiro_mlops.tasks.output_contracts import (
+from shiro_mlops.contracts.output_contracts import (
     ANOMALY_FLAG,
     HIGH_LOAD_ALERT,
     LOAD_CURVE,

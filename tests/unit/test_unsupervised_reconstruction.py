@@ -10,17 +10,17 @@ import pandas as pd
 import pytest
 from sklearn.neural_network import MLPRegressor
 
-from shiro_mlops.tasks.artifact import platform_artifact, read_artifact
-from shiro_mlops.tasks.declaration import DECLARATION_FILE, Declaration
-from shiro_mlops.tasks.deployed import deployed_task
-from shiro_mlops.tasks.output_contracts import ANOMALY_FLAG, HealthStatus
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import (
+from shiro_mlops.contracts.declaration import DECLARATION_FILE, Declaration
+from shiro_mlops.contracts.output_contracts import ANOMALY_FLAG, HealthStatus
+from shiro_mlops.contracts.task_type import (
     PredictionData,
     TrainingData,
     WeatherInput,
 )
-from shiro_mlops.tasks.types.unsupervised_reconstruction import (
+from shiro_mlops.ml_tasks.artifact import platform_artifact, read_artifact
+from shiro_mlops.ml_tasks.deployed import deployed_task
+from shiro_mlops.task_types import get_task_type
+from shiro_mlops.task_types.unsupervised_reconstruction import (
     SYNTHETIC_ANOMALIES,
     NumpyMLP,
     UnsupervisedReconstructionParams,

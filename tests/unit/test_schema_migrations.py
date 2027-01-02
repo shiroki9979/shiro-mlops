@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 
 from shiro_mlops.core.database import (
     convert_timescale_ddl_to_sqlite,
@@ -28,6 +29,9 @@ from tests.helpers import (
     create_location_keyed_load_table,
 )
 from tests.scenarios.fetch_time import a_row_older_than_the_migration_keeps_its_knowledge_time
+from tests.scenarios.issued_forecast_task import (
+    existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_record,
+)
 from tests.scenarios.issued_import_state import (
     earlier_issues_have_no_import_state_and_new_ones_read_back_as_written,
 )
@@ -50,6 +54,7 @@ RECORDED_IDS = [
     "0013_add_row_fetch_times",
     "0014_allow_null_whole_responses",
     "0015_add_issued_forecast_import_state",
+    "0016_add_issued_forecast_task_id",
 ]
 
 
@@ -417,3 +422,73 @@ def test_the_import_state_is_added_to_issued_forecasts_without_touching_earlier_
     baseline_engine: Engine,
 ) -> None:
     earlier_issues_have_no_import_state_and_new_ones_read_back_as_written(baseline_engine)
+
+
+def test_existing_issued_forecasts_belong_to_the_dynamic_horizon_forecast(
+    baseline_engine: Engine,
+) -> None:
+    existing_issues_belong_to_the_dynamic_horizon_forecast_and_keep_the_track_record(
+        baseline_engine
+    )
+
+
+def every_table_with_its_rows(engine: Engine) -> dict[tuple[str, str], list[tuple]]:
+    with engine.connect() as connection:
+        tables = connection.execute(
+            text("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
+        ).all()
+        return {
+            (table.name, table.sql): [
+                tuple(row) for row in connection.execute(text(f"SELECT * FROM {table.name}"))
+            ]
+            for table in tables
+        }
+
+
+def insert_issue_without_a_task(engine: Engine) -> None:
+    """Model a forecast issued before 0016, when no row named its ML task."""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO issued_forecast (issued_at, load_anchor, status, model_sha256) "
+                "VALUES ('2026-12-20 01:15:00+00:00', '2026-12-20 00:00:00+00:00', 'normal', 'a')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO issued_forecast_step (issued_at, target_hour, predicted_load_mw) "
+                "VALUES ('2026-12-20 01:15:00+00:00', '2026-12-20 01:00:00+00:00', 30000.0)"
+            )
+        )
+
+
+def test_a_migration_that_fails_between_two_tables_rolls_back_whole_and_can_be_retried(
+    baseline_engine: Engine,
+) -> None:
+    before_task_id = tuple(
+        migration for migration in MIGRATIONS if migration.id < "0016_add_issued_forecast_task_id"
+    )
+    apply_schema_migrations(baseline_engine, migrations=before_task_id)
+    insert_issue_without_a_task(baseline_engine)
+    # 0016 先重建 issued_forecast；第二張表的暫存名稱已被占用，遷移因此在兩張表之間失敗。
+    with baseline_engine.begin() as connection:
+        connection.execute(text("CREATE TABLE issued_forecast_step_before_task_id (taken TEXT)"))
+    original = every_table_with_its_rows(baseline_engine)
+
+    with pytest.raises(OperationalError, match="issued_forecast_step_before_task_id"):
+        apply_schema_migrations(baseline_engine)
+
+    assert every_table_with_its_rows(baseline_engine) == original
+
+    with baseline_engine.begin() as connection:
+        connection.execute(text("DROP TABLE issued_forecast_step_before_task_id"))
+    apply_schema_migrations(baseline_engine)
+
+    assert recorded_ids(baseline_engine) == RECORDED_IDS
+    with baseline_engine.connect() as connection:
+        header = connection.execute(text("SELECT task_id, model_sha256 FROM issued_forecast")).all()
+        step = connection.execute(
+            text("SELECT task_id, predicted_load_mw FROM issued_forecast_step")
+        ).all()
+    assert [tuple(row) for row in header] == [("dynamic_horizon_forecast", "a")]
+    assert [tuple(row) for row in step] == [("dynamic_horizon_forecast", 30000.0)]

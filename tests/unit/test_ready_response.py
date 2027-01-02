@@ -1,4 +1,4 @@
-"""``/ready`` bodies field by field: each readiness state with the desired and serving SHA-256."""
+"""Task ready bodies field by field: each readiness state with the desired and serving SHA-256."""
 
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import InputsUnavailable, Ready
 from shiro_mlops.service.api import create_app
 from shiro_mlops.service.served_tasks import (
     Failed,
@@ -16,8 +19,6 @@ from shiro_mlops.service.served_tasks import (
     ServedReadiness,
     Untrained,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.runner import InputsUnavailable, Ready
 
 TASK = DYNAMIC_HORIZON_FORECAST
 DESIRED = "d" * 64
@@ -32,10 +33,16 @@ class _Served:
         assert task_id == TASK
         return self._report
 
+    def task(self, task_id: str) -> TaskDefinition:
+        assert task_id == TASK
+        return deployed_task(task_id)
+
 
 def _body(state: ReadinessState, **shas: Any) -> tuple[int, dict[str, Any]]:
     report = ServedReadiness(state, serving_sha256=SERVING, desired_sha256=DESIRED, **shas)
-    response = TestClient(create_app(served_tasks=_Served(report))).get("/ready")  # type: ignore[arg-type]
+    response = TestClient(create_app(served_tasks=_Served(report))).get(  # type: ignore[arg-type]
+        f"/tasks/{TASK}/ready"
+    )
     return response.status_code, response.json()
 
 

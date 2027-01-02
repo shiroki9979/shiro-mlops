@@ -17,12 +17,14 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.output_contracts import LoadCurve
+from shiro_mlops.contracts.task_type import PredictionData
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.repository import TimeSeriesRepository
-from shiro_mlops.tasks.artifact import DeclaredModel, read_artifact
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.gate import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, read_artifact
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.gate import (
     Contender,
     ContenderScore,
     GateEvaluation,
@@ -30,10 +32,8 @@ from shiro_mlops.tasks.gate import (
     evaluate_gate,
     gate_candidate,
 )
-from shiro_mlops.tasks.output_contracts import LoadCurve
-from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.types.base import PredictionData
+from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
+from shiro_mlops.ml_tasks.runner import TaskRuntime
 from tests.helpers import fixture_clock, task_runtime
 from tests.scenarios.gate_builders import (
     ARTIFACTS,

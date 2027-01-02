@@ -20,6 +20,9 @@ from dagster import DagsterInstance, build_sensor_context
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.activation_store import ActivationStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.reconciler import ReconcileRejection
+from shiro_mlops.ml_tasks.serving_state import ServingStateError
 from shiro_mlops.pipelines.definitions import defs
 from shiro_mlops.pipelines.serving_reconciler import RECONCILER_SENSOR
 from shiro_mlops.pipelines.smoke_check import (
@@ -28,9 +31,6 @@ from shiro_mlops.pipelines.smoke_check import (
     Deployment,
     check_desired_states,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.reconciler import ReconcileRejection
-from shiro_mlops.tasks.serving_state import ServingStateError
 from tests.helpers import (
     fixture_clock,
     record_verdict,

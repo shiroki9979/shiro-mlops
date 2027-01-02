@@ -29,27 +29,14 @@ from numpy.lib.stride_tricks import sliding_window_view
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt
 from sklearn.neural_network import MLPRegressor
 
-from shiro_mlops.core.constants import (
-    DATETIME_COL,
-    DAYS_PER_WEEK,
-    HOURS_PER_DAY,
-    LOAD_MW_COL,
-    SATURDAY,
-)
-from shiro_mlops.features.vocabulary import (
-    LOAD_WINDOW,
-    WEATHER_WINDOW,
-    WEEKEND_WINDOW,
-    WINDOW_END_CYCLE,
-)
-from shiro_mlops.tasks.declaration import Declaration, DeclaredFeature, ModelRecipe
-from shiro_mlops.tasks.output_contracts import (
+from shiro_mlops.contracts.declaration import Declaration, DeclaredFeature, ModelRecipe
+from shiro_mlops.contracts.output_contracts import (
     ANOMALY_FLAG,
     FALSE_POSITIVE_RATE_METRIC,
     RECALL_METRIC,
     SyntheticAnomaly,
 )
-from shiro_mlops.tasks.types.base import (
+from shiro_mlops.contracts.task_type import (
     InputRequirements,
     PredictionData,
     Trained,
@@ -57,6 +44,19 @@ from shiro_mlops.tasks.types.base import (
     WeatherInput,
     declared_feature_params,
     require_declared_weather,
+)
+from shiro_mlops.contracts.vocabulary import (
+    LOAD_WINDOW,
+    WEATHER_WINDOW,
+    WEEKEND_WINDOW,
+    WINDOW_END_CYCLE,
+)
+from shiro_mlops.core.constants import (
+    DATETIME_COL,
+    DAYS_PER_WEEK,
+    HOURS_PER_DAY,
+    LOAD_MW_COL,
+    SATURDAY,
 )
 
 TASK_TYPE_NAME = "unsupervised_reconstruction"

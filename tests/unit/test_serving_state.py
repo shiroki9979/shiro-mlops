@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.serving_state import (
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.serving_state import (
     ServingState,
     ServingStateError,
     load_serving_state,

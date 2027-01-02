@@ -15,14 +15,12 @@ from shiro_mlops.core.io_managers import get_parquet_io_manager
 from shiro_mlops.data.forecast_track_record import TrackRecordWindow
 from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
 from shiro_mlops.pipelines.execution_origin import SCHEDULED_TICK_TAG
-from shiro_mlops.pipelines.forecast_track_record import (
-    FORECAST_TRACK_RECORD_ASSET,
-    forecast_track_record,
-    forecast_track_record_schedule,
-)
+from shiro_mlops.pipelines.task_names import TaskPipelineNames
 from tests.helpers import (
     REEXECUTION,
+    forecast_track_record_definitions,
     job_retrying_once_at_once,
     run_creation_time,
     scheduled_run_tags,
@@ -33,10 +31,13 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 # 排程 tick 為 10:25，統計截至時刻取整點 10:00。
 TICK = datetime(2026, 11, 20, 10, 25, tzinfo=TAIPEI)
 CUTOFF = datetime(2026, 11, 20, 10, 0)
+FORECAST_TRACK_RECORD_ASSET = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST).forecast_track_record
+forecast_track_record, _, forecast_track_record_schedule = forecast_track_record_definitions()
 
 
 def _issue(repo: TimeSeriesRepository, issued_at: datetime, target_hours: list[datetime]) -> None:
     repo.issued_forecast_store.insert(
+        DYNAMIC_HORIZON_FORECAST,
         IssuedForecast(
             issued_at=issued_at,
             load_anchor=issued_at.replace(minute=0) - timedelta(hours=1),
@@ -47,7 +48,7 @@ def _issue(repo: TimeSeriesRepository, issued_at: datetime, target_hours: list[d
                 IssuedForecastStep(target_hour=hour, predicted_load_mw=30000.0)
                 for hour in target_hours
             ),
-        )
+        ),
     )
 
 
@@ -156,11 +157,11 @@ class _FirstFetchFails:
     def forecast_track_record_store(self) -> "_FirstFetchFails":
         return self
 
-    def fetch_pairs(self, window: TrackRecordWindow):
+    def fetch_pairs(self, task_id: str, window: TrackRecordWindow, *, subject: str):
         self.windows.append(window)
         if len(self.windows) == 1:
             raise ConnectionError("database briefly unreachable")
-        return self._store.fetch_pairs(window)
+        return self._store.fetch_pairs(task_id, window, subject=subject)
 
 
 @pytest.mark.parametrize(
@@ -256,6 +257,28 @@ def test_without_issued_forecasts_the_record_has_zero_days(
     assert _metadata(result)["window_pairs"] == 0
 
 
+def _issue_daily_for_eight_days(repo: TimeSeriesRepository) -> None:
+    """Observed 168-hour issues at 09:15 from 2026-11-12, enough days for full metrics."""
+    for day in range(8):
+        issued_at = datetime(2026, 11, 12, 9, 15) + timedelta(days=day)
+        anchor = issued_at.replace(minute=0) - timedelta(hours=1)
+        _issue(repo, issued_at, [anchor + timedelta(hours=k) for k in range(1, 169)])
+    _observe(repo, [CUTOFF - timedelta(hours=offset) for offset in range(1, 200)])
+
+
+def test_the_asset_outputs_the_artifact_exactly_as_it_is_stored(
+    test_repo: TimeSeriesRepository, tmp_path, dagster_instance
+) -> None:
+    """The track record module decides the stored format; the IO manager only writes it."""
+    _issue_daily_for_eight_days(test_repo)
+
+    result = _compile(test_repo, tmp_path, dagster_instance)
+
+    output = result.output_for_node(FORECAST_TRACK_RECORD_ASSET)
+    assert output["metrics"] is not None
+    assert output == _artifact(tmp_path)
+
+
 def test_seven_days_of_issued_forecasts_publish_curve_lead_24_metrics_and_series(
     test_repo: TimeSeriesRepository, tmp_path, dagster_instance
 ) -> None:
@@ -265,11 +288,7 @@ def test_seven_days_of_issued_forecasts_publish_curve_lead_24_metrics_and_series
 
     Every step predicts 30000 MW against 25000 MW observed: 20 % and 5000 MW.
     """
-    issue_days = [datetime(2026, 11, 12, 9, 15) + timedelta(days=day) for day in range(8)]
-    for issued_at in issue_days:
-        anchor = issued_at.replace(minute=0) - timedelta(hours=1)
-        _issue(test_repo, issued_at, [anchor + timedelta(hours=k) for k in range(1, 169)])
-    _observe(test_repo, [CUTOFF - timedelta(hours=offset) for offset in range(1, 200)])
+    _issue_daily_for_eight_days(test_repo)
 
     result = _compile(test_repo, tmp_path, dagster_instance)
 

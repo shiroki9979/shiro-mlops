@@ -9,6 +9,7 @@ from dagster import AssetKey, build_asset_context, build_output_context, materia
 from feast import FeatureStore
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.task_type import TrainingData
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.io_managers import get_feast_parquet_io_manager
 from shiro_mlops.data.activation_store import ActivationStore
@@ -21,6 +22,8 @@ from shiro_mlops.features.definitions import (
     location_entity,
 )
 from shiro_mlops.features.feast_export import build_feast_feature_frames
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
+from shiro_mlops.ml_tasks.runner import load_training_data
 from shiro_mlops.pipelines.assets import (
     CWA_SOURCE,
     feast_feature_export,
@@ -28,9 +31,6 @@ from shiro_mlops.pipelines.assets import (
 )
 from shiro_mlops.pipelines.task_pipelines import TaskPipelineNames, build_task_pipeline
 from shiro_mlops.pipelines.tracking import TrackedRun
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task, deployed_tasks
-from shiro_mlops.tasks.runner import load_training_data
-from shiro_mlops.tasks.types.base import TrainingData
 from tests.helpers import (
     FixtureCWASource,
     canonical_observation_batch,
@@ -57,7 +57,12 @@ def _training_data(
 
 
 def _dynamic_horizon_forecast_assets():
-    return build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets
+    names = TaskPipelineNames(DYNAMIC_HORIZON_FORECAST)
+    return [
+        asset
+        for asset in build_task_pipeline(deployed_tasks(), DYNAMIC_HORIZON_FORECAST).assets
+        if asset.key.to_user_string() != names.issued_forecast
+    ]
 
 
 def _feast_frames(repository: TimeSeriesRepository, monkeypatch):

@@ -23,12 +23,12 @@ from enum import Enum, auto
 from dagster import RunRequest, SkipReason
 
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
+from shiro_mlops.ml_tasks.accumulation import AccumulationOutcome, TrainingLoadReadiness
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.runner import TaskRuntime, check_training_readiness
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
-from shiro_mlops.tasks.accumulation import AccumulationOutcome, TrainingLoadReadiness
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.runner import TaskRuntime, check_training_readiness
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 # SYNC(docs/how-to/recover-training-after-load-cold-start.md): 還原現役模型的步驟在該指南第 7 節
 RESTORE_MODEL_GUIDE = "docs/how-to/recover-training-after-load-cold-start.md section 7"

@@ -14,16 +14,16 @@ import pandas as pd
 import pytest
 from sqlalchemy.engine import Engine
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE
 from shiro_mlops.data.activation_store import (
     Activation,
     ActivationBasis,
     ActivationStore,
     Provenance,
 )
-from shiro_mlops.tasks import model_store
-from shiro_mlops.tasks.declaration import DECLARATION_FILE
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.model_store import (
+from shiro_mlops.ml_tasks import model_store
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.model_store import (
     ModelNotStoredError,
     ModelSha256MismatchError,
     load_model_with_sha256,
@@ -31,7 +31,7 @@ from shiro_mlops.tasks.model_store import (
     model_directory_sha256,
     save_model,
 )
-from shiro_mlops.tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
 from tests.helpers import activation, model_versions_in, store_golden_artifact
 
 _TASK_ID = "sample_task"

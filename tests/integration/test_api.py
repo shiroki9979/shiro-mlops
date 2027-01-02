@@ -13,12 +13,23 @@ from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
+from shiro_mlops.contracts.task_type import TaskModel, TrainingData
 from shiro_mlops.core.config import settings
 from shiro_mlops.core.schema_migrations import UnknownSchemaMigrationError
 from shiro_mlops.data.cwa_weather_store import CWAWeatherStore
 from shiro_mlops.data.hourly_actual_load_store import HourlyActualLoadStore, HourlyLoadObservation
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.repository import TimeSeriesRepository
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, platform_artifact
+from shiro_mlops.ml_tasks.definition import TaskDefinition, replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
+from shiro_mlops.ml_tasks.monitoring import publish_report
+from shiro_mlops.ml_tasks.runner import (
+    MissingLoadHistoryError,
+    StaleLoadAnchorError,
+    TaskRuntime,
+    WeatherUnavailableError,
+)
 from shiro_mlops.service.api import app, create_app
 from shiro_mlops.service.served_tasks import (
     MODEL_NOT_LOADED_REASON,
@@ -27,18 +38,7 @@ from shiro_mlops.service.served_tasks import (
     ServedTasks,
     StartupLoadError,
 )
-from shiro_mlops.tasks.artifact import DeclaredModel, platform_artifact
-from shiro_mlops.tasks.definition import TaskDefinition, replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_tasks
-from shiro_mlops.tasks.monitoring import publish_report
-from shiro_mlops.tasks.runner import (
-    MissingLoadHistoryError,
-    StaleLoadAnchorError,
-    TaskRuntime,
-    WeatherUnavailableError,
-)
-from shiro_mlops.tasks.types import get_task_type
-from shiro_mlops.tasks.types.base import TaskModel, TrainingData
+from shiro_mlops.task_types import get_task_type
 from tests.helpers import (
     ModelHost,
     activate,
@@ -96,6 +96,19 @@ def test_api_health_endpoint() -> None:
     assert data["status"] == "ok"
     assert "version" in data
     assert "environment" in data
+    assert "model_loaded" not in data
+    assert "tasks" in data
+
+
+def test_removed_single_task_aliases_answer_404() -> None:
+    """ADR-0022 §2.4: on-demand predict and readiness exist only per ML task."""
+    client = _client({}, _fake_runtime())
+
+    predict = client.post("/predict", json={"horizon_hours": 1})
+    ready = client.get("/ready")
+
+    assert predict.status_code == 404
+    assert ready.status_code == 404
 
 
 def test_app_startup_skips_timescale_initialization_in_test_environment(monkeypatch) -> None:
@@ -112,7 +125,7 @@ def test_app_startup_skips_timescale_initialization_in_test_environment(monkeypa
 
 
 def test_app_startup_fails_on_a_database_migrated_by_a_newer_program_version(monkeypatch) -> None:
-    """不支援降版（ADR-0017）：資料庫連得上、資料也在，啟動後 /ready 會回報就緒，所以啟動必須失敗。"""
+    """不支援降版（ADR-0017）：資料庫連得上、資料也在，啟動後任務就緒檢查會回報就緒，所以啟動必須失敗。"""
 
     def refuse_schema_setup() -> None:
         raise UnknownSchemaMigrationError("0099_from_newer")
@@ -128,7 +141,7 @@ def test_api_ready_reports_cold_start_without_constructing_a_cwa_client(
     test_repo: TimeSeriesRepository,
 ) -> None:
     """An empty database is live but not ready until ingestion and training complete."""
-    response = _client({}, task_runtime(test_repo)).get("/ready")
+    response = _client({}, task_runtime(test_repo)).get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
 
     assert response.status_code == 503
     assert response.json()["status"] == "not_ready"
@@ -151,7 +164,7 @@ def test_api_ready_reports_normal_or_degraded_weather_mode(
         as_of=pd.Timestamp(last_hour) + pd.Timedelta(minutes=30),
     )
 
-    response = client.get("/ready")
+    response = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
 
     assert response.status_code == 200
     assert response.json()["mode"] == "degraded"
@@ -211,12 +224,12 @@ def test_api_predict_dynamic_horizon(
         fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
     )
 
-    response = client.post("/predict", json={"horizon_hours": 12})
+    response = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 12})
 
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "success"
-    assert data["horizon_hours"] == 12
+    assert data["task_id"] == DYNAMIC_HORIZON_FORECAST
     assert len(data["predictions"]) == 12
     assert data["predictions"][0]["predicted_load_mw"] > 0
     assert data["subject"] == "nationwide"
@@ -234,7 +247,9 @@ def test_each_item_echoes_its_inputs_per_field_and_reference_point_with_value_an
         fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
     )
 
-    item = client.post("/predict", json={"horizon_hours": 1}).json()["predictions"][0]
+    item = client.post(
+        f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
+    ).json()["predictions"][0]
 
     assert set(item) == {"datetime", "predicted_load_mw", "inputs"}
     assert set(item["inputs"]) == {"temperature", "relative_humidity"}
@@ -253,24 +268,6 @@ def test_each_item_echoes_its_inputs_per_field_and_reference_point_with_value_an
     assert taipei["observed_at"] is None
 
 
-def test_api_predict_ignores_legacy_location_and_reads_nationwide_subject(
-    fitted_task_model: TaskModel,
-    taipower_raw_df: pd.DataFrame,
-    cwa_obs_df: pd.DataFrame,
-    cwa_forecast_df: pd.DataFrame,
-) -> None:
-    """A legacy location request cannot change the nationwide load subject."""
-    client, runtime = _serve_fitted_forecaster(
-        fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
-    )
-
-    response = client.post("/predict", json={"horizon_hours": 6, "location": "Kaohsiung"})
-
-    assert response.status_code == 200
-    assert response.json()["subject"] == "nationwide"
-    assert runtime.hourly_actual_load.series.call_args.kwargs["subject"] == "nationwide"
-
-
 def test_api_predict_reads_weather_from_the_weather_reference_point(
     fitted_task_model: TaskModel,
     taipower_raw_df: pd.DataFrame,
@@ -282,7 +279,7 @@ def test_api_predict_reads_weather_from_the_weather_reference_point(
         fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
     )
 
-    client.post("/predict", json={"horizon_hours": 1})
+    client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1})
 
     taipei = settings.cwa_locations["Taipei"]
     store = runtime.cwa_weather
@@ -298,12 +295,12 @@ def test_api_predict_on_demand_does_not_issue_a_forecast(
     cwa_obs_df: pd.DataFrame,
     cwa_forecast_df: pd.DataFrame,
 ) -> None:
-    """Only scheduled issues count (ADR-0013): an on-demand /predict only reads the stores."""
+    """Only scheduled issues count (ADR-0013): an on-demand prediction only reads the stores."""
     client, runtime = _serve_fitted_forecaster(
         fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
     )
 
-    response = client.post("/predict", json={"horizon_hours": 12})
+    response = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 12})
 
     assert response.status_code == 200, response.text
     assert {name for name, _args, _kwargs in runtime.hourly_actual_load.method_calls} <= {
@@ -316,28 +313,17 @@ def test_api_predict_on_demand_does_not_issue_a_forecast(
     }
 
 
-def test_openapi_marks_predict_location_as_optional_and_deprecated() -> None:
-    schemas = app.openapi()["components"]["schemas"]
-    request_schema = schemas["PredictionRequest"]
-
-    assert "location" not in request_schema.get("required", [])
-    assert request_schema["properties"]["location"]["deprecated"] is True
-    assert "subject" in schemas["PredictionResponse"]["properties"]
-    assert "location" not in schemas["PredictionResponse"]["properties"]
-
-
-def test_task_predict_matches_the_predict_alias(
+def test_task_predict_returns_the_dynamic_horizon_forecast(
     fitted_task_model: TaskModel,
     taipower_raw_df: pd.DataFrame,
     cwa_obs_df: pd.DataFrame,
     cwa_forecast_df: pd.DataFrame,
 ) -> None:
-    """Under ADR-0009, /predict and the dynamic-horizon task endpoint return the same forecast."""
+    """The dynamic-horizon task endpoint returns the load-curve forecast."""
     client, _ = _serve_fitted_forecaster(
         fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
     )
 
-    alias = client.post("/predict", json={"horizon_hours": 12}).json()
     task = client.post(
         f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 12}
     ).json()
@@ -345,11 +331,9 @@ def test_task_predict_matches_the_predict_alias(
     assert task["status"] == "success"
     assert task["task_id"] == DYNAMIC_HORIZON_FORECAST
     assert task["task_type"] == "recursive_regression"
-    assert task["subject"] == alias["subject"] == "nationwide"
-    assert task["mode"] == alias["mode"]
+    assert task["subject"] == "nationwide"
     assert len(task["predictions"]) == 12
-    assert task["predictions"] == alias["predictions"]
-    assert task["model_sha256"] == alias["model_sha256"] == SERVED_SHA256
+    assert task["model_sha256"] == SERVED_SHA256
 
 
 def test_task_endpoints_answer_404_for_an_unknown_task() -> None:
@@ -383,16 +367,15 @@ def test_task_predict_answers_503_when_the_task_model_is_not_loaded() -> None:
 def test_task_predict_answers_503_when_serving_inputs_are_unavailable(
     error: Exception, fitted_task_model: TaskModel
 ) -> None:
-    """The task endpoint and alias both return 503 when load history, anchor freshness, or weather is unavailable."""
+    """The task endpoint returns 503 when load history, anchor freshness, or weather is unavailable."""
     runtime = _fake_runtime()
     runtime.hourly_actual_load.latest_observation.side_effect = error
     client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     task = client.post(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1})
-    alias = client.post("/predict", json={"horizon_hours": 1})
 
-    assert task.status_code == alias.status_code == 503
-    assert task.json()["detail"] == alias.json()["detail"] == str(error)
+    assert task.status_code == 503
+    assert task.json()["detail"] == str(error)
 
 
 def test_dynamic_horizon_with_a_missing_lookback_hour_answers_503(
@@ -447,8 +430,10 @@ def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no
     client = _client({DYNAMIC_HORIZON_FORECAST: fitted_task_model}, runtime)
 
     with caplog.at_level("DEBUG"):
-        ready = client.get("/ready")
-        predict = client.post("/predict", json={"horizon_hours": 1})
+        ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
+        predict = client.post(
+            f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
+        )
 
     assert ready.status_code == predict.status_code == 503
     assert ready.json()["status"] == "not_ready"
@@ -459,23 +444,6 @@ def test_unreachable_persistence_gives_ready_and_predict_one_fixed_reason_and_no
     assert all("connection refused [SQL: SELECT 1]" in warning for warning in warnings)
     assert all("\n" not in warning for warning in warnings)
     assert not [record for record in caplog.records if record.exc_info]
-
-
-def test_task_ready_matches_the_ready_alias(
-    fitted_task_model: TaskModel,
-    taipower_raw_df: pd.DataFrame,
-    cwa_obs_df: pd.DataFrame,
-    cwa_forecast_df: pd.DataFrame,
-) -> None:
-    client, _ = _serve_fitted_forecaster(
-        fitted_task_model, taipower_raw_df, cwa_obs_df, cwa_forecast_df
-    )
-
-    alias = client.get("/ready")
-    task = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
-
-    assert task.status_code == alias.status_code
-    assert task.json() == alias.json()
 
 
 def test_startup_loads_each_task_model_and_health_reports_its_state(
@@ -495,7 +463,7 @@ def test_startup_loads_each_task_model_and_health_reports_its_state(
     with TestClient(create_app(repository=test_repo)) as client:
         health = client.get("/health").json()
 
-    assert health["model_loaded"] is False
+    assert "model_loaded" not in health
     assert {task_id: task["model_loaded"] for task_id, task in health["tasks"].items()} == {
         DYNAMIC_HORIZON_FORECAST: False,
         other.task_id: True,
@@ -523,20 +491,17 @@ def test_a_model_that_fails_to_load_is_reported_apart_from_an_untrained_one() ->
     )
     client = TestClient(create_app(served_tasks=served))
 
-    ready = client.get("/ready")
     task_ready = client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
-    predict = client.post("/predict", json={"horizon_hours": 1})
     task_predict = client.post(
         f"/tasks/{DYNAMIC_HORIZON_FORECAST}/predict", json={"horizon_hours": 1}
     )
     untrained_ready = client.get(f"/tasks/{HIGH_LOAD_ALERT}/ready")
     untrained_predict = client.post(f"/tasks/{HIGH_LOAD_ALERT}/predict", json={"horizon_hours": 1})
 
-    assert {r.status_code for r in (ready, task_ready, predict, task_predict)} == {503}
-    assert ready.json()["reason"] == failed
-    assert task_ready.json() == ready.json()
-    assert ready.json()["model_loaded"] is False
-    assert predict.json()["detail"] == task_predict.json()["detail"] == failed
+    assert {r.status_code for r in (task_ready, task_predict)} == {503}
+    assert task_ready.json()["reason"] == failed
+    assert task_ready.json()["model_loaded"] is False
+    assert task_predict.json()["detail"] == failed
     assert untrained_ready.status_code == untrained_predict.status_code == 503
     assert untrained_ready.json()["reason"] == MODEL_NOT_LOADED_REASON
     assert untrained_predict.json()["detail"] == MODEL_NOT_LOADED_REASON
@@ -736,11 +701,11 @@ def test_ready_fails_on_a_readiness_state_it_does_not_project() -> None:
     client = TestClient(create_app(repository=MagicMock(), served_tasks=served))
 
     with pytest.raises(AssertionError, match="Unprojected"):
-        client.get("/ready")
+        client.get(f"/tasks/{DYNAMIC_HORIZON_FORECAST}/ready")
 
 
-def test_openapi_keeps_the_predict_item_contract_for_the_dynamic_horizon_task() -> None:
-    """Issue #68 keeps the /predict item contract aligned with the dynamic-horizon task item."""
+def test_openapi_describes_the_dynamic_horizon_load_curve_item() -> None:
+    """The dynamic-horizon task item is the load-curve contract plus inputs."""
     expected_fields = {"datetime", "predicted_load_mw", "inputs"}
     schemas = app.openapi()["components"]["schemas"]
 
@@ -748,10 +713,9 @@ def test_openapi_keeps_the_predict_item_contract_for_the_dynamic_horizon_task() 
     item_ref = task_response["properties"]["predictions"]["items"]["$ref"]
     task_item = schemas[item_ref.rsplit("/", 1)[-1]]
 
-    assert set(schemas["PredictionItem"]["properties"]) == expected_fields
-    assert set(schemas["PredictionItem"]["required"]) == expected_fields
+    assert item_ref.endswith("/LoadCurvePredictionItem")
+    assert set(task_item["properties"]) == expected_fields
     assert set(task_item["required"]) == expected_fields
-    assert task_item["properties"] == schemas["PredictionItem"]["properties"]
 
 
 def _fitted_high_load_alert(
@@ -972,15 +936,12 @@ def test_openapi_describes_anomaly_predictions_and_horizon_semantics() -> None:
     }
     task_horizon = schemas["TaskPredictionRequest"]["properties"]["horizon_hours"]["description"]
     assert "observed-weather tasks" in task_horizon
-    assert schemas["PredictionRequest"]["properties"]["horizon_hours"]["description"] == (
-        "Forecast horizon in hours (1-168)"
-    )
 
 
 def test_openapi_describes_inputs_per_field_and_reference_point() -> None:
     """ADR-0012: each weather field lists the value and source at every weather reference point."""
     schemas = app.openapi()["components"]["schemas"]
-    item = schemas["PredictionItem"]
+    item = schemas["LoadCurvePredictionItem"]
 
     by_field = item["properties"]["inputs"]["additionalProperties"]
     by_point = by_field["additionalProperties"]
@@ -1022,7 +983,7 @@ def test_openapi_describes_mode_as_the_forecast_mode_enum() -> None:
 
     assert set(task_responses) == set(deployed_tasks())
     assert schemas["ForecastMode"]["enum"] == ["normal", "degraded"]
-    for name in ("PredictionResponse", *task_responses.values()):
+    for name in task_responses.values():
         assert schemas[name]["properties"]["mode"]["$ref"] == forecast_mode
         assert "mode" in schemas[name]["required"]
     ready_mode = schemas["ReadyResponse"]["properties"]["mode"]

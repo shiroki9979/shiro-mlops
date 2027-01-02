@@ -43,6 +43,15 @@ from typing import Any
 
 import pandas as pd
 
+from shiro_mlops.contracts.output_contracts import (
+    ORIGIN_COL,
+    OriginPredictions,
+    OutputContract,
+    Score,
+    ScoredOn,
+    get_output_contract,
+)
+from shiro_mlops.contracts.task_type import PredictionData, TaskModel
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.core.datetime_utils import taiwan_now
 from shiro_mlops.data.activation_store import Provenance
@@ -53,33 +62,24 @@ from shiro_mlops.data.gate_verdict_store import (
     Verdict,
 )
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR, floor_to_hour
-from shiro_mlops.tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.output_contracts import (
-    ORIGIN_COL,
-    OriginPredictions,
-    OutputContract,
-    Score,
-    ScoredOn,
-    get_output_contract,
-)
-from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel, ServingInputs, serving_inputs
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
+from shiro_mlops.ml_tasks.runner import (
     VALIDATION_WINDOW,
     PreparedInputs,
     ServingAnchor,
     TaskRuntime,
     predict_prepared,
 )
-from shiro_mlops.tasks.types.base import PredictionData, TaskModel
 
 GATE_WINDOW = VALIDATION_WINDOW
 """The gate scores the latest days platform training holds out for validation (ADR-0020 §2.3)."""
 MIN_PAIR_DAYS = 7
 """Every lead hour needs scored pairs on this many calendar days, or the verdict is inconclusive."""
 ISSUE_MINUTE = 15
-"""Minute past each hour forecasts are issued at; ``issued_forecast_schedule`` runs on it, and
-gate origins and standard backtest origins (``lab/backtest.py``) simulate it."""
+"""Minute past each hour forecasts are issued at; each opted-in task's issuing schedule
+runs on it, and gate origins and standard backtest origins (``lab/backtest.py``) simulate it."""
 _ISSUE_OFFSET = pd.Timedelta(minutes=ISSUE_MINUTE)
 
 

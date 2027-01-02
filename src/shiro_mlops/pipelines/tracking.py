@@ -15,7 +15,7 @@ from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
 from shiro_mlops.core.config import settings
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
+from shiro_mlops.ml_tasks.definition import TaskDefinition, require_training
 
 MODEL_ARTIFACT_PATH = "model"
 RESOURCE_ALREADY_EXISTS = "RESOURCE_ALREADY_EXISTS"

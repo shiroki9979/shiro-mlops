@@ -2,7 +2,7 @@
 
 import pytest
 
-from shiro_mlops.tasks.types.base import InputRequirements, WeatherInput
+from shiro_mlops.contracts.task_type import InputRequirements, WeatherInput
 
 
 def test_requirements_without_history_coverage_fail_at_construction() -> None:

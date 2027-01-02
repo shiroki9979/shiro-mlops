@@ -5,7 +5,27 @@
 
 ---
 
-> 依 [ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md) 與 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。程式位於 `src/shiro_mlops/tasks/`；任務設定在 repo 根目錄的 `tasks/`，不隨映像發布。
+> 依 [ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)、[ADR-0010](../adr/0010-persist-models-in-native-non-executable-formats.md) 與 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。契約在 `src/shiro_mlops/contracts/`，任務類型在 `src/shiro_mlops/task_types/`，其餘 ML 任務流程在 `src/shiro_mlops/ml_tasks/`；任務設定在 repo 根目錄的 `tasks/`，不隨映像發布。
+
+## 套件分層
+
+平台程式分成三層，相依只往契約走，由 `tests/unit/test_task_type_import_boundary.py` 掃描直接 import 強制。規則只管 `src/`；`lab/` 與 `tests/` 仍可直接 import 特定任務類型。
+
+| 層 | 套件 | 內容 |
+| :--- | :--- | :--- |
+| 契約 | `contracts/` | 宣告、輸入目錄、輸出契約、`TaskType` 介面與它的資料型別、特徵詞彙 |
+| 任務類型 | `task_types/` | 三個任務類型、共用的 LightGBM helper 與 registry |
+| ML 任務流程 | `ml_tasks/` | 任務設定、已部署任務、runner、評估閘門、模型版本與存放、可服務檢查、reconciler、監控、保留等 |
+
+特徵轉換（`features/transformers.py`）與評估函式（`models/evaluator.py`）留在原處，不屬於任何一層；任務類型可以 import 它們。
+
+三條規則：
+
+1. `contracts` 不 import `task_types` 或 `ml_tasks`。
+2. `task_types` 只 import `contracts`、特徵轉換、評估函式，以及 `core` 的常數與時間工具。任務類型不 import 資料層、SQLAlchemy、Dagster、Feast。
+3. 除了 registry，`src/` 沒有模組 import 特定任務類型的模組。
+
+列名的例外只有兩處：registry import 三個任務類型；輸入目錄 import 氣象代表點目錄（資料層）。輸出契約仍不得 import 資料層。
 
 ## 1. 任務設定 Schema（`tasks/<task_id>.toml`）
 
@@ -24,6 +44,14 @@
 | `health` | table | 依輸出契約的 `health_model` 驗證（§5）；健康判定門檻的唯一來源，判定規則屬於輸出契約 |
 | `gate.tolerance` | 0 ≤ x < 1，選填 | 評估閘門（§8）給平台訓練結果的相對容忍幅度，預設 `0.05`；省略 `[gate]` 即用預設值 |
 | `training` | table，選填 | 平台訓練的欄位，見下表。沒有這張表的 ML 任務是只能靠釘選上線的任務：不產生 `{task_id}__features`、`{task_id}__model` 與訓練排程，監控排程照常產生；沒有平台模型，只能由釘選的模型服務；它的期望狀態檔必須有 `pinned_model`，且不得 `auto_train = true`（§9.1）。API 回報的任務類型取自載入的成品宣告 |
+| `downstream` | table，選填 | 這個 ML 任務加入哪些平台紀錄，見下表。省略整張表時各欄位皆為預設值 |
+
+`[downstream]`：
+
+| 欄位 | 型別 | 規則 |
+| :--- | :--- | :--- |
+| `downstream.issued_forecast` | 布林，選填 | 這個 ML 任務加入已發布預報，預設 `false`。只有 `output_contract` 為 `load_curve` 的任務可以設為 `true`；其他契約設為 `true` 時驗證失敗，並指出契約不符。加入的任務由任務資產工廠產生 `{task_id}__issued_forecast`、`{task_id}__issued_forecast_job`、`{task_id}__issued_forecast_schedule`，以及 `{task_id}__forecast_track_record`、`{task_id}__forecast_track_record_job` 與 `{task_id}__forecast_track_record_schedule`（[Dagster 排程](dagster-schedules.md)） |
+| `downstream.forecast_view` | 布林，選填 | 預報檢視呈現這個 ML 任務，預設 `false`。設為 `true` 時必須同時 `issued_forecast = true`，否則驗證失敗。所有任務設定中最多一個可為 `true`；兩份以上時載入失敗並列出衝突的任務，API 與 Dagster 都啟動失敗。離線測試檢查 repo 內的設定檔符合這條規則。沒有任何任務指名時，預報檢視的匯出不註冊、不執行（[Dagster 排程](dagster-schedules.md)第 8 項） |
 
 `[training]`：
 
@@ -46,7 +74,7 @@
 
 `unsupervised_reconstruction` 的 `[training.params]`：`window_hours`（整數 ≥ 6，時間窗長度）、`threshold_quantile`（0 < x < 1，判定門檻取驗證期校準日重建誤差的分位數；平台訓練時寫入宣告的 `task_type_params`）、`[training.params.model]` 的 `hidden_layer_sizes`（一至三個正整數，淺層）、`alpha`（≥ 0）、`learning_rate_init`（正數）、`max_iter`（正整數）；激活函數（隱藏層 `relu`、輸出層 `identity`）、solver `adam` 與 random seed 由任務類型固定。
 
-動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
+動態視界預報任務設定 `tasks/dynamic_horizon_forecast.toml`：`output_contract = "load_curve"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "0 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `max_mape = 10.0`、`[downstream]` `issued_forecast = true`、`forecast_view = true`；`[training]` `task_type = "recursive_regression"`、`schedule = "0 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 672`、`lags = [1, 2, 24, 48, 168]`、`rolling_windows = [6, 24]`、LightGBM `n_estimators = 100`、`learning_rate = 0.05`、`num_leaves = 31`。
 
 高負載預警任務設定 `tasks/high_load_alert.toml`：`output_contract = "high_load_alert"`、`subject = "nationwide"`、`stale_anchor_max_lag_hours = 3`、`schedule.monitoring = "5 * * * *"`、`[gate]` `tolerance = 0.05`、`[health]` `min_precision = 0.5`、`min_recall = 0.5`、`min_f1 = 0.5`；`[training]` `task_type = "direct_classification"`、`schedule = "30 0 * * *"`、氣象代表點 `Taipei`、`min_training_hours = 1344`、`max_training_hours = 9432`、`lags = [1, 2, 24, 168]`、`rolling_windows = [6, 24]`、`alert_probability = 0.5`、LightGBM `n_estimators = 200`、`learning_rate = 0.05`、`num_leaves = 31`。每一筆訓練標籤之前都需要輸出契約的完整 28 日門檻窗（672 小時），再加上 672 小時的訓練列，故最低累積為 1344 小時。每個錨點展開 168 列，訓練列隨歷史成長，因此訓練窗上限為 393 日（9432 小時）：365 日的標籤，加上第一個標籤之前的 28 日門檻窗，讓一年中每個季節的尖峰都在訓練標籤內。動態視界預報與用電型態異常偵測每小時只產生一列或一個時間窗，不設上限。
 
@@ -60,9 +88,9 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 
 新任務類型需要的套件加進根 `pyproject.toml` 的正式相依與 `uv.lock`；相依雜湊因此改變，主機更新指令（`make host-update`）重建映像。API 與 Dagster 共用同一份相依，因為兩邊都要載入同一批成品。
 
-## 2. 任務類型介面（`tasks/types/`）
+## 2. 任務類型介面（`task_types/`）
 
-任務類型為純計算 adapter，不接觸 repository；以 `tasks/types/__init__.py` 的明確 registry（`TASK_TYPES`、`get_task_type(name)`）依名稱對應。這個 registry 只把任務類型名稱對應到程式，與 MLflow Model Registry 無關，不記錄模型版本。
+任務類型為純計算 adapter，不接觸 repository；介面與資料型別在 `contracts/task_type.py`，以 `task_types/__init__.py` 的明確 registry（`TASK_TYPES`、`get_task_type(name)`）依名稱對應。這個 registry 只把任務類型名稱對應到程式，與 MLflow Model Registry 無關，不記錄模型版本。
 
 任務類型與 MLflow 的 flavor 只部分對應：flavor 只規定模型的保存與載入慣例，任務類型另承載特徵與標籤建構、估計器、訓練、評估指標、推論與輸出（[ADR-0009](../adr/0009-decouple-ml-tasks-via-task-config-and-task-types.md)）。
 
@@ -82,7 +110,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
   - **評估（寫入 MLflow）**：於乾淨保留窗注入三種合成異常並計算門檻下召回率：`recall_sudden_drop`（最後 6 小時負載降 20%）、`recall_pattern_swap`（窗內負載循環位移半個時間窗，24 小時窗即 12 小時）、`recall_level_shift`（整窗負載升 10%），`recall` 為三者平均；`false_positive_rate` 為乾淨保留窗被判為異常的比例；另記 `threshold`、`calibration_windows`（校準窗數）與 `validation_windows`（保留窗數）。門檻與誤報率取自不同日期的時間窗，誤報率不會因設計而固定接近 `1 - threshold_quantile`，保留日的重建誤差偏高時即可使 `max_false_positive_rate` 判定失敗。已知限制：時間窗以結束小時分組，保留日清晨結束的時間窗與前一個校準日深夜結束的時間窗共用最多 23 小時輸入，最早的驗證窗亦與訓練窗共用輸入，兩組並非完全獨立（取捨見 ADR-0009 Notes）。
   - **預測**：輸出 `datetime`（時間窗結束小時）、`anomaly_score`、`is_anomaly`、`threshold`。
 
-### 預測輸入關卡（`tasks/prediction_inputs.py`）
+### 預測輸入關卡（`ml_tasks/prediction_inputs.py`）
 
 `admit_prediction_inputs(requirements, *, anchor, load, weather, weather_fields, horizon_hours, subject) -> PredictionData` 是唯一判定「這個負載起點的輸入夠不夠預測」的地方。它是純函式：不讀資料庫，也不知道請求時刻；呼叫端（serving 的 runner 與滾動起點回測，[研究空間 §2](lab.md#2-滾動起點回測labbacktestpy)）先挑選負載起點並取得資料，再把記憶體中的負載與天氣 frame 交給它。`load` 至少涵蓋 `(anchor - lookback_hours, anchor]`，可含 NaN 與更早的列；`FORECAST` 任務的 `weather` 為目標小時的天氣，`OBSERVED` 任務的為 lookback 內的觀測；`subject` 只用於拒絕訊息。`FORECAST` 任務傳入 `horizon_hours=None` 屬於呼叫端違反介面契約，拋一般的 `ValueError`，不是可回報 503 的輸入不足。
 
@@ -100,7 +128,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 - **天氣的取得**：預報或降級來源的解析、`OBSERVED` 任務的測站觀測讀取仍由 runner 負責；滾動起點回測則以 2 小時內向後對齊觀測氣象，兩者刻意不同。runner 的順序為：挑選並檢查負載起點、讀取 lookback 內負載、以 `require_load_coverage` 判定負載（不足時不讀天氣）、取得天氣、交給 `admit_prediction_inputs`。因此負載與天氣同時不足時回報負載不足。天氣無法取得（任一代表點無法涵蓋視界，或 lookback 內沒有任何觀測）時，取得步驟直接以其原因（指出代表點或觀測區間）拋 `WeatherUnavailableError`，不進入關卡。
 - **`OBSERVED` 任務的天氣與時間窗完整性**：由任務類型組窗後判定；runner 的 readiness probe 與 `ObservedInputsIncompleteError` 照舊。
 
-拒絕沿用 `TaskUnavailableError` 子類別；`TaskUnavailableError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError` 定義於關卡模組，`tasks/runner.py` 重新匯出，既有匯入路徑與 API 的 503 對應不變。
+拒絕沿用 `TaskUnavailableError` 子類別；`TaskUnavailableError`、`InsufficientLoadHistoryError`、`WeatherUnavailableError` 定義於關卡模組，`ml_tasks/runner.py` 重新匯出，既有匯入路徑與 API 的 503 對應不變。
 
 ### 負載缺口的影響時間
 
@@ -114,9 +142,9 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 | :--- | :--- | :--- |
 | 動態視界預報（`dynamic_horizon_forecast`） | 168 | 167 個負載起點，約 7 日 |
 | 高負載預警（`high_load_alert`） | 672 | 671 個負載起點，約 28 日 |
-| 用電型態異常（`load_pattern_anomaly`） | 不檢查（`history_coverage = None`） | 關卡不拒絕，只跳過含缺值小時的時間窗。`/ready` 只評分以負載起點結尾的那一窗（24 小時），因此缺口結束後的 23 個負載起點仍回 503；`/predict` 只在請求的結束小時全部受影響時回 503 |
+| 用電型態異常（`load_pattern_anomaly`） | 不檢查（`history_coverage = None`） | 關卡不拒絕，只跳過含缺值小時的時間窗。`/tasks/{task_id}/ready` 只評分以負載起點結尾的那一窗（24 小時），因此缺口結束後的 23 個負載起點仍回 503；`/tasks/{task_id}/predict` 只在請求的結束小時全部受影響時回 503 |
 
-例如全台逐時實際負載缺 2026-11-22 04:00 至 13:00 共 10 小時，動態視界預報的第一個可用負載起點是 2026-11-29 13:00，自缺口開始共 7 日 9 小時。缺口結束後、負載起點走到 2026-11-29 13:00 之前，`/ready` 與 `/predict` 回 503，每個 tick 的已發布預報都以 `Failure` 結束，滾動起點回測也拒絕同一批負載起點。
+例如全台逐時實際負載缺 2026-11-22 04:00 至 13:00 共 10 小時，動態視界預報的第一個可用負載起點是 2026-11-29 13:00，自缺口開始共 7 日 9 小時。缺口結束後、負載起點走到 2026-11-29 13:00 之前，`/tasks/{task_id}/ready` 與 `/tasks/{task_id}/predict` 回 503，每個 tick 的已發布預報都以 `Failure` 結束，滾動起點回測也拒絕同一批負載起點。
 
 動態視界預報（`recursive_regression`）需要整段完整，是因為配方的 lag 168 配上 168 小時的視界：遞迴第 `k` 步預測負載起點後 `k` 小時，lag 168 讀的是負載起點後 `k - 168` 小時的實際負載；`k` 由 1 到 168，恰好把窗內 168 個小時各讀一次。只檢查各步用到的 lag 小時，不會多放行任何起點。
 
@@ -125,7 +153,7 @@ API 與 Dagster 的映像只安裝根專案的正式相依，不含 `src/`；容
 - **快照已入庫、只是尚未推算**：可以補。最後一個推算小時之後的缺口由 `hourly_actual_load_job` 自動補算，超出回溯上限或位於已推算小時之間的，以 `scripts/rederive_hourly_actual_load.py` 補算（[Dagster 排程](dagster-schedules.md) 第 5 項）。窗內缺值全部補上後，serving 立即恢復。滾動起點回測依知悉時間讀取，而補算的小時的知悉時間由樣本推算，不是補算當下（[資料契約 §3](data-contracts.md#3-地端時序資料庫模型-timescaledb-hypertables)），所以補算後，樣本已知之後的起點都視該小時為已知，不再因它被拒絕。
 - **快照沒抓到，或該小時的有效樣本不足**：無法回補，也不內插，只能等 `W` 小時過去。
 
-## 3. Runner（`tasks/runner.py`）
+## 3. Runner（`ml_tasks/runner.py`）
 
 Dagster 與 API 只經 runner 使用任務。runner 擁有 I/O 與共用元件（累積門檻、取資料、負載起點過舊、天氣解析與降級、加權天氣）；所有時間相關判斷皆傳入明確 `as_of`（台灣本地 naive 時間）。
 
@@ -155,9 +183,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 `OBSERVED` 任務的 serving 路徑：負載起點過舊檢查照常適用；天氣改讀同一區間 `[anchor - lookback_hours, anchor]` 的測站觀測（加權規則同 `load_training_data`），不讀預報也不降級，`mode` 固定 `normal`。區間內沒有任何觀測時拋 `WeatherUnavailableError`；任務類型未能評分任何請求的結束小時（負載或天氣缺口）時拋 `ObservedInputsIncompleteError`。`PredictionOutcome.weather` 與 `inputs` 對齊至每個被評分的結束小時，取該小時以前最新一筆觀測，來源為 `station_observation` 並附 `observed_at`；`inputs` 的值為各代表點在該觀測小時自己的觀測值。
 
-天氣數值的來源：預報天氣路徑（`resolve_weather`）、觀測天氣路徑與加權天氣（`tasks/weighted_weather.py`）逐值傳遞 `data/weather_resolution.py` 的 `WeatherValueSource`，不自行組來源字串。來源種類 `WeatherSourceKind` 是封閉集合：`three_day`、`weekly`（預報，帶產生該值的預報版本 `dataset_id`、`issued_at`、`source_updated_at`）、`previous_day_observation`、`climatology`（替代來源，不帶欄位）、`station_observation`（測站觀測，帶 `observed_at`）；只有兩種替代來源的 `is_substitute` 為真。欄位與種類不符的來源在建構時即拋 `ValueError`，`WeatherValueSource.substitute` 也拒絕非替代來源的種類。加權天氣逐列保留每個欄位在每個代表點的值與來源（`PointInput(value, source)`；該點該小時沒有值時 `value` 為 `None`），`predict_task` 以 `PredictionOutcome.inputs` 交出，與預測列依位置一一對應；API 再以 `as_dict()` 組成 item 的 `inputs` 物件（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
+天氣數值的來源：預報天氣路徑（`resolve_weather`）、觀測天氣路徑與加權天氣（`ml_tasks/weighted_weather.py`）逐值傳遞 `data/weather_resolution.py` 的 `WeatherValueSource`，不自行組來源字串。來源種類 `WeatherSourceKind` 是封閉集合：`three_day`、`weekly`（預報，帶產生該值的預報版本 `dataset_id`、`issued_at`、`source_updated_at`）、`previous_day_observation`、`climatology`（替代來源，不帶欄位）、`station_observation`（測站觀測，帶 `observed_at`）；只有兩種替代來源的 `is_substitute` 為真。欄位與種類不符的來源在建構時即拋 `ValueError`，`WeatherValueSource.substitute` 也拒絕非替代來源的種類。加權天氣逐列保留每個欄位在每個代表點的值與來源（`PointInput(value, source)`；該點該小時沒有值時 `value` 為 `None`），`predict_task` 以 `PredictionOutcome.inputs` 交出，與預測列依位置一一對應；API 再以 `as_dict()` 組成 item 的 `inputs` 物件（[REST API §3](rest-api.md#3-隨需預測的共用規則)）。
 
-預報天氣的無覆蓋只以拒絕表達：`resolve_weather` 遇到某代表點某小時的某欄位既沒有七小時內的預報版本、也沒有替代來源時，拋 `WeatherCoverageError`，訊息為 `"{代表點}: No weather coverage for {時刻} {欄位}"`；解析結果 `WeatherResolution` 只在每小時、每欄位皆有值時存在。`horizon_hours < 1` 屬呼叫端違反介面契約，拋一般的 `ValueError`。runner 依輸入需求的代表點順序逐點解析，第一個無覆蓋的代表點即中止；`_resolve_future_weather` 是唯一把 `WeatherCoverageError` 轉成 `WeatherUnavailableError`（同一訊息）的地方，`data/` 不依賴 `tasks/`。加權天氣只接收完整的解析結果，不處理無覆蓋。
+預報天氣的無覆蓋只以拒絕表達：`resolve_weather` 遇到某代表點某小時的某欄位既沒有七小時內的預報版本、也沒有替代來源時，拋 `WeatherCoverageError`，訊息為 `"{代表點}: No weather coverage for {時刻} {欄位}"`；解析結果 `WeatherResolution` 只在每小時、每欄位皆有值時存在。`horizon_hours < 1` 屬呼叫端違反介面契約，拋一般的 `ValueError`。runner 依輸入需求的代表點順序逐點解析，第一個無覆蓋的代表點即中止；`_resolve_future_weather` 是唯一把 `WeatherCoverageError` 轉成 `WeatherUnavailableError`（同一訊息）的地方，`data/` 不依賴 `ml_tasks/`。加權天氣只接收完整的解析結果，不處理無覆蓋。
 
 預報運行狀態（[GLOSSARY](../../GLOSSARY.md) §3）只有一個出處：`data/weather_resolution.py` 的 `ForecastMode`（StrEnum，`normal`、`degraded` 兩值；無法產出不是運行狀態，只以上述拒絕表達）。`forecast_mode(sources)` 接受以序列或 mapping 巢狀的來源，在任一數值的來源 `is_substitute` 時回傳 `degraded`，否則 `normal`；`WeatherResolution.mode` 與加權天氣 `WeightedWeather.mode` 都是由各自來源推導的 property，不另存欄位或旗標。多代表點時加權天氣保留每個代表點的來源，因此任一點降級即整次降級（ADR-0012）；觀測天氣路徑的來源全為 `station_observation`，不是替代值，所以 `mode` 為 `normal`。`PredictionOutcome.mode` 型別為 `ForecastMode`，由加權天氣的來源推導；`Ready.mode` 同為 `ForecastMode`，`InputsUnavailable` 不帶 `mode`。
 
@@ -171,14 +199,14 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `hours_through(target)` | 負載起點到目標小時的時數 |
 | `last_lead_hour(max_horizon_hours)` | serving 從負載起點預測 `max_horizon_hours` 小時所能到達的最後一個提前時數。提前時數從 `as_of` 所在的小時起算，負載起點每落後一小時就少一小時（例：負載起點落後一小時，168 小時的視界到提前 167 小時） |
 | `load_history(lookback_hours)` | 讀取 `[load_anchor - lookback_hours, load_anchor]` 的負載 |
-| `prepare(inputs, *, horizon_hours) -> PreparedInputs` | 依 `ServingInputs` 讀取負載歷史與天氣，交由[預測輸入關卡](#預測輸入關卡tasksprediction_inputspy)判定並裁切；不需要模型。負載不足時不讀天氣。拋出 `InsufficientLoadHistoryError` 或 `WeatherUnavailableError` |
+| `prepare(inputs, *, horizon_hours) -> PreparedInputs` | 依 `ServingInputs` 讀取負載歷史與天氣，交由[預測輸入關卡](#預測輸入關卡ml_tasksprediction_inputspy)判定並裁切；不需要模型。負載不足時不讀天氣。拋出 `InsufficientLoadHistoryError` 或 `WeatherUnavailableError` |
 
 `horizon_hours` 的語意依輸入的天氣模式而定，都從負載起點起算，不從 `as_of` 起算：
 
 - **`FORECAST`**：預測負載起點之後的小時數；必填，`None` 屬呼叫端違反介面契約，拋 `ValueError`。
 - **`OBSERVED`**：評分到負載起點為止最近的小時數；`None` 評分 lookback 內所有可評分的小時。
 
-## 4. 模型存放（`tasks/model_store.py`）
+## 4. 模型存放（`ml_tasks/model_store.py`）
 
 平台模型以內容定址存放：`DATA_DIR/models/<task_id>/<sha256>/`，目錄名是目錄內檔案的雜湊，同一個任務可以並存多份。哪一份是現役模型不由檔案決定，而由該任務最新一筆生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）指出；`ModelVersions`（§4.2）依它的 `model_sha256` 與出處種類找目錄。平台（`src/`）存入、刪除、載入模型與寫生效紀錄都只經 `ModelVersions`，本節是它底下的存放格式與檔案操作；`tests/unit/test_model_store_boundary.py` 掃描 `src/`，在其他 module 擋下：使用 `ModelStore`、它的根目錄，或下列路徑、鎖、驗證、載入、存入與刪除的函式；建構 `ActivationStore` 或 `Activation`（寫生效紀錄必須有它們；只在型別標註用到 `ActivationStore` 不算）；建構 `Reconciler`；呼叫 `load_serving_state`。例外只有定義它們的 module 自己的用法。它不是 model registry：沒有 alias、階段或核准狀態，MLflow 的 model version 只是訓練時的附註（[Dagster 排程 §1](dagster-schedules.md)），serving 不依它決定載入哪個模型。模型交付包的存放區 `DATA_DIR/handoffs/<task_id>/<sha256>/`（`settings.handoffs_dir`）採同一條路徑規則，由交付指令寫入（§10）。平台模型的保留見 §4.1；交付包只由 `delete`（§10）刪除。
 
@@ -197,9 +225,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
   - `unsupervised_reconstruction`：成品格式版本 1，`declaration.json` 與 `model.npz`（`coef_{i}`、`intercept_{i}` 各層權重與偏差，`scaler_mean`、`scaler_scale` 標準化參數，`calibration_errors` 校準窗重建誤差，`feature_names` 輸入列的欄位名稱與順序；以 `allow_pickle=False` 讀取，沒有 object 陣列），推論以 numpy 前向計算，不重建 sklearn 物件；激活函數（`relu`、`identity`）由任務類型固定。
 - 模型檔只經允許的載入呼叫讀取，由信任邊界的兩道測試強制（§7.3）。
 
-### 4.1 平台模型的保留（`tasks/retention.py`）
+### 4.1 平台模型的保留（`ml_tasks/retention.py`）
 
-依 [ADR-0020 §2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#26-存放與保留)。保留是 `ModelVersions`（§4.2）的兩個操作，`tasks/retention.py` 是它們的判定規則。呼叫者傳入已讀到的期望狀態（`desired`），每次呼叫取一份快照，從它得出不刪的三份，不論多久沒有服務：目前的平台模型（§8.4）、現役模型（最新一筆生效紀錄）與期望狀態檔 `pinned_model` 指到的 SHA。「服務過」指該 SHA 有任何一筆生效紀錄。
+依 [ADR-0020 §2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#26-存放與保留)。保留是 `ModelVersions`（§4.2）的兩個操作，`ml_tasks/retention.py` 是它們的判定規則。呼叫者傳入已讀到的期望狀態（`desired`），每次呼叫取一份快照，從它得出不刪的三份，不論多久沒有服務：目前的平台模型（§8.4）、現役模型（最新一筆生效紀錄）與期望狀態檔 `pinned_model` 指到的 SHA。「服務過」指該 SHA 有任何一筆生效紀錄。
 
 - `remove_replaced_platform_model(task_id, replaced_sha256, desired) -> bool`：平台訓練的結果勝出、寫入判定並存入之後，對被它取代的前一個平台模型呼叫（§8.4）；它從未服務過時立即刪除並回傳 `True`，服務過的留給每日清理。
 - `clean_platform_models(task_id, desired, *, now, retention=PLATFORM_MODEL_RETENTION) -> PlatformModelCleanup(task_id, removed, kept)`：由每日的 `platform_model_cleanup_job`（[Dagster 排程](dagster-schedules.md)）對每個已部署的 ML 任務呼叫，處理其餘存放的平台模型：
@@ -213,9 +241,9 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 - 快照先列出目錄、再讀紀錄：平台訓練先寫判定才存入，所以讀紀錄時看得到列出的每一份的判定，剛勝出的平台模型不會被誤刪。刪除在任務的排他鎖內進行。
 - 退回的目標已被清掉時，reconciler 以 `reconcile-model-not-stored` 拒絕（§9.3）。
 
-### 4.2 模型版本（`tasks/model_versions.py`）
+### 4.2 模型版本（`ml_tasks/model_versions.py`）
 
-`ModelVersions` 是一個 ML 任務所有模型版本的入口：哪一份是現役模型、哪一份是平台模型、哪些服務過、哪些還在存放區。`snapshot(task_id) -> TaskModelVersions`（`tasks/task_model_versions.py`）把該任務的存放目錄、生效紀錄與閘門判定各讀一次，下列答案都從同一次讀取推導，不再查資料庫或檔案系統；需要新的答案時重新取一份。只要現役模型的呼叫者改問 `serving_activation(task_id) -> RecordedActivation | None`：它只讀最新一筆生效紀錄，不讀判定、存放目錄或更早的生效紀錄，因此那些讀不到時不受影響。
+`ModelVersions` 是一個 ML 任務所有模型版本的入口：哪一份是現役模型、哪一份是平台模型、哪些服務過、哪些還在存放區。`snapshot(task_id) -> TaskModelVersions`（`ml_tasks/task_model_versions.py`）把該任務的存放目錄、生效紀錄與閘門判定各讀一次，下列答案都從同一次讀取推導，不再查資料庫或檔案系統；需要新的答案時重新取一份。只要現役模型的呼叫者改問 `serving_activation(task_id) -> RecordedActivation | None`：它只讀最新一筆生效紀錄，不讀判定、存放目錄或更早的生效紀錄，因此那些讀不到時不受影響。
 
 | `TaskModelVersions` | 內容 |
 | :--- | :--- |
@@ -266,13 +294,13 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
   - `check_handoff(task, sha256, *, source_revision_on_dev) -> ServabilityReport`：交付包的可服務檢查，含祖先規則（§10.2）；不寫紀錄。
   - `directory(task_id, sha256, provenance) -> Path`：一份模型依出處種類的存放位置，不論目錄是否存在，只供給人看的訊息使用。
 
-## 5. 輸出契約（`tasks/output_contracts.py`）
+## 5. 輸出契約（`contracts/output_contracts.py`）
 
 輸出契約是 ML 任務對下游承諾的產出，也是 ML 任務的身分（[ADR-0019 §2.4](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#24-輸出契約是-ml-任務的身分)）。同一個 ML 任務的每一份模型，不論任務類型，都以同一個契約的規則產出回應、評分與判定健康。registry 為 `OUTPUT_CONTRACTS` 與 `get_output_contract(name)`（未知名稱拋 `UnknownOutputContractError`）；模組與任務類型同受匯入邊界約束，不讀資料層。
 
 每個契約定義：
 
-- `item`：一個預測小時的欄位、單位與語意（Pydantic model，欄位說明即 OpenAPI 的 description）。回應另補上固定形狀的 `inputs` 物件，不屬於契約（[REST API §3](rest-api.md#3-隨需動態視界負載預報)）。
+- `item`：一個預測小時的欄位、單位與語意（Pydantic model，欄位說明即 OpenAPI 的 description）。回應另補上固定形狀的 `inputs` 物件，不屬於契約（[REST API §3](rest-api.md#3-隨需預測的共用規則)）。
 - `max_horizon_hours`：承諾的時程範圍，三個契約皆為 168 小時。
 - `core_metric` 與 `higher_is_better`：評估閘門比較用的核心指標與方向。
 - `scorer_version`：評分器的版本，評分器的定義改變時遞增；舊版本的閘門判定視同過時。
@@ -284,7 +312,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
   - `score(predictions, origins, actual_load)` 與 `naive_score(...)`：模型與 naive 基準在同一組起點上的分數；`predictions` 為 `OriginPredictions(predicted, injected)`，以起點所在小時為鍵。
 - `score(...) -> Score(core_metric, qualified, metrics)`：`core_metric` 為 `None` 表示評估窗內無法計算（閘門判 `inconclusive`）；`qualified` 為 `False` 表示未達契約在比較核心指標之前要求的必要條件；`metrics` 為診斷。
 - `naive_baseline(...)`：沒有對手時用的基準，產出與契約欄位相同的預測。
-- `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`tasks/monitoring.py` 的 `monitor_serving`）以這條規則判定重播現役模型得到的分數，核心指標另以契約的 `core_metric` 為鍵放進 `metrics`；評估窗撐不起核心指標時不判定（[Dagster 排程](dagster-schedules.md) 的「監控報告」）。
+- `health_model` 與 `assess_health(thresholds, metrics) -> HealthAssessment(status, reason)`：門檻來自任務設定 `[health]`，規則屬於契約；`status` 為 `HealthStatus.HEALTHY` 或 `WARNING`，`reason` 指出決定判定的指標與門檻。缺少判定所需指標時一律 `WARNING`，不得視為健康。監控（`ml_tasks/monitoring.py` 的 `monitor_serving`）以這條規則判定重播現役模型得到的分數，核心指標另以契約的 `core_metric` 為鍵放進 `metrics`；評估窗撐不起核心指標時不判定（[Dagster 排程](dagster-schedules.md) 的「監控報告」）。
 
 評分器的輸入：負載曲線與高負載預警的 `predictions` 為 `origin`（模擬的發布時刻）、`datetime`（目標小時）與契約欄位；`actual_load` 為 `datetime`、`load_mw`。目標小時沒有實際負載、或提前時數不在 1–168 小時的配對不計分。
 
@@ -306,7 +334,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 異常旗標在輸入層注入合成異常，讓評估閘門以任何任務類型的模型產出 `score` 所需的判定：`ANOMALY_FLAG.inject(load_history, kind)` 回傳依時間排序的負載歷史，只改最後一個 `injection_hours = 24` 小時：`sudden_drop` 將最後 6 小時降 20%、`pattern_swap` 將最後 24 小時循環位移 12 小時、`level_shift` 將最後 24 小時升 10%；未知的 `kind` 拋 `ValueError`。`unsupervised_reconstruction` 訓練時的評估仍在特徵列上注入（§2），兩者的幅度相同。
 
-## 6. 成品與宣告（`tasks/artifact.py`、`tasks/declaration.py`）
+## 6. 成品與宣告（`ml_tasks/artifact.py`、`contracts/declaration.py`）
 
 成品是一個模型目錄：一份宣告檔 `declaration.json` 加上任務類型的原生模型檔（[ADR-0019 §2.1](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md#21-成品一個目錄加一份宣告)）。平台訓練的結果與研究空間的模型交付包是同一種格式，只以出處種類區分。成品的身分是模型目錄的 SHA-256（§4 的 `model_directory_sha256`）。宣告只含資料，不含程式或預先算好的特徵。
 
@@ -345,7 +373,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 三份清單都採「名稱即契約，只增不改」：名稱一旦被平台存放的成品引用，語意就不再改；改語意用新名稱（[三層形狀契約說明](../explanation/three-layer-handoff-shape-contract.md)）。
 
-- **特徵詞彙**（`features/vocabulary.py` 的 `FEATURE_KINDS`；`feature_params(kind, params)` 以種類的 schema 驗證參數，未知種類拋 `UnknownFeatureKindError`）：
+- **特徵詞彙**（`contracts/vocabulary.py` 的 `FEATURE_KINDS`；`feature_params(kind, params)` 以種類的 schema 驗證參數，未知種類拋 `UnknownFeatureKindError`）：
 
 | 種類 | 參數 | 意義（欄位名稱同 `features/transformers.py`） |
 | :--- | :--- | :--- |
@@ -364,12 +392,12 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `weekend_window` | — | `is_weekend_t-<k>`：時間窗內每小時是否為週末 |
 | `window_end_cycle` | — | 時間窗結束小時的 `hour_sin`、`hour_cos`、`dayofweek_sin`、`dayofweek_cos` |
 
-- **輸入目錄**（`tasks/input_catalog.py`）：序列 `SERIES`（`hourly_actual_load` × `nationwide`）、天氣欄位 `WEATHER_FIELDS`（`temperature`、`relative_humidity`，即整條 serving 路徑都有降級的欄位）、代表點 `reference_points()`（CWA 擷取目錄 `CWA_LOCATION_ALLOWLIST`）、天氣模式 `WeatherInput`（`forecast`、`observed`）、日曆 `CALENDARS`（`taiwan_holidays`）。
+- **輸入目錄**（`contracts/input_catalog.py`）：序列 `SERIES`（`hourly_actual_load` × `nationwide`）、天氣欄位 `WEATHER_FIELDS`（`temperature`、`relative_humidity`，即整條 serving 路徑都有降級的欄位）、代表點 `reference_points()`（CWA 擷取目錄 `CWA_LOCATION_ALLOWLIST`）、天氣模式 `WeatherInput`（`forecast`、`observed`）、日曆 `CALENDARS`（`taiwan_holidays`）。
 - **輸出契約**：§5。
 
 部署注意：沒有宣告（`declaration.json`）的模型不接軌（§4），三個任務類型（動態視界預報、高負載預警、用電型態異常偵測）皆然；該任務沒有生效紀錄，API 回報未訓練、已發布預報不發布，要由平台訓練一次才有成品。生效紀錄指到沒有宣告的模型時，可服務檢查不通過，API 啟動失敗。
 
-## 7. 可服務檢查（`tasks/servability.py`）
+## 7. 可服務檢查（`ml_tasks/servability.py`）
 
 `check_servability(directory, task, *, expected_sha256=None, source_revision_on_dev=None, task_types=TASK_TYPES, max_total_bytes=MAX_TOTAL_BYTES) -> ServabilityReport` 回答「現有平台能不能服務這份成品」（[ADR-0019 §2.7](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)、[ADR-0020 §2.7](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#27-信任邊界不載入可執行格式)）。它是純函式，不讀資料庫、不寫檔：研究空間的預檢、平台的正式檢查與平台每次載入模型（§4.2）共用它，只有平台的結果算數。正式檢查（平台訓練的結果、交付包）寫入 `servability_report`；載入時的檢查不寫。成品一律當成非信任位元組。
 
@@ -422,17 +450,17 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 | `np.load(..., allow_pickle=False)` | `.npz` |
 | `lgb.Booster(model_file=...)` | LightGBM 文字格式 `model.txt` |
 
-- **靜態**（`tests/unit/test_model_persistence_boundary.py`）：以 AST 限定 `src/shiro_mlops/tasks/types/` 只能經上表讀檔，攔下 `open`、`pickle`、`joblib`、`torch.load`、`pd.read_*` 等其他讀取；並攔下 `src/` 經 MLflow flavor 的 `log_model`／`load_model` 保存或載入模型。`src/` 的每個 `np.load` 都須明寫 `allow_pickle=False`。
+- **靜態**（`tests/unit/test_model_persistence_boundary.py`）：以 AST 限定 `src/shiro_mlops/task_types/` 只能經上表讀檔，攔下 `open`、`pickle`、`joblib`、`torch.load`、`pd.read_*` 等其他讀取；並攔下 `src/` 經 MLflow flavor 的 `log_model`／`load_model` 保存或載入模型。`src/` 的每個 `np.load` 都須明寫 `allow_pickle=False`。
 - **執行期**（`tests/unit/test_task_type_conformance.py`）：載入成品期間以 `sys.addaudithook` 攔截 `pickle.find_class`。正式行程不裝 audit hook。
 - 兩道測試都不掃 `lab/`，各有一個會被攔下的反例。
 
-## 8. 評估閘門（`tasks/gate.py`）
+## 8. 評估閘門（`ml_tasks/gate.py`）
 
 平台訓練的結果與交付包要在最近的真實資料上不劣於（交付包：嚴格優於）對手，才能取代它（[ADR-0020 §2.3](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#23-評估閘門) 與 2026-11-30 的 Notes）。判定一律由平台重算：雙方都經 runner 的標準路徑（`ServingAnchor`／`predict_prepared`，§3）在每個起點 `T` 以 `as_of=T`、輸入以 `known_by=T` 取用，由輸出契約的評分器（§5）以最終的實際負載評分；成品附帶的評估一概不採信。
 
 ### 8.1 評估窗與評分
 
-- **起點**：`issued_forecast_schedule` 的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
+- **起點**：加入已發布預報的任務共用的發布時刻（每小時第 15 分，`ISSUE_MINUTE`）。評估窗取晚於雙方訓練截止（§6.1）中較晚者、落在 `as_of` 往前 `GATE_WINDOW`（14 天，與驗證窗相同）之內，而且第一個目標小時（起點所在小時的下一小時）已有實際負載的起點（`evaluation_window`）。實際負載取 `as_of` 以前的最終值（`known_by=None`）。
 - **配對足夠**：配對是模型實際預測出來、而且目標小時已有實際負載的一列；提前時數從起點所在小時起算（與 §5 的評分器、`lab/backtest.py` 的標準回測相同）。負載曲線與高負載預警每個 serving 產得出的提前時數（見下「預測」），都要在 `MIN_PAIR_DAYS = 7` 個不同日期的起點上有配對；異常旗標通過關卡的起點要涵蓋 7 個日期。檢查兩次（§8.2）：先看**評估窗本身**是否足夠，以對手在它通過預測輸入關卡的起點上產出的配對計算（對手是 naive 基準時，以評估窗內所有有負載起點的起點、serving 到得了而且有實際負載的每個目標小時計算）；再看**共同起點**（見下）是否足夠，候選與對手各自產出的配對都要足夠。哪些列算是配對由契約的 `scored_on.pair_days`（§5）回答，天數門檻與檢查的順序屬於閘門。兩次檢查由 `pair_sufficiency(contract, last_leads, candidate, opponent, actual) -> PairSufficiency(enough_window, enough_pairs)` 一起算出，只收記憶體內的資料；兩次檢查因對手是 naive 基準或模型而有的差異，只在那裡分支。任一次不足都判 `inconclusive`；評估窗足夠而候選通過關卡的起點少於對手時，在第二次檢查之前先判 `failed`。
 - **預測**：負載曲線與高負載預警在每個起點照 serving 的方式預測：從 `ServingAnchor`（§3）在 `as_of=T` 取得的負載起點（錨點）預測 168 小時（`max_horizon_hours`，API 與發布排程的上限），或到最後一個實際負載小時，取較早者。提前時數從起點所在小時起算，所以錨點落後起點所在小時幾個小時，最後幾個提前時數就沒有預測，不計分也不要求配對（例：`hh` 的負載在 `(hh+1):05` 才寫入，`hh:15` 的起點錨點為 `hh-1`，預測到提前 167 小時，核心指標是提前 1–167 小時的平均）。起點到得了的最後一個提前時數是 `last_lead_hour(max_horizon_hours)`；要求配對的提前時數是 1 到評估的起點中最遠的那一個。起點當下沒有任何已知負載，或負載起點過舊時，`ServingAnchor` 拒絕它：雙方都以同一個原因記為被拒，它不列入配對檢查；沒有任何有錨點的起點時配對不足。雙方的錨點相同，宣告相同輸入時共用一次讀取。異常旗標以 `horizon_hours=1` 評分起點當下最新的時間窗，另依 §5 的 `scored_on.injections` 對負載歷史注入三種合成異常各評分一次。`ServingAnchor` 或預測輸入關卡拒絕的起點記入該方的 `rejected_origins`（起點與原因）。
 - **共同起點**：核心指標只在雙方都通過預測輸入關卡的起點上計算；naive 基準由契約的 `scored_on.naive_score`（§5）在同一組起點上計算（負載曲線、高負載預警以候選的配對為準）。naive 基準不經關卡，不會被拒。
@@ -463,11 +491,11 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 ### 8.4 平台模型與平台訓練
 
-- **平台模型是哪一份**（`tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`；呼叫者讀快照的 `platform`、`platform_sha256`，§4.2）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
+- **平台模型是哪一份**（`ml_tasks/platform_model.py` 的 `platform_model(task_id, *, activations, verdicts) -> PlatformModel | None`；呼叫者讀快照的 `platform`、`platform_sha256`，§4.2）：依時間重播平台紀錄，取下列事件中最近的一筆：平台訓練結果的 `passed` 判定，而且它的對手正是當時的平台模型（冷啟動時為 `None`）；出處種類為 `platform` 的 `rollback` 生效紀錄；`grandfathered` 生效紀錄。交付包的判定與生效不改變平台模型。沒有任何事件時為 `None`（冷啟動）。`PlatformModel(sha256, basis, basis_record_id)` 帶著讓它成為平台模型的那一筆：判定為 `gate` 與判定的 `id`，生效紀錄則沿用該筆的依據與 `basis_record_id`；reconciler 讓它生效時照抄（§9.2）。
 - **平台訓練**：`{task_id}__model` 訓練後，把結果交給 `CandidateEvaluator.evaluate_training_result`（§8.5）依序做可服務檢查、閘門與存入，對手為目前的平台模型（以 `ModelVersions.load_platform` 載入，§4.2）；資產自己只負責訓練、編排與呈現，見 [Dagster 排程](dagster-schedules.md)。平台模型不在存放區、雜湊不符或未通過可服務檢查（例如平台升級後）時，run 在評估之前失敗，不寫判定、不存入結果；之後的訓練同樣失敗，直到退回先前服務過、而且仍可服務的平台模型（§9.2）；還在用第一份平台模型的任務沒有退回目標，要讓那一份重新可服務（例如修正平台的變更）。`passed` 的結果存入模型存放，它的判定即讓它成為平台模型；被它取代的前一個平台模型從未服務過時，隨即以 `ModelVersions.remove_replaced_platform_model` 刪除（§4.1）。期望狀態檔只在這時讀取（它的 `pinned_model` 不刪），閘門與存入都不讀它；讀不到或不合 schema 時 run 不失敗，被取代的模型留著，原因與檔案隨結果回傳（`replaced.kept_because`），由資產以 warning 寫進 log，交給每日清理（[Dagster 排程](dagster-schedules.md) 的 `platform_model_cleanup_job`），清理讀不到同一個檔案時明確失敗。訓練不寫生效紀錄。沒有釘選時由 reconciler 讓它生效；釘選期間照常訓練，勝出的結果待命，現役模型不變（[ADR-0020 §2.2](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#22-現役模型平台模型與排程重訓)）。
 - **已知限制**：`unsupervised_reconstruction` 的判定門檻取自驗證期的校準日（§2），平台訓練的結果因此在評估窗的一半日期上用過資料；其餘任務類型只以驗證窗之前的資料擬合。
 
-### 8.5 候選模型的評估（`tasks/candidate_evaluation.py`）
+### 8.5 候選模型的評估（`ml_tasks/candidate_evaluation.py`）
 
 `CandidateEvaluator` 擁有候選模型的把關順序：可服務檢查並記錄 → 載入候選與對手 → 進閘門並寫入判定。它不判斷何時該評估，也不認識 Dagster、MLflow 與全域設定。兩種出處的候選都經它評估：平台訓練的結果由 `{task_id}__model` 觸發（§8.4），模型交付包由 `HandoffEvaluator` 觸發（§10.2）。
 
@@ -485,7 +513,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 - 平台訓練結果的順序：寫檢查紀錄 → 載入對手 → 寫判定 → 存入 → 讀期望狀態檔 → 刪除被取代者。
 - 不可服務不是例外：報告在回傳值裡。候選或對手載入不了時拋 `ModelLoadError`（§4.2），不寫判定；`evaluate_training_result` 與 `evaluate_handoff` 這時已經寫下檢查紀錄。
 
-## 9. 期望狀態與核對（`tasks/serving_state.py`、`tasks/reconciler.py`）
+## 9. 期望狀態與核對（`ml_tasks/serving_state.py`、`ml_tasks/reconciler.py`）
 
 依 [ADR-0020 §2.4](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#24-期望狀態在-repo平台紀錄在資料庫)：期望狀態在 repo，以 PR 修改；reconciler 讀期望狀態與平台紀錄，驗證通過才寫生效紀錄（[資料契約 §3.6](data-contracts.md#36-生效紀錄-activation)）。Dagster 的 sensor 與 smoke check 見 [Dagster 排程](dagster-schedules.md)。
 
@@ -511,7 +539,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 ### 9.2 核對規則
 
-核對是 `ModelVersions`（§4.2）的操作：`plan(task, desired=None) -> Reconciliation` 只判定不寫入，`reconcile(task) -> Reconciliation` 判定為可生效時寫一筆生效紀錄。兩者都先讀期望狀態檔，再取一份快照，現役模型、平台模型、是否生效過、是否在存放區與判定都取自這份快照；要同時回報期望狀態的呼叫者（監控、交付評估）把已讀到的 `desired` 傳給 `plan`，不再讀一次。`tasks/reconciler.py` 的 `Reconciler` 是它的內部實作，只判定，生效紀錄由 `ModelVersions` 寫入；其他 module 不建構它。現役模型是該任務最新一筆生效紀錄指到的 SHA（沒有時為 `None`）。
+核對是 `ModelVersions`（§4.2）的操作：`plan(task, desired=None) -> Reconciliation` 只判定不寫入，`reconcile(task) -> Reconciliation` 判定為可生效時寫一筆生效紀錄。兩者都先讀期望狀態檔，再取一份快照，現役模型、平台模型、是否生效過、是否在存放區與判定都取自這份快照；要同時回報期望狀態的呼叫者（監控、交付評估）把已讀到的 `desired` 傳給 `plan`，不再讀一次。`ml_tasks/reconciler.py` 的 `Reconciler` 是它的內部實作，只判定，生效紀錄由 `ModelVersions` 寫入；其他 module 不建構它。現役模型是該任務最新一筆生效紀錄指到的 SHA（沒有時為 `None`）。
 
 | 期望 | 目標 | 生效條件（依序檢查） | 生效紀錄 |
 | :--- | :--- | :--- | :--- |
@@ -552,7 +580,7 @@ serving 的負載起點與預測輸入都經 [`ServingAnchor`](#預報時刻與�
 
 以同一個 `task_id` 重新上架仍是同一個 ML 任務：生效紀錄延續，生效過的 SHA 仍可退回（重新做可服務檢查）。生效紀錄沒有「下架」這一筆，所以重新上架後的現役模型仍是下架前最後生效的那一份，直到新的期望狀態生效。步驟見[如何退回、解除釘選與下架 ML 任務](../how-to/roll-back-or-delist-ml-task.md)。
 
-## 10. 交付（`handoff.py`、`tasks/handoff_evaluation.py`）
+## 10. 交付（`handoff.py`、`ml_tasks/handoff_evaluation.py`）
 
 研究者在主機上以一個指令交付模型交付包；平台在獨立的 run 裡做可服務檢查與評估閘門（[ADR-0020 §2.1、§2.3、§2.6](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md#21-交付的是成品不是配方) 與 2026-11-30 的 Notes）。交付包第一次被解析是在這個 run 裡；API 不解析沒有生效紀錄的成品。
 

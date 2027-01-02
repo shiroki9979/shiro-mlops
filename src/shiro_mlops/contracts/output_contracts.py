@@ -30,6 +30,8 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 from sklearn.metrics import f1_score, precision_score, recall_score
 
+# WHY-NOT(PREDICTION_COL): 欄名屬於負載曲線契約；此處重新匯出，沿用既有的匯入路徑。
+from shiro_mlops.contracts.load_curve import PREDICTION_COL as PREDICTION_COL
 from shiro_mlops.core.constants import DATETIME_COL, HOURS_PER_DAY, LOAD_MW_COL, MAX_HORIZON_HOURS
 from shiro_mlops.models.evaluator import mean_absolute_percentage_error
 
@@ -326,7 +328,7 @@ class LoadCurve:
         pairs = _scorable_pairs(predictions, actual_load, self.max_horizon_hours)
         by_lead = {
             f"mape_lead_{lead}": mean_absolute_percentage_error(
-                rows[LOAD_MW_COL].to_numpy(), rows["predicted_load_mw"].to_numpy()
+                rows[LOAD_MW_COL].to_numpy(), rows[PREDICTION_COL].to_numpy()
             )
             for lead, rows in pairs.groupby(LEAD_HOURS_COL, sort=True)
         }
@@ -337,10 +339,9 @@ class LoadCurve:
         """The actual load 168 hours before each target; pairs without that load are dropped."""
         load = _load_by_hour(actual_load)
         week_ago = pd.DatetimeIndex(pairs[DATETIME_COL]) - pd.Timedelta(hours=self.naive_lag_hours)
-        naive = pairs[[ORIGIN_COL, DATETIME_COL]].assign(
-            predicted_load_mw=load.reindex(week_ago).to_numpy()
-        )
-        return naive.dropna(subset=["predicted_load_mw"]).reset_index(drop=True)
+        naive = pairs[[ORIGIN_COL, DATETIME_COL]].copy()
+        naive[PREDICTION_COL] = load.reindex(week_ago).to_numpy()
+        return naive.dropna(subset=[PREDICTION_COL]).reset_index(drop=True)
 
     def assess_health(
         self, thresholds: LoadCurveHealth, metrics: Mapping[str, float]

@@ -15,6 +15,11 @@ from shiro_mlops.data.issued_forecast import IssuedForecast, IssuedForecastStep
 from shiro_mlops.data.issued_forecast_repository import IssuedForecastRepository
 from shiro_mlops.data.repository import TimeSeriesRepository
 from shiro_mlops.data.weather_resolution import ForecastMode
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST
+from shiro_mlops.ml_tasks.model_store import ModelNotStoredError, SavedModel
+from shiro_mlops.ml_tasks.model_versions import ModelVersions
+from shiro_mlops.ml_tasks.servability import ServabilityRule
 from shiro_mlops.pipelines.issuing import (
     AlreadyIssued,
     ForecastUnavailable,
@@ -29,11 +34,6 @@ from shiro_mlops.pipelines.task_pipelines import (
     MODEL_SHA256_METADATA,
     TaskPipelineNames,
 )
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST
-from shiro_mlops.tasks.model_store import ModelNotStoredError, SavedModel
-from shiro_mlops.tasks.model_versions import ModelVersions
-from shiro_mlops.tasks.servability import ServabilityRule
 from tests.helpers import (
     ModelHost,
     activate,
@@ -97,6 +97,7 @@ def _issue(
 ) -> IssuingOutcome:
     return issue_forecast(
         issued_at,
+        task_id=DYNAMIC_HORIZON_FORECAST,
         store=store or repo.issued_forecast_store,
         runtime=task_runtime(repo),
         instance=instance,
@@ -129,7 +130,7 @@ def _earlier_issue(issued_at: datetime = ISSUED_AT) -> IssuedForecast:
 class _ReadsBeforeTheOtherIssueCommits(IssuedForecastRepository):
     """A store whose read misses a record that is committed by the time this issue writes."""
 
-    def fetch(self, issued_at: datetime) -> IssuedForecast | None:
+    def fetch(self, task_id: str, issued_at: datetime) -> IssuedForecast | None:
         return None
 
 
@@ -140,7 +141,7 @@ def test_issue_keeps_the_168_hour_forecast_of_the_loaded_model(
 
     assert isinstance(outcome, Issued)
     forecast = outcome.forecast
-    assert forecast == repo.issued_forecast_store.fetch(ISSUED_AT)
+    assert forecast == repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT)
     assert forecast.issued_at == ISSUED_AT
     assert forecast.load_anchor == LOAD_ANCHOR
     assert forecast.status is ForecastMode.DEGRADED  # 沒有 CWA 預報，天氣降級
@@ -173,24 +174,24 @@ def test_issue_time_on_record_is_not_forecast_again(
     repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost
 ) -> None:
     """No model is installed: the record answers before a model is looked for."""
-    repo.issued_forecast_store.insert(_earlier_issue())
+    repo.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, _earlier_issue())
 
     outcome = _issue(repo, dagster_instance, model_host)
 
     assert outcome == AlreadyIssued()
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) == _earlier_issue()
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) == _earlier_issue()
 
 
 def test_record_written_while_forecasting_is_kept_and_reported_as_already_issued(
     repo: TimeSeriesRepository, dagster_instance, model_host: ModelHost, trained: SavedModel
 ) -> None:
-    repo.issued_forecast_store.insert(_earlier_issue())
+    repo.issued_forecast_store.insert(DYNAMIC_HORIZON_FORECAST, _earlier_issue())
     racing_store = _ReadsBeforeTheOtherIssueCommits(engine=repo.engine, auto_init=False)
 
     outcome = _issue(repo, dagster_instance, model_host, store=racing_store)
 
     assert outcome == AlreadyIssued()
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) == _earlier_issue()
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) == _earlier_issue()
 
 
 @pytest.mark.parametrize(
@@ -229,7 +230,7 @@ def test_forecast_the_runner_cannot_produce_leaves_the_issue_time_unissued(
 
     assert isinstance(outcome, ForecastUnavailable)
     assert reason in outcome.reason
-    assert issuing_repo.issued_forecast_store.fetch(issued_at) is None
+    assert issuing_repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, issued_at) is None
 
 
 def test_no_training_result_through_the_gate_says_no_model_serves(
@@ -242,7 +243,7 @@ def test_no_training_result_through_the_gate_says_no_model_serves(
         f"No platform training result of {DYNAMIC_HORIZON_FORECAST} has a gate verdict yet, "
         "and no model serves."
     )
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_a_serving_model_that_is_not_stored_is_named_with_its_remedies(
@@ -253,10 +254,13 @@ def test_a_serving_model_that_is_not_stored_is_named_with_its_remedies(
     outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, ModelUnavailable)
-    assert outcome.reason == issuing_decision(model_host.versions).skip_reason
+    assert (
+        outcome.reason
+        == issuing_decision(DYNAMIC_HORIZON_FORECAST, model_host.versions).skip_reason
+    )
     assert str(trained.directory) in outcome.reason
     assert NAMES.training_job not in outcome.reason
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_model_that_cannot_be_loaded_while_the_directory_still_holds_one_waits_for_the_next_tick(
@@ -277,7 +281,7 @@ def test_model_that_cannot_be_loaded_while_the_directory_still_holds_one_waits_f
 
     assert isinstance(outcome, ModelUnavailable)
     assert "model changed while loading" in outcome.reason
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_a_stored_model_that_is_not_servable_issues_nothing_and_says_why(
@@ -294,7 +298,7 @@ def test_a_stored_model_that_is_not_servable_issues_nothing_and_says_why(
     assert isinstance(outcome, ModelUnavailable)
     assert sha256 in outcome.reason
     assert ServabilityRule.HORIZON_TOO_SHORT.value in outcome.reason
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is None
 
 
 def test_a_rebuilt_dagster_instance_issues_with_an_empty_mlflow_note(
@@ -384,4 +388,4 @@ def test_an_unmet_minimum_accumulation_does_not_stop_issuing(
     outcome = _issue(repo, dagster_instance, model_host)
 
     assert isinstance(outcome, Issued)
-    assert repo.issued_forecast_store.fetch(ISSUED_AT) is not None
+    assert repo.issued_forecast_store.fetch(DYNAMIC_HORIZON_FORECAST, ISSUED_AT) is not None

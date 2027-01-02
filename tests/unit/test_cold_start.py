@@ -14,6 +14,9 @@ import pytest
 from shiro_mlops.core.config import settings
 from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.gate_verdict_store import Verdict
+from shiro_mlops.ml_tasks.accumulation import TrainingLoadReadiness
+from shiro_mlops.ml_tasks.definition import require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 from shiro_mlops.pipelines.cold_start import (
     ColdStart,
     ColdStartStage,
@@ -22,10 +25,7 @@ from shiro_mlops.pipelines.cold_start import (
     read_issuing_decision,
 )
 from shiro_mlops.pipelines.task_names import TaskPipelineNames
-from shiro_mlops.tasks.accumulation import TrainingLoadReadiness
-from shiro_mlops.tasks.definition import require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.types import get_task_type
+from shiro_mlops.task_types import get_task_type
 from tests.helpers import (
     ModelHost,
     install_model_double,

@@ -4,7 +4,7 @@ The report names what each evaluation is of, so the platform model's health is n
 read as the serving model's:
 
 - **Serving model**: the model the newest activation names, replayed on the gate's
-  window ending at ``as_of`` (``tasks.gate.evaluate_gate`` against the naive baseline,
+  window ending at ``as_of`` (``ml_tasks.gate.evaluate_gate`` against the naive baseline,
   inputs known by each origin) and judged by the output contract's health rule with
   the task's ``[health]`` thresholds. A window that cannot support the core metric is
   inconclusive, not a warning.
@@ -37,6 +37,13 @@ from typing import Any
 
 import pandas as pd
 
+from shiro_mlops.contracts.output_contracts import (
+    LOAD_CURVE,
+    ORIGIN_COL,
+    HealthAssessment,
+    HealthStatus,
+    get_output_contract,
+)
 from shiro_mlops.core.constants import DATETIME_COL, LOAD_MW_COL
 from shiro_mlops.data.activation_store import Provenance, RecordedActivation
 from shiro_mlops.data.forecast_track_record import ForecastTrackRecordStore, TrackRecordWindow
@@ -44,35 +51,28 @@ from shiro_mlops.data.gate_verdict_store import GateVerdictStore, Verdict
 from shiro_mlops.data.hourly_actual_load import floor_to_hour
 from shiro_mlops.data.model_load_store import LoadOutcome, ModelLoadStore
 from shiro_mlops.data.servability_report_store import ServabilityReportStore
-from shiro_mlops.raw_import.status import (
-    AttemptOutcome,
-    SourceImportRecord,
-    import_status_payload,
-)
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.gate import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.gate import (
     GATE_WINDOW,
     Contender,
     GateEvaluation,
     GateMatch,
     evaluate_gate,
 )
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.model_versions import (
     LoadedServingModel,
     ModelLoadError,
     ModelVersions,
 )
-from shiro_mlops.tasks.output_contracts import (
-    LOAD_CURVE,
-    ORIGIN_COL,
-    HealthAssessment,
-    HealthStatus,
-    get_output_contract,
+from shiro_mlops.ml_tasks.reconciler import ReconcileOutcome, ReconcileRejection
+from shiro_mlops.ml_tasks.runner import TaskRuntime
+from shiro_mlops.ml_tasks.serving_state import ServingState
+from shiro_mlops.ml_tasks.task_model_versions import TaskModelVersions
+from shiro_mlops.raw_import.status import (
+    AttemptOutcome,
+    SourceImportRecord,
+    import_status_payload,
 )
-from shiro_mlops.tasks.reconciler import ReconcileOutcome, ReconcileRejection
-from shiro_mlops.tasks.runner import TaskRuntime
-from shiro_mlops.tasks.serving_state import ServingState
-from shiro_mlops.tasks.task_model_versions import TaskModelVersions
 
 API_LOAD_TIMEOUT = timedelta(minutes=10)
 """How long after an activation the API may take to load it before monitoring warns.
@@ -108,7 +108,7 @@ class MonitoringWarning:
 
 @dataclass(frozen=True)
 class PlatformRecords:
-    """The records and stores monitoring reads; ``track_record`` only for the task that issues forecasts."""
+    """The records and stores monitoring reads; ``track_record`` only for tasks that issue forecasts."""
 
     models: ModelVersions
     verdicts: GateVerdictStore
@@ -396,7 +396,13 @@ def _with_serving_model(
         load=api_load,
         track_record=None
         if records.track_record is None
-        else _track_record(activation.model_sha256, records.track_record, as_of),
+        else _track_record(
+            task_id,
+            replay.task.subject,
+            activation.model_sha256,
+            records.track_record,
+            as_of,
+        ),
     )
 
 
@@ -599,12 +605,16 @@ def _api_load(task_id: str, activation: RecordedActivation, loads: ModelLoadStor
 
 
 def _track_record(
-    sha256: str, store: ForecastTrackRecordStore, as_of: datetime
+    task_id: str,
+    subject: str,
+    sha256: str,
+    store: ForecastTrackRecordStore,
+    as_of: datetime,
 ) -> TrackRecordScore:
     """Issued forecasts are load curves, so the load curve contract scores them."""
     end = floor_to_hour(as_of)
     window = TrackRecordWindow(start=end - GATE_WINDOW, end=end)
-    pairs = store.fetch_pairs(window, model_sha256=sha256)
+    pairs = store.fetch_pairs(task_id, window, subject=subject, model_sha256=sha256)
     predictions = pd.DataFrame(
         {
             ORIGIN_COL: [floor_to_hour(pair.issued_at) for pair in pairs],

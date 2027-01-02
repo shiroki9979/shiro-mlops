@@ -25,22 +25,22 @@ from shiro_mlops.data.activation_store import Provenance
 from shiro_mlops.data.hourly_actual_load import ONE_HOUR
 from shiro_mlops.deployment.git_checkout import GitCheckout
 from shiro_mlops.freeze import open_freeze, read_freeze_manifest
-from shiro_mlops.tasks.artifact import (
+from shiro_mlops.ml_tasks.artifact import (
     DeclaredModel,
     HandoffSource,
     read_artifact,
     write_handoff_artifact,
 )
-from shiro_mlops.tasks.definition import TaskDefinition, require_training
-from shiro_mlops.tasks.gate import Contender, GateEvaluation, GateMatch, evaluate_gate
-from shiro_mlops.tasks.model_store import (
+from shiro_mlops.ml_tasks.definition import TaskDefinition, require_training
+from shiro_mlops.ml_tasks.gate import Contender, GateEvaluation, GateMatch, evaluate_gate
+from shiro_mlops.ml_tasks.model_store import (
     ModelNotStoredError,
     load_model_with_sha256,
     model_directory,
     model_directory_sha256,
 )
-from shiro_mlops.tasks.runner import fit_task, load_training_data
-from shiro_mlops.tasks.servability import ServabilityReport, check_servability
+from shiro_mlops.ml_tasks.runner import fit_task, load_training_data
+from shiro_mlops.ml_tasks.servability import ServabilityReport, check_servability
 
 
 def train_handoff(

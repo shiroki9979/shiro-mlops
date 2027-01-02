@@ -97,8 +97,8 @@ uv run python -m shiro_mlops.freeze
 
    from lab.origins import with_weather
    from shiro_mlops.freeze import open_freeze, read_freeze_manifest
-   from shiro_mlops.tasks.deployed import deployed_task
-   from shiro_mlops.tasks.runner import load_training_data
+   from shiro_mlops.ml_tasks.deployed import deployed_task
+   from shiro_mlops.ml_tasks.runner import load_training_data
 
    freeze = Path("<凍結檔>")
    runtime = open_freeze(freeze)
@@ -115,7 +115,7 @@ uv run python -m shiro_mlops.freeze
 任務設定 `training.policies.max_training_hours`（例如高負載預警的 393 日）時，`load_training_data` 只讀訓練窗內的歷史。研究需要更長的歷史時，移除上限後再讀：
 
 ```python
-from shiro_mlops.tasks.definition import replace_training, require_training
+from shiro_mlops.ml_tasks.definition import replace_training, require_training
 
 task = deployed_task("high_load_alert")
 policies = require_training(task).policies.model_copy(update={"max_training_hours": None})
@@ -153,9 +153,9 @@ import pandas as pd
 
 from lab.backtest import rolling_origin_backtest, verify_non_overlapping_target_windows
 from shiro_mlops.freeze import open_freeze, read_freeze_manifest
-from shiro_mlops.tasks.definition import replace_training, require_training
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.runner import load_training_data
+from shiro_mlops.ml_tasks.definition import replace_training, require_training
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import load_training_data
 
 freeze = Path("<凍結檔>")
 runtime = open_freeze(freeze)
@@ -229,7 +229,7 @@ is_adopted = candidate_eval.beats(baseline_eval)
 
 ## 6. 交付一份模型交付包
 
-研究的結論是「以研究訓練的模型取代現役模型」時，把模型寫成交付包交給主機，通過平台的可服務檢查與評估閘門後，再以 PR 釘選。介面與規則見[研究空間 §2.1](../reference/lab.md#21-交付包labhandoffpy)，主機端的指令見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpytaskshandoff_evaluationpy)。
+研究的結論是「以研究訓練的模型取代現役模型」時，把模型寫成交付包交給主機，通過平台的可服務檢查與評估閘門後，再以 PR 釘選。介面與規則見[研究空間 §2.1](../reference/lab.md#21-交付包labhandoffpy)，主機端的指令見 [ML 任務設定 §10](../reference/ml-tasks.md#10-交付handoffpyml_taskshandoff_evaluationpy)。
 
 1. **凍結**：依第 2 節凍結資料，記下凍結檔路徑與 SHA-256。主機要以同一份凍結檔核對交付包，被交付包引用的凍結檔不得刪除。
 2. **訓練**：研究腳本與研究主題目錄全部 commit 後，在該 commit 上訓練並寫出交付包。交付包目錄放在版控之外（例如工作樹的 `data/lab/outbox/<topic>/`，`data/` 不進版控）：
@@ -238,7 +238,7 @@ is_adopted = candidate_eval.beats(baseline_eval)
    from pathlib import Path
 
    from lab.handoff import precheck, preview_gate, stored_contender, train_handoff
-   from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+   from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
 
    freeze = Path("<凍結檔>")
    package = Path("data/lab/outbox/2026-12-02-recipe-study")

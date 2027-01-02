@@ -25,27 +25,27 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from shiro_mlops.contracts.declaration import DECLARATION_FILE
+from shiro_mlops.contracts.output_contracts import get_output_contract
+from shiro_mlops.contracts.task_type import PredictionData, TrainingData
 from shiro_mlops.data.cwa_client import DEFAULT_CWA_LOCATIONS
-from shiro_mlops.tasks.artifact import (
+from shiro_mlops.ml_tasks.artifact import (
     DeclaredModel,
     platform_artifact,
     read_artifact,
     serving_inputs,
     task_serving_inputs,
 )
-from shiro_mlops.tasks.declaration import DECLARATION_FILE
-from shiro_mlops.tasks.definition import (
+from shiro_mlops.ml_tasks.definition import (
     TaskDefinition,
     build_weather_spec,
     replace_training,
     require_training,
 )
-from shiro_mlops.tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
-from shiro_mlops.tasks.output_contracts import get_output_contract
-from shiro_mlops.tasks.runner import fit_task
-from shiro_mlops.tasks.servability import check_servability
-from shiro_mlops.tasks.types import TASK_TYPES
-from shiro_mlops.tasks.types.base import PredictionData, TrainingData
+from shiro_mlops.ml_tasks.deployed import DYNAMIC_HORIZON_FORECAST, deployed_task
+from shiro_mlops.ml_tasks.runner import fit_task
+from shiro_mlops.ml_tasks.servability import check_servability
+from shiro_mlops.task_types import TASK_TYPES
 from tests.helpers import FIXTURES_DIR, hourly_load_with_weather
 
 LAST_HOUR = datetime(2026, 9, 20, 23, 0)

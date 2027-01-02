@@ -30,17 +30,17 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from shiro_mlops.data.activation_store import RecordedActivation
 from shiro_mlops.data.model_load_store import ModelLoadStore
-from shiro_mlops.tasks.artifact import DeclaredModel
-from shiro_mlops.tasks.definition import TaskDefinition
-from shiro_mlops.tasks.deployed import UnknownTaskError
-from shiro_mlops.tasks.model_versions import (
+from shiro_mlops.ml_tasks.artifact import DeclaredModel
+from shiro_mlops.ml_tasks.definition import TaskDefinition
+from shiro_mlops.ml_tasks.deployed import UnknownTaskError
+from shiro_mlops.ml_tasks.model_versions import (
     ModelNotServableError,
     ModelNotStoredError,
     ModelSha256MismatchError,
     ModelVersions,
 )
-from shiro_mlops.tasks.prediction_inputs import TaskUnavailableError
-from shiro_mlops.tasks.runner import (
+from shiro_mlops.ml_tasks.prediction_inputs import TaskUnavailableError
+from shiro_mlops.ml_tasks.runner import (
     InputsUnavailable,
     PredictionOutcome,
     Ready,
@@ -48,7 +48,7 @@ from shiro_mlops.tasks.runner import (
     check_task_ready,
     predict_task,
 )
-from shiro_mlops.tasks.servability import ServabilityRule, Violation
+from shiro_mlops.ml_tasks.servability import ServabilityRule, Violation
 
 MODEL_NOT_LOADED_REASON = "Model is not loaded or trained yet."
 PERSISTENCE_UNAVAILABLE_REASON = "Persistence unavailable"

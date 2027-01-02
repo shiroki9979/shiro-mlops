@@ -7,8 +7,8 @@ import sys
 from dagster import Definitions
 
 from shiro_mlops.core.config import IngestionMode
+from shiro_mlops.ml_tasks.deployed import deployed_tasks
 from shiro_mlops.pipelines.definitions import build_definitions, defs
-from shiro_mlops.tasks.deployed import deployed_tasks
 
 DIRECT_INGESTION_JOBS = {
     "taipower_supply_demand_snapshot_job",
@@ -32,8 +32,8 @@ TASK_JOBS = ("training", "monitoring")
 OTHER_JOBS = {
     *(f"{task_id}__{kind}_job" for task_id in deployed_tasks() for kind in TASK_JOBS),
     "hourly_actual_load_job",
-    "issued_forecast_job",
-    "forecast_track_record_job",
+    "dynamic_horizon_forecast__issued_forecast_job",
+    "dynamic_horizon_forecast__forecast_track_record_job",
     "forecast_view_export_job",
     "handoff_evaluation_job",
     "platform_model_cleanup_job",
@@ -42,8 +42,8 @@ OTHER_JOBS = {
 OTHER_SCHEDULES = {
     *(f"{task_id}__{kind}_schedule" for task_id in deployed_tasks() for kind in TASK_JOBS),
     "hourly_actual_load_schedule",
-    "issued_forecast_schedule",
-    "forecast_track_record_schedule",
+    "dynamic_horizon_forecast__issued_forecast_schedule",
+    "dynamic_horizon_forecast__forecast_track_record_schedule",
     "forecast_view_export_schedule",
     "platform_model_cleanup_schedule",
     "on_prem_backup_schedule",

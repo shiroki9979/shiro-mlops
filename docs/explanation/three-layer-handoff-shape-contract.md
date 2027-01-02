@@ -1,8 +1,8 @@
 # 模型交付包的三層形狀契約
 
 > - Created: 2026-11-26
-> - Last Updated: 2027-01-01
-> - Related: [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)、[GitHub #279](https://github.com/shiroki9979/shiro-mlops/issues/279)、[GitHub #275](https://github.com/shiroki9979/shiro-mlops/issues/275)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
+> - Last Updated: 2027-01-02
+> - Related: [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)、[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)、[GitHub #279](https://github.com/shiroki9979/shiro-mlops/issues/279)、[GitHub #275](https://github.com/shiroki9979/shiro-mlops/issues/275)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
 
 本文說明 M11 為模型交付包的輸入輸出形狀訂下的相容性設計：為什麼把形狀拆成三層、各層的邊界在哪裡、哪些變更需要修改 `src/`。這套設計已在 M11 實作；決策記錄在 [ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)，現行契約以 [ML 任務 reference](../reference/ml-tasks.md) 為準。用語依 [GLOSSARY](../../GLOSSARY.md)「6. ML 任務」。
 
@@ -103,9 +103,16 @@ M11 之前的程式把形狀分散在三個地方，而且彼此牽連：
 
 ### 6.5 下游的歸屬
 
-已發布預報、預報實績與預報檢視在 M11 仍綁定動態視界預報，M11 不改它們的 schema。規則是：下游依輸出契約定義，ML 任務在任務設定中選擇加入。等到第二個需要下游的 ML 任務出現時，才一般化，例如替 `issued_forecast` 加上 `task_id`。釘選的交付包只要產出負載曲線契約，就照常進入現有下游。預報檢視是公開介面，要呈現哪個 ML 任務屬於產品決定。
+下游跟著輸出契約走，由 ML 任務選擇加入（[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)）：
 
-[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md) 後來決定不等第二個 ML 任務：已發布預報與預報實績在負載曲線契約內改為每個 ML 任務各存一份，由任務設定選擇加入，預報檢視呈現哪個 ML 任務也由任務設定指名。一般化到其他輸出契約仍然延後。這項決定尚未實作，實作前的現況如上一段所述。
+- **加入**：承諾負載曲線契約的 ML 任務在任務設定寫 `[downstream] issued_forecast = true`，預設不加入。其他輸出契約的任務不能加入。
+- **各存一份**：加入的任務在同一個發布時刻各自發布，各有自己的已發布預報與預報實績；預報實績只配對同一個任務的已發布預報。
+- **預報檢視**：這是公開介面，要呈現哪個 ML 任務屬於產品決定，由該任務的 `[downstream] forecast_view = true` 指名。最多一個任務可以指名，而且必須已加入已發布預報。
+- **釘選的交付包**：只要產出負載曲線契約，就和平台模型一樣進入所屬任務的下游。
+
+目前加入並由預報檢視呈現的是動態視界預報。欄位與驗證規則見 [ML 任務設定 §1](../reference/ml-tasks.md#1-任務設定-schemataskstask_idtoml)。
+
+一般化到其他輸出契約仍然延後：已發布預報與預報實績的形狀和評分方式都是為負載曲線定義的，異常旗標也沒有事後的真實答案可以對照。
 
 ## 7. 宣告格式版本的支援期
 
@@ -141,13 +148,14 @@ M11 之前的程式把形狀分散在三個地方，而且彼此牽連：
 - **依任務的天氣欄位動態產生回聲欄位**：輸入層的改動會變成輸出層的破壞性變更。
 - **有入庫就列入輸入目錄**：缺少降級路徑的欄位一旦缺值，就無法維持預報服務。
 - **允許時程範圍較短的交付包釘選**：原本合法的請求會在釘選後失敗。
-- **M11 就把下游一般化到所有輸出契約**：目前只有動態視界預報需要下游，一般化沒有第二個實例可以驗證。
+- **把下游一般化到所有輸出契約**：已發布預報的值與評分方式得改成依契約而異，異常旗標的預報實績也定義不出來（見[第 6.5 節](#65-下游的歸屬)）。
 - **代表點留在任務設定，作為 ML 任務的身分**：研究者每改一次代表點或權重，就要改任務設定。
 - **承諾載入所有曾經通過可服務檢查的交付包**：支援期會沒有上限，舊格式的讀取程式永遠無法退場。
 
 ## 10. 相關決策
 
 - 成品的格式、宣告的內容、可服務檢查與任務設定的位置：[ADR-0019](../adr/0019-serve-models-by-declaration-with-platform-owned-inference.md)。
+- 下游的歸屬與加入方式：[ADR-0022](../adr/0022-keep-issued-forecasts-per-ml-task-and-remove-single-task-api-aliases.md)。
 - 成品怎麼成為現役模型（評估閘門、釘選、退回、保留份數）：[ADR-0020](../adr/0020-hand-off-trained-models-and-pin-the-serving-model.md)。
-- 宣告的欄位與可服務檢查的規則代碼：[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告tasksartifactpytasksdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查tasksservabilitypy)。
+- 宣告的欄位與可服務檢查的規則代碼：[ML 任務設定 §6](../reference/ml-tasks.md#6-成品與宣告ml_tasksartifactpycontractsdeclarationpy) 與 [§7](../reference/ml-tasks.md#7-可服務檢查ml_tasksservabilitypy)。
 - 訓練是否改用預報天氣、全新資料來源的擷取，不在 M11 範圍內。
