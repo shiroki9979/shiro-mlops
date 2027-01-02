@@ -1,7 +1,7 @@
 # 如何在全地端運行完整 MLOps 容器化環境
 
 > - Created: 2026-08-23
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 
 具備 Docker 與 MLOps 基本概念的工程師可依本指南，在全地端執行拓撲中透過 Docker Compose 一鍵啟動並驗證完整的 MLOps Stack：Nginx 前端預覽、FastAPI、TimescaleDB、Redis (Feast Online Store)、MLflow Tracking Server 與 Dagster。首次擷取仍需連線至台電與 CWA 外部資料來源。Nginx 提供 Docker 建置後的靜態前端，不提供熱重載；雲端前端部署不在此流程內。本指南不從零教 Python，也不推導時序演算法的數學細節。
 
@@ -73,7 +73,7 @@ make frontend-smoke-ci FRONTEND_SMOKE_PORT=18080
 make backend-smoke-ci
 ```
 
-輸出最後一行為 `Backend CI smoke passed` 即與 CI 結果一致；失敗時會印出所有容器的狀態與日誌。CI 執行同一個 target，檢查內容見 [`scripts/ci_backend_smoke.sh`](../../scripts/ci_backend_smoke.sh) 與 [`scripts/smoke_backend.py`](../../scripts/smoke_backend.py)。
+輸出最後一行為 `Backend CI smoke passed` 即與 CI 結果一致；失敗時會印出所有容器的狀態與日誌。CI 執行同一個 target，檢查內容見 [`scripts/ci_backend_smoke.sh`](../../scripts/ci_backend_smoke.sh) 與 [`scripts/smoke_backend.py`](../../scripts/smoke_backend.py)。CI 環境沒有訓練好的模型，任務未就緒不算失敗；要驗證已有現役模型的環境時，直接執行 `smoke_backend.py` 並加上 `--require-ready`，任何任務未就緒即回報失敗與原因。
 
 ---
 

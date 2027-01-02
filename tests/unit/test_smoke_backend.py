@@ -35,6 +35,8 @@ NOT_READY = {
     "reason": "model is not loaded",
 }
 
+READY = {"status": "ready", "mode": "normal", "model_loaded": True, "reason": None}
+
 
 def _ready_path(task_id: str) -> str:
     return f"/tasks/{task_id}/ready"
@@ -214,6 +216,26 @@ def test_any_listed_task_whose_ready_check_fails_fails_the_smoke(api, mlflow, ca
         f"- API task readiness: {ALERT_TASK}: reason is None with HTTP 503,"
         " expected a non-empty string"
     ]
+
+
+def test_requiring_ready_fails_when_one_task_is_not_ready(api, mlflow, capsys) -> None:
+    api.routes[_ready_path(FORECAST_TASK)] = _json(200, READY)
+
+    exit_code, output = _run(api, mlflow, capsys, "--require-ready")
+
+    assert exit_code == 1
+    assert _failure_lines(output) == [
+        f"- API task readiness: {ALERT_TASK}: not ready: model is not loaded"
+    ]
+
+
+def test_requiring_ready_passes_when_every_task_is_ready(api, mlflow, capsys) -> None:
+    api.routes[_ready_path(FORECAST_TASK)] = _json(200, READY)
+    api.routes[_ready_path(ALERT_TASK)] = _json(200, READY)
+
+    exit_code, _ = _run(api, mlflow, capsys, "--require-ready")
+
+    assert exit_code == 0
 
 
 def test_starting_services_pass_once_they_answer_within_the_wait(api, mlflow, capsys) -> None:

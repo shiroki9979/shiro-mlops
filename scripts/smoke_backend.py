@@ -3,6 +3,8 @@ MLflow health and the MLflow tracking API under the host name the other containe
 
 Runs every check, repeating the whole round until all pass or `--wait-seconds` runs out, then lists
 each check that failed in the last round with the status code or reason it got.
+A task that answers a well-formed 503 `not_ready` passes, since a stack without a trained model
+answers so; with `--require-ready` it fails, named with its reason.
 Exit code: 0 when all checks pass, 1 when any check fails, 2 for invalid arguments.
 """
 
@@ -77,7 +79,7 @@ def check_data_status(api_url: str) -> None:
     parse_json(response)
 
 
-def check_ready(api_url: str) -> None:
+def check_ready(api_url: str, *, require_ready: bool) -> None:
     """Check ``/tasks/{task_id}/ready`` for every ML task ``/health`` lists."""
     health = fetch(api_url, "/health")
     require_status(health, 200)
@@ -90,14 +92,14 @@ def check_ready(api_url: str) -> None:
     failures: list[str] = []
     for task_id in sorted(tasks):
         try:
-            _check_task_ready(api_url, str(task_id))
+            _check_task_ready(api_url, str(task_id), require_ready=require_ready)
         except CheckFailedError as error:
             failures.append(f"{task_id}: {error}")
     if failures:
         raise CheckFailedError("; ".join(failures))
 
 
-def _check_task_ready(api_url: str, task_id: str) -> None:
+def _check_task_ready(api_url: str, task_id: str, *, require_ready: bool) -> None:
     response = fetch(api_url, f"/tasks/{task_id}/ready")
     require_status(response, 200, 503)
     body = parse_json(response)
@@ -124,6 +126,8 @@ def _check_task_ready(api_url: str, task_id: str) -> None:
         raise CheckFailedError(
             f"model_loaded is {_repr_or_missing(body, 'model_loaded')}, expected a boolean"
         )
+    if require_ready and response.status == 503:
+        raise CheckFailedError(f"not ready: {reason}")
 
 
 def _repr_or_missing(body: dict[str, object], key: str) -> str:
@@ -143,10 +147,12 @@ def check_mlflow_tracking_api(mlflow_url: str, internal_host: str) -> None:
     require_status(fetch(mlflow_url, MLFLOW_API_PATH, host=internal_host), 200)
 
 
-def planned_checks(api_url: str, mlflow_url: str, mlflow_internal_host: str) -> list[PlannedCheck]:
+def planned_checks(
+    api_url: str, mlflow_url: str, mlflow_internal_host: str, *, require_ready: bool
+) -> list[PlannedCheck]:
     return [
         ("API /data/status", lambda: check_data_status(api_url)),
-        ("API task readiness", lambda: check_ready(api_url)),
+        ("API task readiness", lambda: check_ready(api_url, require_ready=require_ready)),
         ("MLflow /health", lambda: check_mlflow_health(mlflow_url)),
         (
             f"MLflow tracking API as {mlflow_internal_host}",
@@ -213,6 +219,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"(default: {DEFAULT_MLFLOW_INTERNAL_HOST})",
     )
     parser.add_argument(
+        "--require-ready",
+        action="store_true",
+        help="also fail while any ML task answers 503 not_ready",
+    )
+    parser.add_argument(
         "--wait-seconds",
         type=parse_seconds,
         default=0.0,
@@ -229,7 +240,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exit_:
         return int(exit_.code or 0)
 
-    planned = planned_checks(args.api_url, args.mlflow_url, args.mlflow_internal_host)
+    planned = planned_checks(
+        args.api_url, args.mlflow_url, args.mlflow_internal_host, require_ready=args.require_ready
+    )
     failures = run_until_deadline(planned, args.wait_seconds, args.interval_seconds)
     if failures:
         print(
