@@ -251,7 +251,7 @@ allowlist 同時是氣象代表點目錄：任務設定以 alias 引用氣象代
 | `0016_add_issued_forecast_task_id` | `issued_forecast` 與 `issued_forecast_step` 加上 `task_id` 並納入主鍵；既有列回填為 `dynamic_horizon_forecast`。SQLite 不能把欄位加進主鍵，改以重建資料表並搬移資料列達成。TimescaleDB 上 `issued_forecast_step` 仍以 `issued_at` 分區，新主鍵包含該欄 |
 
 - **銜接**：`0001` 至 `0004` 早於紀錄表，各自檢視 schema 判斷是否已套用，因此紀錄表出現前的資料庫第一次執行時只補上紀錄、不重做變更。`0005` 起不寫檢視邏輯。
-- **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。此原子性只對 TimescaleDB 保證；SQLite 執行 DDL 時即提交，只含 DDL 的遷移在 SQLite 上可能留下變更而沒有紀錄。
+- **交易**：每筆遷移與它的紀錄列在同一個交易；失敗時一起回滾、例外往外拋，下次執行重試。TimescaleDB 與 SQLite 都保證此原子性，DDL 也包含在內；SQLite 的 driver 不會在 DDL 之前開啟交易，所以遷移先明確執行 `BEGIN`。
 - **同時執行**：TimescaleDB 上，基線與每筆遷移共用同一把 advisory lock（`pg_advisory_xact_lock`）。基線在單一交易內先取鎖再執行，同時啟動的 process 因此不會同時建立基線新增的表。有未記錄的遷移時，該遷移的交易先取鎖，取得後重查紀錄表再決定是否執行，同一筆遷移只執行一次。SQLite 不加鎖。
 - **不支援降版**：紀錄表出現程式不認得的 `id` 時，`ensure_timescale_hypertables` 拋出 `UnknownSchemaMigrationError`，不執行任何遷移；API 啟動失敗，Dagster run 失敗。
 

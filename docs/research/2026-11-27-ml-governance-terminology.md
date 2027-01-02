@@ -1,7 +1,7 @@
 # ML 治理與 MLOps 業界用語對照調查
 
 > - Created: 2026-11-27
-> - Last Updated: 2027-01-01
+> - Last Updated: 2027-01-02
 > - Status: Open
 > - Related: [GitHub #408](https://github.com/shiroki9979/shiro-mlops/issues/408)、[GitHub #270](https://github.com/shiroki9979/shiro-mlops/issues/270)
 
@@ -325,7 +325,7 @@ repo 的事實取自 GLOSSARY、ADR、`docs/reference/`，以及 [#270](https://
 
 ## 5. 其他改名與統一寫法
 
-- **提交改為交付**。#377 以「提交」稱交付包進入平台的那一步（提交紀錄、`handoff submit`），但「提交」在 repo 已有兩種意思：git commit（#277 第 4 點的「未提交變更」、`deploy-aws-infrastructure.md` 的「勿提交」）與交易 commit（ADR-0017 的「SQLite 執行 DDL 時即提交」）。GLOSSARY 與 #277 本來就以「交付」「重新交付」稱這個動作，所以改用「交付」，資料表稱交付紀錄；CLI 子命令維持英文 `submit` 即可。
+- **提交改為交付**。#377 以「提交」稱交付包進入平台的那一步（提交紀錄、`handoff submit`），但「提交」在 repo 已有兩種意思：git commit（#277 第 4 點的「未提交變更」、`deploy-aws-infrastructure.md` 的「勿提交」）與交易 commit（ADR-0017 當時的「SQLite 執行 DDL 時即提交」）。GLOSSARY 與 #277 本來就以「交付」「重新交付」稱這個動作，所以改用「交付」，資料表稱交付紀錄；CLI 子命令維持英文 `submit` 即可。
 - **`docs/research/` 改稱調查報告**。「研究報告」在 [lab.md §5][repo-lab]、ADR-0011 與 ADR-0018 指 lab 研究主題的 README，它會被研究出處引用，並保護凍結資料不被刪除（ADR-0018 §2.2）；ADR-0015 的 Notes 與 #408 又用它稱 `docs/research/` 的文件。兩者的契約不同，前者有固定段落與重現紀錄。`docs/research/` 既有的文件標題本來就寫「調查」（例如[台電全台逐時實際負載來源調查](2026-09-16-taipower-hourly-actual-load-source.md)），所以以「調查報告」稱它。
 - **model store 的中文統一為「模型存放」**。[ml-tasks.md §4][repo-ml-tasks] 的標題寫「模型保存」，[dagster-schedules.md][repo-dagster] 寫「模型存放」。ADR-0010 的「保存」指保存格式，所以元件名稱統一為「模型存放」，#377 的 `DATA_DIR/handoffs/` 稱「交付包存放區」。兩者都不是 model registry。
 - **隨需請求與隨需預測擇一**。GLOSSARY 的預報時刻與已發布預報寫「隨需請求」，現役模型寫「隨需預測」，指的是同一件事。
